@@ -807,8 +807,10 @@ class DriverDashboardScreen extends ConsumerWidget {
           shiftTripsAsync.when(
             data: (trips) {
               final activeCount = trips.where((t) => t.status == 'En Ruta').length;
-              final completedTrips = trips.where((t) => t.status != 'En Ruta').toList();
-              final double totalKmJornada = completedTrips.fold(0.0, (acc, t) => acc + (t.totalKm ?? 0.0));
+              final double totalKmJornada = trips.fold(
+                0.0,
+                (acc, t) => acc + (t.totalKm ?? ((t.kmTramo1 ?? 0.0) + (t.kmTramo2 ?? 0.0))),
+              );
               return GlassContainer(
                 borderRadius: BorderRadius.circular(14),
                 padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
@@ -2047,7 +2049,14 @@ class DriverDashboardScreen extends ConsumerWidget {
                               onAdvanceMilestone: () async {
                                 final liveTrip = ref.read(activeTripProvider(trip.id)) ?? trip;
                                 final dynamicNext = _getNextHito(liveTrip.hitoActual);
-                                await ref.read(tripRepositoryProvider).registrarHito(liveTrip.id, dynamicNext);
+                                final gpsUnit = ref.read(singleVehicleGpsProvider(targetPlate)).value;
+                                await ref.read(tripRepositoryProvider).registrarHito(
+                                      liveTrip.id,
+                                      dynamicNext,
+                                      currentOdometerKm: gpsUnit?.hardwareMileageKm,
+                                      currentLat: gpsUnit?.position.latitude,
+                                      currentLng: gpsUnit?.position.longitude,
+                                    );
                               },
                             ),
                           ),
@@ -2200,9 +2209,11 @@ class DriverDashboardScreen extends ConsumerWidget {
   }
 
   String _getNextHito(String? current) {
-    if (current == null) return 'En Faena (Carga / Retiro)';
+    if (current == null || current.trim().isEmpty || current.toLowerCase() == 'inicio') {
+      return 'En Tránsito a Carga';
+    }
     final c = current.toLowerCase();
-    if (c.contains('base') || c.contains('inicial') || c.contains('tránsito a puerto')) {
+    if (c.contains('base') || c.contains('inicial') || c.contains('tránsito a puerto') || c.contains('tránsito a carga')) {
       return 'En Faena (Carga / Retiro)';
     } else if (c.contains('faena') || c.contains('antepuerto') || c.contains('retiro') || c.contains('puerto')) {
       return 'En Ruta a Destino';
@@ -2211,7 +2222,7 @@ class DriverDashboardScreen extends ConsumerWidget {
     } else if (c.contains('llegada') || c.contains('destino') || c.contains('descarga') || c.contains('devolución')) {
       return 'Retorno a Base / Cierre';
     }
-    return 'En Faena (Carga / Retiro)';
+    return 'En Tránsito a Carga';
   }
 
   Future<void> _showChangeHitoModal(BuildContext context, WidgetRef ref, TripModel trip) async {

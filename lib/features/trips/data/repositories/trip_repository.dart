@@ -1,5 +1,7 @@
+import 'dart:math' as math;
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:flutter/foundation.dart';
+import 'package:geolocator/geolocator.dart';
 import 'package:uuid/uuid.dart';
 import '../../domain/models/trip_model.dart';
 import '../../domain/models/expense_model.dart';
@@ -285,13 +287,17 @@ class TripRepository {
     await _queueHistoricalRecalcIfNeeded(expense.idEmpresa, expense.date);
   }
 
-  // Inicia un nuevo viaje
+  // Inicia un nuevo viaje (siempre parte en hito inicial 'Inicio', nunca en 'En Faena')
   Future<void> startTrip(TripModel trip) async {
+    final initialHito = (trip.hitoActual == null || trip.hitoActual!.trim().isEmpty)
+        ? 'Inicio'
+        : trip.hitoActual!;
     // Sanitizar campos de texto
     final sanitizedTrip = trip.copyWith(
       origin: SecurityUtils.sanitizeText(trip.origin),
       destination: SecurityUtils.sanitizeText(trip.destination),
       comments: SecurityUtils.sanitizeText(trip.comments),
+      hitoActual: initialHito,
     );
     await _firestore.collection('viajes').doc(sanitizedTrip.id).set(sanitizedTrip.toMap());
     await _queueHistoricalRecalcIfNeeded(sanitizedTrip.idEmpresa, sanitizedTrip.startDate);
@@ -469,7 +475,15 @@ class TripRepository {
   }
 
   // Registra un cambio de hito operativo en el viaje (ej: "En Antepuerto", "En Cliente", etc.)
-  Future<void> registrarHito(String tripId, String nombreHito, {String? geocerca}) async {
+  // y contabiliza los KM reales del Tramo 1 al avanzar a "En Ruta a Destino".
+  Future<void> registrarHito(
+    String tripId,
+    String nombreHito, {
+    String? geocerca,
+    double? currentOdometerKm,
+    double? currentLat,
+    double? currentLng,
+  }) async {
     final nuevoHito = <String, dynamic>{
       'nombre': nombreHito,
       'timestamp': DateTime.now().toIso8601String(),
@@ -478,10 +492,47 @@ class TripRepository {
       nuevoHito['geocerca'] = geocerca;
     }
 
-    await _firestore.collection('viajes').doc(tripId).update({
+    final updates = <String, dynamic>{
       'hitoActual': nombreHito,
       'hitos': FieldValue.arrayUnion([nuevoHito]),
-    });
+    };
+
+    if (nombreHito.toLowerCase().contains('ruta a destino')) {
+      try {
+        final docSnap = await _firestore.collection('viajes').doc(tripId).get();
+        final data = docSnap.data();
+        if (data != null) {
+          final odoInicio = (data['odometroInicioTramo'] as num?)?.toDouble();
+          final latInicio = (data['latInicioTramo'] as num?)?.toDouble();
+          final lngInicio = (data['lngInicioTramo'] as num?)?.toDouble();
+
+          final odoDelta = (currentOdometerKm != null && odoInicio != null && currentOdometerKm > odoInicio)
+              ? (currentOdometerKm - odoInicio)
+              : 0.0;
+          final gpsDelta = (currentLat != null &&
+                  currentLng != null &&
+                  latInicio != null &&
+                  lngInicio != null &&
+                  currentLat != 0 &&
+                  currentLng != 0)
+              ? (Geolocator.distanceBetween(latInicio, lngInicio, currentLat, currentLng) / 1000.0)
+              : 0.0;
+
+          final kmTramo1 = double.parse(math.max(odoDelta, gpsDelta).toStringAsFixed(1));
+          updates['kmTramo1'] = kmTramo1;
+        }
+      } catch (_) {}
+
+      if (currentOdometerKm != null && currentOdometerKm > 0) {
+        updates['odometroInicioTramo'] = currentOdometerKm;
+      }
+      if (currentLat != null && currentLng != null && currentLat != 0 && currentLng != 0) {
+        updates['latInicioTramo'] = currentLat;
+        updates['lngInicioTramo'] = currentLng;
+      }
+    }
+
+    await _firestore.collection('viajes').doc(tripId).update(updates);
   }
 
   // ================= VEHÍCULOS =================

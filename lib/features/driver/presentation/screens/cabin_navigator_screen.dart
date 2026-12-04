@@ -346,12 +346,30 @@ class _CabinNavigatorScreenState extends ConsumerState<CabinNavigatorScreen> {
   bool _isValidCoord(ll.LatLng p) =>
       p.latitude != 0 && p.longitude != 0 && !p.latitude.isNaN && !p.longitude.isNaN;
 
-  bool get _hasClientStop {
-    final client = CabinRoutingService.normalizePlaceQuery(widget.clientName).toUpperCase();
-    final origin = CabinRoutingService.normalizePlaceQuery(widget.originName).toUpperCase();
-    final dest = CabinRoutingService.normalizePlaceQuery(widget.destinationName).toUpperCase();
-    return client.isNotEmpty && client != origin && client != dest;
+  /// Punto B (Carga / Cliente): en el modelo TMS `originName` suele ser el Cliente de Carga
+  /// (ej. FIORDO AUSTRAL CASA MATRIZ), y `destinationName` el Puerto/Destino final.
+  /// Si `originName` es BASE/CASA, usa `clientName` como Punto B cuando sea distinto al destino.
+  String get _loadingStopName {
+    final origin = CabinRoutingService.normalizePlaceQuery(widget.originName);
+    final client = CabinRoutingService.normalizePlaceQuery(widget.clientName);
+    final dest = CabinRoutingService.normalizePlaceQuery(widget.destinationName);
+    if (origin.isNotEmpty &&
+        !CabinRoutingService.isBaseOrHomeQuery(origin) &&
+        origin.toUpperCase() != dest.toUpperCase()) {
+      return origin;
+    }
+    if (client.isNotEmpty &&
+        !CabinRoutingService.isBaseOrHomeQuery(client) &&
+        client.toUpperCase() != dest.toUpperCase()) {
+      return client;
+    }
+    return '';
   }
+
+  bool get _hasClientStop => _loadingStopName.isNotEmpty;
+
+  bool canAutoAdvanceToFaena(double distanceToLoadingClientMeters) =>
+      distanceToLoadingClientMeters <= 300.0;
 
   bool _isHitoInTramoT2(String hito) {
     final h = hito.toLowerCase().trim();
@@ -414,7 +432,7 @@ class _CabinNavigatorScreenState extends ConsumerState<CabinNavigatorScreen> {
     final hasClient = _hasClientStop;
     final isT2 = hasClient && _isHitoInTramoT2(activeHito);
 
-    final clientText = widget.clientName.trim();
+    final clientText = _loadingStopName;
     final destText = widget.destinationName.trim();
 
     final resolvedWaypoints = <CabinWaypoint>[];
@@ -851,14 +869,14 @@ class _CabinNavigatorScreenState extends ConsumerState<CabinNavigatorScreen> {
     });
 
     final currentTarget = hasClientStop
-        ? (isT2Active ? widget.destinationName.trim() : widget.clientName.trim())
+        ? (isT2Active ? widget.destinationName.trim() : _loadingStopName)
         : (_waypoints.isNotEmpty
             ? _waypoints[_currentWaypointIndex.clamp(0, _waypoints.length - 1)].name
             : widget.destinationName.trim());
     final hudHeaderTitle = hasClientStop
         ? (isT2Active
             ? 'Descargar en: ${widget.destinationName.trim()}'
-            : 'Cargar en: ${widget.clientName.trim()}')
+            : 'Cargar en: $_loadingStopName')
         : 'Destino: ${widget.destinationName.trim()}';
 
     return Scaffold(
@@ -1154,7 +1172,7 @@ class _CabinNavigatorScreenState extends ConsumerState<CabinNavigatorScreen> {
                                     ),
                                   ),
                                   child: Text(
-                                    'T1: Vacío (${widget.clientName.trim()})',
+                                    'T1: Vacío ($_loadingStopName)',
                                     style: TextStyle(
                                       color: !isT2Active ? const Color(0xFFFFB74D) : const Color(0xFF5EEAD4),
                                       fontSize: 11,
@@ -1278,7 +1296,9 @@ class _CabinNavigatorScreenState extends ConsumerState<CabinNavigatorScreen> {
                       children: [
                         Flexible(
                           child: Text(
-                            widget.originName.trim().isNotEmpty ? widget.originName.trim() : 'GPS',
+                            _hasLiveGpsFix
+                                ? 'Ubicación Actual'
+                                : (widget.originName.trim().isNotEmpty ? widget.originName.trim() : 'Base'),
                             style: const TextStyle(color: Color(0xFF4ADE80), fontSize: 11, fontWeight: FontWeight.bold),
                             overflow: TextOverflow.ellipsis,
                           ),
@@ -1302,7 +1322,7 @@ class _CabinNavigatorScreenState extends ConsumerState<CabinNavigatorScreen> {
                                 ),
                               ),
                               child: Text(
-                                widget.clientName.trim(),
+                                _loadingStopName,
                                 style: TextStyle(
                                   color: !isT2Active ? const Color(0xFFFFB74D) : const Color(0xFF4ADE80),
                                   fontSize: 11,

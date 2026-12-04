@@ -33,6 +33,11 @@ class TripModel {
   final String? geocercaDescarga; // Geocerca ModoGPS del punto de descarga (ej: "PUERTO_CORONEL")
   final List<Map<String, dynamic>>? tramos; // Segmentación inteligente de la misión
   final List<String>? paradasIntermedias; // Paradas intermedias opcionales
+  final double? odometroInicioTramo;
+  final double? latInicioTramo;
+  final double? lngInicioTramo;
+  final double? kmTramo1;
+  final double? kmTramo2;
 
   bool get isOperativo => tipoMovimiento == 'operativo';
   bool get isRetiroAnticipado => tipoMovimiento == 'retiro_anticipado';
@@ -131,6 +136,11 @@ class TripModel {
     this.geocercaDescarga,
     this.tramos,
     this.paradasIntermedias,
+    this.odometroInicioTramo,
+    this.latInicioTramo,
+    this.lngInicioTramo,
+    this.kmTramo1,
+    this.kmTramo2,
   });
 
   Map<String, dynamic> toMap() {
@@ -166,6 +176,11 @@ class TripModel {
       if (geocercaDescarga != null) 'geocercaDescarga': geocercaDescarga,
       if (tramos != null) 'tramos': tramos,
       if (paradasIntermedias != null) 'paradasIntermedias': paradasIntermedias,
+      if (odometroInicioTramo != null) 'odometroInicioTramo': odometroInicioTramo,
+      if (latInicioTramo != null) 'latInicioTramo': latInicioTramo,
+      if (lngInicioTramo != null) 'lngInicioTramo': lngInicioTramo,
+      if (kmTramo1 != null) 'kmTramo1': kmTramo1,
+      if (kmTramo2 != null) 'kmTramo2': kmTramo2,
     };
   }
 
@@ -203,6 +218,11 @@ class TripModel {
       geocercaDescarga: map['geocercaDescarga'],
       tramos: map['tramos'] != null ? List<Map<String, dynamic>>.from(map['tramos']) : null,
       paradasIntermedias: map['paradasIntermedias'] != null ? List<String>.from(map['paradasIntermedias']) : null,
+      odometroInicioTramo: (map['odometroInicioTramo'] as num?)?.toDouble(),
+      latInicioTramo: (map['latInicioTramo'] as num?)?.toDouble(),
+      lngInicioTramo: (map['lngInicioTramo'] as num?)?.toDouble(),
+      kmTramo1: (map['kmTramo1'] as num?)?.toDouble(),
+      kmTramo2: (map['kmTramo2'] as num?)?.toDouble(),
     );
   }
 
