@@ -1,6 +1,5 @@
 import 'dart:io';
 import '../../../../core/utils/tms_backbone.dart';
-import '../../../trips/domain/models/trip_model.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:file_picker/file_picker.dart';
@@ -40,6 +39,7 @@ class _DriverProfileScreenState extends ConsumerState<DriverProfileScreen> {
     }
   }
 
+  // TODO(Fase 3): Migrar audios PTT Base64 y fotos de SharedPreferences a Firebase Storage
   Future<void> _pickProfilePhoto() async {
     try {
       final result = await FilePicker.pickFiles(
@@ -79,7 +79,7 @@ class _DriverProfileScreenState extends ConsumerState<DriverProfileScreen> {
   @override
   Widget build(BuildContext context) {
     final userAsync = ref.watch(currentUserProfileProvider);
-    final tripsAsync = ref.watch(activeTripsProvider);
+    final roadMasterAsync = ref.watch(driverRoadMasterBundleProvider);
     final user = userAsync.value;
 
     return Scaffold(
@@ -115,7 +115,7 @@ class _DriverProfileScreenState extends ConsumerState<DriverProfileScreen> {
                   const SizedBox(height: 16),
                   _buildInfoCard(user),
                   const SizedBox(height: 16),
-                  _buildRoadMasterScoreCard(tripsAsync),
+                  _buildRoadMasterScoreCard(user, roadMasterAsync),
                   const SizedBox(height: 32),
                 ],
               ),
@@ -443,13 +443,59 @@ class _DriverProfileScreenState extends ConsumerState<DriverProfileScreen> {
 
   // ── 4. ROAD MASTER SCORE (AMPLIO Y LEGIBLE) ───────────────────────────────
 
-  Widget _buildRoadMasterScoreCard(AsyncValue tripsAsync) {
-    final trips = (tripsAsync.value as List?)?.cast<TripModel>() ?? <TripModel>[];
-    final score = TmsBackbone.calculateRoadMasterScore(driverTrips: trips);
-    final int totalScore = score.total;
-    final int hitosScore = score.hitos;
-    final int combustibleScore = score.combustible;
-    final int jornadaScore = score.jornada;
+  Widget _buildRoadMasterScoreCard(UserModel user, AsyncValue<DriverRoadMasterBundle> bundleAsync) {
+    final bundle = bundleAsync.value ??
+        const DriverRoadMasterBundle(
+          trips: [],
+          shifts: [],
+          fuelExpenses: [],
+          vehicles: [],
+          incidencias: [],
+        );
+    final now = DateTime.now();
+    final periodoInicio = DateTime(now.year, now.month, 1);
+    final periodoFin = DateTime(now.year, now.month + 1, 0, 23, 59, 59);
+
+    final int totalScore = TmsBackbone.calculateRoadMasterScore(
+      idChofer: user.uid,
+      periodoInicio: periodoInicio,
+      periodoFin: periodoFin,
+      trips: bundle.trips,
+      shifts: bundle.shifts,
+      fuelExpenses: bundle.fuelExpenses,
+      vehicles: bundle.vehicles,
+      incidencias: bundle.incidencias,
+    );
+
+    bool inPeriod(DateTime dt) => !dt.isBefore(periodoInicio) && !dt.isAfter(periodoFin);
+    final finishedPeriodTrips = bundle.trips
+        .where((t) => t.idChofer == user.uid && t.status != 'En Ruta' && inPeriod(t.startDate))
+        .toList();
+    final periodInc = bundle.incidencias
+        .where((i) => i.idChofer == user.uid && inPeriod(i.fecha))
+        .where((i) {
+          final t = i.tipo.toLowerCase();
+          return t.contains('mec') || t.contains('neum') || t.contains('prevent');
+        })
+        .length;
+    final periodFullTanks = bundle.fuelExpenses
+        .where((e) => e.idChofer == user.uid && e.isFullTank && (e.rendimientoTramo ?? 0) > 0 && inPeriod(e.date))
+        .toList();
+    final lowEffTanks = periodFullTanks.where((e) {
+      final v = bundle.vehicles.where((veh) => TmsBackbone.matchesVehicle(e.vehicleId, veh)).firstOrNull;
+      return v != null && v.rendimientoKmPorLitro > 0 && e.rendimientoTramo! < (0.85 * v.rendimientoKmPorLitro);
+    }).length;
+    final closedShifts = bundle.shifts
+        .where((s) => s.idChofer == user.uid && s.status == 'Cerrada' && inPeriod(s.startTime))
+        .toList();
+    final badOdoShifts = closedShifts.where((s) => (s.odometerVariationPercent ?? 0.0).abs() > 10.0).length;
+    final unregKmShifts = closedShifts
+        .where((s) => (s.unregisteredKm ?? 0.0) > 50.0 && (s.unregisteredReason == null || s.unregisteredReason!.trim().isEmpty))
+        .length;
+
+    final int hitosScore = (40 - (periodInc * 5) + (finishedPeriodTrips.length >= 15 ? 5 : 0)).clamp(0, 40);
+    final int combustibleScore = (30 - (lowEffTanks * 3)).clamp(0, 30);
+    final int jornadaScore = (30 - (badOdoShifts * 4) - (unregKmShifts * 2)).clamp(0, 30);
 
     return Container(
       padding: const EdgeInsets.all(20),

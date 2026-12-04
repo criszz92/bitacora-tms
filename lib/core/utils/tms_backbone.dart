@@ -1,7 +1,9 @@
 import 'package:cloud_firestore/cloud_firestore.dart';
 import '../../features/admin/domain/models/company_config_model.dart';
+import '../../features/admin/domain/models/incidencia_model.dart';
 import '../../features/auth/domain/models/user_model.dart';
 import '../../features/trips/domain/models/expense_model.dart';
+import '../../features/trips/domain/models/shift_model.dart';
 import '../../features/trips/domain/models/vehicle_model.dart';
 import '../../features/trips/domain/models/trip_model.dart';
 
@@ -275,51 +277,184 @@ class TmsBackbone {
     return (total: total, perTrip: perTrip);
   }
 
-  /// Calcula el Road Master Score real (0-100) basado en trazabilidad de hitos,
-  /// rendimiento real de combustible vs esperado y cumplimiento de KM/documentos.
-  static ({int total, int hitos, int combustible, int jornada}) calculateRoadMasterScore({
-    required List<TripModel> driverTrips,
-    VehicleModel? vehicle,
+  /// Calcula el Road Master Score real (0-100) con regla única auditable:
+  /// Base 100, -5 por incidencia mecánica/neumáticos/preventivo, -3 por carga Full Tank
+  /// bajo 85% del rendimiento base del camión usado, -4 por desvío odómetro/GPS > 10%,
+  /// -2 por >50 km sin justificar, +5 por excelencia (0 incidencias y >=15 viajes o >=10.000 km).
+  static int calculateRoadMasterScore({
+    required String idChofer,
+    required DateTime periodoInicio,
+    required DateTime periodoFin,
+    required List<TripModel> trips,
+    required List<ShiftModel> shifts,
+    required List<ExpenseModel> fuelExpenses,
+    required List<VehicleModel> vehicles,
+    required List<IncidenciaModel> incidencias,
   }) {
-    final finished = driverTrips.where((t) => t.status != 'En Ruta').toList();
+    bool inPeriod(DateTime dt) => !dt.isBefore(periodoInicio) && !dt.isAfter(periodoFin);
 
-    // 1. Hitos y cumplimiento (sobre 40)
-    int hitosScore = 32;
-    if (finished.isNotEmpty) {
-      final withHitos = finished.where((t) => (t.hitos != null && t.hitos!.isNotEmpty) || (t.totalKm ?? 0) > 0).length;
-      hitosScore = ((withHitos / finished.length) * 40).round().clamp(0, 40);
-    }
+    int score = 100;
 
-    // 2. Eficiencia de combustible real vs esperada (sobre 30)
-    int combScore = 25;
-    if (vehicle != null && vehicle.ultimoRendimientoReal != null && vehicle.ultimoRendimientoReal! > 0) {
-      final ratio = vehicle.ultimoRendimientoReal! / (vehicle.rendimientoKmPorLitro > 0 ? vehicle.rendimientoKmPorLitro : 2.5);
-      if (ratio >= 0.95) {
-        combScore = 30;
-      } else if (ratio >= 0.85) {
-        combScore = 24;
-      } else {
-        combScore = 16;
+    // 1. Incidencias del chofer en el período (tipo mecánica/neumáticos/preventivo)
+    final driverIncidencias = incidencias.where((i) {
+      if (i.idChofer != idChofer || !inPeriod(i.fecha)) return false;
+      final t = i.tipo.toLowerCase().trim();
+      return t.contains('mec') || t.contains('neum') || t.contains('prevent');
+    }).toList();
+    score -= driverIncidencias.length * 5;
+
+    // 2. Penalización rendimiento multi-camión en cargas Full Tank
+    for (final expense in fuelExpenses) {
+      if (expense.idChofer != idChofer || !inPeriod(expense.date)) continue;
+      if (expense.isFullTank != true) continue;
+      if (expense.rendimientoTramo == null || expense.rendimientoTramo! <= 0) continue;
+
+      final matchedVehicle =
+          vehicles.where((v) => matchesVehicle(expense.vehicleId, v)).firstOrNull;
+      if (matchedVehicle != null &&
+          matchedVehicle.rendimientoKmPorLitro > 0 &&
+          expense.rendimientoTramo! < (0.85 * matchedVehicle.rendimientoKmPorLitro)) {
+        score -= 3;
       }
     }
 
-    // 3. Trazabilidad de jornada / documentos / KM (sobre 30)
-    int jornadaScore = 25;
-    final opTrips = finished.where((t) => t.isOperativo).toList();
-    if (opTrips.isNotEmpty) {
-      final traceable = opTrips.where((t) =>
-          (t.totalKm ?? 0) > 0 &&
-          ((t.guideNumber != null && t.guideNumber!.isNotEmpty) ||
-           (t.containerNumber != null && t.containerNumber!.isNotEmpty))).length;
-      jornadaScore = ((traceable / opTrips.length) * 30).round().clamp(0, 30);
+    // 3. Desvío odómetro/GPS y kilómetros sin justificar en jornadas cerradas
+    for (final shift in shifts) {
+      if (shift.idChofer != idChofer || shift.status != 'Cerrada' || !inPeriod(shift.startTime)) {
+        continue;
+      }
+      if ((shift.odometerVariationPercent ?? 0.0).abs() > 10.0) {
+        score -= 4;
+      }
+      if ((shift.unregisteredKm ?? 0.0) > 50.0 &&
+          (shift.unregisteredReason == null || shift.unregisteredReason!.trim().isEmpty)) {
+        score -= 2;
+      }
     }
 
-    return (
-      total: (hitosScore + combScore + jornadaScore).clamp(0, 100),
-      hitos: hitosScore,
-      combustible: combScore,
-      jornada: jornadaScore,
+    // 4. Bonificación por excelencia (0 incidencias y >=15 viajes o >=10.000 km)
+    final driverTrips = trips
+        .where((t) => t.idChofer == idChofer && t.status != 'En Ruta' && inPeriod(t.startDate))
+        .toList();
+    final totalKm = driverTrips.fold<double>(0.0, (acc, t) => acc + (t.totalKm ?? 0.0));
+    if (driverIncidencias.isEmpty && (driverTrips.length >= 15 || totalKm >= 10000.0)) {
+      score += 5;
+    }
+
+    return score.clamp(0, 100);
+  }
+
+  /// Única fuente de verdad tributaria SII (DL 825 Art. 15 y Art. 12 E / Ley 19.764).
+  /// Separa IEPD antes de extraer IVA crédito de combustibles, descuenta activos fijos
+  /// del gasto operacional mensual y respeta exenciones de IVA.
+  static ExpenseTaxBreakdown calculateExpenseTaxBreakdown({
+    required ExpenseModel expense,
+    required double utmValue,
+    required double pctRecupIepd,
+  }) {
+    final double amount = expense.amount;
+    final String typeLower = expense.type.toLowerCase();
+    final bool isActivoFijo = typeLower.contains('activo') ||
+        typeLower.contains('inversión') ||
+        typeLower.contains('inversion') ||
+        typeLower.contains('equipo');
+
+    if (isActivoFijo) {
+      final double iva = expense.isExento
+          ? 0.0
+          : ((expense.customIva != null && expense.customIva! > 0)
+              ? expense.customIva!
+              : (amount - (amount / 1.19)));
+      return ExpenseTaxBreakdown(
+        netoOperativo: 0.0,
+        ivaCredito: iva,
+        iepdTotal: 0.0,
+        recuperacionDiesel: 0.0,
+        iepdNoRecuperable: 0.0,
+        isActivoFijo: true,
+      );
+    }
+
+    if (expense.isExento || typeLower == 'peaje') {
+      return ExpenseTaxBreakdown(
+        netoOperativo: amount,
+        ivaCredito: 0.0,
+        iepdTotal: 0.0,
+        recuperacionDiesel: 0.0,
+        iepdNoRecuperable: 0.0,
+        isActivoFijo: false,
+      );
+    }
+
+    if (typeLower == 'combustible') {
+      final double lts = expense.litros ?? 0.0;
+      final double iepdTotal = lts > 0 ? lts * (1.5 * utmValue / 1000.0) : 0.0;
+      final double recupRatio =
+          (pctRecupIepd > 1.0 ? pctRecupIepd / 100.0 : pctRecupIepd).clamp(0.0, 1.0);
+      final double recuperacionDiesel = iepdTotal * recupRatio;
+      final double iepdNoRecuperable =
+          (iepdTotal - recuperacionDiesel).clamp(0.0, double.infinity);
+
+      final double customIva = expense.customIva ?? 0.0;
+      final double combustibleNetoReal;
+      final double ivaCreditoCombustible;
+      if (customIva <= 0) {
+        final double baseBrutaAfecta =
+            (amount - iepdTotal).clamp(0.0, double.infinity);
+        combustibleNetoReal = baseBrutaAfecta / 1.19;
+        ivaCreditoCombustible = baseBrutaAfecta - combustibleNetoReal;
+      } else {
+        ivaCreditoCombustible = customIva;
+        combustibleNetoReal =
+            (amount - customIva - iepdTotal).clamp(0.0, double.infinity);
+      }
+
+      return ExpenseTaxBreakdown(
+        netoOperativo: combustibleNetoReal + iepdNoRecuperable,
+        ivaCredito: ivaCreditoCombustible,
+        iepdTotal: iepdTotal,
+        recuperacionDiesel: recuperacionDiesel,
+        iepdNoRecuperable: iepdNoRecuperable,
+        isActivoFijo: false,
+      );
+    }
+
+    final double ivaCredito;
+    final double netoOperativo;
+    if (expense.customIva != null && expense.customIva! > 0) {
+      ivaCredito = expense.customIva!;
+      netoOperativo = (amount - ivaCredito).clamp(0.0, amount);
+    } else {
+      netoOperativo = amount / 1.19;
+      ivaCredito = amount - netoOperativo;
+    }
+
+    return ExpenseTaxBreakdown(
+      netoOperativo: netoOperativo,
+      ivaCredito: ivaCredito,
+      iepdTotal: 0.0,
+      recuperacionDiesel: 0.0,
+      iepdNoRecuperable: 0.0,
+      isActivoFijo: false,
     );
   }
+}
+
+class ExpenseTaxBreakdown {
+  final double netoOperativo;
+  final double ivaCredito;
+  final double iepdTotal;
+  final double recuperacionDiesel;
+  final double iepdNoRecuperable;
+  final bool isActivoFijo;
+
+  const ExpenseTaxBreakdown({
+    required this.netoOperativo,
+    required this.ivaCredito,
+    required this.iepdTotal,
+    required this.recuperacionDiesel,
+    required this.iepdNoRecuperable,
+    required this.isActivoFijo,
+  });
 }
 

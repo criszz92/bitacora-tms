@@ -1,9 +1,12 @@
+import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../../trips/domain/services/route_tariff_baseline_service.dart';
 import '../../data/repositories/admin_repository.dart';
+import '../../domain/services/cierre_mensual_service.dart';
 import '../../../auth/presentation/providers/auth_provider.dart';
 import '../../../trips/domain/models/trip_model.dart';
 import '../../../trips/domain/models/expense_model.dart';
+import '../../../trips/domain/models/shift_model.dart';
 import '../../../trips/domain/models/vehicle_model.dart';
 import '../../../trips/domain/models/viatico_model.dart';
 import '../../../auth/domain/models/user_model.dart';
@@ -11,6 +14,7 @@ import '../../domain/models/liquidacion_model.dart';
 import '../../domain/models/company_config_model.dart';
 import '../../domain/models/incidencia_model.dart';
 import '../../../../core/utils/chilean_financial_calculator.dart';
+import '../../../../core/utils/tms_backbone.dart';
 import '../../domain/models/ziyu_models.dart';
 import '../../domain/models/analytics_models.dart';
 
@@ -20,6 +24,28 @@ import '../../domain/services/ai_analytic_service.dart';
 // Repositorio singleton del admin
 final adminRepositoryProvider = Provider<AdminRepository>((ref) {
   return AdminRepository();
+});
+
+final cierreMensualServiceProvider = Provider<CierreMensualService>((ref) {
+  return CierreMensualService();
+});
+
+final cierresMensualesProvider = StreamProvider<Map<String, CierreMensualModel>>((ref) {
+  final user = ref.watch(currentUserProfileProvider).value;
+  if (user == null || user.idEmpresa.isEmpty) return Stream.value({});
+  return FirebaseFirestore.instance
+      .collection('cierres_mensuales')
+      .where('idEmpresa', isEqualTo: user.idEmpresa)
+      .snapshots()
+      .map((snap) {
+    final map = <String, CierreMensualModel>{};
+    for (final doc in snap.docs) {
+      if (doc.id.startsWith('_lock_')) continue;
+      final c = CierreMensualModel.fromMap(doc.data());
+      if (c.monthKey.isNotEmpty) map[c.monthKey] = c;
+    }
+    return map;
+  });
 });
 
 final aiAnalyticServiceProvider = Provider((ref) => AIAnalyticService());
@@ -148,6 +174,13 @@ final monthlyExpensesProvider = StreamProvider<List<ExpenseModel>>((ref) {
   return ref.read(adminRepositoryProvider).watchMonthlyExpenses(user.idEmpresa, month);
 });
 
+final monthlyShiftsProvider = StreamProvider<List<ShiftModel>>((ref) {
+  final user = ref.watch(currentUserProfileProvider).value;
+  final month = ref.watch(selectedMonthProvider);
+  if (user == null) return Stream.value([]);
+  return ref.read(adminRepositoryProvider).watchMonthlyShifts(user.idEmpresa, month);
+});
+
 final allTripsProvider = StreamProvider<List<TripModel>>((ref) {
   final user = ref.watch(currentUserProfileProvider).value;
   if (user == null) return Stream.value([]);
@@ -243,6 +276,167 @@ class KpiData {
   const KpiData({required this.totalViajes, required this.summary});
 }
 
+/// Calcula el remanente inicial aplicable al mes seleccionado leyendo primero el cierre
+/// materializado del mes anterior y consultando Firestore solo para meses activos posteriores.
+final unclosedCarryoverProvider = FutureProvider<double>((ref) async {
+  final user = ref.watch(currentUserProfileProvider).value;
+  final config = ref.watch(companyConfigProvider).value ?? CompanyConfigModel(idEmpresa: '');
+  final month = ref.watch(selectedMonthProvider);
+  final cierresMap = ref.watch(cierresMensualesProvider).value ?? {};
+  final choferes = ref.watch(choferesProvider).value ?? [];
+  final vehicles = ref.watch(adminVehiclesProvider).value ?? [];
+
+  if (user == null || user.idEmpresa.isEmpty) {
+    return config.remanenteCreditoFiscalAcumulado;
+  }
+
+  final monthKey = CierreMensualService.monthKeyFromDate(month);
+  final prevKey = CierreMensualService.previousMonthKey(monthKey);
+
+  // 1. Lectura O(1) desde cierre materializado del mes inmediatamente anterior
+  if (cierresMap.containsKey(prevKey)) {
+    return cierresMap[prevKey]!.nuevoRemanenteFavor;
+  }
+
+  // 2. Si el mes actual es exactamente el mes-ancla configurado, usar saldo inicial
+  if (config.periodoInicioRemanente == monthKey) {
+    return config.remanenteCreditoFiscalAcumulado;
+  }
+
+  // 3. Buscar el cierre materializado más reciente anterior a `monthKey` para acotar la consulta
+  final priorClosedKeys = cierresMap.keys.where((k) => k.compareTo(monthKey) < 0).toList()..sort();
+  double remanenteArrastre = config.remanenteCreditoFiscalAcumulado;
+  String? startActiveKey;
+
+  if (priorClosedKeys.isNotEmpty) {
+    final latestKey = priorClosedKeys.last;
+    remanenteArrastre = cierresMap[latestKey]!.nuevoRemanenteFavor;
+    startActiveKey = CierreMensualService.nextMonthKey(latestKey);
+  } else if (config.periodoInicioRemanente != null &&
+      CierreMensualService.isValidMonthKey(config.periodoInicioRemanente)) {
+    final anchor = config.periodoInicioRemanente!.trim();
+    if (anchor.compareTo(monthKey) >= 0) {
+      return config.remanenteCreditoFiscalAcumulado;
+    }
+    startActiveKey = anchor;
+  } else {
+    // Último respaldo acotado (máx. 6 meses atrás si aún no se migra) para no escanear toda la BD
+    startActiveKey = CierreMensualService.monthKeyFromDate(
+      DateTime(month.year, month.month - 6, 1),
+    );
+  }
+
+  if (startActiveKey.compareTo(prevKey) > 0) {
+    return remanenteArrastre;
+  }
+
+  final repo = ref.read(adminRepositoryProvider);
+  final activeMonths = CierreMensualService.monthsBetweenInclusive(startActiveKey, prevKey);
+  for (final pKey in activeMonths) {
+    final mDate = CierreMensualService.parseMonthKey(pKey);
+    final mTrips = await repo.getTripsForMonth(user.idEmpresa, mDate);
+    final mExpenses = await repo.getExpensesForMonth(user.idEmpresa, mDate);
+    final pUtm = config.utmHistory[pKey] ?? config.valorUTM;
+    final pDiesel = config.dieselHistory[pKey] ?? config.precioDieselNeto;
+
+    final mSummary = ChileanFinancialCalculator.calculateCompanySummary(
+      allDrivers: choferes,
+      monthlyTrips: mTrips,
+      directExpenses: mExpenses,
+      config: config,
+      vehicles: vehicles,
+      customUtmValue: pUtm,
+      customDieselValue: pDiesel,
+      customRemanenteAnterior: remanenteArrastre,
+    );
+    remanenteArrastre = mSummary['nuevoRemanenteFavor'] ?? 0.0;
+  }
+
+  return remanenteArrastre;
+});
+
+/// Ventana acotada a 3 meses para Informes Mensuales (sin leer todo el historial de Firestore).
+final threeMonthsWindowProvider = FutureProvider<
+    ({
+      List<TripModel> trips,
+      List<ExpenseModel> expenses,
+      double initialRemanente,
+      Map<String, CierreMensualModel> cierres,
+    })>((ref) async {
+  final user = ref.watch(currentUserProfileProvider).value;
+  final month = ref.watch(selectedMonthProvider);
+  final config = ref.watch(companyConfigProvider).value ?? CompanyConfigModel(idEmpresa: '');
+  final cierresMap = ref.watch(cierresMensualesProvider).value ?? {};
+  final choferes = ref.watch(choferesProvider).value ?? [];
+  final vehicles = ref.watch(adminVehiclesProvider).value ?? [];
+
+  if (user == null || user.idEmpresa.isEmpty) {
+    return (
+      trips: <TripModel>[],
+      expenses: <ExpenseModel>[],
+      initialRemanente: config.remanenteCreditoFiscalAcumulado,
+      cierres: <String, CierreMensualModel>{},
+    );
+  }
+
+  final startWindowMonth = DateTime(month.year, month.month - 2, 1);
+  final startWindowKey = CierreMensualService.monthKeyFromDate(startWindowMonth);
+  final beforeWindowKey = CierreMensualService.previousMonthKey(startWindowKey);
+
+  double initialRemanente = config.remanenteCreditoFiscalAcumulado;
+  if (cierresMap.containsKey(beforeWindowKey)) {
+    initialRemanente = cierresMap[beforeWindowKey]!.nuevoRemanenteFavor;
+  } else if (config.periodoInicioRemanente == startWindowKey) {
+    initialRemanente = config.remanenteCreditoFiscalAcumulado;
+  } else {
+    final priorClosed = cierresMap.keys.where((k) => k.compareTo(startWindowKey) < 0).toList()..sort();
+    String? scanStart;
+    if (priorClosed.isNotEmpty) {
+      initialRemanente = cierresMap[priorClosed.last]!.nuevoRemanenteFavor;
+      scanStart = CierreMensualService.nextMonthKey(priorClosed.last);
+    } else if (config.periodoInicioRemanente != null &&
+        CierreMensualService.isValidMonthKey(config.periodoInicioRemanente) &&
+        config.periodoInicioRemanente!.compareTo(startWindowKey) < 0) {
+      scanStart = config.periodoInicioRemanente!.trim();
+    }
+    if (scanStart != null && scanStart.compareTo(beforeWindowKey) <= 0) {
+      final repo = ref.read(adminRepositoryProvider);
+      for (final pKey in CierreMensualService.monthsBetweenInclusive(scanStart, beforeWindowKey)) {
+        final mDate = CierreMensualService.parseMonthKey(pKey);
+        final mTrips = await repo.getTripsForMonth(user.idEmpresa, mDate);
+        final mExpenses = await repo.getExpensesForMonth(user.idEmpresa, mDate);
+        final summary = ChileanFinancialCalculator.calculateCompanySummary(
+          allDrivers: choferes,
+          monthlyTrips: mTrips,
+          directExpenses: mExpenses,
+          config: config,
+          vehicles: vehicles,
+          customUtmValue: config.utmHistory[pKey] ?? config.valorUTM,
+          customDieselValue: config.getDieselManualForMonth(pKey) ?? config.precioDieselNeto,
+          customRemanenteAnterior: initialRemanente,
+        );
+        initialRemanente = summary['nuevoRemanenteFavor'] ?? 0.0;
+      }
+    }
+  }
+
+  final repo = ref.read(adminRepositoryProvider);
+  final List<TripModel> windowTrips = [];
+  final List<ExpenseModel> windowExpenses = [];
+  for (int i = 2; i >= 0; i--) {
+    final m = DateTime(month.year, month.month - i, 1);
+    windowTrips.addAll(await repo.getTripsForMonth(user.idEmpresa, m));
+    windowExpenses.addAll(await repo.getExpensesForMonth(user.idEmpresa, m));
+  }
+
+  return (
+    trips: windowTrips,
+    expenses: windowExpenses,
+    initialRemanente: initialRemanente,
+    cierres: cierresMap,
+  );
+});
+
 final financialSummaryProvider = Provider<AsyncValue<Map<String, double>>>((ref) {
   final trips = ref.watch(monthlyTripsProvider).value ?? [];
   final expenses = ref.watch(monthlyExpensesProvider).value ?? [];
@@ -255,6 +449,8 @@ final financialSummaryProvider = Provider<AsyncValue<Map<String, double>>>((ref)
   ref.watch(utmSyncProvider);
 
   final vehicles = ref.watch(adminVehiclesProvider).value ?? [];
+  final cierresMap = ref.watch(cierresMensualesProvider).value ?? {};
+  final carryoverAsync = ref.watch(unclosedCarryoverProvider);
 
   // Normalización bidireccional de camión para métricas financieras
   final matchedVehicleObj = vehicles.where((v) => v.id == selectedVehicleId || v.patente == selectedVehicleId).firstOrNull;
@@ -272,61 +468,14 @@ final financialSummaryProvider = Provider<AsyncValue<Map<String, double>>>((ref)
 
   // Obtenemos los valores específicos para este mes del historial
   final monthKey = "${month.year}-${month.month.toString().padLeft(2, '0')}";
+  final prevMonthKey = CierreMensualService.previousMonthKey(monthKey);
   final utmValue = config.utmHistory[monthKey];
   final dieselValue = config.getDieselManualForMonth(monthKey);
 
-  
-  // === CALCULO DE REMANENTE ACUMULADO DINAMICO HISTORICO ===
-  // Si hay compras o saldo anterior en meses previos, calculamos cuanto remanente llega a este mes
-  final allTrips = ref.watch(allTripsProvider).value ?? [];
-  final allExpenses = ref.watch(allExpensesProvider).value ?? [];
-
-  final startOfCurrentMonth = DateTime(month.year, month.month, 1);
-  final previousExpenses = allExpenses.where((e) => e.date.isBefore(startOfCurrentMonth)).toList();
-  final previousTrips = allTrips.where((t) => t.startDate.isBefore(startOfCurrentMonth)).toList();
-
-  double remanenteAcumuladoMes = config.remanenteCreditoFiscalAcumulado;
-
-  if (previousExpenses.isNotEmpty || previousTrips.isNotEmpty) {
-    final Set<String> previousMonthKeys = {};
-    for (final e in previousExpenses) {
-      final m = e.date.month.toString().padLeft(2, '0');
-      previousMonthKeys.add('${e.date.year}-$m');
-    }
-    for (final t in previousTrips) {
-      final m = t.startDate.month.toString().padLeft(2, '0');
-      previousMonthKeys.add('${t.startDate.year}-$m');
-    }
-
-    final sortedPreviousMonths = previousMonthKeys.toList()..sort();
-
-    for (final pKey in sortedPreviousMonths) {
-      final parts = pKey.split('-');
-      final pYear = int.parse(parts[0]);
-      final pMonth = int.parse(parts[1]);
-      final pMonthStart = DateTime(pYear, pMonth, 1);
-      final pMonthEnd = DateTime(pYear, pMonth + 1, 1);
-
-      final mTrips = previousTrips.where((t) => t.startDate.isAfter(pMonthStart.subtract(const Duration(seconds: 1))) && t.startDate.isBefore(pMonthEnd)).toList();
-      final mExpenses = previousExpenses.where((e) => e.date.isAfter(pMonthStart.subtract(const Duration(seconds: 1))) && e.date.isBefore(pMonthEnd)).toList();
-
-      final pUtm = config.utmHistory[pKey] ?? config.valorUTM;
-      final pDiesel = config.dieselHistory[pKey] ?? config.precioDieselNeto;
-
-      final mSummary = ChileanFinancialCalculator.calculateCompanySummary(
-        allDrivers: choferes,
-        monthlyTrips: mTrips,
-        directExpenses: mExpenses,
-        config: config,
-        vehicles: vehicles,
-        customUtmValue: pUtm,
-        customDieselValue: pDiesel,
-        customRemanenteAnterior: remanenteAcumuladoMes,
-      );
-
-      remanenteAcumuladoMes = mSummary['nuevoRemanenteFavor'] ?? 0.0;
-    }
-  }
+  // Prioridad Spark: usar cierre materializado del mes previo si existe, si no carryover acotado
+  final double remanenteAcumuladoMes = cierresMap.containsKey(prevMonthKey)
+      ? cierresMap[prevMonthKey]!.nuevoRemanenteFavor
+      : (carryoverAsync.value ?? config.remanenteCreditoFiscalAcumulado);
 
   final summary = ChileanFinancialCalculator.calculateCompanySummary(
     allDrivers: choferes,
@@ -356,17 +505,24 @@ final kpiProvider = Provider<AsyncValue<KpiData>>((ref) {
 final expenseBreakdownProvider = Provider<AsyncValue<Map<String, double>>>((ref) {
   final summary = ref.watch(financialSummaryProvider).value ?? {};
   final expenses = ref.watch(monthlyExpensesProvider).value ?? [];
+  final config = ref.watch(companyConfigProvider).value ?? CompanyConfigModel(idEmpresa: '');
+  final month = ref.watch(selectedMonthProvider);
+  final monthKey = '${month.year}-${month.month.toString().padLeft(2, '0')}';
+  final utmValue = config.utmHistory[monthKey] ?? config.valorUTM;
+  final pctRecup = config.porcentajeRecuperacionIepd > 0
+      ? (config.porcentajeRecuperacionIepd / 100.0)
+      : 0.80;
+
   final Map<String, double> breakdown = {};
   for (final e in expenses) {
-    final double netAmount;
-    if (e.isExento || e.type.toLowerCase() == 'peaje') {
-      netAmount = e.amount;
-    } else if (e.customIva != null && e.customIva! > 0) {
-      netAmount = (e.amount - e.customIva!).clamp(0.0, e.amount);
-    } else {
-      netAmount = e.amount / 1.19;
+    final tax = TmsBackbone.calculateExpenseTaxBreakdown(
+      expense: e,
+      utmValue: utmValue,
+      pctRecupIepd: pctRecup,
+    );
+    if (!tax.isActivoFijo && tax.netoOperativo > 0) {
+      breakdown[e.type] = (breakdown[e.type] ?? 0) + tax.netoOperativo;
     }
-    breakdown[e.type] = (breakdown[e.type] ?? 0) + netAmount;
   }
   final personalCost = summary['costosPersonal'] ?? 0;
   if (personalCost > 0) breakdown['Personal/Sueldos'] = personalCost;
@@ -410,6 +566,7 @@ final trendProvider = FutureProvider<List<TrendData>>((ref) async {
   final user = ref.watch(currentUserProfileProvider).value;
   if (user == null) return [];
   final repo = ref.read(adminRepositoryProvider);
+  final cierresMap = ref.watch(cierresMensualesProvider).value ?? {};
   final now = DateTime.now();
   final results = <TrendData>[];
   final choferes = ref.read(choferesProvider).value ?? [];
@@ -418,9 +575,21 @@ final trendProvider = FutureProvider<List<TrendData>>((ref) async {
 
   for (int i = 5; i >= 0; i--) {
     final month = DateTime(now.year, now.month - i, 1);
+    final monthKey = "${month.year}-${month.month.toString().padLeft(2, '0')}";
+    final cierre = cierresMap[monthKey];
+
+    if (cierre != null && i > 0) {
+      results.add(TrendData(
+        label: months[month.month - 1],
+        ingresos: cierre.ingresosNetos,
+        gastos: cierre.gastosBrutos,
+        margen: cierre.resultadoOperacional,
+      ));
+      continue;
+    }
+
     final trips = await repo.getTripsForMonth(user.idEmpresa, month);
     final expenses = await repo.getExpensesForMonth(user.idEmpresa, month);
-    final monthKey = "${month.year}-${month.month.toString().padLeft(2, '0')}";
     final utmValue = config.utmHistory[monthKey];
     final dieselValue = config.getDieselManualForMonth(monthKey);
 

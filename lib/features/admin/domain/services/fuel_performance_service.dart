@@ -13,6 +13,7 @@ class TankState {
   final bool isLowFuelAlert;
   final double? lastRealRendimiento;
   final double expectedRendimiento;
+  final double rendimientoEfectivo;
   final double fuelValueClp; // Dinero a favor valorizado al precio neto
   final double? onboardComputerL100km; // Lectura del computador a bordo (L/100km)
   final double? factorCorreccion; // Ratio Rendimiento Real / Computador
@@ -57,6 +58,7 @@ class TankState {
     required this.isLowFuelAlert,
     this.lastRealRendimiento,
     required this.expectedRendimiento,
+    required this.rendimientoEfectivo,
     required this.fuelValueClp,
     this.onboardComputerL100km,
     this.factorCorreccion,
@@ -118,6 +120,7 @@ class FuelPerformanceService {
         estimatedAutonomyKm: 0.0,
         isLowFuelAlert: false,
         expectedRendimiento: expectedRendimiento,
+        rendimientoEfectivo: expectedRendimiento,
         fuelValueClp: 0.0,
         hasAuxiliary: vehicle.tieneEquipoAuxiliar,
         auxIdentifier: vehicle.identificadorAuxiliar,
@@ -234,6 +237,7 @@ class FuelPerformanceService {
       isLowFuelAlert: isLowFuel,
       lastRealRendimiento: ultimoRendimientoReal,
       expectedRendimiento: expectedRendimiento,
+      rendimientoEfectivo: rendimientoEfectivo,
       fuelValueClp: fuelValue,
       onboardComputerL100km: lastComputerL100km,
       factorCorreccion: factorCorreccion,

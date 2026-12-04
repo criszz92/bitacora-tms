@@ -4,6 +4,7 @@ import 'package:latlong2/latlong.dart';
 import '../../features/admin/domain/models/infraestructura_vial_model.dart';
 import '../../features/admin/data/repositories/infraestructura_repository.dart';
 import '../../features/admin/domain/services/modogps_service.dart';
+import '../services/location_service.dart';
 import '../services/push_notification_service.dart';
 import 'road_infrastructure_detector.dart';
 
@@ -64,50 +65,82 @@ final routeMonitorStreamProvider = StreamProvider.autoDispose.family<RouteMonito
 
   final controller = StreamController<RouteMonitorState>();
   controller.add(currentState);
+  LatLng? previousPos;
 
-  // Escuchar la telemetría en vivo del camión (antena satelital ModoGPS)
-  ref.listen<AsyncValue<GpsUnit?>>(
-    singleVehicleGpsProvider(targetPlate),
-    (previous, next) {
-      final unit = next.value;
-      if (unit == null) return;
+  void evaluatePosition(LatLng truckPos, double? truckHeading, DateTime now) {
+    final puntosAsync = ref.read(puntosInfraestructuraProvider);
+    final puntos = puntosAsync.value ?? [];
+    if (puntos.isEmpty) {
+      previousPos = truckPos;
+      return;
+    }
 
-      final puntosAsync = ref.read(puntosInfraestructuraProvider);
-      final puntos = puntosAsync.value ?? [];
-      if (puntos.isEmpty) return;
+    final segStart = previousPos ?? truckPos;
+    final newAlerts = <RouteAlert>[];
+    final currentPassed = List<PuntoInfraestructuraModel>.from(currentState.passedTolls);
+    double tollsSum = currentState.estimatedTollsTotal;
 
-      final now = DateTime.now();
-      final truckPos = unit.position;
-      final truckHeading = unit.course;
+    for (final punto in puntos) {
+      if (!punto.activo) continue;
 
-      final newAlerts = <RouteAlert>[];
-      final currentPassed = List<PuntoInfraestructuraModel>.from(currentState.passedTolls);
-      double tollsSum = currentState.estimatedTollsTotal;
+      final puntoPos = LatLng(punto.lat, punto.lng);
+      final distM = RoadInfrastructureDetector.calculateDistanceMeters(truckPos, puntoPos);
 
-      for (final punto in puntos) {
-        if (!punto.activo) continue;
+      // 1. Validar sentido / dirección (Norte a Sur vs Sur a Norte)
+      final bool matchesDir = RoadInfrastructureDetector.matchesDirection(
+        truckHeading: truckHeading,
+        sentidoPunto: punto.sentido,
+      );
 
-        final puntoPos = LatLng(punto.lat, punto.lng);
-        final distM = RoadInfrastructureDetector.calculateDistanceMeters(truckPos, puntoPos);
+      if (!matchesDir) continue;
 
-        // 1. Validar sentido / dirección (Norte a Sur vs Sur a Norte)
-        final bool matchesDir = RoadInfrastructureDetector.matchesDirection(
-          truckHeading: truckHeading,
-          sentidoPunto: punto.sentido,
-        );
+      // ─── A) EVALUAR ROMANAS / PESAJE (Alerta preventiva a 1.5 - 2.5 km) ───
+      if (punto.tipo == TipoPuntoInfraestructura.romana) {
+        if (distM <= 2500 && distM >= 100) {
+          final alertId = 'romana-${punto.id}';
+          final lastAlert = recentlyNotified[alertId];
 
-        if (!matchesDir) continue;
+          if (lastAlert == null || now.difference(lastAlert).inMinutes >= 20) {
+            final distKmStr = (distM / 1000.0).toStringAsFixed(1);
+            final title = '⚠️ PRECAUCIÓN: Romana a $distKmStr km';
+            final body = '${punto.nombre} (${punto.ruta}) • Control de pesaje obligatorio.';
 
-        // ─── A) EVALUAR ROMANAS / PESAJE (Alerta preventiva a 1.5 - 2.5 km) ───
-        if (punto.tipo == TipoPuntoInfraestructura.romana) {
-          if (distM <= 2500 && distM >= 100) {
-            final alertId = 'romana-${punto.id}';
+            PushNotificationService.showCustomNotification(
+              id: punto.id.hashCode,
+              title: title,
+              body: body,
+            );
+
+            recentlyNotified[alertId] = now;
+            newAlerts.add(RouteAlert(
+              id: alertId,
+              title: title,
+              message: body,
+              tipo: TipoPuntoInfraestructura.romana,
+              timestamp: now,
+              distanceMeters: distM,
+              puntoId: punto.id,
+            ));
+          }
+        }
+      }
+
+      // ─── B) EVALUAR RESTRICCIONES HORARIAS ───
+      if (punto.tipo == TipoPuntoInfraestructura.restriccion) {
+        if (distM <= 4000) {
+          final res = RoadInfrastructureDetector.checkTimeRestriction(
+            horarioStr: punto.horarioRestriccion,
+            checkTime: now,
+            marginMinutes: 25,
+          );
+
+          if (res['applies'] == true) {
+            final alertId = 'restriccion-${punto.id}';
             final lastAlert = recentlyNotified[alertId];
 
-            if (lastAlert == null || now.difference(lastAlert).inMinutes >= 20) {
-              final distKmStr = (distM / 1000.0).toStringAsFixed(1);
-              final title = '⚠️ PRECAUCIÓN: Romana a $distKmStr km';
-              final body = '${punto.nombre} (${punto.ruta}) • Control de pesaje obligatorio.';
+            if (lastAlert == null || now.difference(lastAlert).inMinutes >= 30) {
+              final title = '⛔ ALERTA: Restricción Horaria';
+              final body = '${punto.nombre}: ${res['detail']}';
 
               PushNotificationService.showCustomNotification(
                 id: punto.id.hashCode,
@@ -120,7 +153,7 @@ final routeMonitorStreamProvider = StreamProvider.autoDispose.family<RouteMonito
                 id: alertId,
                 title: title,
                 message: body,
-                tipo: TipoPuntoInfraestructura.romana,
+                tipo: TipoPuntoInfraestructura.restriccion,
                 timestamp: now,
                 distanceMeters: distM,
                 puntoId: punto.id,
@@ -128,106 +161,85 @@ final routeMonitorStreamProvider = StreamProvider.autoDispose.family<RouteMonito
             }
           }
         }
+      }
 
-        // ─── B) EVALUAR RESTRICCIONES HORARIAS ───
-        if (punto.tipo == TipoPuntoInfraestructura.restriccion) {
-          if (distM <= 4000) {
-            final res = RoadInfrastructureDetector.checkTimeRestriction(
-              horarioStr: punto.horarioRestriccion,
-              checkTime: now,
-              marginMinutes: 25,
+      // ─── C) EVALUAR PEAJES (Cruce efectivo por distancia ortogonal al segmento) ───
+      if (punto.tipo == TipoPuntoInfraestructura.peaje) {
+        final detectionRadius = RoadInfrastructureDetector.getOptimalDetectionRadius(
+          tipoCode: punto.tipo.code,
+          subtipo: punto.subtipo,
+          radioConfigurado: punto.radioMetros,
+        );
+        final tollDistM = RoadInfrastructureDetector.calculateDistanceToSegmentMeters(
+          LatLng(punto.lat, punto.lng),
+          segStart,
+          truckPos,
+        );
+
+        if (tollDistM <= detectionRadius || distM <= detectionRadius) {
+          final passId = 'peaje-${punto.id}';
+          final lastPass = recentlyNotified[passId];
+
+          if (lastPass == null || now.difference(lastPass).inMinutes >= 15) {
+            recentlyNotified[passId] = now;
+            currentPassed.add(punto);
+
+            final rate = punto.tarifaCamionPesado ?? punto.tarifaCamionSimple ?? 0.0;
+            tollsSum += rate;
+
+            final title = '🛣️ Peaje Detectado: ${punto.nombre}';
+            final body = 'Sentido: ${punto.sentido} • Tarifa estimada: \$${rate.toInt()}';
+
+            PushNotificationService.showCustomNotification(
+              id: punto.id.hashCode,
+              title: title,
+              body: body,
             );
 
-            if (res['applies'] == true) {
-              final alertId = 'restriccion-${punto.id}';
-              final lastAlert = recentlyNotified[alertId];
-
-              if (lastAlert == null || now.difference(lastAlert).inMinutes >= 30) {
-                final title = '⛔ ALERTA: Restricción Horaria';
-                final body = '${punto.nombre}: ${res['detail']}';
-
-                PushNotificationService.showCustomNotification(
-                  id: punto.id.hashCode,
-                  title: title,
-                  body: body,
-                );
-
-                recentlyNotified[alertId] = now;
-                newAlerts.add(RouteAlert(
-                  id: alertId,
-                  title: title,
-                  message: body,
-                  tipo: TipoPuntoInfraestructura.restriccion,
-                  timestamp: now,
-                  distanceMeters: distM,
-                  puntoId: punto.id,
-                ));
-              }
-            }
-          }
-        }
-
-        // ─── C) EVALUAR PEAJES (Cruce efectivo por distancia ortogonal al segmento) ───
-        if (punto.tipo == TipoPuntoInfraestructura.peaje) {
-          final detectionRadius = RoadInfrastructureDetector.getOptimalDetectionRadius(
-            tipoCode: punto.tipo.code,
-            subtipo: punto.subtipo,
-            radioConfigurado: punto.radioMetros,
-          );
-          final tollDistM = RoadInfrastructureDetector.calculateDistanceToSegmentMeters(
-            LatLng(punto.lat, punto.lng),
-            unit.position,
-            unit.position,
-          );
-          
-          if (tollDistM <= detectionRadius || distM <= detectionRadius) {
-            final passId = 'peaje-${punto.id}';
-            final lastPass = recentlyNotified[passId];
-
-            if (lastPass == null || now.difference(lastPass).inMinutes >= 15) {
-              recentlyNotified[passId] = now;
-              currentPassed.add(punto);
-
-              final rate = punto.tarifaCamionPesado ?? punto.tarifaCamionSimple ?? 0.0;
-              tollsSum += rate;
-
-              final title = '🛣️ Peaje Detectado: ${punto.nombre}';
-              final body = 'Sentido: ${punto.sentido} • Tarifa estimada: \$${rate.toInt()}';
-
-              PushNotificationService.showCustomNotification(
-                id: punto.id.hashCode,
-                title: title,
-                body: body,
-              );
-
-              newAlerts.add(RouteAlert(
-                id: passId,
-                title: title,
-                message: body,
-                tipo: TipoPuntoInfraestructura.peaje,
-                timestamp: now,
-                distanceMeters: distM,
-                puntoId: punto.id,
-              ));
-            }
+            newAlerts.add(RouteAlert(
+              id: passId,
+              title: title,
+              message: body,
+              tipo: TipoPuntoInfraestructura.peaje,
+              timestamp: now,
+              distanceMeters: distM,
+              puntoId: punto.id,
+            ));
           }
         }
       }
+    }
 
-      currentState = currentState.copyWith(
-        activeAlerts: [...newAlerts, ...currentState.activeAlerts].take(5).toList(),
-        passedTolls: currentPassed,
-        estimatedTollsTotal: tollsSum,
-        lastCheckTime: now,
-      );
+    previousPos = truckPos;
+    currentState = currentState.copyWith(
+      activeAlerts: [...newAlerts, ...currentState.activeAlerts].take(5).toList(),
+      passedTolls: currentPassed,
+      estimatedTollsTotal: tollsSum,
+      lastCheckTime: now,
+    );
 
-      if (!controller.isClosed) {
-        controller.add(currentState);
-      }
+    if (!controller.isClosed) {
+      controller.add(currentState);
+    }
+  }
+
+  // 1. Suscripción directa cada 10 m desde LocationService.watchUnifiedPositions (sin filtro de 30 m)
+  final unifiedPosSub = LocationService.watchUnifiedPositions().listen((pos) {
+    evaluatePosition(LatLng(pos.latitude, pos.longitude), pos.heading, DateTime.now());
+  });
+
+  // 2. Respaldo satelital ModoGPS si la unidad reporta por antena externa
+  ref.listen<AsyncValue<GpsUnit?>>(
+    singleVehicleGpsProvider(targetPlate),
+    (previous, next) {
+      final unit = next.value;
+      if (unit == null) return;
+      evaluatePosition(unit.position, unit.course, DateTime.now());
     },
   );
 
   ref.onDispose(() {
+    unifiedPosSub.cancel();
     controller.close();
   });
 

@@ -1,10 +1,15 @@
-import '../../../../core/utils/tms_backbone.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:intl/intl.dart';
 import '../providers/admin_provider.dart';
+import '../../domain/models/incidencia_model.dart';
 import '../../../auth/domain/models/user_model.dart';
+import '../../../trips/domain/models/expense_model.dart';
+import '../../../trips/domain/models/shift_model.dart';
+import '../../../trips/domain/models/trip_model.dart';
+import '../../../trips/domain/models/vehicle_model.dart';
 import '../../../../core/theme/app_theme.dart';
+import '../../../../core/utils/tms_backbone.dart';
 import '../../../../core/widgets/glass_container.dart';
 
 class DriverEfficiencyMatrixView extends ConsumerStatefulWidget {
@@ -22,7 +27,17 @@ class _DriverEfficiencyMatrixViewState
   @override
   Widget build(BuildContext context) {
     final choferesAsync = ref.watch(choferesProvider);
-      final isMobile = MediaQuery.of(context).size.width < 900;
+    final selectedMonth = ref.watch(selectedMonthProvider);
+    final trips = ref.watch(monthlyTripsProvider).value ?? const <TripModel>[];
+    final shifts = ref.watch(monthlyShiftsProvider).value ?? const <ShiftModel>[];
+    final fuelExpenses = (ref.watch(monthlyExpensesProvider).value ?? const <ExpenseModel>[])
+        .where((e) => e.type.toLowerCase() == 'combustible' && e.isFullTank)
+        .toList();
+    final vehicles = ref.watch(adminVehiclesProvider).value ?? const <VehicleModel>[];
+    final incidencias = ref.watch(adminIncidenciasProvider).value ?? const <IncidenciaModel>[];
+    final periodoInicio = DateTime(selectedMonth.year, selectedMonth.month, 1);
+    final periodoFin = DateTime(selectedMonth.year, selectedMonth.month + 1, 0, 23, 59, 59);
+    final isMobile = MediaQuery.of(context).size.width < 900;
 
     return Padding(
       padding: EdgeInsets.all(isMobile ? 16 : 24),
@@ -61,8 +76,26 @@ class _DriverEfficiencyMatrixViewState
                 }
 
                 return isMobile
-                    ? _buildMobileCardsList(filtered)
-                    : _buildTable(filtered);
+                    ? _buildMobileCardsList(
+                        filtered,
+                        periodoInicio: periodoInicio,
+                        periodoFin: periodoFin,
+                        trips: trips,
+                        shifts: shifts,
+                        fuelExpenses: fuelExpenses,
+                        vehicles: vehicles,
+                        incidencias: incidencias,
+                      )
+                    : _buildTable(
+                        filtered,
+                        periodoInicio: periodoInicio,
+                        periodoFin: periodoFin,
+                        trips: trips,
+                        shifts: shifts,
+                        fuelExpenses: fuelExpenses,
+                        vehicles: vehicles,
+                        incidencias: incidencias,
+                      );
               },
             ),
           ),
@@ -249,7 +282,16 @@ class _DriverEfficiencyMatrixViewState
 
   // ── 4. TABLA ESCRITORIO ────────────────────────────────────────────────────
 
-  Widget _buildTable(List<UserModel> choferes) {
+  Widget _buildTable(
+    List<UserModel> choferes, {
+    required DateTime periodoInicio,
+    required DateTime periodoFin,
+    required List<TripModel> trips,
+    required List<ShiftModel> shifts,
+    required List<ExpenseModel> fuelExpenses,
+    required List<VehicleModel> vehicles,
+    required List<IncidenciaModel> incidencias,
+  }) {
     return Container(
       decoration: BoxDecoration(
         color: AppColors.surface,
@@ -278,7 +320,16 @@ class _DriverEfficiencyMatrixViewState
             ...choferes.asMap().entries.map((entry) {
               final idx = entry.key;
               final c = entry.value;
-              final score = TmsBackbone.calculateRoadMasterScore(driverTrips: const []).total;
+              final score = TmsBackbone.calculateRoadMasterScore(
+                idChofer: c.uid,
+                periodoInicio: periodoInicio,
+                periodoFin: periodoFin,
+                trips: trips,
+                shifts: shifts,
+                fuelExpenses: fuelExpenses,
+                vehicles: vehicles,
+                incidencias: incidencias,
+              );
               return Container(
                 padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 12),
                 decoration: BoxDecoration(
@@ -404,12 +455,30 @@ class _DriverEfficiencyMatrixViewState
 
   // ── 5. VISTA TARJETAS MÓVIL ────────────────────────────────────────────────
 
-  Widget _buildMobileCardsList(List<UserModel> choferes) {
+  Widget _buildMobileCardsList(
+    List<UserModel> choferes, {
+    required DateTime periodoInicio,
+    required DateTime periodoFin,
+    required List<TripModel> trips,
+    required List<ShiftModel> shifts,
+    required List<ExpenseModel> fuelExpenses,
+    required List<VehicleModel> vehicles,
+    required List<IncidenciaModel> incidencias,
+  }) {
     return ListView.builder(
       itemCount: choferes.length,
       itemBuilder: (context, index) {
         final c = choferes[index];
-        final score = 90 + (c.nombre.hashCode % 9);
+        final score = TmsBackbone.calculateRoadMasterScore(
+          idChofer: c.uid,
+          periodoInicio: periodoInicio,
+          periodoFin: periodoFin,
+          trips: trips,
+          shifts: shifts,
+          fuelExpenses: fuelExpenses,
+          vehicles: vehicles,
+          incidencias: incidencias,
+        );
         return Container(
           margin: const EdgeInsets.only(bottom: 12),
           padding: const EdgeInsets.all(14),

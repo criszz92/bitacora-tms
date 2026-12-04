@@ -1,8 +1,14 @@
 import 'dart:async';
 import 'package:flutter/material.dart';
-import 'package:geolocator/geolocator.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:latlong2/latlong.dart' as ll;
 import 'package:maplibre_gl/maplibre_gl.dart';
+import 'package:url_launcher/url_launcher.dart';
+import '../../../../core/services/location_service.dart';
+import '../../../../core/utils/road_infrastructure_detector.dart';
+import '../../../auth/presentation/providers/auth_provider.dart';
+import '../../../trips/domain/models/trip_model.dart';
+import '../../../trips/presentation/providers/trip_provider.dart';
 import '../../domain/services/cabin_routing_service.dart';
 import '../../domain/services/cabin_voice_service.dart';
 import '../../domain/services/route_intelligence_service.dart';
@@ -26,9 +32,11 @@ class CabinWaypoint {
       );
 }
 
-/// Pantalla de Navegador GPS Integrado en Cabina con MapLibre 3D.
-class CabinNavigatorScreen extends StatefulWidget {
+/// Pantalla de Navegador GPS Integrado en Cabina con MapLibre 2D/3D.
+class CabinNavigatorScreen extends ConsumerStatefulWidget {
   final String tripId;
+  final String idEmpresa;
+  final String vehicleId;
   final String originName;
   final String clientName;
   final String destinationName;
@@ -36,12 +44,14 @@ class CabinNavigatorScreen extends StatefulWidget {
   final List<ll.LatLng>? activeRoutePoints;
   final List<ll.LatLng>? futureRoutePoints;
   final String initialStatusLabel;
-  final VoidCallback? onAdvanceMilestone;
+  final Future<void> Function()? onAdvanceMilestone;
   final VoidCallback? onOpenDetails;
 
   const CabinNavigatorScreen({
     super.key,
     required this.tripId,
+    this.idEmpresa = '',
+    this.vehicleId = '',
     required this.originName,
     this.clientName = '',
     required this.destinationName,
@@ -54,11 +64,12 @@ class CabinNavigatorScreen extends StatefulWidget {
   });
 
   @override
-  State<CabinNavigatorScreen> createState() => _CabinNavigatorScreenState();
+  ConsumerState<CabinNavigatorScreen> createState() => _CabinNavigatorScreenState();
 }
 
-class _CabinNavigatorScreenState extends State<CabinNavigatorScreen> {
+class _CabinNavigatorScreenState extends ConsumerState<CabinNavigatorScreen> {
   static const String _darkStyleUrl = 'https://tiles.openfreemap.org/styles/dark';
+  static final Map<String, DateTime> _lastOffRouteRecalcByVehicle = {};
 
   MapLibreMapController? _mapController;
   final TextEditingController _altSearchController = TextEditingController();
@@ -66,10 +77,13 @@ class _CabinNavigatorScreenState extends State<CabinNavigatorScreen> {
   final CabinVoiceService _voiceService = CabinVoiceService();
   final RouteIntelligenceService _intelligenceService = RouteIntelligenceService();
 
-  StreamSubscription<Position>? _posSub;
+  StreamSubscription<({double latitude, double longitude, double heading, double speed})>? _posSub;
+  Timer? _directFallbackTimer;
+
   ll.LatLng _truckPosition = const ll.LatLng(-36.82699, -73.04977);
   double _truckHeading = 0.0;
   bool _followTruck = true;
+  bool _is3DMode = true;
   bool _isMuted = false;
   bool _isLoadingRoute = false;
   bool _styleLoaded = false;
@@ -83,6 +97,17 @@ class _CabinNavigatorScreenState extends State<CabinNavigatorScreen> {
   String _maneuverText = 'Calculando ruta...';
   String _routeSummaryText = '';
   bool _isOfficialRoute = false;
+  bool _showDirectFallbackBanner = false;
+  DateTime? _offRouteSince;
+  String? _lastSyncedHito;
+
+  String get _effectiveEmpresaId {
+    if (widget.idEmpresa.isNotEmpty) return widget.idEmpresa;
+    return ref.read(currentUserProfileProvider).value?.idEmpresa ?? '';
+  }
+
+  String get _vehicleCooldownKey =>
+      widget.vehicleId.isNotEmpty ? widget.vehicleId : widget.tripId;
 
   @override
   void initState() {
@@ -90,15 +115,19 @@ class _CabinNavigatorScreenState extends State<CabinNavigatorScreen> {
     _waypoints = List<CabinWaypoint>.from(widget.waypoints);
     _activeRoutePoints = List<ll.LatLng>.from(widget.activeRoutePoints ?? const []);
     _futureRoutePoints = List<ll.LatLng>.from(widget.futureRoutePoints ?? const []);
+    _lastSyncedHito = widget.initialStatusLabel;
     if (_waypoints.isNotEmpty) {
       _truckPosition = _waypoints.first.position;
     }
+    LocationService.setCabinForeground(true);
     _initLocationAndRoute();
   }
 
   @override
   void dispose() {
     _posSub?.cancel();
+    _directFallbackTimer?.cancel();
+    LocationService.setCabinForeground(false);
     _altSearchController.dispose();
     _voiceService.stop();
     super.dispose();
@@ -123,33 +152,73 @@ class _CabinNavigatorScreenState extends State<CabinNavigatorScreen> {
 
   Future<void> _startGpsStream() async {
     try {
-      final perm = await Geolocator.checkPermission();
-      if (perm == LocationPermission.denied || perm == LocationPermission.deniedForever) {
-        return;
-      }
-      final current = await Geolocator.getCurrentPosition(
-        locationSettings: const LocationSettings(accuracy: LocationAccuracy.high),
-      );
-      if (mounted) {
-        setState(() {
-          _truckPosition = ll.LatLng(current.latitude, current.longitude);
-        });
+      final quickPos = await LocationService.getQuickPosition();
+      if (quickPos != null && mounted) {
+        setState(() => _truckPosition = quickPos);
         if (_followTruck) _moveCameraToTruck();
       }
-      _posSub = Geolocator.getPositionStream(
-        locationSettings: const LocationSettings(
-          accuracy: LocationAccuracy.high,
-          distanceFilter: 10,
-        ),
-      ).listen((pos) {
+      _posSub?.cancel();
+      _posSub = LocationService.watchUnifiedPositions().listen((pos) {
         if (!mounted) return;
-        setState(() {
-          _truckPosition = ll.LatLng(pos.latitude, pos.longitude);
-          _truckHeading = pos.heading;
-        });
-        if (_followTruck) _moveCameraToTruck();
+        _onPositionUpdate(
+          ll.LatLng(pos.latitude, pos.longitude),
+          pos.heading,
+        );
       });
     } catch (_) {}
+  }
+
+  void _onPositionUpdate(ll.LatLng newPos, double heading) {
+    setState(() {
+      _truckPosition = newPos;
+      _truckHeading = heading;
+    });
+    if (_followTruck) _moveCameraToTruck();
+    _evaluateOffRouteDeviation(newPos);
+  }
+
+  void _evaluateOffRouteDeviation(ll.LatLng truckPos) {
+    if (_activeRoutePoints.length < 2 || _isLoadingRoute || _waypoints.isEmpty) {
+      _offRouteSince = null;
+      return;
+    }
+
+    final distMeters = RoadInfrastructureDetector.calculateMinDistanceToPolylineMeters(
+      truckPos,
+      _activeRoutePoints,
+    );
+
+    if (distMeters > 120.0) {
+      final now = DateTime.now();
+      _offRouteSince ??= now;
+      if (now.difference(_offRouteSince!) > const Duration(seconds: 10)) {
+        final lastRecalc = _lastOffRouteRecalcByVehicle[_vehicleCooldownKey];
+        if (lastRecalc == null || now.difference(lastRecalc) >= const Duration(seconds: 30)) {
+          _lastOffRouteRecalcByVehicle[_vehicleCooldownKey] = now;
+          _offRouteSince = null;
+          _recalculateRouteToCurrentWaypoint(isOffRouteRecalc: true);
+        }
+      }
+    } else {
+      _offRouteSince = null;
+    }
+  }
+
+  void _updateDirectFallbackTracking(bool isDirectFallback) {
+    if (!isDirectFallback) {
+      _directFallbackTimer?.cancel();
+      _directFallbackTimer = null;
+      if (_showDirectFallbackBanner && mounted) {
+        setState(() => _showDirectFallbackBanner = false);
+      }
+      return;
+    }
+
+    _directFallbackTimer ??= Timer(const Duration(seconds: 15), () {
+      if (mounted) {
+        setState(() => _showDirectFallbackBanner = true);
+      }
+    });
   }
 
   void _moveCameraToTruck() {
@@ -157,12 +226,38 @@ class _CabinNavigatorScreenState extends State<CabinNavigatorScreen> {
       CameraUpdate.newCameraPosition(
         CameraPosition(
           target: _toMl(_truckPosition),
-          zoom: 15.2,
-          tilt: 52.0,
-          bearing: _truckHeading,
+          zoom: _is3DMode ? 15.2 : 14.5,
+          tilt: _is3DMode ? 52.0 : 0.0,
+          bearing: _is3DMode ? _truckHeading : 0.0,
         ),
       ),
     );
+  }
+
+  void _toggle2D3D() {
+    setState(() => _is3DMode = !_is3DMode);
+    _moveCameraToTruck();
+  }
+
+  Future<void> _openExternalGoogleMaps() async {
+    ll.LatLng? targetPos;
+    if (_waypoints.isNotEmpty && _currentWaypointIndex < _waypoints.length) {
+      targetPos = _waypoints[_currentWaypointIndex].position;
+    } else if (_activeRoutePoints.isNotEmpty) {
+      targetPos = _activeRoutePoints.last;
+    }
+    if (targetPos == null) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Aún no hay coordenadas del destino activo')),
+        );
+      }
+      return;
+    }
+    final uri = Uri.parse(
+      'https://www.google.com/maps/dir/?api=1&destination=${targetPos.latitude},${targetPos.longitude}&travelmode=driving',
+    );
+    await launchUrl(uri, mode: LaunchMode.externalApplication);
   }
 
   Future<void> _redrawMapLayers() async {
@@ -282,21 +377,47 @@ class _CabinNavigatorScreenState extends State<CabinNavigatorScreen> {
       _currentWaypointIndex = 0;
     });
 
-    final firstTarget = resolvedWaypoints.first;
+    await _recalculateRouteToCurrentWaypoint(isInitial: true);
+  }
+
+  Future<void> _recalculateRouteToCurrentWaypoint({
+    bool isOffRouteRecalc = false,
+    bool forceRetry = false,
+    bool isInitial = false,
+  }) async {
+    if (!mounted || _waypoints.isEmpty) return;
+    final idx = _currentWaypointIndex.clamp(0, _waypoints.length - 1);
+    final currentTargetWp = _waypoints[idx];
+    final originLabel = isInitial ? widget.originName : 'Posición actual';
+
+    if (forceRetry) {
+      CabinRoutingService.clearCacheForTesting();
+    }
+
+    setState(() {
+      _isLoadingRoute = true;
+      _maneuverText = isOffRouteRecalc
+          ? 'Recalculando por desvío...'
+          : 'Calculando ruta hacia ${currentTargetWp.name}...';
+    });
+
     final route = await _routingService.fetchRoute(
-      originName: widget.originName,
-      destinationName: firstTarget.name,
+      originName: originLabel,
+      destinationName: currentTargetWp.name,
       origin: _truckPosition,
-      destination: firstTarget.position,
+      destination: currentTargetWp.position,
+      idEmpresa: _effectiveEmpresaId,
     );
 
     List<ll.LatLng> futurePts = [];
-    if (resolvedWaypoints.length > 1) {
+    if (idx + 1 < _waypoints.length) {
+      final nextWp = _waypoints[idx + 1];
       final secondRoute = await _routingService.fetchRoute(
-        originName: firstTarget.name,
-        destinationName: resolvedWaypoints[1].name,
-        origin: firstTarget.position,
-        destination: resolvedWaypoints[1].position,
+        originName: currentTargetWp.name,
+        destinationName: nextWp.name,
+        origin: currentTargetWp.position,
+        destination: nextWp.position,
+        idEmpresa: _effectiveEmpresaId,
       );
       if (secondRoute != null) {
         futurePts = secondRoute.points;
@@ -305,14 +426,18 @@ class _CabinNavigatorScreenState extends State<CabinNavigatorScreen> {
 
     if (!mounted) return;
     if (route != null && route.points.isNotEmpty) {
+      _updateDirectFallbackTracking(route.isDirectFallback);
       final intel = await _intelligenceService.evaluateRouteAsync(
-        originName: widget.originName,
-        destinationName: firstTarget.name,
+        idEmpresa: _effectiveEmpresaId,
+        originName: originLabel,
+        destinationName: currentTargetWp.name,
         distanceKm: route.totalDistanceKm,
         routePoints: route.points,
       );
       if (!mounted) return;
-      final firstStep = route.steps.isNotEmpty ? route.steps.first.instruction : 'Sigue la ruta hacia ${firstTarget.name}';
+      final firstStep = route.steps.isNotEmpty
+          ? route.steps.first.instruction
+          : 'Sigue la ruta hacia ${currentTargetWp.name}';
       setState(() {
         _activeRoutePoints = route.points;
         _futureRoutePoints = futurePts;
@@ -323,8 +448,13 @@ class _CabinNavigatorScreenState extends State<CabinNavigatorScreen> {
         _isLoadingRoute = false;
       });
       await _redrawMapLayers();
+      _followTruck = true;
       _moveCameraToTruck();
-      await _voiceService.speak('Iniciando ruta hacia ${firstTarget.name}. $firstStep');
+      if (isOffRouteRecalc) {
+        await _voiceService.speak('Desvío detectado. Recalculando ruta hacia ${currentTargetWp.name}.');
+      } else {
+        await _voiceService.speak('Iniciando ruta hacia ${currentTargetWp.name}. $firstStep');
+      }
     } else {
       setState(() {
         _isLoadingRoute = false;
@@ -355,9 +485,11 @@ class _CabinNavigatorScreenState extends State<CabinNavigatorScreen> {
       destinationName: q,
       origin: _truckPosition,
       destination: pos,
+      idEmpresa: _effectiveEmpresaId,
     );
     if (!mounted) return;
     if (route != null && route.points.isNotEmpty) {
+      _updateDirectFallbackTracking(route.isDirectFallback);
       setState(() {
         _waypoints = [CabinWaypoint(name: q, position: pos)];
         _currentWaypointIndex = 0;
@@ -377,7 +509,7 @@ class _CabinNavigatorScreenState extends State<CabinNavigatorScreen> {
   }
 
   void _showSavedRoutesSheet() async {
-    final routes = await _routingService.listOfficialRoutes();
+    final routes = await _routingService.listOfficialRoutes(idEmpresa: _effectiveEmpresaId);
     if (!mounted) return;
     showModalBottomSheet(
       context: context,
@@ -576,19 +708,45 @@ class _CabinNavigatorScreenState extends State<CabinNavigatorScreen> {
     );
   }
 
-  void _advanceWaypoint() {
+  Future<void> _advanceWaypoint() async {
     if (_currentWaypointIndex < _waypoints.length - 1) {
       setState(() {
         _waypoints[_currentWaypointIndex] = _waypoints[_currentWaypointIndex].copyWith(completed: true);
         _currentWaypointIndex++;
+        _activeRoutePoints = [];
       });
-      _redrawMapLayers();
+      await _redrawMapLayers();
+      await _recalculateRouteToCurrentWaypoint();
     }
-    widget.onAdvanceMilestone?.call();
+    await widget.onAdvanceMilestone?.call();
   }
 
   @override
   Widget build(BuildContext context) {
+    final liveTrip = ref.watch(activeTripProvider(widget.tripId));
+    final currentHitoLabel = liveTrip?.hitoActual ?? _lastSyncedHito ?? widget.initialStatusLabel;
+
+    ref.listen<TripModel?>(activeTripProvider(widget.tripId), (prev, next) {
+      if (next == null) return;
+      final newHito = next.hitoActual;
+      if (newHito != null && newHito != _lastSyncedHito) {
+        _lastSyncedHito = newHito;
+        final hLower = newHito.toLowerCase();
+        final shouldAdvanceToDestination = _waypoints.length > 1 &&
+            _currentWaypointIndex == 0 &&
+            (hLower.contains('destino') || hLower.contains('descarga') || hLower.contains('ruta a destino'));
+        if (shouldAdvanceToDestination) {
+          setState(() {
+            _waypoints[0] = _waypoints[0].copyWith(completed: true);
+            _currentWaypointIndex = 1;
+            _activeRoutePoints = [];
+          });
+          _redrawMapLayers();
+          _recalculateRouteToCurrentWaypoint();
+        }
+      }
+    });
+
     final currentTarget = _waypoints.isNotEmpty
         ? _waypoints[_currentWaypointIndex].name
         : (widget.clientName.isNotEmpty ? widget.clientName : widget.destinationName);
@@ -602,9 +760,9 @@ class _CabinNavigatorScreenState extends State<CabinNavigatorScreen> {
             styleString: _darkStyleUrl,
             initialCameraPosition: CameraPosition(
               target: _toMl(_truckPosition),
-              zoom: 15.0,
-              tilt: 52.0,
-              bearing: _truckHeading,
+              zoom: _is3DMode ? 15.0 : 14.5,
+              tilt: _is3DMode ? 52.0 : 0.0,
+              bearing: _is3DMode ? _truckHeading : 0.0,
             ),
             myLocationEnabled: false,
             compassEnabled: false,
@@ -679,8 +837,39 @@ class _CabinNavigatorScreenState extends State<CabinNavigatorScreen> {
                           ),
                         ),
                         const SizedBox(width: 6),
+                        Tooltip(
+                          message: 'Abrir en Google Maps',
+                          child: InkWell(
+                            onTap: _openExternalGoogleMaps,
+                            borderRadius: BorderRadius.circular(10),
+                            child: Container(
+                              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
+                              decoration: BoxDecoration(
+                                color: const Color(0xFF1E293B),
+                                borderRadius: BorderRadius.circular(10),
+                                border: Border.all(color: Colors.lightBlueAccent.withValues(alpha: 0.45)),
+                              ),
+                              child: const Row(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  Icon(Icons.map_outlined, color: Colors.lightBlueAccent, size: 16),
+                                  SizedBox(width: 4),
+                                  Text(
+                                    'Maps',
+                                    style: TextStyle(
+                                      color: Colors.lightBlueAccent,
+                                      fontSize: 11,
+                                      fontWeight: FontWeight.bold,
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                          ),
+                        ),
+                        const SizedBox(width: 6),
                         SizedBox(
-                          width: 115,
+                          width: 100,
                           height: 34,
                           child: TextField(
                             controller: _altSearchController,
@@ -709,7 +898,51 @@ class _CabinNavigatorScreenState extends State<CabinNavigatorScreen> {
                       ],
                     ),
                   ),
-                  const SizedBox(height: 8),
+                  const SizedBox(height: 4),
+                  const Align(
+                    alignment: Alignment.centerRight,
+                    child: Padding(
+                      padding: EdgeInsets.only(right: 4),
+                      child: Text(
+                        'Solo referencia urbana; no considera altura/peso de camión',
+                        style: TextStyle(color: Colors.white54, fontSize: 9.5),
+                      ),
+                    ),
+                  ),
+                  if (_showDirectFallbackBanner) ...[
+                    const SizedBox(height: 6),
+                    InkWell(
+                      onTap: () => _recalculateRouteToCurrentWaypoint(forceRetry: true),
+                      borderRadius: BorderRadius.circular(10),
+                      child: Container(
+                        width: double.infinity,
+                        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                        decoration: BoxDecoration(
+                          color: Colors.amber.shade900.withValues(alpha: 0.92),
+                          borderRadius: BorderRadius.circular(10),
+                          border: Border.all(color: Colors.amberAccent),
+                        ),
+                        child: const Row(
+                          children: [
+                            Icon(Icons.wifi_off, color: Colors.amberAccent, size: 16),
+                            SizedBox(width: 8),
+                            Expanded(
+                              child: Text(
+                                'Sin ruta vial; usando línea directa. Toca para reintentar',
+                                style: TextStyle(
+                                  color: Colors.white,
+                                  fontSize: 11.5,
+                                  fontWeight: FontWeight.bold,
+                                ),
+                              ),
+                            ),
+                            Icon(Icons.refresh, color: Colors.amberAccent, size: 16),
+                          ],
+                        ),
+                      ),
+                    ),
+                  ],
+                  const SizedBox(height: 6),
                   // Misión Segmentada T1: Vacío -> T2: Cargado
                   Container(
                     padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
@@ -770,6 +1003,13 @@ class _CabinNavigatorScreenState extends State<CabinNavigatorScreen> {
               crossAxisAlignment: CrossAxisAlignment.end,
               children: [
                 _sideFab(Icons.my_location, _followTruck ? Colors.amber : Colors.white, _centerOnTruck, 'Centrar'),
+                const SizedBox(height: 8),
+                _pillButton(
+                  Icons.layers_outlined,
+                  _is3DMode ? '3D' : '2D',
+                  _is3DMode ? Colors.amberAccent : Colors.white70,
+                  _toggle2D3D,
+                ),
                 const SizedBox(height: 8),
                 _pillButton(Icons.explore_outlined, 'ver ruta\ncompleta', Colors.cyanAccent, _fitOverview),
                 const SizedBox(height: 8),
@@ -837,7 +1077,7 @@ class _CabinNavigatorScreenState extends State<CabinNavigatorScreen> {
                     ),
                     const SizedBox(height: 12),
                     Text(
-                      'Hito: ${widget.initialStatusLabel} - Camino a $currentTarget',
+                      'Hito: $currentHitoLabel - Camino a $currentTarget',
                       style: const TextStyle(color: Colors.white, fontSize: 14, fontWeight: FontWeight.w600),
                       overflow: TextOverflow.ellipsis,
                     ),

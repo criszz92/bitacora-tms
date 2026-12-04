@@ -61,6 +61,20 @@ class RoadInfrastructureDetector {
     return calculateDistanceMeters(point, LatLng(closestLat, closestLng));
   }
 
+  /// Distancia ortogonal mínima en metros desde [point] a cualquier segmento de [polyline].
+  static double calculateMinDistanceToPolylineMeters(LatLng point, List<LatLng> polyline) {
+    if (polyline.isEmpty) return 0.0;
+    if (polyline.length == 1) {
+      return calculateDistanceMeters(point, polyline.first);
+    }
+    double minMeters = double.infinity;
+    for (int i = 0; i < polyline.length - 1; i++) {
+      final d = calculateDistanceToSegmentMeters(point, polyline[i], polyline[i + 1]);
+      if (d < minMeters) minMeters = d;
+    }
+    return minMeters.isFinite ? minMeters : 0.0;
+  }
+
   /// Calcula el rumbo en grados (0° a 360°) desde p1 hacia p2.
   /// 0° = Norte, 90° = Oriente/Este, 180° = Sur, 270° = Poniente/Oeste.
   static double calculateBearing(LatLng p1, LatLng p2) {

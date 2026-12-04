@@ -241,27 +241,40 @@ class ChileanFinancialCalculator {
     double provisionMantenimientoTeorica = 0.0;
     if (vehicles != null && vehicles.isNotEmpty) {
       for (final v in vehicles) {
-        final kmUnidad = kmPorVehiculo[v.id] ?? kmPorVehiculo[v.patente] ?? 0.0;
-        final costoKm = v.costoMantenimientoPorKm ?? costoGlobalMantenimientoPorKm;
+        double kmUnidad = 0.0;
+        for (final trip in monthlyTrips) {
+          if (TmsBackbone.matchesVehicle(trip.vehicleId, v)) {
+            kmUnidad += (trip.totalKm ?? 0.0);
+          }
+        }
+        final costoKm = TmsBackbone.resolveMaintenanceCostPerKm(v, config);
         provisionMantenimientoTeorica += (kmUnidad * costoKm);
       }
     } else {
       provisionMantenimientoTeorica = totalKmFlota * costoGlobalMantenimientoPorKm;
     }
 
-    // 3. Gastos Reales Pagados y Desglose Tributario Quirúrgico
+    // 3. Gastos Reales Pagados y Desglose Tributario SII (Fuente de Verdad única en TmsBackbone)
+    final double utmToUse = customUtmValue ?? config.valorUTM;
+    final double porcentajeRecup = config.porcentajeRecuperacionIepd > 0
+        ? (config.porcentajeRecuperacionIepd / 100.0)
+        : 0.80;
+
     double totalDesembolsoGastosBrutos = 0;
     double totalGastosOperativosNetos = 0;
     double totalIvaCreditoGastos = 0;
     double litrosDieselReales = 0;
+    double recuperacionDiesel = 0;
     double totalGastosRealesMantenimiento = 0;
     double totalPeajesExentos = 0;
 
-    for (final expense in directExpenses) {
-      final amount = (expense.amount as num).toDouble();
-      final typeLower = (expense.type as String).toLowerCase();
-      final bool isExento = (expense.isExento as bool?) ?? (typeLower == 'peaje');
-      final isMaintenance = typeLower.contains('manten') || typeLower.contains('taller') || typeLower.contains('repuesto');
+    for (final rawExpense in directExpenses) {
+      final ExpenseModel expense = rawExpense as ExpenseModel;
+      final double amount = expense.amount;
+      final String typeLower = expense.type.toLowerCase();
+      final bool isMaintenance = typeLower.contains('manten') ||
+          typeLower.contains('taller') ||
+          typeLower.contains('repuesto');
 
       totalDesembolsoGastosBrutos += amount;
 
@@ -269,37 +282,21 @@ class ChileanFinancialCalculator {
         totalGastosRealesMantenimiento += amount;
       }
 
-      final isActivoFijo = typeLower.contains('activo') || typeLower.contains('inversión') || typeLower.contains('inversion') || typeLower.contains('equipo');
+      final tax = TmsBackbone.calculateExpenseTaxBreakdown(
+        expense: expense,
+        utmValue: utmToUse,
+        pctRecupIepd: porcentajeRecup,
+      );
 
-      if (isActivoFijo) {
-        // ACTIVO FIJO (ej. Compra de Camión \):
-        // NO destruye el resultado operacional/EBITDA mensual, pero aporta el 100% de su IVA Crédito al F29.
-        if (!isExento) {
-          final neto = amount / 1.19;
-          final iva = amount - neto;
-          totalIvaCreditoGastos += iva;
-        }
-      } else if (typeLower == 'peaje' || isExento) {
-        totalGastosOperativosNetos += amount;
-        if (typeLower == 'peaje') totalPeajesExentos += amount;
-      } else if (typeLower == 'combustible') {
-        final lts = (expense.litros as num?)?.toDouble() ?? 0.0;
-        litrosDieselReales += lts;
-
-        double ivaRealCombustible = (expense.customIva as num?)?.toDouble() ?? 0.0;
-        if (ivaRealCombustible <= 0) {
-          final netoEst = amount / 1.19;
-          ivaRealCombustible = amount - netoEst;
-          totalGastosOperativosNetos += netoEst;
-        } else {
-          totalGastosOperativosNetos += (amount - ivaRealCombustible);
-        }
-        totalIvaCreditoGastos += ivaRealCombustible;
-      } else {
-        final neto = amount / 1.19;
-        final iva = amount - neto;
-        totalGastosOperativosNetos += neto;
-        totalIvaCreditoGastos += iva;
+      totalIvaCreditoGastos += tax.ivaCredito;
+      if (!tax.isActivoFijo) {
+        totalGastosOperativosNetos += tax.netoOperativo;
+      }
+      if (typeLower == 'peaje' || (expense.isExento && !tax.isActivoFijo && typeLower == 'peaje')) {
+        totalPeajesExentos += amount;
+      } else if (typeLower == 'combustible' && !expense.isExento) {
+        litrosDieselReales += expense.litros ?? 0.0;
+        recuperacionDiesel += tax.recuperacionDiesel;
       }
     }
 
@@ -316,10 +313,7 @@ class ChileanFinancialCalculator {
       }
     }
 
-    // 5. Ley 19.764: Beneficio Diésel
-    final utmToUse = customUtmValue ?? config.valorUTM;
-    final porcentajeRecup = config.porcentajeRecuperacionIepd > 0 ? (config.porcentajeRecuperacionIepd / 100.0) : 0.80;
-    final recuperacionDiesel = litrosDieselReales * (1.5 * utmToUse / 1000.0) * porcentajeRecup;
+    // 5. Ley 19.764: Beneficio Diésel (acumulado por carga desde TmsBackbone)
 
     // 6. Liquidación Tributaria F29 (Fuente de Verdad SII)
     final double ppmObligatorio = totalIngresosNetos * (config.tasaPPM / 100.0);
@@ -409,24 +403,25 @@ class ChileanFinancialCalculator {
       vehicleTotalKm[vid] = (vehicleTotalKm[vid] ?? 0) + (trip.totalKm ?? 0);
     }
 
+    final double pctRecupRoute = config.porcentajeRecuperacionIepd > 0
+        ? (config.porcentajeRecuperacionIepd / 100.0)
+        : 0.80;
+
     for (final exp in allExpenses) {
       final vid = TmsBackbone.canonicalVehicleKey(exp.vehicleId, vehicles);
       final typeLower = exp.type.toLowerCase();
+      final tax = TmsBackbone.calculateExpenseTaxBreakdown(
+        expense: exp,
+        utmValue: config.valorUTM,
+        pctRecupIepd: pctRecupRoute,
+      );
       if (typeLower == 'combustible') {
-        final double netAmount;
-        if (exp.isExento) {
-          netAmount = exp.amount;
-        } else if (exp.customIva != null && exp.customIva! > 0) {
-          netAmount = (exp.amount - exp.customIva!).clamp(0.0, exp.amount);
-        } else {
-          netAmount = exp.amount / 1.19;
-        }
-        vehicleDieselNetCost[vid] = (vehicleDieselNetCost[vid] ?? 0) + netAmount;
+        vehicleDieselNetCost[vid] = (vehicleDieselNetCost[vid] ?? 0) + tax.netoOperativo;
       } else if (typeLower == 'peaje') {
         if (exp.tripId != null && exp.tripId!.isNotEmpty) {
-          directTripTolls[exp.tripId!] = (directTripTolls[exp.tripId!] ?? 0) + exp.amount;
+          directTripTolls[exp.tripId!] = (directTripTolls[exp.tripId!] ?? 0) + tax.netoOperativo;
         } else {
-          vehicleGenericTollsCost[vid] = (vehicleGenericTollsCost[vid] ?? 0) + exp.amount;
+          vehicleGenericTollsCost[vid] = (vehicleGenericTollsCost[vid] ?? 0) + tax.netoOperativo;
         }
       }
     }
@@ -501,13 +496,6 @@ class ChileanFinancialCalculator {
       }
     }
 
-    double costoMantenimientoPorKm = 0.0;
-    for (var rule in config.maintenanceRules) {
-      final cost = (rule['cost'] as num?)?.toDouble() ?? 0;
-      final km = (rule['km'] as num?)?.toDouble() ?? 1;
-      if (km > 0) costoMantenimientoPorKm += (cost / km);
-    }
-
     final Map<String, List<Map<String, double>>> routeStats = {};
 
     for (final trip in allTrips) {
@@ -549,7 +537,7 @@ class ChileanFinancialCalculator {
       double viatico = tripViaticos[trip.id] ?? 0.0;
 
       double personalCost = baseSalaryCost + commissionCost;
-      final effectiveMaintPerKm = matchedVehicle?.costoMantenimientoPorKm ?? costoMantenimientoPorKm;
+      final effectiveMaintPerKm = TmsBackbone.resolveMaintenanceCostPerKm(matchedVehicle, config);
       double maintenanceCost = tripKm * effectiveMaintPerKm;
 
       final facturableTotal = trip.isOperativo ? (trip.value + (trip.extraCostos ?? 0) + (trip.sobreEstadia ?? 0)) : 0.0;
@@ -694,7 +682,7 @@ class ChileanFinancialCalculator {
     final double margenPorcentaje = tarifaPropuesta > 0 
         ? (margenNetoReal / tarifaPropuesta) * 100 
         : 0;
-    final double cpk = kmTotal > 0 ? (tarifaPropuesta / kmTotal) : 0;
+    final double tarifaPorKm = kmTotal > 0 ? (tarifaPropuesta / kmTotal) : 0;
 
     // 11. Tarifa mínima sugerida para alcanzar el margen objetivo
     final double tarifaMinimaSugerida = (margenObjetivo < 100)
@@ -715,7 +703,7 @@ class ChileanFinancialCalculator {
       'costoTotalReal': costoTotalReal,
       'margenNetoReal': margenNetoReal,
       'margenPorcentaje': margenPorcentaje,
-      'cpk': cpk,
+      'tarifaPorKm': tarifaPorKm,
       'tarifaMinimaSugerida': tarifaMinimaSugerida,
     };
   }

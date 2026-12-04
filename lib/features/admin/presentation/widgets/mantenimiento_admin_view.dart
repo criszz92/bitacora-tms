@@ -522,21 +522,13 @@ class _FleetStatusTab extends ConsumerWidget {
                   final newInterval = double.tryParse(intervalCtrl.text) ?? 15000;
                   final newNextKm = newLastService + newInterval;
 
-                  final updated = VehicleModel(
-                    id: vehicle.id,
-                    idEmpresa: vehicle.idEmpresa,
-                    patente: vehicle.patente,
-                    marca: vehicle.marca,
-                    modelo: vehicle.modelo,
-                    anio: vehicle.anio,
+                  final updated = vehicle.copyWith(
                     currentOdometer: newCurrent,
                     nextOilChangeKm: newNextKm,
                     lastServiceOdometer: newLastService,
                     rtExpirationDate: rtDate,
                     soapExpirationDate: soapDate,
                     permisoExpirationDate: permisoDate,
-                    rendimientoKmPorLitro: vehicle.rendimientoKmPorLitro,
-                    categoriaPeaje: vehicle.categoriaPeaje,
                   );
                   await ref.read(adminRepositoryProvider).updateVehicle(updated);
                   if (context.mounted) Navigator.pop(context);
@@ -548,7 +540,11 @@ class _FleetStatusTab extends ConsumerWidget {
           );
         },
       ),
-    );
+    ).whenComplete(() {
+      lastServiceCtrl.dispose();
+      odometerCtrl.dispose();
+      intervalCtrl.dispose();
+    });
   }
 
   Widget _buildField(String label, TextEditingController ctrl, IconData icon,
@@ -768,6 +764,8 @@ class _IncidenciasTab extends ConsumerWidget {
           ),
         ],
       ),
-    );
+    ).whenComplete(() {
+      amountCtrl.dispose();
+    });
   }
 }

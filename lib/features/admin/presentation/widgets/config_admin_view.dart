@@ -31,6 +31,7 @@ class _ConfigAdminViewState extends ConsumerState<ConfigAdminView> {
   final _margenObjetivoCtrl = TextEditingController();
   final _ppmCtrl = TextEditingController();
   final _remanenteCtrl = TextEditingController();
+  final _periodoInicioRemanenteCtrl = TextEditingController();
   final _recuperacionIepdCtrl = TextEditingController();
   bool _isActivatingOta = false;
 
@@ -60,6 +61,7 @@ class _ConfigAdminViewState extends ConsumerState<ConfigAdminView> {
     _margenObjetivoCtrl.dispose();
     _ppmCtrl.dispose();
     _remanenteCtrl.dispose();
+    _periodoInicioRemanenteCtrl.dispose();
     _recuperacionIepdCtrl.dispose();
     _razonSocialCtrl.dispose();
     _rutCtrl.dispose();
@@ -98,6 +100,7 @@ class _ConfigAdminViewState extends ConsumerState<ConfigAdminView> {
     _margenObjetivoCtrl.text = config.margenObjetivoCotizacion.toStringAsFixed(1);
     _ppmCtrl.text = config.tasaPPM.toStringAsFixed(1);
     _remanenteCtrl.text = config.remanenteCreditoFiscalAcumulado.toStringAsFixed(0);
+    _periodoInicioRemanenteCtrl.text = config.periodoInicioRemanente ?? '';
     _recuperacionIepdCtrl.text = config.porcentajeRecuperacionIepd.toStringAsFixed(0);
     _razonSocialCtrl.text = config.emisorRazonSocial;
     _rutCtrl.text = config.emisorRut;
@@ -182,6 +185,7 @@ class _ConfigAdminViewState extends ConsumerState<ConfigAdminView> {
 
       final currentConfig = ref.read(companyConfigProvider).value;
 
+      final rawAnchor = _periodoInicioRemanenteCtrl.text.trim();
       final newConfig = CompanyConfigModel(
         idEmpresa: user.idEmpresa,
         sueldoMinimo: double.tryParse(_sueldoMinimoCtrl.text.replaceAll('.', '')) ?? 539000,
@@ -196,6 +200,8 @@ class _ConfigAdminViewState extends ConsumerState<ConfigAdminView> {
         margenObjetivoCotizacion: double.tryParse(_margenObjetivoCtrl.text) ?? 25.0,
         tasaPPM: double.tryParse(_ppmCtrl.text.replaceAll(',', '.')) ?? 1.5,
         remanenteCreditoFiscalAcumulado: double.tryParse(_remanenteCtrl.text.replaceAll('.', '').replaceAll(',', '.')) ?? 0.0,
+        periodoInicioRemanente: rawAnchor.isNotEmpty ? rawAnchor : currentConfig?.periodoInicioRemanente,
+        cierresMigrados: currentConfig?.cierresMigrados ?? false,
         porcentajeRecuperacionIepd: double.tryParse(_recuperacionIepdCtrl.text) ?? 80.0,
         maintenanceRules: _maintenanceRules,
         gastosRecurrentes: _recurringExpenses,
@@ -274,7 +280,11 @@ class _ConfigAdminViewState extends ConsumerState<ConfigAdminView> {
           ),
         ],
       ),
-    );
+    ).whenComplete(() {
+      nameCtrl.dispose();
+      costCtrl.dispose();
+      kmCtrl.dispose();
+    });
   }
 
   void _addRecurringExpense(List<VehicleModel> vehicles) {
@@ -374,7 +384,10 @@ class _ConfigAdminViewState extends ConsumerState<ConfigAdminView> {
           ],
         ),
       ),
-    );
+    ).whenComplete(() {
+      nameCtrl.dispose();
+      montoCtrl.dispose();
+    });
   }
 
   @override
@@ -490,6 +503,8 @@ class _ConfigAdminViewState extends ConsumerState<ConfigAdminView> {
                             Row(
                               children: [
                                 Expanded(child: _buildTextField(_remanenteCtrl, '⭐ Remanente IVA Crédito Acumulado', 'Ej: 3991596 (Compra camión)')),
+                                const SizedBox(width: 16),
+                                Expanded(child: _buildTextField(_periodoInicioRemanenteCtrl, 'Mes-Ancla Remanente (YYYY-MM)', 'Ej: 2026-10')),
                                 const SizedBox(width: 16),
                                 Expanded(child: _buildTextField(_ppmCtrl, 'Tasa PPM Mensual (%)', 'Ej: 1.5')),
                               ],

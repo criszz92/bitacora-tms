@@ -1,3 +1,4 @@
+import 'dart:async';
 import '../widgets/fleet_announcements_admin_view.dart';
 import 'package:bitacora/features/admin/presentation/widgets/driver_efficiency_matrix_view.dart';
 import 'package:flutter/material.dart';
@@ -20,6 +21,8 @@ import 'package:bitacora/features/admin/presentation/widgets/mantenimiento_admin
 import 'package:bitacora/features/admin/presentation/widgets/fuel_performance_view.dart';
 import 'package:bitacora/features/admin/presentation/screens/cotizador_screen.dart';
 import 'package:bitacora/features/admin/presentation/providers/admin_provider.dart';
+import 'package:bitacora/features/admin/domain/services/cierre_mensual_service.dart';
+import 'package:intl/intl.dart';
 
 class AdminDashboardScreen extends ConsumerStatefulWidget {
   const AdminDashboardScreen({super.key});
@@ -30,18 +33,230 @@ class AdminDashboardScreen extends ConsumerStatefulWidget {
 
 class _AdminDashboardScreenState extends ConsumerState<AdminDashboardScreen> {
   int _selectedIndex = 0;
+  String? _cierreCheckedEmpresaId;
+  bool _anchorDialogVisible = false;
+  bool _runningStartupRecalc = false;
+  StreamSubscription<CierreRecalcStatus>? _cierreStatusSub;
+
+  @override
+  void initState() {
+    super.initState();
+    _cierreStatusSub = CierreMensualService.statusStream.listen((event) {
+      if (!mounted) return;
+      final user = ref.read(currentUserProfileProvider).value;
+      if (user == null || event.idEmpresa != user.idEmpresa) return;
+
+      if (!event.success) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+              event.lockBusy
+                  ? 'Recálculo de cierres en espera: otro dispositivo está actualizando el período. Se reintentará automáticamente.'
+                  : 'Error recalculando cierres mensuales: ${event.error ?? "Error desconocido"}',
+            ),
+            backgroundColor: Colors.orange.shade800,
+          ),
+        );
+        return;
+      }
+
+      if (event.updatedCount > 0 && !_runningStartupRecalc) {
+        ref.invalidate(financialSummaryProvider);
+        ref.invalidate(trendProvider);
+        ref.invalidate(unclosedCarryoverProvider);
+        ref.invalidate(threeMonthsWindowProvider);
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+              '✓ Cierres mensuales actualizados (${event.updatedCount} mes(es)).',
+            ),
+            backgroundColor: Colors.green,
+          ),
+        );
+      }
+    });
+    WidgetsBinding.instance.addPostFrameCallback((_) => _runCierreStartupFlow());
+  }
+
+  @override
+  void dispose() {
+    _cierreStatusSub?.cancel();
+    super.dispose();
+  }
+
+  Future<void> _runCierreStartupFlow() async {
+    if (!mounted) return;
+    final user = ref.read(currentUserProfileProvider).value;
+    if (user == null || user.idEmpresa.isEmpty) return;
+    if (_cierreCheckedEmpresaId == user.idEmpresa) return;
+    _cierreCheckedEmpresaId = user.idEmpresa;
+
+    final service = ref.read(cierreMensualServiceProvider);
+    try {
+      _runningStartupRecalc = true;
+      final retried = await service.processPendingRecalculation(user.idEmpresa);
+      _runningStartupRecalc = false;
+      if (retried > 0 && mounted) {
+        ref.invalidate(financialSummaryProvider);
+        ref.invalidate(trendProvider);
+        ref.invalidate(unclosedCarryoverProvider);
+        ref.invalidate(threeMonthsWindowProvider);
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text('✓ Cierres mensuales recalculados ($retried mes(es) actualizados).'),
+            backgroundColor: Colors.green,
+          ),
+        );
+      }
+
+      final bootstrap = await service.ensureBootstrapped(user.idEmpresa);
+      if (bootstrap.needsAnchorPrompt && mounted && !_anchorDialogVisible) {
+        await _showBlockingAnchorModal(user.idEmpresa, bootstrap.initialRemanente);
+      } else if (bootstrap.migratedCount > 0 && mounted) {
+        ref.invalidate(financialSummaryProvider);
+        ref.invalidate(trendProvider);
+        ref.invalidate(unclosedCarryoverProvider);
+        ref.invalidate(threeMonthsWindowProvider);
+      }
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text('Aviso en cierres mensuales: $e'),
+            backgroundColor: Colors.orange.shade800,
+          ),
+        );
+      }
+    }
+  }
+
+  Future<void> _showBlockingAnchorModal(String idEmpresa, double initialRemanente) async {
+    _anchorDialogVisible = true;
+    final fmtRemanente = NumberFormat.currency(locale: 'es_CL', symbol: '\$', decimalDigits: 0).format(initialRemanente);
+    final controller = TextEditingController();
+    String? errorMsg;
+    bool isSubmitting = false;
+
+    try {
+      await showDialog<void>(
+        context: context,
+        barrierDismissible: false,
+        builder: (ctx) => PopScope(
+          canPop: false,
+          child: StatefulBuilder(
+            builder: (ctx, setDialogState) => AlertDialog(
+              backgroundColor: const Color(0xFF1A1A1A),
+              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+              title: const Row(
+                children: [
+                  Icon(Icons.lock_clock, color: Colors.orange),
+                  SizedBox(width: 10),
+                  Expanded(
+                    child: Text(
+                      'Mes-Ancla del Remanente Inicial',
+                      style: TextStyle(color: Colors.white, fontSize: 17, fontWeight: FontWeight.bold),
+                    ),
+                  ),
+                ],
+              ),
+              content: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    'Tu empresa tiene un Remanente IVA Crédito Acumulado inicial de $fmtRemanente, pero aún no se ha indicado a qué mes (YYYY-MM) corresponde.',
+                    style: const TextStyle(color: Colors.white70, fontSize: 13),
+                  ),
+                  const SizedBox(height: 10),
+                  const Text(
+                    'Para blindar la contabilidad SII sin recalcular meses anteriores ni asumir fechas incorrectas, ingresa el mes-ancla exacto (ej: 2026-10).',
+                    style: TextStyle(color: Colors.white54, fontSize: 12),
+                  ),
+                  const SizedBox(height: 16),
+                  TextField(
+                    controller: controller,
+                    style: const TextStyle(color: Colors.white),
+                    decoration: InputDecoration(
+                      labelText: 'Mes-Ancla (YYYY-MM) *',
+                      hintText: 'Ej: 2026-10',
+                      errorText: errorMsg,
+                      filled: true,
+                      fillColor: Colors.black26,
+                      border: OutlineInputBorder(borderRadius: BorderRadius.circular(10)),
+                    ),
+                  ),
+                ],
+              ),
+              actions: [
+                ElevatedButton(
+                  style: ElevatedButton.styleFrom(
+                    backgroundColor: Colors.orange,
+                    foregroundColor: Colors.black,
+                  ),
+                  onPressed: isSubmitting
+                      ? null
+                      : () async {
+                          final raw = controller.text.trim();
+                          if (!CierreMensualService.isValidMonthKey(raw)) {
+                            setDialogState(() => errorMsg = 'Formato inválido. Usa YYYY-MM (ej: 2026-10).');
+                            return;
+                          }
+                          setDialogState(() {
+                            errorMsg = null;
+                            isSubmitting = true;
+                          });
+                          try {
+                            final res = await ref
+                                .read(cierreMensualServiceProvider)
+                                .ensureBootstrapped(idEmpresa, anchorMonthOverride: raw);
+                            if (ctx.mounted) Navigator.pop(ctx);
+                            if (mounted) {
+                              ref.invalidate(financialSummaryProvider);
+                              ref.invalidate(trendProvider);
+                              ref.invalidate(unclosedCarryoverProvider);
+                              ref.invalidate(threeMonthsWindowProvider);
+                              ScaffoldMessenger.of(context).showSnackBar(
+                                SnackBar(
+                                  content: Text(
+                                    '✓ Cierres migrados desde $raw (${res.migratedCount} mes(es)).',
+                                  ),
+                                  backgroundColor: Colors.green,
+                                ),
+                              );
+                            }
+                          } catch (e) {
+                            setDialogState(() {
+                              isSubmitting = false;
+                              errorMsg = 'Error al migrar: $e';
+                            });
+                          }
+                        },
+                  child: isSubmitting
+                      ? const SizedBox(
+                          width: 16,
+                          height: 16,
+                          child: CircularProgressIndicator(strokeWidth: 2, color: Colors.black),
+                        )
+                      : const Text('Confirmar y Migrar', style: TextStyle(fontWeight: FontWeight.bold)),
+                ),
+              ],
+            ),
+          ),
+        ),
+      );
+    } finally {
+      controller.dispose();
+      _anchorDialogVisible = false;
+    }
+  }
 
   @override
   Widget build(BuildContext context) {
-    final user = ref.watch(currentUserProfileProvider).value;
-
-    if (user != null && user.rol == 'SUPERADMIN') {
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        context.go('/superadmin');
-      });
-      return const Scaffold(
-        body: Center(child: CircularProgressIndicator()),
-      );
+    final userProfile = ref.watch(currentUserProfileProvider).value;
+    if (userProfile != null &&
+        userProfile.idEmpresa.isNotEmpty &&
+        _cierreCheckedEmpresaId != userProfile.idEmpresa) {
+      WidgetsBinding.instance.addPostFrameCallback((_) => _runCierreStartupFlow());
     }
 
     // Badge de pendientes para el ítem de viáticos

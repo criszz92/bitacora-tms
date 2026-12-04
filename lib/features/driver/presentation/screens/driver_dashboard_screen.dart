@@ -1946,11 +1946,13 @@ class DriverDashboardScreen extends ConsumerWidget {
                             elevation: 0,
                           ),
                           onPressed: () async {
-                            await ref.read(tripRepositoryProvider).registrarHito(trip.id, nextHito);
+                            final liveTrip = ref.read(activeTripProvider(trip.id)) ?? trip;
+                            final dynamicNext = _getNextHito(liveTrip.hitoActual);
+                            await ref.read(tripRepositoryProvider).registrarHito(liveTrip.id, dynamicNext);
                             if (context.mounted) {
                               ScaffoldMessenger.of(context).showSnackBar(
                                 SnackBar(
-                                  content: Text('✓ Hito avanzado a: "$nextHito"'),
+                                  content: Text('✓ Hito avanzado a: "$dynamicNext"'),
                                   duration: const Duration(seconds: 2),
                                   backgroundColor: const Color(0xFF1E3A8A),
                                 ),
@@ -2023,13 +2025,17 @@ class DriverDashboardScreen extends ConsumerWidget {
                       MaterialPageRoute(
                         builder: (_) => CabinNavigatorScreen(
                           tripId: trip.id,
+                          idEmpresa: trip.idEmpresa,
+                          vehicleId: trip.vehicleId ?? targetPlate,
                           originName: trip.origin,
                           clientName: trip.client,
                           destinationName: trip.destination,
                           waypoints: const [],
                           initialStatusLabel: trip.hitoActual ?? 'En Tránsito',
                           onAdvanceMilestone: () async {
-                            await ref.read(tripRepositoryProvider).registrarHito(trip.id, nextHito);
+                            final liveTrip = ref.read(activeTripProvider(trip.id)) ?? trip;
+                            final dynamicNext = _getNextHito(liveTrip.hitoActual);
+                            await ref.read(tripRepositoryProvider).registrarHito(liveTrip.id, dynamicNext);
                           },
                         ),
                       ),

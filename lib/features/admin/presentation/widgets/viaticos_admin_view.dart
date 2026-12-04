@@ -5,6 +5,7 @@ import '../../../trips/domain/models/viatico_model.dart';
 import '../../../trips/domain/models/trip_model.dart';
 import '../../../trips/presentation/providers/trip_provider.dart';
 import '../../../auth/domain/models/user_model.dart';
+import '../../../../core/utils/tms_backbone.dart';
 
 /// Vista del Admin para gestionar rendiciones de viáticos.
 /// Muestra las pendientes primero, permite marcarlas como pagadas.
@@ -191,43 +192,29 @@ class ViaticosAdminView extends ConsumerWidget {
                   );
                 }
 
-                // Calcular totales y lógica de viáticos
+                // Calcular totales y lógica de viáticos desde la Fuente de Verdad única
+                final viaticoCalcResult = config != null
+                    ? TmsBackbone.calculateTripsViaticos(
+                        trips: trips,
+                        driver: chofer,
+                        config: config,
+                      )
+                    : (total: 0.0, perTrip: <String, double>{});
 
-                double totalViatico = 0;
-                final Map<String, bool> dayHasPaid = {};
-
-                // Pre-calcular montos para usarlos en la UI y totales
+                final double totalViatico = viaticoCalcResult.total;
                 final List<Map<String, dynamic>> processedTrips = [];
-                
+
                 for (final t in trips) {
-                  double viaticoCalc = 0;
-                  String viaticoLabel = '';
-                  
-                  if (config != null) {
-                    final isLongTrip = (t.totalKm ?? 0) >= config.umbralKilometrosViatico;
-                    final dayKey = '${t.startDate.year}-${t.startDate.month}-${t.startDate.day}';
-                    
-                    if (config.tipoViatico == 'POR_JORNADA') {
-                      if (dayHasPaid.containsKey(dayKey)) {
-                        viaticoLabel = 'Incluido';
-                        viaticoCalc = 0;
-                      } else {
-                        final dayTrips = trips.where((tri) => 
-                          '${tri.startDate.year}-${tri.startDate.month}-${tri.startDate.day}' == dayKey).toList();
-                        final hasLong = dayTrips.any((tri) => (tri.totalKm ?? 0) >= config.umbralKilometrosViatico);
-                        viaticoCalc = hasLong ? (chofer.montoViaticoLargo ?? 10000) : (chofer.montoViaticoLocal ?? 6500);
-                        viaticoLabel = '\$${viaticoCalc.toStringAsFixed(0)}';
-                        dayHasPaid[dayKey] = true;
-                      }
-                    } else {
-                      viaticoCalc = isLongTrip ? (chofer.montoViaticoLargo ?? 10000) : (chofer.montoViaticoLocal ?? 6500);
-                      viaticoLabel = '\$${viaticoCalc.toStringAsFixed(0)}';
-                    }
+                  final double viaticoCalc = viaticoCalcResult.perTrip[t.id] ?? 0.0;
+                  final String viaticoLabel;
+                  if (!t.isOperativo) {
+                    viaticoLabel = 'No operativo (\$0)';
+                  } else if (config != null && config.tipoViatico == 'POR_JORNADA') {
+                    viaticoLabel = '\$${viaticoCalc.toStringAsFixed(0)} (prorr. jornada)';
+                  } else {
+                    viaticoLabel = '\$${viaticoCalc.toStringAsFixed(0)}';
                   }
 
-
-                  totalViatico += viaticoCalc;
-                  
                   processedTrips.add({
                     'trip': t,
                     'viaticoCalc': viaticoCalc,
@@ -382,22 +369,11 @@ class ViaticosAdminView extends ConsumerWidget {
         final chofer = choferes.firstWhere((c) => c.uid == v.idChofer, orElse: () => UserModel(uid: '', email: '', nombre: '', rol: '', idEmpresa: ''));
         
         if (config != null) {
-          if (config.tipoViatico == 'POR_VIAJE') {
-            for (final t in trips) {
-              final isLongTrip = (t.totalKm ?? 0) >= config.umbralKilometrosViatico;
-              montoTotal += isLongTrip ? (chofer.montoViaticoLargo ?? 10000) : (chofer.montoViaticoLocal ?? 6500);
-            }
-          } else {
-            final Map<String, List<TripModel>> tripsByDay = {};
-            for (final t in trips) {
-              final dayKey = '${t.startDate.year}-${t.startDate.month}-${t.startDate.day}';
-              tripsByDay.putIfAbsent(dayKey, () => []).add(t);
-            }
-            for (final dayTrips in tripsByDay.values) {
-               bool existsLongTrip = dayTrips.any((t) => (t.totalKm ?? 0.0) >= config.umbralKilometrosViatico);
-               montoTotal += existsLongTrip ? (chofer.montoViaticoLargo ?? 10000) : (chofer.montoViaticoLocal ?? 6500);
-            }
-          }
+          montoTotal = TmsBackbone.calculateTripsViaticos(
+            trips: trips,
+            driver: chofer,
+            config: config,
+          ).total;
         }
       } catch (e) {
         debugPrint('Error calculando viático: $e');

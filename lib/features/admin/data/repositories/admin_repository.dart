@@ -1,6 +1,9 @@
 import 'package:cloud_firestore/cloud_firestore.dart';
+import '../../../../core/utils/tms_backbone.dart';
+import '../../domain/services/cierre_mensual_service.dart';
 import '../../../trips/domain/models/trip_model.dart';
 import '../../../trips/domain/models/expense_model.dart';
+import '../../../trips/domain/models/shift_model.dart';
 import '../../../trips/domain/models/vehicle_model.dart';
 import '../../../trips/domain/models/viatico_model.dart';
 import '../../../auth/domain/models/user_model.dart';
@@ -15,7 +18,22 @@ import '../../domain/models/cotizacion_model.dart';
 /// este lee datos de toda la empresa usando idEmpresa como filtro.
 class AdminRepository {
   final FirebaseFirestore _db;
-  AdminRepository({FirebaseFirestore? db}) : _db = db ?? FirebaseFirestore.instance;
+  final CierreMensualService _cierreService;
+
+  AdminRepository({
+    FirebaseFirestore? db,
+    CierreMensualService? cierreService,
+  })  : _db = db ?? FirebaseFirestore.instance,
+        _cierreService = cierreService ?? CierreMensualService(firestore: db);
+
+  Future<void> _queueHistoricalRecalcIfNeeded(String idEmpresa, DateTime recordDate) async {
+    if (idEmpresa.isEmpty) return;
+    final now = DateTime.now();
+    final startOfCurrentMonth = DateTime(now.year, now.month, 1);
+    if (recordDate.isBefore(startOfCurrentMonth)) {
+      await _cierreService.queueRecalculation(idEmpresa, recordDate);
+    }
+  }
 
   // ─── VIAJES (KPIs) ─────────────────────────────────────────────────────────
 
@@ -59,14 +77,39 @@ class AdminRepository {
     } else {
       await _db.collection('viajes').doc(trip.id).update(trip.toMap());
     }
+    await _queueHistoricalRecalcIfNeeded(trip.idEmpresa, trip.startDate);
   }
 
   Future<void> updateTripMap(String tripId, Map<String, dynamic> data) async {
     await _db.collection('viajes').doc(tripId).update(data);
+    try {
+      final snap = await _db.collection('viajes').doc(tripId).get();
+      final docData = snap.data();
+      if (docData != null) {
+        final empId = docData['idEmpresa']?.toString() ?? '';
+        final startDt = TmsBackbone.parseDate(docData['startDate']);
+        await _queueHistoricalRecalcIfNeeded(empId, startDt);
+      }
+    } catch (_) {}
   }
 
   Future<void> deleteTrip(String tripId) async {
+    String empId = '';
+    DateTime? startDt;
+    try {
+      final snap = await _db.collection('viajes').doc(tripId).get();
+      final docData = snap.data();
+      if (docData != null) {
+        empId = docData['idEmpresa']?.toString() ?? '';
+        if (docData['startDate'] != null) {
+          startDt = TmsBackbone.parseDate(docData['startDate']);
+        }
+      }
+    } catch (_) {}
     await _db.collection('viajes').doc(tripId).delete();
+    if (startDt != null) {
+      await _queueHistoricalRecalcIfNeeded(empId, startDt);
+    }
   }
 
   /// Retorna los viajes OS pendientes de liquidar (que no estén Liquidados ni en Ruta)
@@ -96,6 +139,20 @@ class AdminRepository {
         .where('date', isLessThan: monthEnd)
         .snapshots()
         .map((s) => s.docs.map((d) => ExpenseModel.fromMap(d.data(), d.id)).toList());
+  }
+
+  /// Retorna todas las jornadas iniciadas en el mes indicado para la empresa.
+  Stream<List<ShiftModel>> watchMonthlyShifts(String idEmpresa, DateTime month) {
+    final monthStart = DateTime(month.year, month.month, 1).toIso8601String();
+    final monthEnd = DateTime(month.year, month.month + 1, 1).toIso8601String();
+
+    return _db
+        .collection('jornadas')
+        .where('idEmpresa', isEqualTo: idEmpresa)
+        .where('startTime', isGreaterThanOrEqualTo: monthStart)
+        .where('startTime', isLessThan: monthEnd)
+        .snapshots()
+        .map((s) => s.docs.map((d) => ShiftModel.fromMap(d.data(), d.id)).toList());
   }
 
   /// Versión Future (para analítica de tendencia histórica)
@@ -159,10 +216,26 @@ class AdminRepository {
     } else {
       await _db.collection('gastos').doc(expense.id).update(expense.toMap());
     }
+    await _queueHistoricalRecalcIfNeeded(expense.idEmpresa, expense.date);
   }
 
   Future<void> deleteExpense(String expenseId) async {
+    String empId = '';
+    DateTime? expDate;
+    try {
+      final snap = await _db.collection('gastos').doc(expenseId).get();
+      final docData = snap.data();
+      if (docData != null) {
+        empId = docData['idEmpresa']?.toString() ?? '';
+        if (docData['date'] != null) {
+          expDate = TmsBackbone.parseDate(docData['date']);
+        }
+      }
+    } catch (_) {}
     await _db.collection('gastos').doc(expenseId).delete();
+    if (expDate != null) {
+      await _queueHistoricalRecalcIfNeeded(empId, expDate);
+    }
   }
 
   // ─── GASTOS FIJOS RECURRENTES ───────────────────────────────────────────────
@@ -185,6 +258,9 @@ class AdminRepository {
     for (final gasto in gastosRecurrentes) {
       if (!gasto.activo) continue;
 
+      final tipoLower = gasto.tipo.toLowerCase();
+      final isExento = tipoLower == 'peaje' || tipoLower == 'seguro';
+
       final docRef = _db.collection('gastos').doc();
       final expense = ExpenseModel(
         id: docRef.id,
@@ -197,6 +273,7 @@ class AdminRepository {
         description: '[Gasto Fijo] ${gasto.nombre}',
         status: 'Pagado',
         vehicleId: gasto.vehicleId,
+        isExento: isExento,
       );
       batch.set(docRef, expense.toMap());
       count++;
@@ -209,6 +286,7 @@ class AdminRepository {
     });
 
     await batch.commit();
+    await _queueHistoricalRecalcIfNeeded(idEmpresa, expenseDate);
     return count;
   }
 

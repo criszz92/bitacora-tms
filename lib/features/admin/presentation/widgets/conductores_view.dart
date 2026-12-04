@@ -466,6 +466,17 @@ class _DriverEditFormState extends State<_DriverEditForm> {
   }
 
   @override
+  void dispose() {
+    _rutController.dispose();
+    _sueldoController.dispose();
+    _viaticoLocalController.dispose();
+    _viaticoLargoController.dispose();
+    _tasaAFPController.dispose();
+    _tasaSaludController.dispose();
+    super.dispose();
+  }
+
+  @override
   Widget build(BuildContext context) {
     return Form(
       key: _formKey,

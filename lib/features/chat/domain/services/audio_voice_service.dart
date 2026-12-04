@@ -21,6 +21,15 @@ class AudioVoiceService {
   bool get isRecording => _isRecording;
   AudioPlayer get player => _audioPlayer;
 
+  // TODO(Fase 3): Migrar audios PTT Base64 y fotos de SharedPreferences a Firebase Storage
+  /// Prefijo obligatorio multi-tenant para archivos en Firebase Storage (`storage.rules`).
+  static String storagePathForAudio(String idEmpresa, String fileName) =>
+      'empresas/$idEmpresa/audios/$fileName';
+
+  /// Prefijo obligatorio multi-tenant para fotos en Firebase Storage (`storage.rules`).
+  static String storagePathForPhoto(String idEmpresa, String fileName) =>
+      'empresas/$idEmpresa/fotos/$fileName';
+
   /// Inicia la grabación del audio en AAC/M4A a 16kbps (Opus/Voice quality - ~15KB por 10s)
   Future<bool> startRecording() async {
     try {

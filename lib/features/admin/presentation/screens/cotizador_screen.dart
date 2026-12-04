@@ -136,7 +136,7 @@ class _CotizadorScreenState extends ConsumerState<CotizadorScreen> {
         costoTotalReal: result['costoTotalReal'] ?? 0,
         margenNetoReal: result['margenNetoReal'] ?? 0,
         margenPorcentaje: result['margenPorcentaje'] ?? 0,
-        cpk: result['cpk'] ?? 0,
+        cpk: result['tarifaPorKm'] ?? 0,
         tarifaMinimaSugerida: result['tarifaMinimaSugerida'] ?? 0,
         estado: 'borrador',
         creadoPor: user.uid,
@@ -741,7 +741,7 @@ class _CotizadorScreenState extends ConsumerState<CotizadorScreen> {
           _indicadorDivider(),
           _indicador('Litros', '${(r['litrosConsumidos'] ?? 0).toStringAsFixed(1)} L'),
           _indicadorDivider(),
-          _indicador('CPK', _fmt(r['cpk'] ?? 0)),
+          _indicador('Tarifa / KM', _fmt(r['tarifaPorKm'] ?? 0)),
         ],
       ),
     );

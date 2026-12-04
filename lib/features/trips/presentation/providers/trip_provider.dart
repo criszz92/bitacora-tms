@@ -1,3 +1,4 @@
+import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../data/repositories/trip_repository.dart';
 import '../../domain/models/trip_model.dart';
@@ -6,6 +7,7 @@ import '../../domain/models/shift_model.dart';
 import '../../domain/models/vehicle_model.dart';
 import '../../domain/models/viatico_model.dart';
 import '../../../auth/presentation/providers/auth_provider.dart';
+import '../../../admin/domain/models/incidencia_model.dart';
 import '../../../admin/domain/models/service_request_model.dart';
 
 // Provides the repository instance, re-creándose si el usuario cambia
@@ -24,6 +26,12 @@ final activeShiftProvider = StreamProvider<ShiftModel?>((ref) {
 final activeTripsProvider = StreamProvider<List<TripModel>>((ref) {
   final repo = ref.watch(tripRepositoryProvider);
   return repo.watchActiveTrips();
+});
+
+// Selector reactivo de un viaje activo específico por ID
+final activeTripProvider = Provider.family<TripModel?, String>((ref, tripId) {
+  final trips = ref.watch(activeTripsProvider).value ?? const <TripModel>[];
+  return trips.where((t) => t.id == tripId).firstOrNull;
 });
 
 // Escucha en tiempo real (Stream) todos los viajes de la jornada activa (en ruta y finalizados)
@@ -53,7 +61,7 @@ final totalExpensesProvider = Provider<AsyncValue<double>>((ref) {
 
   return expensesState.whenData((expenses) {
     final shiftExpenses = expenses.where((e) => e.idJornada == activeShiftState.value!.id);
-    return shiftExpenses.fold<double>(0.0, (sum, item) => sum + item.amount);
+    return shiftExpenses.fold<double>(0.0, (acc, item) => acc + item.amount);
   });
 });
 
@@ -87,6 +95,82 @@ final currentVehicleProvider = Provider<AsyncValue<VehicleModel?>>((ref) {
   } catch (_) {
     return const AsyncValue.data(null);
   }
+});
+
+class DriverRoadMasterBundle {
+  final List<TripModel> trips;
+  final List<ShiftModel> shifts;
+  final List<ExpenseModel> fuelExpenses;
+  final List<VehicleModel> vehicles;
+  final List<IncidenciaModel> incidencias;
+
+  const DriverRoadMasterBundle({
+    required this.trips,
+    required this.shifts,
+    required this.fuelExpenses,
+    required this.vehicles,
+    required this.incidencias,
+  });
+}
+
+/// Datos reales del conductor en el mes actual para calcular su Road Master Score.
+final driverRoadMasterBundleProvider = FutureProvider<DriverRoadMasterBundle>((ref) async {
+  final user = ref.watch(currentUserProfileProvider).value;
+  final vehicles = ref.watch(vehiclesProvider).value ?? const <VehicleModel>[];
+  if (user == null || user.idEmpresa.isEmpty) {
+    return const DriverRoadMasterBundle(
+      trips: [],
+      shifts: [],
+      fuelExpenses: [],
+      vehicles: [],
+      incidencias: [],
+    );
+  }
+
+  final db = FirebaseFirestore.instance;
+  final results = await Future.wait([
+    db
+        .collection('viajes')
+        .where('idEmpresa', isEqualTo: user.idEmpresa)
+        .where('idChofer', isEqualTo: user.uid)
+        .get(),
+    db
+        .collection('jornadas')
+        .where('idEmpresa', isEqualTo: user.idEmpresa)
+        .where('idChofer', isEqualTo: user.uid)
+        .where('status', isEqualTo: 'Cerrada')
+        .get(),
+    db
+        .collection('gastos')
+        .where('idEmpresa', isEqualTo: user.idEmpresa)
+        .where('idChofer', isEqualTo: user.uid)
+        .get(),
+    db
+        .collection('incidencias')
+        .where('idEmpresa', isEqualTo: user.idEmpresa)
+        .get(),
+  ]);
+
+  final trips = results[0].docs.map((d) => TripModel.fromMap(d.data(), d.id)).toList();
+  final shifts = results[1].docs.map((d) => ShiftModel.fromMap(d.data(), d.id)).toList();
+  final fuelExpenses = results[2]
+      .docs
+      .map((d) => ExpenseModel.fromMap(d.data(), d.id))
+      .where((e) => e.type.toLowerCase() == 'combustible' && e.isFullTank)
+      .toList();
+  final incidencias = results[3]
+      .docs
+      .map((d) => IncidenciaModel.fromMap(d.data(), d.id))
+      .where((i) => i.idChofer == user.uid)
+      .toList();
+
+  return DriverRoadMasterBundle(
+    trips: trips,
+    shifts: shifts,
+    fuelExpenses: fuelExpenses,
+    vehicles: vehicles,
+    incidencias: incidencias,
+  );
 });
 
 /// Obtiene los destinos más frecuentes visitados por el chofer

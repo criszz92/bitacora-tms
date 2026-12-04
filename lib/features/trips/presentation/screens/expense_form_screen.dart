@@ -30,7 +30,7 @@ class _ExpenseFormScreenState extends ConsumerState<ExpenseFormScreen> {
   bool _isFullTank = false; // Evento de calibración / llenado a tope
   bool _isExento = true; // Por defecto Peaje es exento
 
-  final List<String> _expenseTypes = ['Peaje', 'Combustible', 'Mantenimiento / Taller', 'Repuesto / Insumo', 'Otros'];
+  final List<String> _expenseTypes = ['Peaje', 'Combustible', 'Mantenimiento / Taller', 'Repuesto / Insumo', 'Seguro', 'Otros'];
 
   bool get _isCombustible => _selectedType == 'Combustible';
 
@@ -39,6 +39,7 @@ class _ExpenseFormScreenState extends ConsumerState<ExpenseFormScreen> {
     super.initState();
     if (widget.initialType != null && _expenseTypes.contains(widget.initialType)) {
       _selectedType = widget.initialType!;
+      _isExento = _selectedType == 'Peaje' || _selectedType == 'Seguro';
     }
   }
 
@@ -262,12 +263,8 @@ class _ExpenseFormScreenState extends ConsumerState<ExpenseFormScreen> {
                         if (newValue != null) {
                           setState(() {
                             _selectedType = newValue;
-                            // Peaje es exento por defecto, otros con IVA
-                            if (_selectedType == 'Peaje') {
-                              _isExento = true;
-                            } else {
-                              _isExento = false;
-                            }
+                            // Peaje y Seguro son exentos por defecto (DL 825 Art. 12 E)
+                            _isExento = _selectedType == 'Peaje' || _selectedType == 'Seguro';
                           });
                         }
                       },

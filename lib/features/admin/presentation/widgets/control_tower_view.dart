@@ -568,7 +568,9 @@ class _ControlTowerViewState extends ConsumerState<ControlTowerView> with Single
           },
         );
       },
-    );
+    ).whenComplete(() {
+      textController.dispose();
+    });
   }
 
   Widget _buildStep({required String number, required String title, required String description, Widget? child}) {
@@ -3452,6 +3454,19 @@ class _ControlTowerViewState extends ConsumerState<ControlTowerView> with Single
           ),
         ),
       ),
-    );
+    ).whenComplete(() {
+      nombreCtrl.dispose();
+      rutaCtrl.dispose();
+      kmCtrl.dispose();
+      latCtrl.dispose();
+      lngCtrl.dispose();
+      tarifaSimpleCtrl.dispose();
+      tarifaPesadoCtrl.dispose();
+      concesionariaCtrl.dispose();
+      entidadCtrl.dispose();
+      alturaCtrl.dispose();
+      pesoCtrl.dispose();
+      horarioCtrl.dispose();
+    });
   }
 }

@@ -716,7 +716,8 @@ class KpiDashboardView extends ConsumerWidget {
                     onChanged: (val) {
                       setDialogState(() {
                         type = val!;
-                        if (type.toLowerCase() == 'peaje') isExento = true;
+                        final tLower = type.toLowerCase();
+                        isExento = tLower == 'peaje' || tLower == 'seguro';
                       });
                     }),
                     const SizedBox(height: 12),
@@ -1321,10 +1322,23 @@ class KpiDashboardView extends ConsumerWidget {
     
     DateTime selectedDate = e.date;
     String type = e.type;
+    bool isExento = e.isExento;
     final matchedVehicle = vehicles.where((v) => v.id == e.vehicleId || v.patente == e.vehicleId).firstOrNull;
     String? selectedVehicle = matchedVehicle?.id;
     String? selectedTripId = e.tripId;
     final trips = ref.read(monthlyTripsProvider).value ?? [];
+    final List<String> expenseTypes = {
+      'Combustible',
+      'Peaje',
+      'Mantención',
+      'Mantenimiento / Taller',
+      'Repuesto / Insumo',
+      'Seguro',
+      'Sueldo',
+      'Compra Activo / Camión',
+      'Otros',
+      e.type,
+    }.toList();
 
     showDialog(context: context, builder: (ctx) => Dialog(
       backgroundColor: const Color(0xFF1A1A1A),
@@ -1356,7 +1370,39 @@ class KpiDashboardView extends ConsumerWidget {
                       child: Container(padding: const EdgeInsets.all(16), decoration: BoxDecoration(color: Colors.white.withValues(alpha: 0.05), border: Border.all(color: Colors.white12), borderRadius: BorderRadius.circular(12)), child: Row(children: [const Icon(Icons.calendar_today, color: Colors.orange, size: 16), const SizedBox(width: 12), Column(crossAxisAlignment: CrossAxisAlignment.start, children: [const Text('Fecha del Gasto', style: TextStyle(color: Colors.grey, fontSize: 10)), Text('${selectedDate.day}/${selectedDate.month}/${selectedDate.year}', style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold))])])),
                     ),
                     const SizedBox(height: 16),
-                    DropdownButtonFormField<String>(initialValue: type, dropdownColor: const Color(0xFF1A1A1A), style: const TextStyle(color: Colors.white), decoration: const InputDecoration(labelText: 'Tipo', labelStyle: TextStyle(color: Colors.grey)), items: ['Combustible', 'Peaje', 'Mantención', 'Seguro', 'Sueldo', 'Otros'].map((t) => DropdownMenuItem(value: t, child: Text(t))).toList(), onChanged: (val) => setDialogState(() => type = val!)),
+                    DropdownButtonFormField<String>(
+                      initialValue: type,
+                      dropdownColor: const Color(0xFF1A1A1A),
+                      style: const TextStyle(color: Colors.white),
+                      decoration: const InputDecoration(labelText: 'Tipo', labelStyle: TextStyle(color: Colors.grey)),
+                      items: expenseTypes.map((t) => DropdownMenuItem(value: t, child: Text(t))).toList(),
+                      onChanged: (val) => setDialogState(() {
+                        type = val!;
+                        final tLower = type.toLowerCase();
+                        isExento = tLower == 'peaje' || tLower == 'seguro';
+                      }),
+                    ),
+                    const SizedBox(height: 12),
+                    SwitchListTile(
+                      contentPadding: EdgeInsets.zero,
+                      title: Text(
+                        isExento ? 'Documento Exento de IVA' : 'Factura con IVA Recuperable (19%)',
+                        style: TextStyle(
+                          color: isExento ? Colors.grey : Colors.orange,
+                          fontSize: 13,
+                          fontWeight: FontWeight.bold,
+                        ),
+                      ),
+                      subtitle: Text(
+                        isExento
+                            ? 'El total pagado va 100% al costo (Peajes, seguros, contratos s/IVA).'
+                            : 'El IVA (19%) se separa automáticamente para el F29.',
+                        style: const TextStyle(color: Colors.white54, fontSize: 11),
+                      ),
+                      value: isExento,
+                      activeTrackColor: Colors.grey,
+                      onChanged: (val) => setDialogState(() => isExento = val),
+                    ),
                     const SizedBox(height: 16),
                     if (type.toLowerCase() == 'combustible') ...[ _buildNumericField(litrosCtrl, 'Litros Reales'), const SizedBox(height: 16)],
                     DropdownButtonFormField<String>(initialValue: selectedVehicle, dropdownColor: const Color(0xFF1A1A1A), style: const TextStyle(color: Colors.white), decoration: const InputDecoration(labelText: 'Vehículo', labelStyle: TextStyle(color: Colors.grey)), items: [const DropdownMenuItem(value: null, child: Text('General')), ...vehicles.map((v) => DropdownMenuItem(value: v.id, child: Text(v.patente)))], onChanged: (val) => setDialogState(() => selectedVehicle = val)),
@@ -1387,7 +1433,18 @@ class KpiDashboardView extends ConsumerWidget {
               TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Cancelar', style: TextStyle(color: Colors.grey))),
               const SizedBox(width: 12),
               ElevatedButton(onPressed: () async {
-                final updated = ExpenseModel(id: e.id, idEmpresa: e.idEmpresa, idChofer: e.idChofer, idJornada: e.idJornada, amount: NumberUtils.tryParseDouble(montoCtrl.text) ?? 0, type: type, description: descCtrl.text, vehicleId: selectedVehicle, tripId: selectedTripId, litros: NumberUtils.tryParseDouble(litrosCtrl.text), date: selectedDate, status: e.status);
+                final updated = e.copyWith(
+                  amount: NumberUtils.tryParseDouble(montoCtrl.text) ?? 0,
+                  type: type,
+                  description: descCtrl.text,
+                  vehicleId: selectedVehicle,
+                  clearVehicleId: selectedVehicle == null,
+                  tripId: selectedTripId,
+                  clearTripId: selectedTripId == null,
+                  litros: NumberUtils.tryParseDouble(litrosCtrl.text),
+                  date: selectedDate,
+                  isExento: isExento,
+                );
                 await ref.read(adminRepositoryProvider).saveExpense(updated);
                 if (ctx.mounted) Navigator.pop(ctx);
               }, style: ElevatedButton.styleFrom(backgroundColor: Colors.white, foregroundColor: Colors.black, shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)), padding: const EdgeInsets.symmetric(horizontal: 32, vertical: 16)), child: const Text('Guardar')),

@@ -48,7 +48,7 @@ final appRouterProvider = Provider<GoRouter>((ref) {
 
         // Si TIENE perfil pero intenta ir a la pantalla de registro, lo sacamos de ahí
         if (isRegisteringProfile) {
-          return user.rol == 'ADMIN' ? '/admin' : '/driver';
+          return (user.rol == 'ADMIN' || user.rol == 'SUPER_ADMIN') ? '/admin' : '/driver';
         }
 
         final isDriverPath = state.matchedLocation.startsWith('/driver') || 
@@ -62,7 +62,7 @@ final appRouterProvider = Provider<GoRouter>((ref) {
         final isAdminPath = state.matchedLocation.startsWith('/admin');
 
         // REGLAS ESTRICTAS DE ROL
-        if (user.rol == 'ADMIN') {
+        if (user.rol == 'ADMIN' || user.rol == 'SUPER_ADMIN') {
           // El Admin (Dueño de camión) tiene acceso total a ambos mundos.
           if (!isAdminPath && !isDriverPath) {
             // Si está en la Web (Computador), lo enviamos al Dashboard Administrativo.

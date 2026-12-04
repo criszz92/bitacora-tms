@@ -1,9 +1,10 @@
+import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:intl/intl.dart';
 import '../../domain/models/incidencia_model.dart';
+import '../../../trips/domain/models/expense_model.dart';
 import '../../../trips/domain/models/vehicle_model.dart';
-import '../providers/admin_provider.dart';
 import '../../../../core/utils/chilean_holidays.dart';
 import '../../../auth/presentation/providers/auth_provider.dart';
 
@@ -299,8 +300,9 @@ void showCreateIncidenciaDialog(BuildContext context, WidgetRef ref, List<Vehicl
                           final cleanCost = costoCtrl.text.replaceAll('.', '').replaceAll(',', '.').trim();
                           final costo = cleanCost.isNotEmpty ? double.tryParse(cleanCost) : null;
 
+                          final docRef = FirebaseFirestore.instance.collection('incidencias').doc();
                           final incidencia = IncidenciaModel(
-                            id: '',
+                            id: docRef.id,
                             idEmpresa: user?.idEmpresa ?? '',
                             vehicleId: veh.id,
                             vehiclePatente: veh.patente,
@@ -317,19 +319,28 @@ void showCreateIncidenciaDialog(BuildContext context, WidgetRef ref, List<Vehicl
                             numeroFactura: facturaCtrl.text.isNotEmpty ? facturaCtrl.text : null,
                           );
 
-                          // Si tiene costo y está solucionado, convertimos a gasto automáticamente
+                          // Si tiene costo y está solucionado, guardamos incidencia y gasto atómicamente en un WriteBatch
                           if (costo != null && costo > 0 && estado == 'Solucionado') {
-                            await ref.read(adminRepositoryProvider).saveIncidencia(incidencia);
-                            await ref.read(adminRepositoryProvider).convertIncidenciaToExpense(
-                                  incidencia,
-                                  costo,
-                                  fechaResolucion: fechaSalida,
-                                  fechaIngresoTaller: fechaIngreso,
-                                  tallerProveedor: tallerCtrl.text,
-                                  numeroFactura: facturaCtrl.text,
-                                );
+                            final gastoRef = FirebaseFirestore.instance.collection('gastos').doc();
+                            final expense = ExpenseModel(
+                              id: gastoRef.id,
+                              idEmpresa: incidencia.idEmpresa,
+                              idChofer: incidencia.idChofer,
+                              idJornada: 'ReporteAdmin',
+                              amount: costo,
+                              type: 'Mantención',
+                              date: fechaSalida ?? DateTime.now(),
+                              description: '[Taller: ${tallerCtrl.text.isNotEmpty ? tallerCtrl.text : "General"}] ${incidencia.descripcion}',
+                              status: 'Pagado',
+                              vehicleId: veh.id,
+                              isExento: false,
+                            );
+                            final batch = FirebaseFirestore.instance.batch();
+                            batch.set(docRef, incidencia.toMap());
+                            batch.set(gastoRef, expense.toMap());
+                            await batch.commit();
                           } else {
-                            await ref.read(adminRepositoryProvider).saveIncidencia(incidencia);
+                            await docRef.set(incidencia.toMap());
                           }
 
                           if (ctx.mounted) {

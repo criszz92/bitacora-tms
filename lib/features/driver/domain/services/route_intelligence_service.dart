@@ -1,6 +1,7 @@
 import 'dart:math' as math;
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:latlong2/latlong.dart';
+import '../../../../core/utils/tms_backbone.dart';
 
 class RouteIntelligenceReport {
   final double estimatedTruckMinutes;
@@ -36,12 +37,15 @@ class RouteIntelligenceService {
 
   /// Consulta la velocidad media histórica (km/h) de la flota para un corredor.
   Future<({double? avgSpeedKmh, int samples})> fetchHistoricalSpeedKmh({
+    required String idEmpresa,
     required String originName,
     required String destinationName,
   }) async {
+    if (idEmpresa.isEmpty) return (avgSpeedKmh: null, samples: 0);
     try {
       final snap = await _firestore
           .collection('viajes')
+          .where('idEmpresa', isEqualTo: idEmpresa)
           .where('destination', isEqualTo: destinationName.trim())
           .limit(20)
           .get();
@@ -50,10 +54,10 @@ class RouteIntelligenceService {
       int count = 0;
       for (final doc in snap.docs) {
         final d = doc.data();
-        final km = (d['distanceKm'] as num?)?.toDouble() ?? 0;
-        final start = (d['startTime'] as Timestamp?)?.toDate();
-        final end = (d['endTime'] as Timestamp?)?.toDate();
-        if (km <= 2 || start == null || end == null) continue;
+        final km = (d['totalKm'] as num?)?.toDouble() ?? 0;
+        if (km <= 2 || d['startDate'] == null || d['endDate'] == null) continue;
+        final start = TmsBackbone.parseDate(d['startDate']);
+        final end = TmsBackbone.parseDate(d['endDate']);
         final hours = end.difference(start).inMinutes / 60.0;
         if (hours <= 0.1) continue;
         final spd = km / hours;
@@ -99,6 +103,7 @@ class RouteIntelligenceService {
 
   /// Evaluación completa asíncrona con datos reales de flota + incidencias en vivo.
   Future<RouteIntelligenceReport> evaluateRouteAsync({
+    required String idEmpresa,
     required String originName,
     required String destinationName,
     required double distanceKm,
@@ -106,7 +111,11 @@ class RouteIntelligenceService {
     DateTime? departureTime,
   }) async {
     final now = departureTime ?? DateTime.now();
-    final histFuture = fetchHistoricalSpeedKmh(originName: originName, destinationName: destinationName);
+    final histFuture = fetchHistoricalSpeedKmh(
+      idEmpresa: idEmpresa,
+      originName: originName,
+      destinationName: destinationName,
+    );
     final incFuture = countActiveIncidentsNearRoute(routePoints);
 
     final hist = await histFuture;

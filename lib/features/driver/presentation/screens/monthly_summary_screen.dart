@@ -91,15 +91,16 @@ class _MonthlySummaryScreenState extends ConsumerState<MonthlySummaryScreen> {
                 }
                 primaryTripIds.addAll(dayToPrimaryId.values);
 
-                // Nuevas métricas: todos los movimientos suman KM al odómetro
-                int totalKm = 0;
+                // Nuevas métricas: acumulación exacta en double, redondeando solo al mostrar el total
+                double totalKm = 0.0;
                 final Map<String, double> facturacionPorCliente = {};
                 for (var t in trips) {
-                   totalKm += (t.totalKm ?? 0).toInt();
+                   totalKm += (t.totalKm ?? 0.0);
                    if (t.isOperativo && t.client.isNotEmpty) {
                       facturacionPorCliente[t.client] = (facturacionPorCliente[t.client] ?? 0) + t.value;
                    }
                 }
+                final int totalKmRounded = totalKm.round();
 
                 return SingleChildScrollView(
                   padding: const EdgeInsets.all(20),
@@ -117,7 +118,7 @@ class _MonthlySummaryScreenState extends ConsumerState<MonthlySummaryScreen> {
                           Expanded(
                             child: _summaryCard(
                               'Total KM',
-                              NumberFormat('#,##0', 'es_CL').format(totalKm),
+                              NumberFormat('#,##0', 'es_CL').format(totalKmRounded),
                               Icons.route,
                               Colors.purpleAccent,
                               unit: 'km',
@@ -220,7 +221,7 @@ class _MonthlySummaryScreenState extends ConsumerState<MonthlySummaryScreen> {
                                   viaticos: viaticos,
                                   comision: comision,
                                   totalFacturacion: totalFacturacion,
-                                  totalKm: totalKm,
+                                  totalKm: totalKmRounded,
                                   facturacionPorCliente: facturacionPorCliente,
                                 ),
                                 icon: const Icon(Icons.picture_as_pdf),

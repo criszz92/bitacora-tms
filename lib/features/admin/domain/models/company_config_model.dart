@@ -22,6 +22,8 @@ class CompanyConfigModel {
   final double tasaPPM; // % de Pago Provisional Mensual sobre ventas netas (default: 1.5%)
   final double porcentajeRecuperacionIepd; // % según Ley 19.764 (default: 80% para ventas <= 2400 UF)
   final double remanenteCreditoFiscalAcumulado; // Saldo de IVA crédito arrastrado (ej. por compra de camión)
+  final String? periodoInicioRemanente; // Mes-ancla explícito (YYYY-MM) al que corresponde el remanente inicial
+  final bool cierresMigrados; // Indica si ya se ejecutó el bootstrapping de cierres_mensuales
 
   final Map<String, dynamic> extras;
 
@@ -54,6 +56,8 @@ class CompanyConfigModel {
     this.tasaPPM = 1.5,
     this.porcentajeRecuperacionIepd = 80.0,
     this.remanenteCreditoFiscalAcumulado = 0.0,
+    this.periodoInicioRemanente,
+    this.cierresMigrados = false,
     this.extras = const {},
     this.emisorRazonSocial = '',
     this.emisorRut = '',
@@ -125,6 +129,8 @@ class CompanyConfigModel {
       tasaPPM: (map['tasaPPM'] as num?)?.toDouble() ?? 1.5,
       porcentajeRecuperacionIepd: (map['porcentajeRecuperacionIepd'] as num?)?.toDouble() ?? 80.0,
       remanenteCreditoFiscalAcumulado: (map['remanenteCreditoFiscalAcumulado'] as num?)?.toDouble() ?? 0.0,
+      periodoInicioRemanente: map['periodoInicioRemanente']?.toString(),
+      cierresMigrados: map['cierresMigrados'] as bool? ?? false,
       extras: map['extras'] ?? {},
       emisorRazonSocial: map['emisorRazonSocial'] ?? '',
       emisorRut: map['emisorRut'] ?? '',
@@ -156,6 +162,8 @@ class CompanyConfigModel {
       'tasaPPM': tasaPPM,
       'porcentajeRecuperacionIepd': porcentajeRecuperacionIepd,
       'remanenteCreditoFiscalAcumulado': remanenteCreditoFiscalAcumulado,
+      if (periodoInicioRemanente != null) 'periodoInicioRemanente': periodoInicioRemanente,
+      'cierresMigrados': cierresMigrados,
       'extras': extras,
       'emisorRazonSocial': emisorRazonSocial,
       'emisorRut': emisorRut,
@@ -187,6 +195,9 @@ class CompanyConfigModel {
     double? tasaPPM,
     double? porcentajeRecuperacionIepd,
     double? remanenteCreditoFiscalAcumulado,
+    String? periodoInicioRemanente,
+    bool clearPeriodoInicioRemanente = false,
+    bool? cierresMigrados,
     Map<String, dynamic>? extras,
     String? emisorRazonSocial,
     String? emisorRut,
@@ -216,6 +227,10 @@ class CompanyConfigModel {
       tasaPPM: tasaPPM ?? this.tasaPPM,
       porcentajeRecuperacionIepd: porcentajeRecuperacionIepd ?? this.porcentajeRecuperacionIepd,
       remanenteCreditoFiscalAcumulado: remanenteCreditoFiscalAcumulado ?? this.remanenteCreditoFiscalAcumulado,
+      periodoInicioRemanente: clearPeriodoInicioRemanente
+          ? null
+          : (periodoInicioRemanente ?? this.periodoInicioRemanente),
+      cierresMigrados: cierresMigrados ?? this.cierresMigrados,
       extras: extras ?? this.extras,
       emisorRazonSocial: emisorRazonSocial ?? this.emisorRazonSocial,
       emisorRut: emisorRut ?? this.emisorRut,

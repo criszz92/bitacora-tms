@@ -971,6 +971,7 @@ class EndTripDialogState extends ConsumerState<EndTripDialog> {
                       _guideCtrl.text.trim(),
                       totalKm: parsedKm,
                       containerNumber: _containerCtrl.text.trim().isNotEmpty ? _containerCtrl.text.trim().toUpperCase() : null,
+                      vehicleId: widget.trip.vehicleId ?? widget.targetPlate,
                     );
 
                     // 2. Guardar y conciliar los peajes seleccionados en /gastos

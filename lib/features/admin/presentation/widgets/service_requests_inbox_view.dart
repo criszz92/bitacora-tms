@@ -9,8 +9,12 @@ import '../../../auth/presentation/providers/auth_provider.dart';
 // ── PROVIDERS ───────────────────────────────────────────────────────────────
 
 final serviceRequestsProvider = StreamProvider<List<ServiceRequest>>((ref) {
+  final user = ref.watch(currentUserProfileProvider).value;
+  if (user == null || user.idEmpresa.isEmpty) return Stream.value([]);
+
   return FirebaseFirestore.instance
       .collection('service_requests')
+      .where('idEmpresa', isEqualTo: user.idEmpresa)
       .where('status', whereIn: ['pending', 'assigned'])
       .orderBy('createdAt', descending: true)
       .snapshots()
@@ -343,7 +347,9 @@ class ServiceRequestsInboxView extends ConsumerWidget {
             TextButton(onPressed: () => Navigator.pop(context), child: const Text('Cancelar')),
           ],
         ),
-      );
+      ).whenComplete(() {
+        valueController.dispose();
+      });
     } catch (e) {
       if (context.mounted) {
         ScaffoldMessenger.of(context).showSnackBar(

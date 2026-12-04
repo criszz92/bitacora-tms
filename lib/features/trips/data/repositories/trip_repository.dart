@@ -11,14 +11,21 @@ import '../../../admin/domain/models/service_request_model.dart';
 import '../../../admin/domain/models/incidencia_model.dart';
 import '../../../../core/models/audit_log_model.dart';
 import '../../../../core/utils/security_utils.dart';
+import '../../../../core/utils/tms_backbone.dart';
+import '../../../admin/domain/services/cierre_mensual_service.dart';
 import '../../domain/services/route_mission_service.dart';
 
 class TripRepository {
   final FirebaseFirestore _firestore;
   final UserModel? currentUser;
+  final CierreMensualService _cierreService;
 
-  TripRepository({FirebaseFirestore? firestore, this.currentUser}) 
-    : _firestore = firestore ?? FirebaseFirestore.instance;
+  TripRepository({
+    FirebaseFirestore? firestore,
+    this.currentUser,
+    CierreMensualService? cierreService,
+  })  : _firestore = firestore ?? FirebaseFirestore.instance,
+        _cierreService = cierreService ?? CierreMensualService(firestore: firestore);
 
   // Extraemos el candado de seguridad directamente del perfil conectado
   String get currentEmpresaId => currentUser?.idEmpresa ?? '';
@@ -275,6 +282,7 @@ class TripRepository {
   // Guarda un gasto directamente en Firestore
   Future<void> addExpense(ExpenseModel expense) async {
     await _firestore.collection('gastos').doc(expense.id).set(expense.toMap());
+    await _queueHistoricalRecalcIfNeeded(expense.idEmpresa, expense.date);
   }
 
   // Inicia un nuevo viaje
@@ -286,34 +294,135 @@ class TripRepository {
       comments: SecurityUtils.sanitizeText(trip.comments),
     );
     await _firestore.collection('viajes').doc(sanitizedTrip.id).set(sanitizedTrip.toMap());
+    await _queueHistoricalRecalcIfNeeded(sanitizedTrip.idEmpresa, sanitizedTrip.startDate);
   }
 
-  // Finaliza un viaje en ruta
-  Future<void> endTrip(String tripId, {double? totalKm}) async {
-    await _firestore.collection('viajes').doc(tripId).update({
-      'status': 'Finalizado',
-      'endDate': DateTime.now().toIso8601String(),
-      ...(totalKm != null ? {'totalKm': totalKm} : {}),
-    });
+  Future<void> _queueHistoricalRecalcIfNeeded(String idEmpresa, DateTime recordDate) async {
+    if (idEmpresa.isEmpty) return;
+    final now = DateTime.now();
+    final startOfCurrentMonth = DateTime(now.year, now.month, 1);
+    if (recordDate.isBefore(startOfCurrentMonth)) {
+      await _cierreService.queueRecalculation(idEmpresa, recordDate);
+    }
   }
 
-  // Finaliza un viaje y guarda el número de guía obtenido al cerrar la carga (y opcionalmente contenedor)
+  Future<DocumentReference<Map<String, dynamic>>?> _resolveVehicleRef(
+    String? vehicleKey,
+    String empresaId,
+  ) async {
+    if (vehicleKey == null || vehicleKey.isEmpty) return null;
+
+    final directRef = _firestore.collection('vehiculos').doc(vehicleKey);
+    final directSnap = await directRef.get();
+    if (directSnap.exists) return directRef;
+
+    if (empresaId.isEmpty) return null;
+    final byPlate = await _firestore
+        .collection('vehiculos')
+        .where('idEmpresa', isEqualTo: empresaId)
+        .where('patente', isEqualTo: vehicleKey)
+        .limit(1)
+        .get();
+    if (byPlate.docs.isNotEmpty) return byPlate.docs.first.reference;
+
+    final normalizedKey = vehicleKey.replaceAll(RegExp(r'[^a-zA-Z0-9]'), '').toUpperCase();
+    final allEmpresa = await _firestore
+        .collection('vehiculos')
+        .where('idEmpresa', isEqualTo: empresaId)
+        .get();
+    for (final doc in allEmpresa.docs) {
+      final plate = (doc.data()['patente'] as String? ?? '')
+          .replaceAll(RegExp(r'[^a-zA-Z0-9]'), '')
+          .toUpperCase();
+      if (plate == normalizedKey) return doc.reference;
+    }
+    return null;
+  }
+
+  Future<void> _commitTripClosure({
+    required String tripId,
+    required Map<String, dynamic> tripUpdates,
+    double? totalKm,
+    String? vehicleId,
+  }) async {
+    final tripRef = _firestore.collection('viajes').doc(tripId);
+    DocumentReference<Map<String, dynamic>>? vehicleRef;
+
+    if (totalKm != null && totalKm > 0) {
+      String? targetVehicleKey = vehicleId;
+      String empresaId = currentEmpresaId;
+
+      if (targetVehicleKey == null || targetVehicleKey.isEmpty || empresaId.isEmpty) {
+        final tripSnap = await tripRef.get();
+        final data = tripSnap.data();
+        if (data != null) {
+          targetVehicleKey ??= data['vehicleId'] as String?;
+          if (empresaId.isEmpty) {
+            empresaId = data['idEmpresa'] as String? ?? '';
+          }
+        }
+      }
+
+      vehicleRef = await _resolveVehicleRef(targetVehicleKey, empresaId);
+    }
+
+    final batch = _firestore.batch();
+    batch.update(tripRef, tripUpdates);
+    if (vehicleRef != null && totalKm != null && totalKm > 0) {
+      batch.update(vehicleRef, {
+        'currentOdometer': FieldValue.increment(totalKm),
+      });
+    }
+    await batch.commit();
+
+    try {
+      final tripSnap = await tripRef.get();
+      final data = tripSnap.data();
+      if (data != null) {
+        final empId = data['idEmpresa']?.toString() ?? currentEmpresaId;
+        final startDt = TmsBackbone.parseDate(data['startDate']);
+        await _queueHistoricalRecalcIfNeeded(empId, startDt);
+      }
+    } catch (_) {}
+  }
+
+  // Finaliza un viaje en ruta y actualiza atómicamente el odómetro del vehículo (Spark Plan)
+  Future<void> endTrip(String tripId, {double? totalKm, String? vehicleId}) async {
+    await _commitTripClosure(
+      tripId: tripId,
+      tripUpdates: {
+        'status': 'Finalizado',
+        'endDate': DateTime.now().toIso8601String(),
+        ...(totalKm != null ? {'totalKm': totalKm} : {}),
+      },
+      totalKm: totalKm,
+      vehicleId: vehicleId,
+    );
+  }
+
+  // Finaliza un viaje con guía/contenedor y actualiza atómicamente el odómetro del vehículo (Spark Plan)
   Future<void> endTripWithGuide(
-    String tripId, 
+    String tripId,
     String? guideNumber, {
     double? totalKm,
     String? containerNumber,
+    String? vehicleId,
   }) async {
     final sanitizedGuide = guideNumber != null ? SecurityUtils.sanitizeText(guideNumber) : null;
     final sanitizedContainer = containerNumber != null ? SecurityUtils.sanitizeText(containerNumber) : null;
-    
-    await _firestore.collection('viajes').doc(tripId).update({
-      'status': 'Finalizado',
-      'endDate': DateTime.now().toIso8601String(),
-      ...(sanitizedGuide != null && sanitizedGuide.isNotEmpty ? {'guideNumber': sanitizedGuide} : {}),
-      ...(sanitizedContainer != null && sanitizedContainer.isNotEmpty ? {'containerNumber': sanitizedContainer} : {}),
-      ...(totalKm != null ? {'totalKm': totalKm} : {}),
-    });
+
+    await _commitTripClosure(
+      tripId: tripId,
+      tripUpdates: {
+        'status': 'Finalizado',
+        'endDate': DateTime.now().toIso8601String(),
+        ...(sanitizedGuide != null && sanitizedGuide.isNotEmpty ? {'guideNumber': sanitizedGuide} : {}),
+        ...(sanitizedContainer != null && sanitizedContainer.isNotEmpty ? {'containerNumber': sanitizedContainer} : {}),
+        ...(totalKm != null ? {'totalKm': totalKm} : {}),
+      },
+      totalKm: totalKm,
+      vehicleId: vehicleId,
+    );
 
     await _logAction(
       accion: 'CIERRE_VIAJE',
@@ -340,6 +449,16 @@ class TripRepository {
     if (updates.isEmpty) return;
 
     await _firestore.collection('viajes').doc(tripId).update(updates);
+
+    try {
+      final snap = await _firestore.collection('viajes').doc(tripId).get();
+      final data = snap.data();
+      if (data != null) {
+        final empId = data['idEmpresa']?.toString() ?? currentEmpresaId;
+        final startDt = TmsBackbone.parseDate(data['startDate']);
+        await _queueHistoricalRecalcIfNeeded(empId, startDt);
+      }
+    } catch (_) {}
 
     await _logAction(
       accion: 'EDICION_VIAJE_KM_GUIA',
@@ -434,10 +553,14 @@ class TripRepository {
 
   // ================= ASIGNACIONES INTELIGENTES =================
   
-  /// Escucha solicitudes asignadas a este chofer específico
+  /// Escucha solicitudes asignadas a este chofer específico dentro de su empresa
   Stream<List<ServiceRequest>> watchAssignedRequests() {
+    if (currentEmpresaId.isEmpty || currentChoferId.isEmpty) {
+      return Stream.value([]);
+    }
     return _firestore
         .collection('service_requests')
+        .where('idEmpresa', isEqualTo: currentEmpresaId)
         .where('assignedTo', isEqualTo: currentChoferId)
         .where('status', isEqualTo: 'assigned')
         .snapshots()

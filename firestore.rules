@@ -125,6 +125,15 @@ service cloud.firestore {
       );
       // Solo administradores pueden eliminar un viaje (evita borrado fraudulento)
       allow delete: if isAuthenticated() && isSameEmpresa() && isCompanyAdmin();
+
+      // Subcolección de traza GPS del viaje
+      match /puntos/{puntoId} {
+        allow read, create: if isAuthenticated() &&
+          get(/databases/$(database)/documents/viajes/$(docId)).data.idEmpresa == getUserEmpresa();
+        allow update, delete: if isAuthenticated() &&
+          get(/databases/$(database)/documents/viajes/$(docId)).data.idEmpresa == getUserEmpresa() &&
+          isCompanyAdmin();
+      }
     }
 
     match /gastos/{docId} {
@@ -140,13 +149,22 @@ service cloud.firestore {
     }
 
     match /viaticos/{docId} {
-      allow read, update, delete: if isAuthenticated() && isSameEmpresa();
-      allow create: if isAuthenticated() && isCreatingForSameEmpresa();
+      allow read: if isAuthenticated() && isSameEmpresa();
+      allow create: if isAuthenticated() && isCreatingForSameEmpresa() && (
+        isCompanyAdmin() ||
+        (request.resource.data.idChofer == request.auth.uid && request.resource.data.estado == 'pendiente')
+      );
+      allow update: if isAuthenticated() && isSameEmpresa() && isCompanyAdmin();
+      allow delete: if isAuthenticated() && isSameEmpresa() && (
+        isCompanyAdmin() ||
+        (isOwner() && resource.data.estado == 'pendiente')
+      );
     }
 
     match /liquidaciones/{docId} {
-      allow read, update, delete: if isAuthenticated() && isSameEmpresa();
-      allow create: if isAuthenticated() && isCreatingForSameEmpresa();
+      allow read: if isAuthenticated() && isSameEmpresa();
+      allow create: if isAuthenticated() && isCreatingForSameEmpresa() && isCompanyAdmin();
+      allow update, delete: if isAuthenticated() && isSameEmpresa() && isCompanyAdmin();
     }
 
     match /incidencias/{docId} {
@@ -155,13 +173,27 @@ service cloud.firestore {
     }
 
     match /cotizaciones/{docId} {
-      allow read, update, delete: if isAuthenticated() && isSameEmpresa();
-      allow create: if isAuthenticated() && isCreatingForSameEmpresa();
+      allow read: if isAuthenticated() && isSameEmpresa();
+      allow create: if isAuthenticated() && isCreatingForSameEmpresa() && isCompanyAdmin();
+      allow update, delete: if isAuthenticated() && isSameEmpresa() && isCompanyAdmin();
     }
 
     match /contadores/{docId} {
-      allow read, update, delete: if isAuthenticated() && isSameEmpresa();
+      allow read: if isAuthenticated() && isSameEmpresa();
+      allow create: if isAuthenticated() && isCreatingForSameEmpresa() && isCompanyAdmin();
+      allow update, delete: if isAuthenticated() && isSameEmpresa() && isCompanyAdmin();
+    }
+
+    match /auditoria/{docId} {
       allow create: if isAuthenticated() && isCreatingForSameEmpresa();
+      allow read: if isAuthenticated() && isSameEmpresa();
+      allow update, delete: if false;
+    }
+
+    match /cierres_mensuales/{docId} {
+      allow read: if isAuthenticated() && isSameEmpresa();
+      allow create: if isAuthenticated() && isCreatingForSameEmpresa() && isCompanyAdmin();
+      allow update, delete: if isAuthenticated() && isSameEmpresa() && isCompanyAdmin();
     }
 
     // 6. Secretos (Solo lectura para SuperAdmin o Admin de la propia empresa)
@@ -171,7 +203,9 @@ service cloud.firestore {
     }
     // 7. Solicitudes de Servicio (IA) - Aislado por empresa
     match /service_requests/{docId} {
-      allow read, write: if isAuthenticated() && isSameEmpresa();
+      allow read: if isAuthenticated() && isSameEmpresa();
+      allow create: if isAuthenticated() && isCreatingForSameEmpresa();
+      allow update, delete: if isAuthenticated() && isSameEmpresa();
     }
 
     // 8. Telemetría GPS (raw_positions, events, trip_summaries)
@@ -230,7 +264,16 @@ service cloud.firestore {
 
     // 13. Rutas Oficiales Homologadas (Navegador Cabina)
     match /rutas_oficiales/{docId} {
-      allow read, write: if isAuthenticated();
+      allow read: if isAuthenticated() && (
+        !('idEmpresa' in resource.data) ||
+        resource.data.idEmpresa == getUserEmpresa()
+      );
+      allow create: if isAuthenticated() && isCreatingForSameEmpresa();
+      allow update: if isAuthenticated() && (
+        (!('idEmpresa' in resource.data) && request.resource.data.idEmpresa == getUserEmpresa()) ||
+        (resource.data.idEmpresa == getUserEmpresa() && request.resource.data.idEmpresa == getUserEmpresa())
+      );
+      allow delete: if isAuthenticated() && isSameEmpresa() && isCompanyAdmin();
     }
   }
 }

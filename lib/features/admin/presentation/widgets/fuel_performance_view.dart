@@ -436,7 +436,11 @@ class _FuelPerformanceViewState extends ConsumerState<FuelPerformanceView> {
                         mainAxisAlignment: MainAxisAlignment.spaceAround,
                         children: [
                           _buildSubMetric('Autonomía Estimada', '~${tank.estimatedAutonomyKm.toStringAsFixed(0)} KM', Colors.cyanAccent),
-                          _buildSubMetric('Rendimiento Usado', '${tank.expectedRendimiento.toStringAsFixed(2)} km/L', Colors.white),
+                          _buildSubMetric(
+                            'Rendimiento Efectivo',
+                            '${tank.rendimientoEfectivo.toStringAsFixed(2)} km/L (Base: ${tank.expectedRendimiento.toStringAsFixed(2)})',
+                            Colors.white,
+                          ),
                           _buildSubMetric('Consumo Ralentí', '${vehicle.consumoRalentiLitrosHora.toStringAsFixed(1)} L/h (Max ${vehicle.maxMinutosRalentiAlerta}m)', Colors.orangeAccent),
                           _buildSubMetric('Dinero en Estanque', '\$ ${NumberUtils.formatCurrency(tank.fuelValueClp)}', Colors.greenAccent),
                         ],

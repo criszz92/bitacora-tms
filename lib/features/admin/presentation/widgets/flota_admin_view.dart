@@ -371,35 +371,45 @@ class FlotaAdminView extends ConsumerWidget {
               final capAux = tieneAuxiliar ? double.tryParse(capAuxiliarCtrl.text.trim()) : null;
               final consumoAux = tieneAuxiliar ? (double.tryParse(consumoAuxCtrl.text.trim()) ?? 2.5) : 2.5;
 
-              final vehicle = VehicleModel(
-                id: vehiculoAEditar?.id ?? 'VEH-${DateTime.now().millisecondsSinceEpoch}',
-                idEmpresa: idEmpresa,
-                patente: patenteCtrl.text.trim().toUpperCase(),
-                marca: marcaCtrl.text.trim().isEmpty ? null : marcaCtrl.text.trim(),
-                modelo: modeloCtrl.text.trim().isEmpty ? null : modeloCtrl.text.trim(),
-                anio: int.tryParse(anioCtrl.text.trim()),
-                categoriaPeaje: selectedCategoria,
-                currentOdometer: vehiculoAEditar?.currentOdometer ?? 0.0,
-                nextOilChangeKm: vehiculoAEditar?.nextOilChangeKm,
-                rtExpirationDate: vehiculoAEditar?.rtExpirationDate,
-                soapExpirationDate: vehiculoAEditar?.soapExpirationDate,
-                permisoExpirationDate: vehiculoAEditar?.permisoExpirationDate,
-                rendimientoKmPorLitro: rendKm,
-                costoMantenimientoPorKm: double.tryParse(costoMantenimientoCtrl.text.trim()),
-                capacidadEstanqueLitros: capEstanque,
-                tanqueCalibrado: vehiculoAEditar?.tanqueCalibrado ?? false,
-                ultimoLlenadoKm: vehiculoAEditar?.ultimoLlenadoKm,
-                ultimoLlenadoFecha: vehiculoAEditar?.ultimoLlenadoFecha,
-                tieneEquipoAuxiliar: tieneAuxiliar,
-                tipoEquipoAuxiliar: tieneAuxiliar ? 'Thermo King / Reefer' : null,
-                identificadorAuxiliar: tieneAuxiliar ? idAuxiliarCtrl.text.trim() : null,
-                capacidadEstanqueAuxiliar: capAux,
-                consumoHoraAuxiliar: consumoAux,
-                horometroActualAuxiliar: vehiculoAEditar?.horometroActualAuxiliar,
-                ultimoLlenadoHorometroAux: vehiculoAEditar?.ultimoLlenadoHorometroAux,
-                consumoRalentiLitrosHora: ralentiConsumo,
-                maxMinutosRalentiAlerta: ralentiAlerta,
-              );
+              final costoMaint = double.tryParse(costoMantenimientoCtrl.text.trim());
+
+              final vehicle = vehiculoAEditar == null
+                  ? VehicleModel(
+                      id: 'VEH-${DateTime.now().millisecondsSinceEpoch}',
+                      idEmpresa: idEmpresa,
+                      patente: patenteCtrl.text.trim().toUpperCase(),
+                      marca: marcaCtrl.text.trim().isEmpty ? null : marcaCtrl.text.trim(),
+                      modelo: modeloCtrl.text.trim().isEmpty ? null : modeloCtrl.text.trim(),
+                      anio: int.tryParse(anioCtrl.text.trim()),
+                      categoriaPeaje: selectedCategoria,
+                      rendimientoKmPorLitro: rendKm,
+                      costoMantenimientoPorKm: costoMaint,
+                      capacidadEstanqueLitros: capEstanque,
+                      tieneEquipoAuxiliar: tieneAuxiliar,
+                      tipoEquipoAuxiliar: tieneAuxiliar ? 'Thermo King / Reefer' : null,
+                      identificadorAuxiliar: tieneAuxiliar ? idAuxiliarCtrl.text.trim() : null,
+                      capacidadEstanqueAuxiliar: capAux,
+                      consumoHoraAuxiliar: consumoAux,
+                      consumoRalentiLitrosHora: ralentiConsumo,
+                      maxMinutosRalentiAlerta: ralentiAlerta,
+                    )
+                  : vehiculoAEditar.copyWith(
+                      patente: patenteCtrl.text.trim().toUpperCase(),
+                      marca: marcaCtrl.text.trim().isEmpty ? null : marcaCtrl.text.trim(),
+                      modelo: modeloCtrl.text.trim().isEmpty ? null : modeloCtrl.text.trim(),
+                      anio: int.tryParse(anioCtrl.text.trim()),
+                      categoriaPeaje: selectedCategoria,
+                      rendimientoKmPorLitro: rendKm,
+                      costoMantenimientoPorKm: costoMaint,
+                      capacidadEstanqueLitros: capEstanque,
+                      tieneEquipoAuxiliar: tieneAuxiliar,
+                      tipoEquipoAuxiliar: tieneAuxiliar ? 'Thermo King / Reefer' : vehiculoAEditar.tipoEquipoAuxiliar,
+                      identificadorAuxiliar: tieneAuxiliar ? idAuxiliarCtrl.text.trim() : vehiculoAEditar.identificadorAuxiliar,
+                      capacidadEstanqueAuxiliar: capAux ?? vehiculoAEditar.capacidadEstanqueAuxiliar,
+                      consumoHoraAuxiliar: consumoAux,
+                      consumoRalentiLitrosHora: ralentiConsumo,
+                      maxMinutosRalentiAlerta: ralentiAlerta,
+                    );
 
               if (vehiculoAEditar == null) {
                 await ref.read(adminRepositoryProvider).addVehicle(vehicle);
@@ -425,6 +435,7 @@ class FlotaAdminView extends ConsumerWidget {
     idAuxiliarCtrl.dispose();
     capAuxiliarCtrl.dispose();
     consumoAuxCtrl.dispose();
+    costoMantenimientoCtrl.dispose();
   }
 
   TextFormField _dialogField(

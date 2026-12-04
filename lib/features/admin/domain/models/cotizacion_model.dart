@@ -138,7 +138,7 @@ class CotizacionModel {
       costoTotalReal: (map['costoTotalReal'] as num?)?.toDouble() ?? 0.0,
       margenNetoReal: (map['margenNetoReal'] as num?)?.toDouble() ?? 0.0,
       margenPorcentaje: (map['margenPorcentaje'] as num?)?.toDouble() ?? 0.0,
-      cpk: (map['cpk'] as num?)?.toDouble() ?? 0.0,
+      cpk: (map['tarifaPorKm'] as num?)?.toDouble() ?? (map['cpk'] as num?)?.toDouble() ?? 0.0,
       tarifaMinimaSugerida: (map['tarifaMinimaSugerida'] as num?)?.toDouble() ?? 0.0,
       idaYVuelta: map['idaYVuelta'] ?? false,
       estado: map['estado'] ?? 'borrador',

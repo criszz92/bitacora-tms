@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:intl/intl.dart';
 import '../providers/admin_provider.dart';
+import '../../domain/services/cierre_mensual_service.dart';
 import '../../../trips/domain/models/trip_model.dart';
 import '../../../trips/domain/models/expense_model.dart';
 import '../../../trips/domain/models/vehicle_model.dart';
@@ -23,7 +24,6 @@ class MonthlyReportsView extends ConsumerStatefulWidget {
 
 class _MonthlyReportsViewState extends ConsumerState<MonthlyReportsView> with SingleTickerProviderStateMixin {
   late TabController _tabController;
-  String? _filterVehicleId; // null = Toda la flota
 
   @override
   void initState() {
@@ -50,9 +50,6 @@ class _MonthlyReportsViewState extends ConsumerState<MonthlyReportsView> with Si
     final driversAsync = ref.watch(choferesProvider);
     final summaryAsync = ref.watch(financialSummaryProvider);
 
-    final allTrips = ref.watch(allTripsProvider).value ?? [];
-    final allExpenses = ref.watch(allExpensesProvider).value ?? [];
-
     final config = configAsync.value ?? CompanyConfigModel(idEmpresa: '');
     final vehicles = vehiclesAsync.value ?? [];
     final trips = tripsAsync.value ?? [];
@@ -61,30 +58,48 @@ class _MonthlyReportsViewState extends ConsumerState<MonthlyReportsView> with Si
     final drivers = driversAsync.value ?? [];
     final summary = summaryAsync.value ?? {};
 
+    final windowData = ref.watch(threeMonthsWindowProvider).value;
+    final windowTrips = windowData?.trips ?? trips;
+    final windowExpenses = windowData?.expenses ?? expenses;
+    final double windowInitialRemanente = windowData?.initialRemanente ?? config.remanenteCreditoFiscalAcumulado;
+    final Map<String, CierreMensualModel> windowCierres = windowData?.cierres ?? const {};
+
+    final selectedVehicleId = ref.watch(selectedVehicleProvider);
+    final VehicleModel? selectedVehicleObj = selectedVehicleId != null
+        ? vehicles.where((v) => v.id == selectedVehicleId).firstOrNull
+        : null;
+    final String? filterVehicleId = selectedVehicleObj?.id;
+
     // Filtrado por unidad si se selecciona una específica (normalizado ID vs Patente)
-    final filteredTrips = _filterVehicleId == null
+    final filteredTrips = selectedVehicleObj == null
         ? trips
-        : trips.where((t) => TmsBackbone.canonicalVehicleKey(t.vehicleId, vehicles) == _filterVehicleId).toList();
-    final filteredExpenses = _filterVehicleId == null
+        : trips.where((t) => TmsBackbone.matchesVehicle(t.vehicleId, selectedVehicleObj)).toList();
+    final filteredExpenses = selectedVehicleObj == null
         ? expenses
-        : expenses.where((e) => TmsBackbone.canonicalVehicleKey(e.vehicleId, vehicles) == _filterVehicleId).toList();
+        : expenses.where((e) => TmsBackbone.matchesVehicle(e.vehicleId, selectedVehicleObj)).toList();
 
     // ─── CÁLCULO DE HISTORIAL DE 3 MESES PARA COMPARATIVAS ───
     final List<Map<String, dynamic>> history3Months = _calculate3MonthsHistory(
       selectedMonth,
-      allTrips,
-      allExpenses,
+      windowTrips,
+      windowExpenses,
       drivers,
       vehicles,
       config,
+      initialRemanente: windowInitialRemanente,
+      cierres: windowCierres,
+      selectedVehicleId: filterVehicleId,
     );
 
-    final filteredVehicles = _filterVehicleId == null
+    final filteredVehicles = selectedVehicleObj == null
         ? vehicles
-        : vehicles.where((v) => v.id == _filterVehicleId).toList();
-    final filteredIncidencias = _filterVehicleId == null
+        : [selectedVehicleObj];
+    final filteredIncidencias = selectedVehicleObj == null
         ? incidencias
-        : incidencias.where((i) => TmsBackbone.canonicalVehicleKey(i.vehicleId.isNotEmpty ? i.vehicleId : i.vehiclePatente, vehicles) == _filterVehicleId).toList();
+        : incidencias.where((i) => TmsBackbone.matchesVehicle(
+            i.vehicleId.isNotEmpty ? i.vehicleId : i.vehiclePatente,
+            selectedVehicleObj,
+          )).toList();
 
     // ─── CÁLCULO DE ESTADÍSTICAS POR UNIDAD (FLOTA) ───
     final List<Map<String, dynamic>> vehicleStats = _calculateVehicleStats(
@@ -140,14 +155,14 @@ class _MonthlyReportsViewState extends ConsumerState<MonthlyReportsView> with Si
                       ),
                       child: DropdownButtonHideUnderline(
                         child: DropdownButton<String?>(
-                          value: _filterVehicleId,
+                          value: filterVehicleId,
                           dropdownColor: const Color(0xFF1E1E1E),
                           icon: const Icon(Icons.local_shipping, color: Colors.orange, size: 18),
                           items: [
                             const DropdownMenuItem(value: null, child: Text('Toda la Flota', style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold))),
                             ...vehicles.map((v) => DropdownMenuItem(value: v.id, child: Text(v.patente, style: const TextStyle(color: Colors.white)))),
                           ],
-                          onChanged: (val) => setState(() => _filterVehicleId = val),
+                          onChanged: (val) => ref.read(selectedVehicleProvider.notifier).setVehicle(val),
                         ),
                       ),
                     ),
@@ -241,7 +256,11 @@ class _MonthlyReportsViewState extends ConsumerState<MonthlyReportsView> with Si
               child: TabBarView(
                 controller: _tabController,
                 children: [
-                  _buildTabResumenYComparativa(summary, history3Months),
+                  _buildTabResumenYComparativa(
+                    summary,
+                    history3Months,
+                    isVehicleFiltered: filterVehicleId != null,
+                  ),
                   _buildTabRadiografiaPorUnidad(vehicleStats),
                   _buildTabMatrizRutas(routeStats),
                   _buildTabIncidenciasYTaller(incidencias, selectedMonth, vehicles),
@@ -255,7 +274,15 @@ class _MonthlyReportsViewState extends ConsumerState<MonthlyReportsView> with Si
   }
 
   // ─── PESTAÑA 1: RESUMEN Y COMPARATIVA TRIMESTRAL ───
-  Widget _buildTabResumenYComparativa(Map<String, double> summary, List<Map<String, dynamic>> history) {
+  Widget _buildTabResumenYComparativa(
+    Map<String, double> summary,
+    List<Map<String, dynamic>> history, {
+    bool isVehicleFiltered = false,
+  }) {
+    final double f29EmpresaMes = history.isNotEmpty
+        ? ((history.last['f29Empresa'] as num?)?.toDouble() ?? (summary['totalF29Pagar'] ?? 0.0))
+        : (summary['totalF29Pagar'] ?? 0.0);
+
     return SingleChildScrollView(
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -265,16 +292,38 @@ class _MonthlyReportsViewState extends ConsumerState<MonthlyReportsView> with Si
             children: [
               _metricCard('Facturación Neta', _fmt(summary['ingresosNetos']), Colors.blueAccent, Icons.receipt_long),
               const SizedBox(width: 14),
-              _metricCard('Gastos Operativos', _fmt(summary['gastosNetos']), Colors.orangeAccent, Icons.trending_down),
+              _metricCard(
+                'Gastos Operativos',
+                _fmt(summary['gastosNetos']),
+                Colors.orangeAccent,
+                Icons.trending_down,
+                subtitle: 'Personal: ${_fmt(summary['costosPersonal'])}',
+              ),
               const SizedBox(width: 14),
               _metricCard('EBITDA Operacional', _fmt(summary['resultadoOperacional']), Colors.greenAccent, Icons.check_circle_outline,
                   subtitle: 'Margen: ${(summary['margenOperacional'] ?? 0).toStringAsFixed(1)}%'),
               const SizedBox(width: 14),
-              _metricCard('F29 a Pagar (Día 20)', _fmt(summary['totalF29Pagar']), Colors.purpleAccent, Icons.account_balance,
-                  subtitle: (summary['nuevoRemanenteFavor'] ?? 0) > 0 ? 'Remanente mes sig: ${_fmt(summary['nuevoRemanenteFavor'])}' : null),
+              _metricCard(
+                isVehicleFiltered ? 'F29 Empresa (Global)' : 'F29 a Pagar (Día 20)',
+                _fmt(f29EmpresaMes),
+                Colors.purpleAccent,
+                Icons.account_balance,
+                subtitle: isVehicleFiltered
+                    ? 'Impuesto consolidado flota'
+                    : ((summary['nuevoRemanenteFavor'] ?? 0) > 0
+                        ? 'Remanente mes sig: ${_fmt(summary['nuevoRemanenteFavor'])}'
+                        : null),
+              ),
               const SizedBox(width: 14),
-              _metricCard('Caja Libre (Con IVA)', _fmt(summary['flujoCajaReal']), Colors.cyanAccent, Icons.savings_outlined,
-                  subtitle: 'Sin IVA: ${_fmt(summary['flujoCajaSinIva'])}'),
+              _metricCard(
+                isVehicleFiltered ? 'Flujo Unidad (Sin F29)' : 'Caja Libre (Con IVA)',
+                _fmt(isVehicleFiltered ? summary['flujoCajaSinIva'] : summary['flujoCajaReal']),
+                Colors.cyanAccent,
+                Icons.savings_outlined,
+                subtitle: isVehicleFiltered
+                    ? 'Contribución neta post-PPM'
+                    : 'Sin IVA: ${_fmt(summary['flujoCajaSinIva'])}',
+              ),
             ],
           ),
 
@@ -329,11 +378,18 @@ class _MonthlyReportsViewState extends ConsumerState<MonthlyReportsView> with Si
                               ],
                             ),
                             const Divider(color: Colors.white12, height: 16),
-                            _dataRow('Facturación:', _fmt(h['ingresosNetos'])),
-                            _dataRow('Gastos Totales:', _fmt(h['gastosBrutos'])),
+                            _dataRow('Facturación Neta:', _fmt(h['ingresosNetos'])),
+                            _dataRow('Gastos Oper. Netos:', _fmt(h['gastosNetos'])),
+                            _dataRow('Costos de Personal:', _fmt(h['costosPersonal'])),
                             _dataRow('Margen EBITDA:', _fmt(h['resultadoOperacional']), isBold: true, color: Colors.greenAccent),
-                            _dataRow('F29 Pagado:', _fmt(h['f29'])),
-                            _dataRow('Caja en Banco:', _fmt(h['flujoCajaReal']), isBold: true, color: Colors.cyanAccent),
+                            const Divider(color: Colors.white10, height: 12),
+                            _dataRow('F29 Empresa:', _fmt(h['f29Empresa']), color: Colors.purpleAccent),
+                            _dataRow(
+                              isVehicleFiltered ? 'Flujo Unidad (Sin F29):' : 'Caja Libre Empresa:',
+                              _fmt(isVehicleFiltered ? h['flujoCajaSinIva'] : h['flujoCajaReal']),
+                              isBold: true,
+                              color: Colors.cyanAccent,
+                            ),
                           ],
                         ),
                       ),
@@ -598,52 +654,99 @@ class _MonthlyReportsViewState extends ConsumerState<MonthlyReportsView> with Si
 
   List<Map<String, dynamic>> _calculate3MonthsHistory(
     DateTime currentMonth,
-    List<TripModel> allTrips,
-    List<ExpenseModel> allExpenses,
+    List<TripModel> windowTrips,
+    List<ExpenseModel> windowExpenses,
     List<UserModel> drivers,
     List<VehicleModel> vehicles,
-    CompanyConfigModel config,
-  ) {
+    CompanyConfigModel config, {
+    double? initialRemanente,
+    Map<String, CierreMensualModel> cierres = const {},
+    String? selectedVehicleId,
+  }) {
     final List<DateTime> months = [];
     for (int i = 2; i >= 0; i--) {
       months.add(DateTime(currentMonth.year, currentMonth.month - i, 1));
     }
 
-    double remanenteArrastre = config.remanenteCreditoFiscalAcumulado;
+    double remanenteArrastre = initialRemanente ?? config.remanenteCreditoFiscalAcumulado;
 
     return months.map((m) {
       final mKey = "${m.year}-${m.month.toString().padLeft(2, '0')}";
       final mStart = DateTime(m.year, m.month, 1);
       final mEnd = DateTime(m.year, m.month + 1, 1);
 
-      final mTrips = allTrips.where((t) => t.startDate.isAfter(mStart.subtract(const Duration(seconds: 1))) && t.startDate.isBefore(mEnd)).toList();
-      final mExpenses = allExpenses.where((e) => e.date.isAfter(mStart.subtract(const Duration(seconds: 1))) && e.date.isBefore(mEnd)).toList();
+      final mCompanyTrips = windowTrips.where((t) => t.startDate.isAfter(mStart.subtract(const Duration(seconds: 1))) && t.startDate.isBefore(mEnd)).toList();
+      final mCompanyExpenses = windowExpenses.where((e) => e.date.isAfter(mStart.subtract(const Duration(seconds: 1))) && e.date.isBefore(mEnd)).toList();
 
       final mUtm = config.utmHistory[mKey] ?? config.valorUTM;
       final mDiesel = config.dieselHistory[mKey] ?? config.precioDieselNeto;
 
-      final mSummary = ChileanFinancialCalculator.calculateCompanySummary(
-        allDrivers: drivers,
-        monthlyTrips: mTrips,
-        directExpenses: mExpenses,
-        config: config,
-        vehicles: vehicles,
-        customUtmValue: mUtm,
-        customDieselValue: mDiesel,
-        customRemanenteAnterior: remanenteArrastre,
-      );
+      final cierre = cierres[mKey];
+      final Map<String, double> companySummary;
+      if (cierre != null) {
+        companySummary = {
+          'ingresosNetos': cierre.ingresosNetos,
+          'gastosNetos': cierre.gastosNetos,
+          'costosPersonal': cierre.costosPersonal,
+          'gastosBrutos': cierre.gastosBrutos,
+          'resultadoOperacional': cierre.resultadoOperacional,
+          'totalF29Pagar': cierre.totalF29Pagar,
+          'flujoCajaReal': cierre.flujoCajaReal,
+          'flujoCajaSinIva': cierre.flujoCajaSinIva,
+          'nuevoRemanenteFavor': cierre.nuevoRemanenteFavor,
+        };
+      } else {
+        companySummary = ChileanFinancialCalculator.calculateCompanySummary(
+          allDrivers: drivers,
+          monthlyTrips: mCompanyTrips,
+          directExpenses: mCompanyExpenses,
+          config: config,
+          vehicles: vehicles,
+          customUtmValue: mUtm,
+          customDieselValue: mDiesel,
+          customRemanenteAnterior: remanenteArrastre,
+        );
+      }
 
-      remanenteArrastre = mSummary['nuevoRemanenteFavor'] ?? 0.0;
+      final double remanentePrevioMes = remanenteArrastre;
+      remanenteArrastre = companySummary['nuevoRemanenteFavor'] ?? 0.0;
+
+      final VehicleModel? selectedVehicleObj = selectedVehicleId != null
+          ? TmsBackbone.findVehicle(selectedVehicleId, vehicles)
+          : null;
+      final bool isUnitFiltered = selectedVehicleObj != null;
+      final mTrips = isUnitFiltered
+          ? mCompanyTrips.where((t) => TmsBackbone.matchesVehicle(t.vehicleId, selectedVehicleObj)).toList()
+          : mCompanyTrips;
+      final mExpenses = isUnitFiltered
+          ? mCompanyExpenses.where((e) => TmsBackbone.matchesVehicle(e.vehicleId, selectedVehicleObj)).toList()
+          : mCompanyExpenses;
+
+      final mSummary = isUnitFiltered
+          ? ChileanFinancialCalculator.calculateCompanySummary(
+              allDrivers: drivers,
+              monthlyTrips: mTrips,
+              directExpenses: mExpenses,
+              config: config,
+              vehicles: vehicles,
+              customUtmValue: mUtm,
+              customDieselValue: mDiesel,
+              customRemanenteAnterior: remanentePrevioMes,
+            )
+          : companySummary;
 
       return {
         'mesLabel': DateFormat('MMM yyyy', 'es_CL').format(m).toUpperCase(),
         'isCurrent': m.year == currentMonth.year && m.month == currentMonth.month,
         'viajes': mTrips.length,
         'ingresosNetos': mSummary['ingresosNetos'] ?? 0.0,
+        'gastosNetos': mSummary['gastosNetos'] ?? 0.0,
+        'costosPersonal': mSummary['costosPersonal'] ?? 0.0,
         'gastosBrutos': mSummary['gastosBrutos'] ?? 0.0,
         'resultadoOperacional': mSummary['resultadoOperacional'] ?? 0.0,
-        'f29': mSummary['totalF29Pagar'] ?? 0.0,
+        'f29Empresa': companySummary['totalF29Pagar'] ?? 0.0,
         'flujoCajaReal': mSummary['flujoCajaReal'] ?? 0.0,
+        'flujoCajaSinIva': mSummary['flujoCajaSinIva'] ?? 0.0,
       };
     }).toList();
   }
@@ -659,8 +762,8 @@ class _MonthlyReportsViewState extends ConsumerState<MonthlyReportsView> with Si
     final diasHabilesTotalesMes = ChileanHolidays.getDiasHabilesMes(selectedMonth.year, selectedMonth.month);
 
     return vehicles.map((v) {
-      final vTrips = trips.where((t) => t.vehicleId == v.id || t.vehicleId == v.patente).toList();
-      final vExpenses = expenses.where((e) => e.vehicleId == v.id || e.vehicleId == v.patente).toList();
+      final vTrips = trips.where((t) => TmsBackbone.matchesVehicle(t.vehicleId, v)).toList();
+      final vExpenses = expenses.where((e) => TmsBackbone.matchesVehicle(e.vehicleId, v)).toList();
 
       double km = 0;
       for (final t in vTrips) {
@@ -684,7 +787,8 @@ class _MonthlyReportsViewState extends ConsumerState<MonthlyReportsView> with Si
 
       // Días en Taller calculados por incidencias del mes
       final vIncidencias = incidencias.where((i) {
-        final matchesVehicle = i.vehicleId == v.id || i.vehiclePatente == v.patente;
+        final idOrPlate = i.vehicleId.isNotEmpty ? i.vehicleId : i.vehiclePatente;
+        final matchesVehicle = TmsBackbone.matchesVehicle(idOrPlate, v);
         final d = i.fecha;
         return matchesVehicle && d.year == selectedMonth.year && d.month == selectedMonth.month;
       }).toList();
@@ -697,7 +801,7 @@ class _MonthlyReportsViewState extends ConsumerState<MonthlyReportsView> with Si
       final diasOperativos = (diasHabilesTotalesMes - diasTaller).clamp(0, diasHabilesTotalesMes);
       final tasaDisponibilidad = diasHabilesTotalesMes > 0 ? (diasOperativos / diasHabilesTotalesMes) * 100 : 100.0;
 
-      final costoKm = v.costoMantenimientoPorKm ?? 49.0;
+      final costoKm = TmsBackbone.resolveMaintenanceCostPerKm(v, config);
       final desgasteTeorico = km * costoKm;
       final saldoMantenimiento = desgasteTeorico - gastoTallerReal;
 

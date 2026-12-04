@@ -4,6 +4,7 @@ enum ServiceRequestStatus { pending, assigned, rejected, completed }
 
 class ServiceRequest {
   final String id;
+  final String idEmpresa;
   final String clientName;
   final String origin;
   final String destination;
@@ -20,6 +21,7 @@ class ServiceRequest {
 
   ServiceRequest({
     required this.id,
+    this.idEmpresa = '',
     required this.clientName,
     required this.origin,
     required this.destination,
@@ -39,6 +41,7 @@ class ServiceRequest {
     final data = doc.data() as Map<String, dynamic>;
     return ServiceRequest(
       id: doc.id,
+      idEmpresa: data['idEmpresa'] ?? '',
       clientName: data['clientName'] ?? 'Desconocido',
       origin: data['origin'] ?? 'No especificado',
       destination: data['destination'] ?? 'No especificado',
@@ -60,6 +63,7 @@ class ServiceRequest {
 
   Map<String, dynamic> toFirestore() {
     return {
+      'idEmpresa': idEmpresa,
       'clientName': clientName,
       'origin': origin,
       'destination': destination,

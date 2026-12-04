@@ -25,6 +25,98 @@ class LocationService {
   static const String _trackingActiveKey = 'is_tracking_active';
   static const String _currentTripIdKey = 'current_trip_id';
   static const String _currentEmpresaIdKey = 'current_empresa_id';
+  static const String _cabinForegroundKey = 'cabin_navigator_foreground';
+
+  static StreamController<({double latitude, double longitude, double heading, double speed})>?
+      _fallbackPosController;
+  static StreamSubscription<Position>? _fallbackGeoSub;
+  static StreamSubscription<dynamic>? _ipcForwardSub;
+
+  /// Notifica al servicio GPS si CabinNavigatorScreen está activo en primer plano.
+  /// Cuando está en primer plano se suspenden los envíos de puntos a Firestore, manteniendo el mismo stream hardware.
+  static Future<void> setCabinForeground(bool active) async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setBool(_cabinForegroundKey, active);
+    FlutterBackgroundService().invoke('setCabinForeground', {'active': active});
+  }
+
+  /// Retorna la última posición conocida o actual sin abrir streams paralelos de Geolocator.
+  static Future<LatLng?> getQuickPosition() async {
+    try {
+      final last = await Geolocator.getLastKnownPosition();
+      if (last != null) return LatLng(last.latitude, last.longitude);
+      final perm = await Geolocator.checkPermission();
+      if (perm == LocationPermission.denied || perm == LocationPermission.deniedForever) {
+        return null;
+      }
+      final current = await Geolocator.getCurrentPosition(
+        locationSettings: const LocationSettings(accuracy: LocationAccuracy.high),
+      ).timeout(const Duration(seconds: 5));
+      return LatLng(current.latitude, current.longitude);
+    } catch (_) {
+      final prefs = await SharedPreferences.getInstance();
+      final lat = prefs.getDouble(_lastLatKey);
+      final lng = prefs.getDouble(_lastLngKey);
+      if (lat != null && lng != null && lat != 0.0 && lng != 0.0) {
+        return LatLng(lat, lng);
+      }
+      return null;
+    }
+  }
+
+  /// Stream unificado de posición GPS para CabinNavigatorScreen (distanceFilter: 10 m fijo).
+  /// Reutiliza el único stream del servicio background vía IPC si está corriendo, evitando cortes al reiniciar hardware.
+  static Stream<({double latitude, double longitude, double heading, double speed})>
+      watchUnifiedPositions() async* {
+    final service = FlutterBackgroundService();
+    bool bgRunning = false;
+    try {
+      bgRunning = await service.isRunning();
+    } catch (_) {}
+
+    if (bgRunning) {
+      yield* service.on('update').where((e) => e != null && e['latitude'] != null && e['longitude'] != null).map((e) {
+        return (
+          latitude: (e!['latitude'] as num).toDouble(),
+          longitude: (e['longitude'] as num).toDouble(),
+          heading: (e['heading'] as num?)?.toDouble() ?? 0.0,
+          speed: (e['speed'] as num?)?.toDouble() ?? 0.0,
+        );
+      });
+      return;
+    }
+
+    // Fallback en memoria si el Foreground Service no estaba activo: un único stream compartido con distanceFilter: 10
+    _fallbackPosController ??=
+        StreamController<({double latitude, double longitude, double heading, double speed})>.broadcast(
+      onListen: () {
+        if (_fallbackGeoSub != null) return;
+        _fallbackGeoSub = Geolocator.getPositionStream(
+          locationSettings: const LocationSettings(
+            accuracy: LocationAccuracy.high,
+            distanceFilter: 10,
+          ),
+        ).listen((pos) {
+          _fallbackPosController?.add((
+            latitude: pos.latitude,
+            longitude: pos.longitude,
+            heading: pos.heading,
+            speed: pos.speed,
+          ));
+        }, onError: (_) {});
+      },
+      onCancel: () {
+        if (_fallbackPosController?.hasListener == false) {
+          _fallbackGeoSub?.cancel();
+          _fallbackGeoSub = null;
+          _ipcForwardSub?.cancel();
+          _ipcForwardSub = null;
+        }
+      },
+    );
+
+    yield* _fallbackPosController!.stream;
+  }
 
   /// Verifica y solicita permisos GPS.
   /// Retorna un [LocationPermissionResult] detallado para que la UI
@@ -140,6 +232,12 @@ class LocationService {
     });
 
     final List<Map<String, dynamic>> pointsBuffer = [];
+    bool isCabinForeground = prefs.getBool(_cabinForegroundKey) ?? false;
+    LatLng? lastFirestorePoint;
+
+    service.on('setCabinForeground').listen((event) {
+      isCabinForeground = (event?['active'] as bool?) ?? false;
+    });
 
     // Actualizar notificación inmediatamente para confirmar que el servicio arrancó
     if (service is AndroidServiceInstance) {
@@ -149,12 +247,12 @@ class LocationService {
       );
     }
 
-    // Escuchar actualizaciones de ubicación
+    // Stream único GPS con distanceFilter: 10 m fijo (sin reiniciar hardware)
     try {
       Geolocator.getPositionStream(
         locationSettings: AndroidSettings(
           accuracy: LocationAccuracy.high,
-          distanceFilter: 30, // Cada 30 metros
+          distanceFilter: 10, // Cada 10 metros fijo
           foregroundNotificationConfig: const ForegroundNotificationConfig(
             notificationTitle: "Bitácora Telemetría",
             notificationText: "Rastreando ruta en segundo plano",
@@ -164,7 +262,19 @@ class LocationService {
       ).listen((Position position) async {
         await prefs.reload();
         final isTracking = prefs.getBool(_trackingActiveKey) ?? false;
-        if (!isTracking) return;
+        isCabinForeground = prefs.getBool(_cabinForegroundKey) ?? isCabinForeground;
+
+        // Si no hay viaje activo en tracking, solo emitimos posición a 10 m si CabinNavigator/Monitor está escuchando
+        if (!isTracking) {
+          service.invoke('update', {
+            "distance": prefs.getDouble(_distanceKey) ?? 0.0,
+            "latitude": position.latitude,
+            "longitude": position.longitude,
+            "heading": position.heading,
+            "speed": position.speed,
+          });
+          return;
+        }
 
         final String? tripId = prefs.getString(_currentTripIdKey);
 
@@ -188,14 +298,22 @@ class LocationService {
         await prefs.setDouble(_lastLatKey, position.latitude);
         await prefs.setDouble(_lastLngKey, position.longitude);
 
-        // AGREGAR AL BUFFER LOCAL
-        pointsBuffer.add({
-          'lat': position.latitude,
-          'lng': position.longitude,
-          'timestamp': DateTime.now().toIso8601String(),
-          'speed': position.speed,
-          'accuracy': position.accuracy,
-        });
+        // Filtro lógico >= 30 m solo para subir puntos a Firestore cuando CabinNavigatorScreen NO está en primer plano
+        final currentLatLng = LatLng(position.latitude, position.longitude);
+        final distSinceLastUpload = lastFirestorePoint == null
+            ? 999.0
+            : distanceCalculator.as(LengthUnit.Meter, lastFirestorePoint!, currentLatLng);
+
+        if (!isCabinForeground && distSinceLastUpload >= 30.0) {
+          lastFirestorePoint = currentLatLng;
+          pointsBuffer.add({
+            'lat': position.latitude,
+            'lng': position.longitude,
+            'timestamp': DateTime.now().toIso8601String(),
+            'speed': position.speed,
+            'accuracy': position.accuracy,
+          });
+        }
 
         // SUBIR A FIRESTORE CADA 25 PUNTOS (Ahorro crítico de batería y reducción de 80% en escrituras Firestore)
         if (tripId != null && pointsBuffer.length >= 25) {
@@ -237,6 +355,8 @@ class LocationService {
           "distance": currentDistance,
           "latitude": position.latitude,
           "longitude": position.longitude,
+          "heading": position.heading,
+          "speed": position.speed,
         });
       }, onError: (error) {
         debugPrint("[GPS] Error en position stream: $error");

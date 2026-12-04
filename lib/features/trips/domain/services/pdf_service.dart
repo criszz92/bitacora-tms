@@ -5,6 +5,7 @@ import 'package:intl/intl.dart';
 import '../models/trip_model.dart';
 import '../../../auth/domain/models/user_model.dart';
 import 'package:bitacora/features/admin/domain/models/company_config_model.dart';
+import '../../../../core/utils/tms_backbone.dart';
 
 class PdfService {
   static Future<void> generateAndShareViaticosPdf(
@@ -17,18 +18,18 @@ class PdfService {
     final pdf = pw.Document();
     final currency = NumberFormat.currency(locale: 'es_CL', symbol: '\$', decimalDigits: 0);
     
-    // Preparar datos
-    final Map<String, List<TripModel>> tripsByDay = {};
-    for (final t in trips) {
-      final dayKey = '${t.startDate.year}-${t.startDate.month}-${t.startDate.day}';
-      tripsByDay.putIfAbsent(dayKey, () => []).add(t);
-    }
-
-    double total = 0;
-    for (final dayTrips in tripsByDay.values) {
-      bool existsLongTrip = dayTrips.any((t) => (t.totalKm ?? 0.0) >= config.umbralKilometrosViatico);
-      total += existsLongTrip ? (user.montoViaticoLargo ?? 10000) : (user.montoViaticoLocal ?? 6500);
-    }
+    // Preparar datos desde la Fuente de Verdad única (respeta isOperativo y config.tipoViatico)
+    final operativoTrips = trips.where((t) => t.isOperativo).toList();
+    final viaticoCalc = TmsBackbone.calculateTripsViaticos(
+      trips: trips,
+      driver: user,
+      config: config,
+    );
+    final double total = viaticoCalc.total;
+    final Set<String> activeDays = {
+      for (final t in operativoTrips)
+        '${t.startDate.year}-${t.startDate.month}-${t.startDate.day}',
+    };
     
     final periodStr = '${start.day}/${start.month}/${start.year} al ${end.day}/${end.month}/${end.year}';
 
@@ -89,8 +90,8 @@ class PdfService {
             pw.Row(
               mainAxisAlignment: pw.MainAxisAlignment.spaceBetween,
               children: [
-                _buildKpiCard('Total Viajes', '${trips.length}'),
-                _buildKpiCard('Total Días Rendidos', '${tripsByDay.length}'),
+                _buildKpiCard('Total Viajes', '${operativoTrips.length}'),
+                _buildKpiCard('Total Días Rendidos', '${activeDays.length}'),
                 _buildKpiCard('Total a Pagar', currency.format(total), color: PdfColors.green100),
               ],
             ),
@@ -120,27 +121,32 @@ class PdfService {
                   data: () {
                     final List<List<String>> rows = [];
                     final Map<String, bool> dayHasPaid = {};
-                    
+
                     // Asegurarnos de que los viajes estén ordenados cronológicamente
                     final sortedTrips = List<TripModel>.from(trips)
                       ..sort((a, b) => a.startDate.compareTo(b.startDate));
-                      
+
                     for (var t in sortedTrips) {
                       final km = t.totalKm ?? 0.0;
                       final isLong = km >= config.umbralKilometrosViatico;
                       final dayKey = '${t.startDate.year}-${t.startDate.month}-${t.startDate.day}';
                       String montoStr = '';
-                      
-                      // Forzamos POR_JORNADA siempre como regla de negocio
-                      if (dayHasPaid.containsKey(dayKey)) {
-                        montoStr = 'Incluido en Jornada';
+
+                      if (!t.isOperativo) {
+                        montoStr = 'No operativo (\$0)';
+                      } else if (config.tipoViatico == 'POR_VIAJE') {
+                        montoStr = currency.format(viaticoCalc.perTrip[t.id] ?? 0.0);
                       } else {
-                        final dayTrips = sortedTrips.where((tri) => 
-                          '${tri.startDate.year}-${tri.startDate.month}-${tri.startDate.day}' == dayKey).toList();
-                        final hasLong = dayTrips.any((tri) => (tri.totalKm ?? 0) >= config.umbralKilometrosViatico);
-                        final monto = hasLong ? (user.montoViaticoLargo ?? 10000) : (user.montoViaticoLocal ?? 6500);
-                        montoStr = currency.format(monto);
-                        dayHasPaid[dayKey] = true;
+                        if (dayHasPaid.containsKey(dayKey)) {
+                          montoStr = 'Incluido en Jornada';
+                        } else {
+                          final dayOpCount = sortedTrips.where((tri) =>
+                              tri.isOperativo &&
+                              '${tri.startDate.year}-${tri.startDate.month}-${tri.startDate.day}' == dayKey).length;
+                          final montoDia = (viaticoCalc.perTrip[t.id] ?? 0.0) * (dayOpCount > 0 ? dayOpCount : 1);
+                          montoStr = currency.format(montoDia);
+                          dayHasPaid[dayKey] = true;
+                        }
                       }
 
                       // Armado de Ruta completa de 3 puntos (INICIO -> CLIENTE -> DESTINO)
