@@ -157,16 +157,23 @@ class _FleetStatusTab extends ConsumerWidget {
       statusIcon = Icons.error_outline;
     }
 
-    // Calcular progreso CORRECTO:
-    // Si tenemos lastServiceOdometer, la barra va desde ese punto hasta el objetivo
-    // Si no, mostramos 0 (no tiene sentido mostrar sin punto de referencia)
-    double progressValue = 0.0;
-    if (nextService > 0 && lastService < nextService) {
-      final interval = nextService - lastService;
-      final traveled = vehicle.currentOdometer - lastService;
-      progressValue = (traveled / interval).clamp(0.0, 1.0);
-    } else if (nextService > 0 && vehicle.currentOdometer >= nextService) {
-      progressValue = 1.0; // Vencido
+    // Calcular progreso CORRECTO sobre el intervalo real de servicio (fallback 15.000 km)
+    const double intervalKm = 15000.0;
+    final double baseKm = (lastService > 0 && nextService > lastService)
+        ? lastService
+        : (nextService > 0 ? (nextService - intervalKm) : 0.0);
+    final double denom = nextService - baseKm;
+    final double progressValue = (nextService > 0 && denom > 0)
+        ? ((vehicle.currentOdometer - baseKm) / denom).clamp(0.0, 1.0)
+        : 0.0;
+
+    final Color progressColor;
+    if (progressValue < 0.70) {
+      progressColor = Colors.greenAccent;
+    } else if (progressValue <= 0.90) {
+      progressColor = Colors.amberAccent;
+    } else {
+      progressColor = Colors.redAccent;
     }
 
     return AnimatedContainer(
@@ -275,21 +282,19 @@ class _FleetStatusTab extends ConsumerWidget {
               ],
             ),
             const SizedBox(height: 6),
-            _buildProgressBar(progressValue, statusColor),
+            _buildProgressBar(progressValue, progressColor),
             const SizedBox(height: 4),
             // Etiquetas de referencia bajo la barra
             Row(
               mainAxisAlignment: MainAxisAlignment.spaceBetween,
               children: [
                 Text(
-                  lastService > 0
-                      ? '${NumberFormat('#,###').format(lastService.round())} km (último serv.)'
-                      : 'Inicio',
-                  style: const TextStyle(fontSize: 9, color: Colors.white24),
+                  '${NumberFormat('#,###').format(baseKm.toInt())} km (último)',
+                  style: const TextStyle(fontSize: 10, color: Colors.white54),
                 ),
                 Text(
-                  '${NumberFormat('#,###').format(nextService.round())} km (objetivo)',
-                  style: const TextStyle(fontSize: 9, color: Colors.white24),
+                  '${NumberFormat('#,###').format(nextService.toInt())} km (objetivo)',
+                  style: const TextStyle(fontSize: 10, color: Colors.white54),
                 ),
               ],
             ),
@@ -347,7 +352,7 @@ class _FleetStatusTab extends ConsumerWidget {
               top: 0,
               child: Container(width: 1, height: 10, color: Colors.white.withValues(alpha: 0.08)),
             ),
-            // Barra de progreso con gradiente
+            // Barra de progreso proporcional según zona (Verde <70%, Ámbar 70-90%, Rojo >90%)
             AnimatedContainer(
               duration: const Duration(milliseconds: 500),
               curve: Curves.easeOut,
@@ -355,18 +360,9 @@ class _FleetStatusTab extends ConsumerWidget {
               width: width * progress,
               decoration: BoxDecoration(
                 borderRadius: BorderRadius.circular(5),
-                gradient: LinearGradient(
-                  colors: [
-                    Colors.greenAccent.withValues(alpha: 0.8),
-                    Colors.cyanAccent.withValues(alpha: 0.8),
-                    Colors.yellowAccent.withValues(alpha: 0.9),
-                    Colors.orangeAccent,
-                    Colors.redAccent,
-                  ],
-                  stops: const [0.0, 0.5, 0.75, 0.9, 1.0],
-                ),
+                color: currentColor,
                 boxShadow: [
-                  BoxShadow(color: currentColor.withValues(alpha: 0.4), blurRadius: 6, spreadRadius: 0),
+                  BoxShadow(color: currentColor.withValues(alpha: 0.45), blurRadius: 6, spreadRadius: 0),
                 ],
               ),
             ),

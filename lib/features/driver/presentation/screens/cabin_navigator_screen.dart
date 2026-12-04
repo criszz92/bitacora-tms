@@ -81,11 +81,15 @@ class _CabinNavigatorScreenState extends ConsumerState<CabinNavigatorScreen> {
   Timer? _directFallbackTimer;
 
   ll.LatLng _truckPosition = const ll.LatLng(-36.82699, -73.04977);
+  ll.LatLng? _originPosition;
+  bool _hasLiveGpsFix = false;
   double _truckHeading = 0.0;
   bool _followTruck = true;
   bool _is3DMode = true;
   bool _isMuted = false;
   bool _isLoadingRoute = false;
+  bool _isGeocodingStops = false;
+  String _geocodingStatus = '';
   bool _styleLoaded = false;
   int _currentWaypointIndex = 0;
 
@@ -154,12 +158,16 @@ class _CabinNavigatorScreenState extends ConsumerState<CabinNavigatorScreen> {
     try {
       final quickPos = await LocationService.getQuickPosition();
       if (quickPos != null && mounted) {
-        setState(() => _truckPosition = quickPos);
+        setState(() {
+          _truckPosition = quickPos;
+          _hasLiveGpsFix = true;
+        });
         if (_followTruck) _moveCameraToTruck();
       }
       _posSub?.cancel();
       _posSub = LocationService.watchUnifiedPositions().listen((pos) {
         if (!mounted) return;
+        _hasLiveGpsFix = true;
         _onPositionUpdate(
           ll.LatLng(pos.latitude, pos.longitude),
           pos.heading,
@@ -245,11 +253,34 @@ class _CabinNavigatorScreenState extends ConsumerState<CabinNavigatorScreen> {
       targetPos = _waypoints[_currentWaypointIndex].position;
     } else if (_activeRoutePoints.isNotEmpty) {
       targetPos = _activeRoutePoints.last;
+    } else {
+      final fallbackName = widget.destinationName.trim().isNotEmpty
+          ? widget.destinationName.trim()
+          : widget.clientName.trim();
+      if (fallbackName.isNotEmpty) {
+        setState(() {
+          _isGeocodingStops = true;
+          _geocodingStatus = 'Resolviendo destino "$fallbackName"...';
+        });
+        targetPos = await _routingService.geocodePlace(
+          fallbackName,
+          idEmpresa: _effectiveEmpresaId,
+        );
+        if (mounted) {
+          setState(() {
+            _isGeocodingStops = false;
+            _geocodingStatus = '';
+          });
+        }
+      }
     }
-    if (targetPos == null) {
+    if (targetPos == null || (targetPos.latitude == 0 && targetPos.longitude == 0)) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('Aún no hay coordenadas del destino activo')),
+          const SnackBar(
+            content: Text('No se encontraron coordenadas para el destino activo'),
+            backgroundColor: Color(0xFF1E2634),
+          ),
         );
       }
       return;
@@ -267,36 +298,24 @@ class _CabinNavigatorScreenState extends ConsumerState<CabinNavigatorScreen> {
     await ctrl.clearLines();
     await ctrl.clearCircles();
 
-    // T2: Tramo Futuro (Cian Neón)
+    // T2: Tramo Futuro proyectado (Cian tenue, strokeWidth: 4)
     if (_futureRoutePoints.length >= 2) {
       final pts = _futureRoutePoints.map(_toMl).toList();
       await ctrl.addLine(LineOptions(
         geometry: pts,
         lineColor: '#00E5FF',
-        lineWidth: 11.0,
-        lineOpacity: 0.25,
-      ));
-      await ctrl.addLine(LineOptions(
-        geometry: pts,
-        lineColor: '#00E5FF',
-        lineWidth: 4.5,
-        lineOpacity: 0.95,
+        lineWidth: 4.0,
+        lineOpacity: 0.65,
       ));
     }
 
-    // T1: Tramo Activo (Ámbar Neón)
+    // T1 / Activo: Tramo Activo (Naranja brillante, strokeWidth: 6)
     if (_activeRoutePoints.length >= 2) {
       final pts = _activeRoutePoints.map(_toMl).toList();
       await ctrl.addLine(LineOptions(
         geometry: pts,
         lineColor: '#FF9800',
-        lineWidth: 13.0,
-        lineOpacity: 0.28,
-      ));
-      await ctrl.addLine(LineOptions(
-        geometry: pts,
-        lineColor: '#FF9800',
-        lineWidth: 5.5,
+        lineWidth: 6.0,
         lineOpacity: 1.0,
       ));
     }
@@ -324,57 +343,135 @@ class _CabinNavigatorScreenState extends ConsumerState<CabinNavigatorScreen> {
     }
   }
 
-  /// Resuelve Cliente (primer destino) y Destino Final, y traza la ruta real.
-  Future<void> _autoBuildTripRoute() async {
+  bool _isValidCoord(ll.LatLng p) =>
+      p.latitude != 0 && p.longitude != 0 && !p.latitude.isNaN && !p.longitude.isNaN;
+
+  bool get _hasClientStop {
+    final client = CabinRoutingService.normalizePlaceQuery(widget.clientName).toUpperCase();
+    final origin = CabinRoutingService.normalizePlaceQuery(widget.originName).toUpperCase();
+    final dest = CabinRoutingService.normalizePlaceQuery(widget.destinationName).toUpperCase();
+    return client.isNotEmpty && client != origin && client != dest;
+  }
+
+  bool _isHitoInTramoT2(String hito) {
+    final h = hito.toLowerCase().trim();
+    return h.contains('ruta a destino') ||
+        h.contains('en destino') ||
+        h.contains('entrega') ||
+        h.contains('finaliz') ||
+        h.contains('retorno');
+  }
+
+  Future<ll.LatLng?> _resolveStopCoord(
+    String stopName, {
+    List<CabinWaypoint> presetWaypoints = const [],
+  }) async {
+    final cleanTarget = CabinRoutingService.normalizePlaceQuery(stopName).toUpperCase();
+    for (final wp in presetWaypoints) {
+      if (CabinRoutingService.normalizePlaceQuery(wp.name).toUpperCase() == cleanTarget &&
+          _isValidCoord(wp.position)) {
+        return wp.position;
+      }
+    }
+    return _routingService.geocodePlace(
+      stopName,
+      idEmpresa: _effectiveEmpresaId,
+      currentPosition: _hasLiveGpsFix && _isValidCoord(_truckPosition) ? _truckPosition : null,
+    );
+  }
+
+  /// Resuelve los tramos del viaje (3 puntos / 2 tramos si hay cliente intermedio,
+  /// o 2 puntos directos si no hay cliente) tomando siempre el GPS actual como Nodo 0.
+  Future<void> _autoBuildTripRoute({String? hitoOverride}) async {
     if (!mounted) return;
     setState(() {
       _isLoadingRoute = true;
-      _maneuverText = 'Buscando ruta...';
+      _isGeocodingStops = true;
+      _geocodingStatus = 'Resolviendo coordenadas de paradas...';
+      _maneuverText = 'Preparando ruta...';
     });
 
-    final statusLower = widget.initialStatusLabel.toLowerCase();
-    final alreadyPassedClient = statusLower.contains('destino') ||
-        statusLower.contains('descarga') ||
-        statusLower.contains('retorno');
+    final presetValidWaypoints = widget.waypoints.where((w) => _isValidCoord(w.position)).toList();
 
-    final hasClient = widget.clientName.trim().isNotEmpty &&
-        widget.clientName.trim().toUpperCase() != widget.destinationName.trim().toUpperCase();
+    // Nodo 0 (Inicio): siempre GPS actual si ya tiene fix válido; solo geocodifica origen si no hay fix aún.
+    if (_hasLiveGpsFix && _isValidCoord(_truckPosition)) {
+      _originPosition = _truckPosition;
+    } else if (widget.originName.trim().isNotEmpty) {
+      if (mounted) {
+        setState(() => _geocodingStatus = 'Ubicando punto de inicio...');
+      }
+      final originPos = await _resolveStopCoord(
+        widget.originName.trim(),
+        presetWaypoints: presetValidWaypoints,
+      );
+      if (originPos != null && _isValidCoord(originPos) && mounted) {
+        _originPosition = originPos;
+        _truckPosition = originPos;
+      }
+    }
 
-    final targets = <String>[];
-    if (hasClient && !alreadyPassedClient) {
-      targets.add(widget.clientName.trim());
-    }
-    if (widget.destinationName.trim().isNotEmpty) {
-      targets.add(widget.destinationName.trim());
-    }
+    final activeHito = hitoOverride ?? _lastSyncedHito ?? widget.initialStatusLabel;
+    final hasClient = _hasClientStop;
+    final isT2 = hasClient && _isHitoInTramoT2(activeHito);
+
+    final clientText = widget.clientName.trim();
+    final destText = widget.destinationName.trim();
 
     final resolvedWaypoints = <CabinWaypoint>[];
-    for (final t in targets) {
-      final pos = await _routingService.geocodePlace(t);
-      if (pos != null) {
-        resolvedWaypoints.add(CabinWaypoint(name: t, position: pos));
-      } else if (hasClient && !alreadyPassedClient && t == widget.clientName.trim()) {
+    if (hasClient) {
+      if (clientText.isNotEmpty) {
         if (!mounted) return;
-        setState(() {
-          _isLoadingRoute = false;
-          _maneuverText = 'Falta ubicación de cliente: "$t"';
-        });
-        return;
+        setState(() => _geocodingStatus = 'Geocodificando cliente: $clientText');
+        final cPos = await _resolveStopCoord(clientText, presetWaypoints: presetValidWaypoints);
+        if (cPos != null && _isValidCoord(cPos)) {
+          resolvedWaypoints.add(CabinWaypoint(name: clientText, position: cPos, completed: isT2));
+        }
+      }
+      if (destText.isNotEmpty) {
+        if (!mounted) return;
+        setState(() => _geocodingStatus = 'Geocodificando destino: $destText');
+        final dPos = await _resolveStopCoord(destText, presetWaypoints: presetValidWaypoints);
+        if (dPos != null && _isValidCoord(dPos)) {
+          resolvedWaypoints.add(CabinWaypoint(name: destText, position: dPos));
+        }
+      }
+    } else {
+      // Viaje directo de 2 nodos: GPS/Origen -> destinationName (sin duplicar)
+      final singleTarget = destText.isNotEmpty ? destText : clientText;
+      if (singleTarget.isNotEmpty) {
+        if (!mounted) return;
+        setState(() => _geocodingStatus = 'Geocodificando destino: $singleTarget');
+        final dPos = await _resolveStopCoord(singleTarget, presetWaypoints: presetValidWaypoints);
+        if (dPos != null && _isValidCoord(dPos)) {
+          resolvedWaypoints.add(CabinWaypoint(name: singleTarget, position: dPos));
+        }
       }
     }
 
     if (!mounted) return;
+    setState(() {
+      _isGeocodingStops = false;
+      _geocodingStatus = '';
+    });
+
     if (resolvedWaypoints.isEmpty) {
       setState(() {
         _isLoadingRoute = false;
-        _maneuverText = 'Sin coordenadas para "${targets.isNotEmpty ? targets.first : 'destino'}"';
+        _maneuverText = hasClient
+            ? 'Sin coordenadas para $clientText / $destText'
+            : 'Sin coordenadas para $destText';
       });
       return;
     }
 
+    int targetIdx = 0;
+    if (hasClient && isT2 && resolvedWaypoints.length > 1) {
+      targetIdx = resolvedWaypoints.length - 1;
+    }
+
     setState(() {
       _waypoints = resolvedWaypoints;
-      _currentWaypointIndex = 0;
+      _currentWaypointIndex = targetIdx;
     });
 
     await _recalculateRouteToCurrentWaypoint(isInitial: true);
@@ -409,18 +506,19 @@ class _CabinNavigatorScreenState extends ConsumerState<CabinNavigatorScreen> {
       idEmpresa: _effectiveEmpresaId,
     );
 
-    List<ll.LatLng> futurePts = [];
-    if (idx + 1 < _waypoints.length) {
-      final nextWp = _waypoints[idx + 1];
-      final secondRoute = await _routingService.fetchRoute(
-        originName: currentTargetWp.name,
-        destinationName: nextWp.name,
-        origin: currentTargetWp.position,
-        destination: nextWp.position,
+    final List<ll.LatLng> futurePts = [];
+    for (int i = idx; i < _waypoints.length - 1; i++) {
+      final fromWp = _waypoints[i];
+      final toWp = _waypoints[i + 1];
+      final nextRoute = await _routingService.fetchRoute(
+        originName: fromWp.name,
+        destinationName: toWp.name,
+        origin: fromWp.position,
+        destination: toWp.position,
         idEmpresa: _effectiveEmpresaId,
       );
-      if (secondRoute != null) {
-        futurePts = secondRoute.points;
+      if (nextRoute != null && nextRoute.points.isNotEmpty) {
+        futurePts.addAll(nextRoute.points);
       }
     }
 
@@ -468,14 +566,23 @@ class _CabinNavigatorScreenState extends ConsumerState<CabinNavigatorScreen> {
     if (q.isEmpty) return;
     setState(() {
       _isLoadingRoute = true;
+      _isGeocodingStops = true;
+      _geocodingStatus = 'Buscando "$q"...';
       _maneuverText = 'Buscando "$q"...';
     });
-    final pos = await _routingService.geocodePlace(q);
+    final pos = await _routingService.geocodePlace(q, idEmpresa: _effectiveEmpresaId);
+    if (!mounted) return;
+    setState(() {
+      _isGeocodingStops = false;
+      _geocodingStatus = '';
+    });
     if (pos == null) {
-      if (!mounted) return;
       setState(() => _isLoadingRoute = false);
       ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('No se encontró "$q" en el mapa')),
+        SnackBar(
+          content: Text('No se encontró "$q" en el mapa'),
+          backgroundColor: const Color(0xFF1E2634),
+        ),
       );
       return;
     }
@@ -598,12 +705,13 @@ class _CabinNavigatorScreenState extends ConsumerState<CabinNavigatorScreen> {
   void _fitOverview() {
     setState(() => _followTruck = false);
     final allPts = <ll.LatLng>[
-      _truckPosition,
-      ..._waypoints.map((w) => w.position),
-      ..._activeRoutePoints,
-      ..._futureRoutePoints,
+      if (_originPosition != null && _isValidCoord(_originPosition!)) _originPosition!,
+      if (_isValidCoord(_truckPosition)) _truckPosition,
+      ..._waypoints.map((w) => w.position).where(_isValidCoord),
+      ..._activeRoutePoints.where(_isValidCoord),
+      ..._futureRoutePoints.where(_isValidCoord),
     ];
-    if (allPts.length < 2) {
+    if (allPts.isEmpty) {
       _moveCameraToTruck();
       return;
     }
@@ -615,11 +723,19 @@ class _CabinNavigatorScreenState extends ConsumerState<CabinNavigatorScreen> {
       if (p.longitude < minLng) minLng = p.longitude;
       if (p.longitude > maxLng) maxLng = p.longitude;
     }
+    if ((maxLat - minLat).abs() < 0.002) {
+      minLat -= 0.005;
+      maxLat += 0.005;
+    }
+    if ((maxLng - minLng).abs() < 0.002) {
+      minLng -= 0.005;
+      maxLng += 0.005;
+    }
     _mapController?.animateCamera(
       CameraUpdate.newLatLngBounds(
         LatLngBounds(southwest: LatLng(minLat, minLng), northeast: LatLng(maxLat, maxLng)),
         left: 48,
-        top: 160,
+        top: 170,
         right: 72,
         bottom: 240,
       ),
@@ -709,47 +825,41 @@ class _CabinNavigatorScreenState extends ConsumerState<CabinNavigatorScreen> {
   }
 
   Future<void> _advanceWaypoint() async {
-    if (_currentWaypointIndex < _waypoints.length - 1) {
-      setState(() {
-        _waypoints[_currentWaypointIndex] = _waypoints[_currentWaypointIndex].copyWith(completed: true);
-        _currentWaypointIndex++;
-        _activeRoutePoints = [];
-      });
-      await _redrawMapLayers();
-      await _recalculateRouteToCurrentWaypoint();
-    }
     await widget.onAdvanceMilestone?.call();
+    if (!mounted) return;
+    final updatedHito = ref.read(activeTripProvider(widget.tripId))?.hitoActual;
+    if (updatedHito != null) {
+      _lastSyncedHito = updatedHito;
+    }
+    await _autoBuildTripRoute(hitoOverride: updatedHito);
   }
 
   @override
   Widget build(BuildContext context) {
     final liveTrip = ref.watch(activeTripProvider(widget.tripId));
     final currentHitoLabel = liveTrip?.hitoActual ?? _lastSyncedHito ?? widget.initialStatusLabel;
+    final hasClientStop = _hasClientStop;
+    final isT2Active = hasClientStop && _isHitoInTramoT2(currentHitoLabel);
 
     ref.listen<TripModel?>(activeTripProvider(widget.tripId), (prev, next) {
       if (next == null) return;
       final newHito = next.hitoActual;
       if (newHito != null && newHito != _lastSyncedHito) {
         _lastSyncedHito = newHito;
-        final hLower = newHito.toLowerCase();
-        final shouldAdvanceToDestination = _waypoints.length > 1 &&
-            _currentWaypointIndex == 0 &&
-            (hLower.contains('destino') || hLower.contains('descarga') || hLower.contains('ruta a destino'));
-        if (shouldAdvanceToDestination) {
-          setState(() {
-            _waypoints[0] = _waypoints[0].copyWith(completed: true);
-            _currentWaypointIndex = 1;
-            _activeRoutePoints = [];
-          });
-          _redrawMapLayers();
-          _recalculateRouteToCurrentWaypoint();
-        }
+        unawaited(_autoBuildTripRoute(hitoOverride: newHito));
       }
     });
 
-    final currentTarget = _waypoints.isNotEmpty
-        ? _waypoints[_currentWaypointIndex].name
-        : (widget.clientName.isNotEmpty ? widget.clientName : widget.destinationName);
+    final currentTarget = hasClientStop
+        ? (isT2Active ? widget.destinationName.trim() : widget.clientName.trim())
+        : (_waypoints.isNotEmpty
+            ? _waypoints[_currentWaypointIndex.clamp(0, _waypoints.length - 1)].name
+            : widget.destinationName.trim());
+    final hudHeaderTitle = hasClientStop
+        ? (isT2Active
+            ? 'Descargar en: ${widget.destinationName.trim()}'
+            : 'Cargar en: ${widget.clientName.trim()}')
+        : 'Destino: ${widget.destinationName.trim()}';
 
     return Scaffold(
       backgroundColor: const Color(0xFF0E131B),
@@ -797,116 +907,193 @@ class _CabinNavigatorScreenState extends ConsumerState<CabinNavigatorScreen> {
                   Container(
                     padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
                     decoration: BoxDecoration(
-                      color: const Color(0xFF141B26).withValues(alpha: 0.92),
+                      color: const Color(0xFF141B26).withValues(alpha: 0.94),
                       borderRadius: BorderRadius.circular(14),
                       border: Border.all(color: Colors.white12),
                     ),
-                    child: Row(
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
-                        IconButton(
-                          onPressed: () => Navigator.pop(context),
-                          padding: EdgeInsets.zero,
-                          constraints: const BoxConstraints(minWidth: 32, minHeight: 32),
-                          icon: const Icon(Icons.arrow_back, color: Colors.white70, size: 20),
-                        ),
-                        const SizedBox(width: 4),
-                        _isLoadingRoute
-                            ? const SizedBox(
-                                width: 26,
-                                height: 26,
-                                child: CircularProgressIndicator(strokeWidth: 2.5, color: Colors.amber),
-                              )
-                            : const Icon(Icons.turn_right, color: Color(0xFF4ADE80), size: 30),
-                        const SizedBox(width: 8),
-                        Expanded(
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              Text(
-                                _maneuverText,
-                                style: const TextStyle(color: Colors.white, fontSize: 15, fontWeight: FontWeight.bold),
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                              ),
-                              Text(
-                                _routeSummaryText.isNotEmpty ? _routeSummaryText : currentTarget,
-                                style: const TextStyle(color: Colors.white60, fontSize: 11),
-                                overflow: TextOverflow.ellipsis,
-                              ),
-                            ],
-                          ),
-                        ),
-                        const SizedBox(width: 6),
-                        Tooltip(
-                          message: 'Abrir en Google Maps',
-                          child: InkWell(
-                            onTap: _openExternalGoogleMaps,
-                            borderRadius: BorderRadius.circular(10),
-                            child: Container(
-                              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
-                              decoration: BoxDecoration(
-                                color: const Color(0xFF1E293B),
-                                borderRadius: BorderRadius.circular(10),
-                                border: Border.all(color: Colors.lightBlueAccent.withValues(alpha: 0.45)),
-                              ),
-                              child: const Row(
-                                mainAxisSize: MainAxisSize.min,
+                        // Fila 1: Volver + ícono de maniobra + destino activo completo (hasta 2 líneas)
+                        Row(
+                          crossAxisAlignment: CrossAxisAlignment.center,
+                          children: [
+                            IconButton(
+                              onPressed: () => Navigator.pop(context),
+                              padding: EdgeInsets.zero,
+                              constraints: const BoxConstraints(minWidth: 32, minHeight: 32),
+                              icon: const Icon(Icons.arrow_back, color: Colors.white70, size: 20),
+                            ),
+                            const SizedBox(width: 6),
+                            _isLoadingRoute
+                                ? const SizedBox(
+                                    width: 24,
+                                    height: 24,
+                                    child: CircularProgressIndicator(strokeWidth: 2.5, color: Colors.amber),
+                                  )
+                                : const Icon(Icons.turn_right, color: Color(0xFF4ADE80), size: 28),
+                            const SizedBox(width: 10),
+                            Expanded(
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
                                 children: [
-                                  Icon(Icons.map_outlined, color: Colors.lightBlueAccent, size: 16),
-                                  SizedBox(width: 4),
                                   Text(
-                                    'Maps',
-                                    style: TextStyle(
-                                      color: Colors.lightBlueAccent,
-                                      fontSize: 11,
+                                    hudHeaderTitle,
+                                    style: const TextStyle(
+                                      color: Colors.white,
+                                      fontSize: 15,
                                       fontWeight: FontWeight.bold,
+                                      height: 1.2,
                                     ),
+                                    maxLines: 2,
+                                    overflow: TextOverflow.ellipsis,
+                                  ),
+                                  const SizedBox(height: 2),
+                                  Text(
+                                    _routeSummaryText.isNotEmpty ? _routeSummaryText : _maneuverText,
+                                    style: const TextStyle(color: Colors.white70, fontSize: 11.5),
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
                                   ),
                                 ],
                               ),
                             ),
-                          ),
+                          ],
                         ),
-                        const SizedBox(width: 6),
-                        SizedBox(
-                          width: 100,
-                          height: 34,
-                          child: TextField(
-                            controller: _altSearchController,
-                            textInputAction: TextInputAction.search,
-                            onSubmitted: _searchAlternativeRoute,
-                            style: const TextStyle(color: Colors.white, fontSize: 12),
-                            decoration: InputDecoration(
-                              hintText: 'Buscar...',
-                              hintStyle: const TextStyle(color: Colors.white38, fontSize: 11),
-                              prefixIcon: IconButton(
-                                padding: EdgeInsets.zero,
-                                constraints: const BoxConstraints(),
-                                icon: const Icon(Icons.search, color: Colors.white70, size: 16),
-                                onPressed: () => _searchAlternativeRoute(_altSearchController.text),
-                              ),
-                              filled: true,
-                              fillColor: const Color(0xFF1E2634),
-                              contentPadding: EdgeInsets.zero,
-                              border: OutlineInputBorder(
+                        const SizedBox(height: 8),
+                        // Fila 2: Google Maps ("Solo ref. urbana") + Buscar + Chip de tramo activo (T1 / T2)
+                        Row(
+                          children: [
+                            Tooltip(
+                              message: 'Abrir en Google Maps',
+                              child: InkWell(
+                                onTap: _openExternalGoogleMaps,
                                 borderRadius: BorderRadius.circular(10),
-                                borderSide: BorderSide.none,
+                                child: Container(
+                                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                                  decoration: BoxDecoration(
+                                    color: const Color(0xFF1E293B),
+                                    borderRadius: BorderRadius.circular(10),
+                                    border: Border.all(color: Colors.lightBlueAccent.withValues(alpha: 0.45)),
+                                  ),
+                                  child: const Column(
+                                    mainAxisSize: MainAxisSize.min,
+                                    crossAxisAlignment: CrossAxisAlignment.start,
+                                    children: [
+                                      Row(
+                                        mainAxisSize: MainAxisSize.min,
+                                        children: [
+                                          Icon(Icons.map_outlined, color: Colors.lightBlueAccent, size: 14),
+                                          SizedBox(width: 4),
+                                          Text(
+                                            'Google Maps',
+                                            style: TextStyle(
+                                              color: Colors.lightBlueAccent,
+                                              fontSize: 11,
+                                              fontWeight: FontWeight.bold,
+                                            ),
+                                          ),
+                                        ],
+                                      ),
+                                      Text(
+                                        'Solo ref. urbana',
+                                        style: TextStyle(color: Colors.white54, fontSize: 9),
+                                      ),
+                                    ],
+                                  ),
+                                ),
                               ),
                             ),
-                          ),
+                            const SizedBox(width: 8),
+                            Expanded(
+                              child: SizedBox(
+                                height: 36,
+                                child: TextField(
+                                  controller: _altSearchController,
+                                  textInputAction: TextInputAction.search,
+                                  onSubmitted: _searchAlternativeRoute,
+                                  style: const TextStyle(color: Colors.white, fontSize: 12),
+                                  decoration: InputDecoration(
+                                    hintText: 'Buscar...',
+                                    hintStyle: const TextStyle(color: Colors.white38, fontSize: 11.5),
+                                    prefixIcon: IconButton(
+                                      padding: EdgeInsets.zero,
+                                      constraints: const BoxConstraints(),
+                                      icon: const Icon(Icons.search, color: Colors.white70, size: 16),
+                                      onPressed: () => _searchAlternativeRoute(_altSearchController.text),
+                                    ),
+                                    filled: true,
+                                    fillColor: const Color(0xFF1E2634),
+                                    contentPadding: EdgeInsets.zero,
+                                    border: OutlineInputBorder(
+                                      borderRadius: BorderRadius.circular(10),
+                                      borderSide: BorderSide.none,
+                                    ),
+                                  ),
+                                ),
+                              ),
+                            ),
+                            const SizedBox(width: 8),
+                            Container(
+                              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
+                              decoration: BoxDecoration(
+                                color: isT2Active
+                                    ? const Color(0xFF2D1F0D)
+                                    : const Color(0xFF132A2E),
+                                borderRadius: BorderRadius.circular(10),
+                                border: Border.all(
+                                  color: isT2Active
+                                      ? const Color(0xFFFF9800)
+                                      : const Color(0xFF2DD4BF),
+                                ),
+                              ),
+                              child: Text(
+                                hasClientStop ? (isT2Active ? 'T2' : 'T1') : 'T1',
+                                style: TextStyle(
+                                  color: isT2Active
+                                      ? const Color(0xFFFFB74D)
+                                      : const Color(0xFF5EEAD4),
+                                  fontSize: 12,
+                                  fontWeight: FontWeight.bold,
+                                ),
+                              ),
+                            ),
+                          ],
                         ),
+                        if (_isGeocodingStops) ...[
+                          const SizedBox(height: 8),
+                          Container(
+                            width: double.infinity,
+                            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                            decoration: BoxDecoration(
+                              color: const Color(0xFF1E2634),
+                              borderRadius: BorderRadius.circular(8),
+                              border: Border.all(color: Colors.amberAccent.withValues(alpha: 0.4)),
+                            ),
+                            child: Row(
+                              children: [
+                                const SizedBox(
+                                  width: 12,
+                                  height: 12,
+                                  child: CircularProgressIndicator(strokeWidth: 2, color: Colors.amberAccent),
+                                ),
+                                const SizedBox(width: 8),
+                                Expanded(
+                                  child: Text(
+                                    _geocodingStatus.isNotEmpty
+                                        ? _geocodingStatus
+                                        : 'Geocodificando paradas...',
+                                    style: const TextStyle(color: Colors.white70, fontSize: 11),
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ],
                       ],
-                    ),
-                  ),
-                  const SizedBox(height: 4),
-                  const Align(
-                    alignment: Alignment.centerRight,
-                    child: Padding(
-                      padding: EdgeInsets.only(right: 4),
-                      child: Text(
-                        'Solo referencia urbana; no considera altura/peso de camión',
-                        style: TextStyle(color: Colors.white54, fontSize: 9.5),
-                      ),
                     ),
                   ),
                   if (_showDirectFallbackBanner) ...[
@@ -943,7 +1130,7 @@ class _CabinNavigatorScreenState extends ConsumerState<CabinNavigatorScreen> {
                     ),
                   ],
                   const SizedBox(height: 6),
-                  // Misión Segmentada T1: Vacío -> T2: Cargado
+                  // Misión Segmentada T1: Vacío -> T2: Cargado (o directo 2 nodos)
                   Container(
                     padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
                     decoration: BoxDecoration(
@@ -951,44 +1138,77 @@ class _CabinNavigatorScreenState extends ConsumerState<CabinNavigatorScreen> {
                       borderRadius: BorderRadius.circular(12),
                       border: Border.all(color: Colors.white12),
                     ),
-                    child: Row(
-                      children: [
-                        Expanded(
-                          child: Container(
+                    child: hasClientStop
+                        ? Row(
+                            children: [
+                              Expanded(
+                                child: Container(
+                                  padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 5),
+                                  decoration: BoxDecoration(
+                                    color: !isT2Active ? const Color(0xFF2D1F0D) : const Color(0xFF132A2E),
+                                    borderRadius: BorderRadius.circular(8),
+                                    border: Border.all(
+                                      color: !isT2Active
+                                          ? const Color(0xFFFF9800)
+                                          : const Color(0xFF2DD4BF).withValues(alpha: 0.5),
+                                    ),
+                                  ),
+                                  child: Text(
+                                    'T1: Vacío (${widget.clientName.trim()})',
+                                    style: TextStyle(
+                                      color: !isT2Active ? const Color(0xFFFFB74D) : const Color(0xFF5EEAD4),
+                                      fontSize: 11,
+                                      fontWeight: FontWeight.w600,
+                                    ),
+                                    overflow: TextOverflow.ellipsis,
+                                  ),
+                                ),
+                              ),
+                              const Padding(
+                                padding: EdgeInsets.symmetric(horizontal: 6),
+                                child: Icon(Icons.chevron_right, color: Colors.white38, size: 16),
+                              ),
+                              Expanded(
+                                child: Container(
+                                  padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 5),
+                                  decoration: BoxDecoration(
+                                    color: isT2Active ? const Color(0xFF2D1F0D) : const Color(0xFF1E2430),
+                                    borderRadius: BorderRadius.circular(8),
+                                    border: Border.all(
+                                      color: isT2Active ? const Color(0xFFFF9800) : Colors.white12,
+                                    ),
+                                  ),
+                                  child: Text(
+                                    'T2: Cargado (${widget.destinationName.trim()})',
+                                    style: TextStyle(
+                                      color: isT2Active ? const Color(0xFFFFB74D) : Colors.white70,
+                                      fontSize: 11,
+                                      fontWeight: isT2Active ? FontWeight.bold : FontWeight.w500,
+                                    ),
+                                    overflow: TextOverflow.ellipsis,
+                                  ),
+                                ),
+                              ),
+                            ],
+                          )
+                        : Container(
+                            width: double.infinity,
                             padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 5),
                             decoration: BoxDecoration(
-                              color: const Color(0xFF132A2E),
+                              color: const Color(0xFF2D1F0D),
                               borderRadius: BorderRadius.circular(8),
-                              border: Border.all(color: const Color(0xFF2DD4BF).withValues(alpha: 0.6)),
+                              border: Border.all(color: const Color(0xFFFF9800)),
                             ),
                             child: Text(
-                              'T1: Vacío (${widget.clientName.isNotEmpty ? widget.clientName : currentTarget})',
-                              style: const TextStyle(color: Color(0xFF5EEAD4), fontSize: 11, fontWeight: FontWeight.w600),
+                              'Ruta Directa: ${widget.destinationName.trim()}',
+                              style: const TextStyle(
+                                color: Color(0xFFFFB74D),
+                                fontSize: 11,
+                                fontWeight: FontWeight.bold,
+                              ),
                               overflow: TextOverflow.ellipsis,
                             ),
                           ),
-                        ),
-                        const Padding(
-                          padding: EdgeInsets.symmetric(horizontal: 6),
-                          child: Icon(Icons.chevron_right, color: Colors.white38, size: 16),
-                        ),
-                        Expanded(
-                          child: Container(
-                            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 5),
-                            decoration: BoxDecoration(
-                              color: const Color(0xFF1E2430),
-                              borderRadius: BorderRadius.circular(8),
-                              border: Border.all(color: Colors.white12),
-                            ),
-                            child: Text(
-                              'T2: Cargado (${widget.destinationName})',
-                              style: const TextStyle(color: Colors.white70, fontSize: 11, fontWeight: FontWeight.w500),
-                              overflow: TextOverflow.ellipsis,
-                            ),
-                          ),
-                        ),
-                      ],
-                    ),
                   ),
                 ],
               ),
@@ -1055,24 +1275,76 @@ class _CabinNavigatorScreenState extends ConsumerState<CabinNavigatorScreen> {
                     ),
                     const SizedBox(height: 12),
                     Row(
-                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
                       children: [
-                        Text(widget.originName, style: const TextStyle(color: Color(0xFF4ADE80), fontSize: 11, fontWeight: FontWeight.bold)),
-                        const Icon(Icons.arrow_forward, color: Colors.white38, size: 14),
-                        Container(
-                          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 3),
-                          decoration: BoxDecoration(
-                            color: const Color(0xFFFF9800).withValues(alpha: 0.2),
-                            borderRadius: BorderRadius.circular(12),
-                            border: Border.all(color: const Color(0xFFFF9800)),
-                          ),
+                        Flexible(
                           child: Text(
-                            currentTarget,
-                            style: const TextStyle(color: Color(0xFFFFB74D), fontSize: 11, fontWeight: FontWeight.bold),
+                            widget.originName.trim().isNotEmpty ? widget.originName.trim() : 'GPS',
+                            style: const TextStyle(color: Color(0xFF4ADE80), fontSize: 11, fontWeight: FontWeight.bold),
+                            overflow: TextOverflow.ellipsis,
                           ),
                         ),
-                        const Icon(Icons.arrow_forward, color: Colors.white38, size: 14),
-                        Text(widget.destinationName, style: const TextStyle(color: Colors.white60, fontSize: 11)),
+                        if (hasClientStop) ...[
+                          const Padding(
+                            padding: EdgeInsets.symmetric(horizontal: 4),
+                            child: Icon(Icons.arrow_forward, color: Colors.white38, size: 14),
+                          ),
+                          Flexible(
+                            flex: 2,
+                            child: Container(
+                              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                              decoration: BoxDecoration(
+                                color: !isT2Active
+                                    ? const Color(0xFFFF9800).withValues(alpha: 0.22)
+                                    : const Color(0xFF4ADE80).withValues(alpha: 0.12),
+                                borderRadius: BorderRadius.circular(12),
+                                border: Border.all(
+                                  color: !isT2Active ? const Color(0xFFFF9800) : const Color(0xFF4ADE80),
+                                ),
+                              ),
+                              child: Text(
+                                widget.clientName.trim(),
+                                style: TextStyle(
+                                  color: !isT2Active ? const Color(0xFFFFB74D) : const Color(0xFF4ADE80),
+                                  fontSize: 11,
+                                  fontWeight: FontWeight.bold,
+                                ),
+                                overflow: TextOverflow.ellipsis,
+                              ),
+                            ),
+                          ),
+                        ],
+                        const Padding(
+                          padding: EdgeInsets.symmetric(horizontal: 4),
+                          child: Icon(Icons.arrow_forward, color: Colors.white38, size: 14),
+                        ),
+                        Flexible(
+                          flex: 2,
+                          child: Container(
+                            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                            decoration: BoxDecoration(
+                              color: (!hasClientStop || isT2Active)
+                                  ? const Color(0xFFFF9800).withValues(alpha: 0.22)
+                                  : Colors.transparent,
+                              borderRadius: BorderRadius.circular(12),
+                              border: (!hasClientStop || isT2Active)
+                                  ? Border.all(color: const Color(0xFFFF9800))
+                                  : null,
+                            ),
+                            child: Text(
+                              widget.destinationName.trim(),
+                              style: TextStyle(
+                                color: (!hasClientStop || isT2Active)
+                                    ? const Color(0xFFFFB74D)
+                                    : Colors.white60,
+                                fontSize: 11,
+                                fontWeight: (!hasClientStop || isT2Active)
+                                    ? FontWeight.bold
+                                    : FontWeight.normal,
+                              ),
+                              overflow: TextOverflow.ellipsis,
+                            ),
+                          ),
+                        ),
                       ],
                     ),
                     const SizedBox(height: 12),

@@ -248,6 +248,19 @@ class AnalyticsView extends ConsumerWidget {
     );
   }
 
+  String _formatCompactClp(double value) {
+    final absVal = value.abs();
+    final sign = value < 0 ? '-' : '';
+    if (absVal >= 1000000) {
+      final m = (absVal / 1000000).toStringAsFixed(1).replaceAll('.', ',');
+      return '$sign\$${m}M';
+    }
+    if (absVal >= 1000) {
+      return '$sign\$${(absVal / 1000).round()}K';
+    }
+    return '$sign\$${absVal.round()}';
+  }
+
   // ── GRÁFICO DE TENDENCIA ──────────────────────────────────────────────────
 
   Widget _buildTrendChart(WidgetRef ref) {
@@ -261,7 +274,7 @@ class AnalyticsView extends ConsumerWidget {
 
         return Container(
           height: 300,
-          padding: const EdgeInsets.fromLTRB(20, 40, 40, 10),
+          padding: const EdgeInsets.fromLTRB(20, 32, 32, 12),
           decoration: BoxDecoration(
             color: const Color(0xFF1A1A1A),
             borderRadius: BorderRadius.circular(16),
@@ -269,17 +282,49 @@ class AnalyticsView extends ConsumerWidget {
           child: LineChart(
             LineChartData(
               gridData: const FlGridData(show: true, drawVerticalLine: false, horizontalInterval: 500000),
+              lineTouchData: LineTouchData(
+                touchTooltipData: LineTouchTooltipData(
+                  getTooltipColor: (_) => const Color(0xFF222733),
+                  getTooltipItems: (touchedSpots) {
+                    return touchedSpots.map((spot) {
+                      final idx = spot.x.toInt().clamp(0, data.length - 1);
+                      final isIngresos = spot.barIndex == 0;
+                      final label = isIngresos ? 'Ingresos' : 'Gastos';
+                      final formatted = NumberFormat.currency(
+                        locale: 'es_CL',
+                        symbol: r'$',
+                        decimalDigits: 0,
+                      ).format(spot.y);
+                      return LineTooltipItem(
+                        '${data[idx].label} • $label\n$formatted',
+                        TextStyle(
+                          color: isIngresos ? Colors.white : Colors.orangeAccent,
+                          fontWeight: FontWeight.bold,
+                          fontSize: 11,
+                        ),
+                      );
+                    }).toList();
+                  },
+                ),
+              ),
               titlesData: FlTitlesData(
                 rightTitles: const AxisTitles(sideTitles: SideTitles(showTitles: false)),
                 topTitles: const AxisTitles(sideTitles: SideTitles(showTitles: false)),
                 bottomTitles: AxisTitles(
                   sideTitles: SideTitles(
                     showTitles: true,
+                    interval: 1,
+                    reservedSize: 28,
                     getTitlesWidget: (val, meta) {
-                      if (val < 0 || val >= data.length) return const SizedBox();
+                      if (val % 1 != 0) return const SizedBox.shrink();
+                      final idx = val.toInt();
+                      if (idx < 0 || idx >= data.length) return const SizedBox.shrink();
                       return Padding(
-                        padding: const EdgeInsets.only(top: 10),
-                        child: Text(data[val.toInt()].label, style: const TextStyle(color: Colors.grey, fontSize: 10)),
+                        padding: const EdgeInsets.only(top: 8),
+                        child: Text(
+                          data[idx].label,
+                          style: const TextStyle(color: Colors.white70, fontSize: 11, fontWeight: FontWeight.w500),
+                        ),
                       );
                     },
                   ),
@@ -397,6 +442,12 @@ class AnalyticsView extends ConsumerWidget {
       error: (e, s) => Text('Error: $e'),
       data: (data) {
         if (data.isEmpty) return _chartPlaceholder(350, false);
+        final topData = data.take(5).toList();
+        double maxClientVal = 0;
+        for (final entry in topData) {
+          if (entry.value > maxClientVal) maxClientVal = entry.value;
+        }
+        final double chartMaxY = maxClientVal > 0 ? maxClientVal * 1.22 : 100.0;
 
         return Container(
           height: 350,
@@ -407,21 +458,65 @@ class AnalyticsView extends ConsumerWidget {
           ),
           child: BarChart(
             BarChartData(
+              maxY: chartMaxY,
               gridData: const FlGridData(show: false),
+              barTouchData: BarTouchData(
+                touchTooltipData: BarTouchTooltipData(
+                  getTooltipColor: (_) => const Color(0xFF222733),
+                  getTooltipItem: (group, groupIndex, rod, rodIndex) {
+                    final idx = group.x.clamp(0, topData.length - 1);
+                    final formatted = NumberFormat.currency(
+                      locale: 'es_CL',
+                      symbol: r'$',
+                      decimalDigits: 0,
+                    ).format(topData[idx].value);
+                    return BarTooltipItem(
+                      '${topData[idx].key}\n$formatted',
+                      const TextStyle(color: Colors.amberAccent, fontWeight: FontWeight.bold, fontSize: 11),
+                    );
+                  },
+                ),
+              ),
               titlesData: FlTitlesData(
                 rightTitles: const AxisTitles(sideTitles: SideTitles(showTitles: false)),
-                topTitles: const AxisTitles(sideTitles: SideTitles(showTitles: false)),
                 leftTitles: const AxisTitles(sideTitles: SideTitles(showTitles: false)),
+                topTitles: AxisTitles(
+                  sideTitles: SideTitles(
+                    showTitles: true,
+                    reservedSize: 26,
+                    interval: 1,
+                    getTitlesWidget: (val, meta) {
+                      if (val % 1 != 0) return const SizedBox.shrink();
+                      final idx = val.toInt();
+                      if (idx < 0 || idx >= topData.length) return const SizedBox.shrink();
+                      return Padding(
+                        padding: const EdgeInsets.only(bottom: 6),
+                        child: Text(
+                          _formatCompactClp(topData[idx].value),
+                          style: const TextStyle(
+                            color: Colors.amberAccent,
+                            fontSize: 10.5,
+                            fontWeight: FontWeight.bold,
+                          ),
+                        ),
+                      );
+                    },
+                  ),
+                ),
                 bottomTitles: AxisTitles(
                   sideTitles: SideTitles(
                     showTitles: true,
+                    interval: 1,
+                    reservedSize: 28,
                     getTitlesWidget: (val, meta) {
-                      if (val < 0 || val >= data.length) return const SizedBox();
+                      if (val % 1 != 0) return const SizedBox.shrink();
+                      final idx = val.toInt();
+                      if (idx < 0 || idx >= topData.length) return const SizedBox.shrink();
                       return Padding(
                         padding: const EdgeInsets.only(top: 8),
                         child: Text(
-                          data[val.toInt()].key.split(' ').first, 
-                          style: const TextStyle(color: Colors.grey, fontSize: 10),
+                          topData[idx].key.split(' ').first,
+                          style: const TextStyle(color: Colors.white70, fontSize: 10),
                           overflow: TextOverflow.ellipsis,
                         ),
                       );
@@ -430,18 +525,18 @@ class AnalyticsView extends ConsumerWidget {
                 ),
               ),
               borderData: FlBorderData(show: false),
-              barGroups: data.asMap().entries.map((e) {
+              barGroups: topData.asMap().entries.map((e) {
                 return BarChartGroupData(
                   x: e.key,
                   barRods: [
                     BarChartRodData(
                       toY: e.value.value,
                       color: Colors.white,
-                      width: 20,
+                      width: 22,
                       borderRadius: BorderRadius.circular(4),
                       backDrawRodData: BackgroundBarChartRodData(
                         show: true,
-                        toY: data.first.value,
+                        toY: chartMaxY,
                         color: Colors.white10,
                       ),
                     ),
@@ -520,19 +615,19 @@ class AnalyticsView extends ConsumerWidget {
                                 'VIAT: ${NumberFormat.compactCurrency(symbol: r'$', decimalDigits: 0).format(route.totalViaticos)} | '
                                 'PERS: ${NumberFormat.compactCurrency(symbol: r'$', decimalDigits: 0).format(route.totalPersonal)} | '
                                 'MANT: ${NumberFormat.compactCurrency(symbol: r'$', decimalDigits: 0).format(route.totalMaintenance)}',
-                                style: const TextStyle(color: Colors.white24, fontSize: 9),
+                                style: const TextStyle(color: Colors.white70, fontSize: 10),
                               ),
                             ),
                           ],
                         )),
                         Expanded(flex: 1, child: Text(route.tripCount.toString(), style: const TextStyle(color: Colors.white70, fontSize: 13), textAlign: TextAlign.center)),
-                        Expanded(flex: 1, child: Text(NumberFormat('#,###').format(route.totalKm), style: const TextStyle(color: Colors.white38, fontSize: 12), textAlign: TextAlign.center)),
+                        Expanded(flex: 1, child: Text(NumberFormat('#,###').format(route.totalKm), style: const TextStyle(color: Colors.white70, fontSize: 12), textAlign: TextAlign.center)),
                         Expanded(flex: 2, child: Column(
                           crossAxisAlignment: CrossAxisAlignment.end,
                           children: [
                             Text(NumberFormat.currency(symbol: r'$', decimalDigits: 0).format(cpk), 
                                 style: const TextStyle(color: Colors.orangeAccent, fontSize: 12, fontWeight: FontWeight.bold)),
-                            const Text('por KM', style: TextStyle(color: Colors.white24, fontSize: 9)),
+                            const Text('por KM', style: TextStyle(color: Colors.white60, fontSize: 9)),
                           ],
                         )),
                         Expanded(flex: 2, child: Text(NumberFormat.currency(symbol: r'$', decimalDigits: 0).format(route.netMargin), 

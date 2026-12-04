@@ -1558,11 +1558,15 @@ class DriverDashboardScreen extends ConsumerWidget {
                       children: [
                         const Icon(Icons.alt_route, color: Colors.cyanAccent, size: 16),
                         const SizedBox(width: 6),
-                        const Text(
-                          'Misión Segmentada (Navegador Silencioso)',
-                          style: TextStyle(color: Colors.cyanAccent, fontWeight: FontWeight.bold, fontSize: 11.5),
+                        const Expanded(
+                          child: Text(
+                            'Misión Segmentada (Navegador Silencioso)',
+                            style: TextStyle(color: Colors.cyanAccent, fontWeight: FontWeight.bold, fontSize: 11.5),
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                          ),
                         ),
-                        const Spacer(),
+                        const SizedBox(width: 8),
                         Text(
                           'Tramo ${trip.tramoActualIndex + 1} de ${trip.tramos!.length}',
                           style: const TextStyle(color: Colors.white54, fontSize: 10, fontWeight: FontWeight.bold),
@@ -1992,83 +1996,96 @@ class DriverDashboardScreen extends ConsumerWidget {
             const SizedBox(height: 12),
 
             // Botones de Acción: FINALIZAR VIAJE + Trazado GPS
-            Row(
-              children: [
-                Expanded(
-                  child: ElevatedButton.icon(
-                    style: ElevatedButton.styleFrom(
-                      backgroundColor: Colors.white,
-                      foregroundColor: Colors.black,
-                      padding: const EdgeInsets.symmetric(vertical: 12),
-                      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-                      elevation: 2,
-                    ),
-                    onPressed: () => _showEndTripDialog(context, ref, trip, targetPlate),
-                    icon: const Icon(Icons.check_circle, color: Colors.black, size: 18),
-                    label: const Text(
-                      'FINALIZAR VIAJE',
-                      style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13, letterSpacing: 0.5),
-                    ),
-                  ),
-                ),
-                const SizedBox(width: 8),
-                OutlinedButton(
-                  style: OutlinedButton.styleFrom(
-                    foregroundColor: Colors.amberAccent,
-                    side: BorderSide(color: Colors.amberAccent.withValues(alpha: 0.45)),
-                    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 12),
-                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-                  ),
-                  onPressed: () {
-                    Navigator.push(
-                      context,
-                      MaterialPageRoute(
-                        builder: (_) => CabinNavigatorScreen(
-                          tripId: trip.id,
-                          idEmpresa: trip.idEmpresa,
-                          vehicleId: trip.vehicleId ?? targetPlate,
-                          originName: trip.origin,
-                          clientName: trip.client,
-                          destinationName: trip.destination,
-                          waypoints: const [],
-                          initialStatusLabel: trip.hitoActual ?? 'En Tránsito',
-                          onAdvanceMilestone: () async {
-                            final liveTrip = ref.read(activeTripProvider(trip.id)) ?? trip;
-                            final dynamicNext = _getNextHito(liveTrip.hitoActual);
-                            await ref.read(tripRepositoryProvider).registrarHito(liveTrip.id, dynamicNext);
-                          },
-                        ),
+            SizedBox(
+              height: 48,
+              child: Row(
+                children: [
+                  Expanded(
+                    child: ElevatedButton.icon(
+                      style: ElevatedButton.styleFrom(
+                        backgroundColor: Colors.white,
+                        foregroundColor: Colors.black,
+                        minimumSize: const Size.fromHeight(48),
+                        padding: const EdgeInsets.symmetric(horizontal: 6),
+                        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                        elevation: 2,
                       ),
-                    );
-                  },
-                  child: const Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      Icon(Icons.navigation_outlined, size: 16),
-                      SizedBox(width: 4),
-                      Text('Navegar', style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold)),
-                    ],
+                      onPressed: () => _showEndTripDialog(context, ref, trip, targetPlate),
+                      icon: const Icon(Icons.check_circle, color: Colors.black, size: 16),
+                      label: const Text(
+                        'Finalizar',
+                        maxLines: 1,
+                        softWrap: false,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(fontWeight: FontWeight.bold, fontSize: 12),
+                      ),
+                    ),
                   ),
-                ),
-                const SizedBox(width: 8),
-                OutlinedButton(
-                  style: OutlinedButton.styleFrom(
-                    foregroundColor: Colors.lightBlueAccent,
-                    side: BorderSide(color: Colors.blueAccent.withValues(alpha: 0.4)),
-                    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 12),
-                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: OutlinedButton.icon(
+                      style: OutlinedButton.styleFrom(
+                        foregroundColor: Colors.amberAccent,
+                        side: BorderSide(color: Colors.amberAccent.withValues(alpha: 0.45)),
+                        minimumSize: const Size.fromHeight(48),
+                        padding: const EdgeInsets.symmetric(horizontal: 8),
+                        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                      ),
+                      onPressed: () {
+                        Navigator.push(
+                          context,
+                          MaterialPageRoute(
+                            builder: (_) => CabinNavigatorScreen(
+                              tripId: trip.id,
+                              idEmpresa: trip.idEmpresa,
+                              vehicleId: trip.vehicleId ?? targetPlate,
+                              originName: trip.origin,
+                              clientName: trip.client,
+                              destinationName: trip.destination,
+                              waypoints: const [],
+                              initialStatusLabel: trip.hitoActual ?? 'En Tránsito',
+                              onAdvanceMilestone: () async {
+                                final liveTrip = ref.read(activeTripProvider(trip.id)) ?? trip;
+                                final dynamicNext = _getNextHito(liveTrip.hitoActual);
+                                await ref.read(tripRepositoryProvider).registrarHito(liveTrip.id, dynamicNext);
+                              },
+                            ),
+                          ),
+                        );
+                      },
+                      icon: const Icon(Icons.navigation_outlined, size: 16),
+                      label: const Text(
+                        'Navegar',
+                        maxLines: 1,
+                        softWrap: false,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold),
+                      ),
+                    ),
                   ),
-                  onPressed: () => _showTripGpsComparisonDialog(context, ref, trip, targetPlate),
-                  child: const Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      Icon(Icons.satellite_alt_outlined, size: 16),
-                      SizedBox(width: 4),
-                      Text('GPS', style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold)),
-                    ],
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: OutlinedButton.icon(
+                      style: OutlinedButton.styleFrom(
+                        foregroundColor: Colors.lightBlueAccent,
+                        side: BorderSide(color: Colors.blueAccent.withValues(alpha: 0.4)),
+                        minimumSize: const Size.fromHeight(48),
+                        padding: const EdgeInsets.symmetric(horizontal: 8),
+                        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                      ),
+                      onPressed: () => _showTripGpsComparisonDialog(context, ref, trip, targetPlate),
+                      icon: const Icon(Icons.satellite_alt_outlined, size: 16),
+                      label: const Text(
+                        'GPS',
+                        maxLines: 1,
+                        softWrap: false,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold),
+                      ),
+                    ),
                   ),
-                ),
-              ],
+                ],
+              ),
             ),
           ],
         ),
