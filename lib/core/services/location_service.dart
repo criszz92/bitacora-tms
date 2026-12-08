@@ -93,8 +93,8 @@ class LocationService {
         if (_fallbackGeoSub != null) return;
         _fallbackGeoSub = Geolocator.getPositionStream(
           locationSettings: const LocationSettings(
-            accuracy: LocationAccuracy.high,
-            distanceFilter: 10,
+            accuracy: LocationAccuracy.bestForNavigation,
+            distanceFilter: 0,
           ),
         ).listen((pos) {
           _fallbackPosController?.add((

@@ -449,10 +449,11 @@ class DriverDashboardScreen extends ConsumerWidget {
                               ),
                               const SizedBox(height: 3),
                               Text(
-                                user?.email ?? 'Sin correo',
+                                'DAF XF 105 · ${(user?.patenteAsignada?.trim().isNotEmpty == true) ? user!.patenteAsignada!.trim() : 'JHBZ64'}',
                                 style: const TextStyle(
-                                  color: AppColors.textSecondary,
+                                  color: AppColors.primary,
                                   fontSize: 12,
+                                  fontWeight: FontWeight.w600,
                                 ),
                                 overflow: TextOverflow.ellipsis,
                               ),
@@ -1862,7 +1863,8 @@ class DriverDashboardScreen extends ConsumerWidget {
                         child: Text(
                           trip.puntoDescarga ?? trip.destination,
                           style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 13, color: Colors.white),
-                          overflow: TextOverflow.ellipsis,
+                          maxLines: 2,
+                          softWrap: true,
                         ),
                       ),
                     ],
@@ -1904,8 +1906,8 @@ class DriverDashboardScreen extends ConsumerWidget {
                       Expanded(
                         child: ElevatedButton.icon(
                           style: ElevatedButton.styleFrom(
-                            backgroundColor: const Color(0xFF2563EB),
-                            foregroundColor: Colors.white,
+                            backgroundColor: const Color(0xFFF59E0B),
+                            foregroundColor: Colors.black,
                             padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
                             shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
                             elevation: 0,
@@ -1962,43 +1964,61 @@ class DriverDashboardScreen extends ConsumerWidget {
               child: Row(
                 children: [
                   Expanded(
-                    child: Container(
-                      height: 48,
-                      decoration: BoxDecoration(
-                        borderRadius: BorderRadius.circular(12),
-                        gradient: const LinearGradient(
-                          colors: [Color(0xFFFFFFFF), Color(0xFFE2E8F0)],
-                          begin: Alignment.topCenter,
-                          end: Alignment.bottomCenter,
-                        ),
-                        boxShadow: [
-                          BoxShadow(
-                            color: Colors.white.withValues(alpha: 0.14),
-                            blurRadius: 10,
-                            offset: const Offset(0, 3),
+                    child: Builder(
+                      builder: (context) {
+                        final isAtDestination =
+                            (trip.hitoActual ?? '').toLowerCase().contains('en destino');
+                        return Container(
+                          height: 48,
+                          decoration: BoxDecoration(
+                            borderRadius: BorderRadius.circular(12),
+                            color: isAtDestination ? null : const Color(0xFF161B22),
+                            gradient: isAtDestination
+                                ? const LinearGradient(
+                                    colors: [Color(0xFFFFFFFF), Color(0xFFE2E8F0)],
+                                    begin: Alignment.topCenter,
+                                    end: Alignment.bottomCenter,
+                                  )
+                                : null,
+                            border: isAtDestination
+                                ? null
+                                : Border.all(color: Colors.white.withValues(alpha: 0.16)),
+                            boxShadow: isAtDestination
+                                ? [
+                                    BoxShadow(
+                                      color: Colors.white.withValues(alpha: 0.14),
+                                      blurRadius: 10,
+                                      offset: const Offset(0, 3),
+                                    ),
+                                  ]
+                                : null,
                           ),
-                        ],
-                      ),
-                      child: ElevatedButton.icon(
-                        style: ElevatedButton.styleFrom(
-                          backgroundColor: Colors.transparent,
-                          shadowColor: Colors.transparent,
-                          foregroundColor: Colors.black,
-                          minimumSize: const Size.fromHeight(48),
-                          padding: const EdgeInsets.symmetric(horizontal: 6),
-                          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-                          elevation: 0,
-                        ),
-                        onPressed: () => _showEndTripDialog(context, ref, trip, targetPlate),
-                        icon: const Icon(Icons.check_circle, color: Colors.black, size: 16),
-                        label: const Text(
-                          'Finalizar',
-                          maxLines: 1,
-                          softWrap: false,
-                          overflow: TextOverflow.ellipsis,
-                          style: TextStyle(fontWeight: FontWeight.bold, fontSize: 12),
-                        ),
-                      ),
+                          child: ElevatedButton.icon(
+                            style: ElevatedButton.styleFrom(
+                              backgroundColor: Colors.transparent,
+                              shadowColor: Colors.transparent,
+                              foregroundColor: isAtDestination ? Colors.black : Colors.white70,
+                              minimumSize: const Size.fromHeight(48),
+                              padding: const EdgeInsets.symmetric(horizontal: 6),
+                              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                              elevation: 0,
+                            ),
+                            onPressed: () => _showEndTripDialog(context, ref, trip, targetPlate),
+                            icon: Icon(
+                              Icons.check_circle,
+                              color: isAtDestination ? Colors.black : Colors.white70,
+                              size: 16,
+                            ),
+                            label: const Text(
+                              'Finalizar',
+                              maxLines: 1,
+                              softWrap: false,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(fontWeight: FontWeight.bold, fontSize: 12),
+                            ),
+                          ),
+                        );
+                      },
                     ),
                   ),
                   const SizedBox(width: 8),

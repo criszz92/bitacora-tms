@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:math' as math;
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:geolocator/geolocator.dart';
@@ -68,7 +69,8 @@ class CabinNavigatorScreen extends ConsumerStatefulWidget {
   ConsumerState<CabinNavigatorScreen> createState() => _CabinNavigatorScreenState();
 }
 
-class _CabinNavigatorScreenState extends ConsumerState<CabinNavigatorScreen> {
+class _CabinNavigatorScreenState extends ConsumerState<CabinNavigatorScreen>
+    with TickerProviderStateMixin {
   static const String _darkStyleUrl = 'https://tiles.openfreemap.org/styles/dark';
   static final Map<String, DateTime> _lastOffRouteRecalcByVehicle = {};
 
@@ -81,8 +83,17 @@ class _CabinNavigatorScreenState extends ConsumerState<CabinNavigatorScreen> {
   StreamSubscription<({double latitude, double longitude, double heading, double speed})>? _posSub;
   Timer? _directFallbackTimer;
 
-  ll.LatLng _truckPosition = const ll.LatLng(-36.82699, -73.04977);
-  double _truckHeading = 0.0;
+  ll.LatLng _rawTruckPosition = const ll.LatLng(-36.82699, -73.04977);
+  ll.LatLng _displayTruckPosition = const ll.LatLng(-36.82699, -73.04977);
+  double _displayTruckHeading = 0.0;
+  ll.LatLng get _truckPosition => _rawTruckPosition;
+
+  late final AnimationController _puckAnimController;
+  ll.LatLng _animStartPos = const ll.LatLng(-36.82699, -73.04977);
+  ll.LatLng _animEndPos = const ll.LatLng(-36.82699, -73.04977);
+  double _animStartHeading = 0.0;
+  double _animEndHeading = 0.0;
+
   double _truckAccuracy = 10.0;
   bool _hasInitialGpsFix = false;
   bool _followTruck = true;
@@ -131,6 +142,10 @@ class _CabinNavigatorScreenState extends ConsumerState<CabinNavigatorScreen> {
   @override
   void initState() {
     super.initState();
+    _puckAnimController = AnimationController(
+      vsync: this,
+      duration: const Duration(milliseconds: 650),
+    )..addListener(_onPuckAnimTick);
     _waypoints = List<CabinWaypoint>.from(widget.waypoints);
     _activeRoutePoints = List<ll.LatLng>.from(widget.activeRoutePoints ?? const []);
     _futureRoutePoints = List<ll.LatLng>.from(widget.futureRoutePoints ?? const []);
@@ -147,6 +162,8 @@ class _CabinNavigatorScreenState extends ConsumerState<CabinNavigatorScreen> {
 
   @override
   void dispose() {
+    _puckAnimController.removeListener(_onPuckAnimTick);
+    _puckAnimController.dispose();
     _posSub?.cancel();
     _directFallbackTimer?.cancel();
     LocationService.setCabinForeground(false);
@@ -177,7 +194,10 @@ class _CabinNavigatorScreenState extends ConsumerState<CabinNavigatorScreen> {
       final quickPos = await LocationService.getQuickPosition();
       if (quickPos != null && _isValidCoord(quickPos) && mounted) {
         setState(() {
-          _truckPosition = quickPos;
+          _rawTruckPosition = quickPos;
+          _displayTruckPosition = quickPos;
+          _animStartPos = quickPos;
+          _animEndPos = quickPos;
           _hasInitialGpsFix = true;
         });
         if (_followTruck) _moveCameraToTruck();
@@ -199,6 +219,62 @@ class _CabinNavigatorScreenState extends ConsumerState<CabinNavigatorScreen> {
     } catch (_) {}
   }
 
+  void _onPuckAnimTick() {
+    if (!mounted) return;
+    final t = Curves.easeOutCubic.transform(_puckAnimController.value);
+    final lat = _animStartPos.latitude + (_animEndPos.latitude - _animStartPos.latitude) * t;
+    final lng = _animStartPos.longitude + (_animEndPos.longitude - _animStartPos.longitude) * t;
+    final deltaHeading = ((_animEndHeading - _animStartHeading + 540.0) % 360.0) - 180.0;
+    final nextHeading = (_animStartHeading + deltaHeading * t + 360.0) % 360.0;
+
+    setState(() {
+      _displayTruckPosition = ll.LatLng(lat, lng);
+      _displayTruckHeading = nextHeading;
+    });
+    if (_followTruck) {
+      _mapController?.moveCamera(
+        CameraUpdate.newCameraPosition(
+          CameraPosition(
+            target: _toMl(_displayTruckPosition),
+            zoom: _is3DMode ? 15.2 : 14.5,
+            tilt: _is3DMode ? 52.0 : 0.0,
+            bearing: _is3DMode ? _displayTruckHeading : 0.0,
+          ),
+        ),
+      );
+    }
+  }
+
+  ll.LatLng _snapToActiveRoute(ll.LatLng rawPos) {
+    if (_activeRoutePoints.length < 2) return rawPos;
+    ll.LatLng bestPoint = rawPos;
+    double minDist = double.infinity;
+
+    for (int i = 0; i < _activeRoutePoints.length - 1; i++) {
+      final a = _activeRoutePoints[i];
+      final b = _activeRoutePoints[i + 1];
+      final dx = b.longitude - a.longitude;
+      final dy = b.latitude - a.latitude;
+      final lenSq = dx * dx + dy * dy;
+      final double t = lenSq > 0
+          ? (((rawPos.longitude - a.longitude) * dx + (rawPos.latitude - a.latitude) * dy) / lenSq)
+              .clamp(0.0, 1.0)
+          : 0.0;
+      final proj = ll.LatLng(a.latitude + dy * t, a.longitude + dx * t);
+      final d = Geolocator.distanceBetween(
+        rawPos.latitude,
+        rawPos.longitude,
+        proj.latitude,
+        proj.longitude,
+      );
+      if (d < minDist) {
+        minDist = d;
+        bestPoint = proj;
+      }
+    }
+    return minDist <= 22.0 ? bestPoint : rawPos;
+  }
+
   void _onPositionUpdate(ll.LatLng newPos, double heading, double speed) {
     Geolocator.getLastKnownPosition().then((p) {
       if (p != null && p.accuracy > 0 && mounted) {
@@ -206,15 +282,32 @@ class _CabinNavigatorScreenState extends ConsumerState<CabinNavigatorScreen> {
       }
     }).catchError((_) {});
 
-    setState(() {
-      _truckPosition = newPos;
-      if (speed > 1.5 && !heading.isNaN && heading >= 0) {
-        _truckHeading = heading;
-      }
-    });
-    if (_followTruck) _moveCameraToTruck();
+    final displacement = _isValidCoord(_rawTruckPosition)
+        ? Geolocator.distanceBetween(
+            _rawTruckPosition.latitude,
+            _rawTruckPosition.longitude,
+            newPos.latitude,
+            newPos.longitude,
+          )
+        : 999.0;
+
+    _rawTruckPosition = newPos;
     _evaluateOffRouteDeviation(newPos);
     _evaluateAutoMilestoneTransition(newPos);
+
+    if (speed < 1.2 && displacement < 3.0) {
+      return;
+    }
+
+    final targetDisplayPos = _snapToActiveRoute(newPos);
+    final targetHeading =
+        (speed > 1.5 && !heading.isNaN && heading >= 0) ? heading : _displayTruckHeading;
+
+    _animStartPos = _displayTruckPosition;
+    _animEndPos = targetDisplayPos;
+    _animStartHeading = _displayTruckHeading;
+    _animEndHeading = targetHeading;
+    _puckAnimController.forward(from: 0.0);
   }
 
   bool _isHitoInFaena(String hito) {
@@ -372,10 +465,10 @@ class _CabinNavigatorScreenState extends ConsumerState<CabinNavigatorScreen> {
     _mapController?.animateCamera(
       CameraUpdate.newCameraPosition(
         CameraPosition(
-          target: _toMl(_truckPosition),
+          target: _toMl(_displayTruckPosition),
           zoom: _is3DMode ? 15.2 : 14.5,
           tilt: _is3DMode ? 52.0 : 0.0,
-          bearing: _is3DMode ? _truckHeading : 0.0,
+          bearing: _is3DMode ? _displayTruckHeading : 0.0,
         ),
       ),
     );
@@ -446,6 +539,25 @@ class _CabinNavigatorScreenState extends ConsumerState<CabinNavigatorScreen> {
           lineColor: '#00E5FF',
           lineWidth: 4.5,
           lineOpacity: 0.70,
+        ));
+      }
+    }
+
+    // Conector corto entre posición actual y el inicio de la ruta naranja (< 100 m)
+    if (_activeRoutePoints.isNotEmpty && _isValidCoord(_truckPosition)) {
+      final firstPt = _activeRoutePoints.first;
+      final gapMeters = Geolocator.distanceBetween(
+        _truckPosition.latitude,
+        _truckPosition.longitude,
+        firstPt.latitude,
+        firstPt.longitude,
+      );
+      if (gapMeters > 1.0 && gapMeters < 100.0) {
+        await ctrl.addLine(LineOptions(
+          geometry: [_toMl(_truckPosition), _toMl(firstPt)],
+          lineColor: '#FFB74D',
+          lineWidth: 3.5,
+          lineOpacity: 0.75,
         ));
       }
     }
@@ -758,7 +870,7 @@ class _CabinNavigatorScreenState extends ConsumerState<CabinNavigatorScreen> {
         _isOfficialRoute = route.isOfficial;
         _maneuverText = firstStep;
         _routeSummaryText =
-            '${route.totalDistanceKm.toStringAsFixed(1)} km · ~${intel.estimatedTruckMinutes.round()} min · ${intel.summaryReason}';
+            '${route.totalDistanceKm.toStringAsFixed(1)} km · ~${_formatDuration(intel.estimatedTruckMinutes.round())} · ${intel.summaryReason}';
         _isLoadingRoute = false;
       });
       await _redrawMapLayers();
@@ -1145,10 +1257,10 @@ class _CabinNavigatorScreenState extends ConsumerState<CabinNavigatorScreen> {
           MapLibreMap(
             styleString: _darkStyleUrl,
             initialCameraPosition: CameraPosition(
-              target: _toMl(_truckPosition),
+              target: _toMl(_displayTruckPosition),
               zoom: _is3DMode ? 15.0 : 14.5,
               tilt: _is3DMode ? 52.0 : 0.0,
-              bearing: _is3DMode ? _truckHeading : 0.0,
+              bearing: _is3DMode ? _displayTruckHeading : 0.0,
             ),
             myLocationEnabled: false,
             compassEnabled: false,
@@ -1159,19 +1271,37 @@ class _CabinNavigatorScreenState extends ConsumerState<CabinNavigatorScreen> {
             },
           ),
 
-          // Camión top-down realista centrado en modo seguimiento (rotación suave con _truckHeading en 2D)
+          // Marcador circular limpio estilo puck de navegación con flecha direccional
           if (_followTruck)
             IgnorePointer(
               child: Center(
                 child: Padding(
                   padding: const EdgeInsets.only(top: 110),
-                  child: AnimatedRotation(
-                    turns: _is3DMode ? 0.0 : (_truckHeading / 360.0),
-                    duration: const Duration(milliseconds: 350),
-                    curve: Curves.easeOut,
-                    child: CustomPaint(
-                      size: const Size(34, 62),
-                      painter: _TruckTopDownPainter(),
+                  child: Transform.rotate(
+                    alignment: Alignment.center,
+                    angle: (_is3DMode ? 0.0 : _displayTruckHeading) * math.pi / 180.0,
+                    child: Container(
+                      width: 36,
+                      height: 36,
+                      decoration: BoxDecoration(
+                        color: Colors.white,
+                        shape: BoxShape.circle,
+                        border: Border.all(color: const Color(0xFF0F172A), width: 2.0),
+                        boxShadow: [
+                          BoxShadow(
+                            color: Colors.black.withValues(alpha: 0.40),
+                            blurRadius: 8,
+                            offset: const Offset(0, 2),
+                          ),
+                        ],
+                      ),
+                      child: const Center(
+                        child: Icon(
+                          Icons.navigation_rounded,
+                          color: Color(0xFFFF9800),
+                          size: 22,
+                        ),
+                      ),
                     ),
                   ),
                 ),
@@ -1496,7 +1626,7 @@ class _CabinNavigatorScreenState extends ConsumerState<CabinNavigatorScreen> {
             ),
           ),
 
-          // 3. Botones Laterales Derechos (Estilo Píldora)
+          // 3. Botones Laterales Derechos (Chips glassmórficos compactos)
           Positioned(
             right: 12,
             bottom: 225,
@@ -1504,25 +1634,25 @@ class _CabinNavigatorScreenState extends ConsumerState<CabinNavigatorScreen> {
               crossAxisAlignment: CrossAxisAlignment.end,
               children: [
                 _sideFab(Icons.my_location, _followTruck ? Colors.amber : Colors.white, _centerOnTruck, 'Centrar'),
-                const SizedBox(height: 8),
+                const SizedBox(height: 6),
                 _pillButton(
                   Icons.layers_outlined,
                   _is3DMode ? '3D' : '2D',
                   _is3DMode ? Colors.amberAccent : Colors.white70,
                   _toggle2D3D,
                 ),
-                const SizedBox(height: 8),
-                _pillButton(Icons.explore_outlined, 'ver ruta\ncompleta', Colors.cyanAccent, _fitOverview),
-                const SizedBox(height: 8),
-                _pillButton(Icons.route, 'Rutas\nOficiales', Colors.greenAccent, _showSavedRoutesSheet),
-                const SizedBox(height: 8),
+                const SizedBox(height: 6),
+                _pillButton(Icons.explore_outlined, 'Ruta completa', Colors.cyanAccent, _fitOverview),
+                const SizedBox(height: 6),
+                _pillButton(Icons.route, 'Rutas oficiales', Colors.greenAccent, _showSavedRoutesSheet),
+                const SizedBox(height: 6),
                 _sideFab(
                   _isMuted ? Icons.volume_off : Icons.volume_up,
                   _isMuted ? Colors.redAccent : Colors.white,
                   _toggleMute,
                   _isMuted ? 'Silenciado' : 'Audio',
                 ),
-                const SizedBox(height: 8),
+                const SizedBox(height: 6),
                 _pillButton(Icons.warning_amber_rounded, 'Incidencia', Colors.redAccent, _showIncidentSheet),
               ],
             ),
@@ -1725,22 +1855,30 @@ class _CabinNavigatorScreenState extends ConsumerState<CabinNavigatorScreen> {
     );
   }
 
+  String _formatDuration(int totalMinutes) {
+    if (totalMinutes <= 0) return '1 min';
+    if (totalMinutes < 60) return '$totalMinutes min';
+    final hours = totalMinutes ~/ 60;
+    final mins = totalMinutes % 60;
+    return mins == 0 ? '$hours h' : '$hours h $mins min';
+  }
+
   Widget _sideFab(IconData icon, Color color, VoidCallback onTap, String tooltip) {
     return Tooltip(
       message: tooltip,
       child: Material(
-        color: const Color(0xFF141B26).withValues(alpha: 0.92),
+        color: const Color(0xFF141B26).withValues(alpha: 0.82),
         shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.circular(12),
-          side: const BorderSide(color: Colors.white12),
+          borderRadius: BorderRadius.circular(10),
+          side: BorderSide(color: Colors.white.withValues(alpha: 0.14)),
         ),
         child: InkWell(
-          borderRadius: BorderRadius.circular(12),
+          borderRadius: BorderRadius.circular(10),
           onTap: onTap,
           child: SizedBox(
-            width: 44,
-            height: 44,
-            child: Icon(icon, color: color, size: 22),
+            width: 36,
+            height: 36,
+            child: Icon(icon, color: color, size: 18),
           ),
         ),
       ),
@@ -1749,69 +1887,37 @@ class _CabinNavigatorScreenState extends ConsumerState<CabinNavigatorScreen> {
 
   Widget _pillButton(IconData icon, String label, Color accent, VoidCallback onTap) {
     return Material(
-      color: const Color(0xFF141B26).withValues(alpha: 0.92),
+      color: const Color(0xFF141B26).withValues(alpha: 0.82),
       shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(12),
-        side: BorderSide(color: accent.withValues(alpha: 0.35)),
+        borderRadius: BorderRadius.circular(10),
+        side: BorderSide(color: accent.withValues(alpha: 0.30)),
       ),
       child: InkWell(
-        borderRadius: BorderRadius.circular(12),
+        borderRadius: BorderRadius.circular(10),
         onTap: onTap,
-        child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
-          child: Row(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Icon(icon, color: accent, size: 18),
-              const SizedBox(width: 6),
-              Text(
-                label,
-                style: const TextStyle(color: Colors.white, fontSize: 11, height: 1.1, fontWeight: FontWeight.w500),
-              ),
-            ],
+        child: SizedBox(
+          height: 34,
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 10),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Icon(icon, color: accent, size: 16),
+                const SizedBox(width: 6),
+                Text(
+                  label,
+                  style: const TextStyle(
+                    color: Colors.white,
+                    fontSize: 10.5,
+                    height: 1.0,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+              ],
+            ),
           ),
         ),
       ),
     );
   }
-}
-
-/// Dibuja un tractocamión con rampla visto desde arriba para el modo 3D.
-class _TruckTopDownPainter extends CustomPainter {
-  @override
-  void paint(Canvas canvas, Size size) {
-    final w = size.width;
-    final h = size.height;
-
-    // Sombra suave
-    canvas.drawRRect(
-      RRect.fromRectAndRadius(Rect.fromLTWH(2, 4, w - 4, h - 4), const Radius.circular(6)),
-      Paint()..color = Colors.black.withValues(alpha: 0.45),
-    );
-
-    // Cabina (parte delantera)
-    canvas.drawRRect(
-      RRect.fromRectAndRadius(Rect.fromLTWH(4, 2, w - 8, h * 0.28), const Radius.circular(5)),
-      Paint()..color = const Color(0xFF64748B),
-    );
-    // Parabrisas
-    canvas.drawRRect(
-      RRect.fromRectAndRadius(Rect.fromLTWH(6, 5, w - 12, h * 0.09), const Radius.circular(2)),
-      Paint()..color = const Color(0xFF0F172A),
-    );
-
-    // Rampla / Semirremolque
-    canvas.drawRRect(
-      RRect.fromRectAndRadius(Rect.fromLTWH(3, h * 0.32, w - 6, h * 0.62), const Radius.circular(4)),
-      Paint()..color = const Color(0xFF94A3B8),
-    );
-
-    // Luces traseras rojas
-    final tailPaint = Paint()..color = const Color(0xFFEF4444);
-    canvas.drawRect(Rect.fromLTWH(5, h * 0.92, 6, 3), tailPaint);
-    canvas.drawRect(Rect.fromLTWH(w - 11, h * 0.92, 6, 3), tailPaint);
-  }
-
-  @override
-  bool shouldRepaint(covariant CustomPainter oldDelegate) => false;
 }

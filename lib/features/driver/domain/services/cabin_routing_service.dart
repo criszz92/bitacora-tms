@@ -72,6 +72,7 @@ class CabinRoutingService {
   static const Distance _haversine = Distance();
   static final Map<String, ({CabinRouteResult result, DateTime cachedAt})> _routeCache = {};
   static final Map<String, LatLng> _geocodeMemoryCache = {};
+  static bool _purgedV2Cache = false;
 
   final FirebaseFirestore _firestore;
 
@@ -326,10 +327,22 @@ class CabinRoutingService {
     return null;
   }
 
+  Future<void> _purgeLegacyV2Cache(SharedPreferences prefs) async {
+    if (_purgedV2Cache) return;
+    _purgedV2Cache = true;
+    try {
+      final legacyKeys = prefs.getKeys().where((k) => k.startsWith('cabin_geo_v2_')).toList();
+      for (final k in legacyKeys) {
+        await prefs.remove(k);
+      }
+    } catch (_) {}
+  }
+
   Future<LatLng?> _readGeocodeCache(String normalizedKey) async {
     try {
       final prefs = await SharedPreferences.getInstance();
-      final raw = prefs.getString('cabin_geo_v2_$normalizedKey');
+      await _purgeLegacyV2Cache(prefs);
+      final raw = prefs.getString('cabin_geo_v3_$normalizedKey');
       if (raw == null || raw.isEmpty) return null;
       final map = jsonDecode(raw) as Map<String, dynamic>;
       final lat = (map['lat'] as num?)?.toDouble();
@@ -346,8 +359,9 @@ class CabinRoutingService {
     _geocodeMemoryCache[normalizedKey] = pos;
     try {
       final prefs = await SharedPreferences.getInstance();
+      await _purgeLegacyV2Cache(prefs);
       await prefs.setString(
-        'cabin_geo_v2_$normalizedKey',
+        'cabin_geo_v3_$normalizedKey',
         jsonEncode({'lat': pos.latitude, 'lng': pos.longitude}),
       );
     } catch (_) {}
@@ -420,6 +434,29 @@ class CabinRoutingService {
     return queryComunas.intersection(candidateComunas).isEmpty;
   }
 
+  static List<String> _expandQueryAliases(String normalizedQuery) {
+    final aliases = <String>[normalizedQuery];
+    void addAlias(String a) {
+      if (a.isNotEmpty && !aliases.contains(a)) aliases.add(a);
+    }
+
+    if (normalizedQuery.contains('SAN VICENTE') || normalizedQuery.contains('SVTI')) {
+      addAlias('PUERTO SVTI');
+      addAlias('SVTI');
+    }
+    if (normalizedQuery.contains('CORONEL') && normalizedQuery.contains('PUERTO')) {
+      addAlias('PUERTO CORONEL');
+    }
+    if (normalizedQuery.contains('LIRQUEN') && normalizedQuery.contains('PUERTO')) {
+      addAlias('PUERTO LIRQUEN');
+    }
+    if (normalizedQuery.contains('TALCAHUANO') && normalizedQuery.contains('PUERTO')) {
+      addAlias('PUERTO TALCAHUANO');
+      addAlias('PUERTO SVTI');
+    }
+    return aliases;
+  }
+
   Future<ResolvedStopGeofence?> resolveStopGeofence(
     String query, {
     String idEmpresa = '',
@@ -429,7 +466,7 @@ class CabinRoutingService {
     final nombreLimpio = normalizePlaceQuery(query);
     if (nombreLimpio.isEmpty) return null;
     final qMatch = _normalizeForMatch(nombreLimpio);
-    final qWords = qMatch.split(' ').where((w) => w.length >= 3).toList();
+    final queryAliases = _expandQueryAliases(qMatch);
 
     if (isBaseOrHomeQuery(nombreLimpio)) {
       if (currentPosition != null &&
@@ -451,40 +488,43 @@ class CabinRoutingService {
 
     // 1) Fuente 1: Lista en memoria (preloadedGeofences de ModoGPS API + CSV local)
     if (preloadedGeofences.isNotEmpty) {
-      GpsGeofence? exactHit;
-      GpsGeofence? allWordsHit;
-      GpsGeofence? partialHit;
+      for (final alias in queryAliases) {
+        final aliasWords = alias.split(' ').where((w) => w.length >= 3).toList();
+        GpsGeofence? exactHit;
+        GpsGeofence? allWordsHit;
+        GpsGeofence? partialHit;
 
-      for (final g in preloadedGeofences) {
-        final gNameNorm = _normalizeForMatch(g.name);
-        if (gNameNorm.isEmpty) continue;
-        final gDescNorm = _normalizeForMatch(g.description);
-        final combined = '$gNameNorm $gDescNorm';
+        for (final g in preloadedGeofences) {
+          final gNameNorm = _normalizeForMatch(g.name);
+          if (gNameNorm.isEmpty) continue;
+          final gDescNorm = _normalizeForMatch(g.description);
+          final combined = '$gNameNorm $gDescNorm';
 
-        if (gNameNorm == qMatch) {
-          exactHit = g;
-          break;
+          if (gNameNorm == alias) {
+            exactHit = g;
+            break;
+          }
+          if (allWordsHit == null &&
+              aliasWords.isNotEmpty &&
+              aliasWords.every((w) => combined.contains(w))) {
+            allWordsHit = g;
+          }
+          if (partialHit == null &&
+              !_hasConflictingComuna(alias, gNameNorm) &&
+              (gNameNorm.contains(alias) || alias.contains(gNameNorm))) {
+            partialHit = g;
+          }
         }
-        if (allWordsHit == null &&
-            qWords.isNotEmpty &&
-            qWords.every((w) => combined.contains(w))) {
-          allWordsHit = g;
-        }
-        if (partialHit == null &&
-            !_hasConflictingComuna(qMatch, gNameNorm) &&
-            (gNameNorm.contains(qMatch) || qMatch.contains(gNameNorm))) {
-          partialHit = g;
-        }
-      }
 
-      final chosen = exactHit ?? allWordsHit ?? partialHit;
-      if (chosen != null) {
-        return ResolvedStopGeofence(
-          name: chosen.name,
-          center: chosen.center,
-          geofence: chosen,
-          source: 'modogps',
-        );
+        final chosen = exactHit ?? allWordsHit ?? partialHit;
+        if (chosen != null) {
+          return ResolvedStopGeofence(
+            name: chosen.name,
+            center: chosen.center,
+            geofence: chosen,
+            source: 'modogps',
+          );
+        }
       }
     }
 
@@ -512,33 +552,36 @@ class CabinRoutingService {
           final combined = '$cNameNorm $descNorm';
           final radius = (d['radioMetros'] as num?)?.toDouble() ?? 200.0;
 
-          if (cNameNorm == qMatch) {
-            return ResolvedStopGeofence(
-              name: candidate,
-              center: pos,
-              geofence: _buildCircularGeofence(name: candidate, center: pos, radiusMeters: radius),
-              source: 'firebase_csv',
-            );
-          }
-          if (fbAllWordsHit == null &&
-              qWords.isNotEmpty &&
-              qWords.every((w) => combined.contains(w))) {
-            fbAllWordsHit = ResolvedStopGeofence(
-              name: candidate,
-              center: pos,
-              geofence: _buildCircularGeofence(name: candidate, center: pos, radiusMeters: radius),
-              source: 'firebase_csv',
-            );
-          }
-          if (fbPartialHit == null &&
-              !_hasConflictingComuna(qMatch, cNameNorm) &&
-              (cNameNorm.contains(qMatch) || qMatch.contains(cNameNorm))) {
-            fbPartialHit = ResolvedStopGeofence(
-              name: candidate,
-              center: pos,
-              geofence: _buildCircularGeofence(name: candidate, center: pos, radiusMeters: radius),
-              source: 'firebase_csv',
-            );
+          for (final alias in queryAliases) {
+            final aliasWords = alias.split(' ').where((w) => w.length >= 3).toList();
+            if (cNameNorm == alias) {
+              return ResolvedStopGeofence(
+                name: candidate,
+                center: pos,
+                geofence: _buildCircularGeofence(name: candidate, center: pos, radiusMeters: radius),
+                source: 'firebase_csv',
+              );
+            }
+            if (fbAllWordsHit == null &&
+                aliasWords.isNotEmpty &&
+                aliasWords.every((w) => combined.contains(w))) {
+              fbAllWordsHit = ResolvedStopGeofence(
+                name: candidate,
+                center: pos,
+                geofence: _buildCircularGeofence(name: candidate, center: pos, radiusMeters: radius),
+                source: 'firebase_csv',
+              );
+            }
+            if (fbPartialHit == null &&
+                !_hasConflictingComuna(alias, cNameNorm) &&
+                (cNameNorm.contains(alias) || alias.contains(cNameNorm))) {
+              fbPartialHit = ResolvedStopGeofence(
+                name: candidate,
+                center: pos,
+                geofence: _buildCircularGeofence(name: candidate, center: pos, radiusMeters: radius),
+                source: 'firebase_csv',
+              );
+            }
           }
         }
       } catch (_) {}
@@ -546,7 +589,18 @@ class CabinRoutingService {
     if (fbAllWordsHit != null) return fbAllWordsHit;
     if (fbPartialHit != null) return fbPartialHit;
 
-    // 3) Fuente 3: Búsqueda en línea (ESTRICTO ÚLTIMO RECURSO) + caché cabin_geo_v2_
+    // Respaldo portuario determinista si ModoGPS/Firebase no respondieron para San Vicente / SVTI
+    if (qMatch.contains('SAN VICENTE') || qMatch.contains('SVTI')) {
+      const svtiPos = LatLng(-36.7277, -73.1286);
+      return ResolvedStopGeofence(
+        name: 'PUERTO_SVTI',
+        center: svtiPos,
+        geofence: _buildCircularGeofence(name: 'PUERTO_SVTI', center: svtiPos, radiusMeters: 250.0),
+        source: 'modogps',
+      );
+    }
+
+    // 3) Fuente 3: Búsqueda en línea (ESTRICTO ÚLTIMO RECURSO) + caché cabin_geo_v3_
     final memCached = _geocodeMemoryCache[qMatch];
     if (memCached != null) {
       return ResolvedStopGeofence(
@@ -568,9 +622,12 @@ class CabinRoutingService {
       );
     }
 
+    final explicitComunas = _knownComunas.where((c) => qMatch.contains(c)).toSet();
+
     for (final searchText in ['$nombreLimpio, Chile', '$nombreLimpio, Biobio, Chile']) {
       final url = Uri.parse(
-        'https://nominatim.openstreetmap.org/search?q=${Uri.encodeComponent(searchText)}&format=json&limit=1',
+        'https://nominatim.openstreetmap.org/search?q=${Uri.encodeComponent(searchText)}'
+        '&format=json&limit=5&countrycodes=cl&viewbox=-74.0,-35.8,-71.0,-38.5',
       );
       try {
         final res = await http
@@ -579,18 +636,26 @@ class CabinRoutingService {
         if (res.statusCode != 200) continue;
         final list = jsonDecode(res.body) as List?;
         if (list == null || list.isEmpty) continue;
-        final item = list.first as Map<String, dynamic>;
-        final lat = double.tryParse(item['lat']?.toString() ?? '');
-        final lon = double.tryParse(item['lon']?.toString() ?? '');
-        if (lat != null && lon != null && lat != 0 && lon != 0) {
-          final pos = LatLng(lat, lon);
-          await _saveGeocodeCache(qMatch, pos);
-          return ResolvedStopGeofence(
-            name: nombreLimpio,
-            center: pos,
-            geofence: _buildCircularGeofence(name: nombreLimpio, center: pos, radiusMeters: 250.0),
-            source: 'online_search',
-          );
+
+        for (final rawItem in list) {
+          if (rawItem is! Map<String, dynamic>) continue;
+          final displayNorm = _normalizeForMatch((rawItem['display_name'] ?? '').toString());
+          if (explicitComunas.isNotEmpty &&
+              !explicitComunas.any((c) => displayNorm.contains(c))) {
+            continue;
+          }
+          final lat = double.tryParse(rawItem['lat']?.toString() ?? '');
+          final lon = double.tryParse(rawItem['lon']?.toString() ?? '');
+          if (lat != null && lon != null && lat != 0 && lon != 0) {
+            final pos = LatLng(lat, lon);
+            await _saveGeocodeCache(qMatch, pos);
+            return ResolvedStopGeofence(
+              name: nombreLimpio,
+              center: pos,
+              geofence: _buildCircularGeofence(name: nombreLimpio, center: pos, radiusMeters: 250.0),
+              source: 'online_search',
+            );
+          }
         }
       } catch (_) {}
     }
