@@ -149,14 +149,31 @@ class CabinRoutingService {
   }
 
   Future<CabinRouteResult?> _fetchFromOsrm(LatLng origin, LatLng destination) async {
-    final url = Uri.parse(
-      'https://router.project-osrm.org/route/v1/driving/'
-      '${origin.longitude},${origin.latitude};${destination.longitude},${destination.latitude}'
-      '?overview=full&geometries=geojson&steps=true',
-    );
+    final coords =
+        '${origin.longitude},${origin.latitude};${destination.longitude},${destination.latitude}'
+        '?overview=full&geometries=geojson&steps=true';
+
+    final engines = [
+      'https://router.project-osrm.org/route/v1/driving/$coords',
+      'https://routing.openstreetmap.de/routed-car/route/v1/driving/$coords',
+    ];
+
+    for (final endpoint in engines) {
+      final result = await _queryOsrmEndpoint(endpoint);
+      if (result != null && result.points.length >= 2) {
+        return result;
+      }
+    }
+    return null;
+  }
+
+  Future<CabinRouteResult?> _queryOsrmEndpoint(String endpointUrl) async {
+    final url = Uri.parse(endpointUrl);
     try {
-      final res = await http.get(url).timeout(const Duration(seconds: 6));
-      if (res.statusCode != 200) return null;
+      final res = await http
+          .get(url, headers: const {'User-Agent': 'BitacoraTMS/1.0 (contacto@bitacora.cl)'})
+          .timeout(const Duration(seconds: 8));
+      if (res.statusCode == 429 || res.statusCode != 200) return null;
       final json = jsonDecode(res.body) as Map<String, dynamic>;
       final routes = json['routes'] as List?;
       if (routes == null || routes.isEmpty) return null;
@@ -167,6 +184,7 @@ class CabinRoutingService {
           .whereType<List>()
           .map((c) => LatLng((c[1] as num).toDouble(), (c[0] as num).toDouble()))
           .toList();
+      if (pts.length < 2) return null;
 
       final steps = <RouteManeuverStep>[];
       final legs = (route['legs'] as List?) ?? [];
@@ -223,7 +241,7 @@ class CabinRoutingService {
   }
 
   static String _normalizeForMatch(String raw) {
-    return normalizePlaceQuery(raw)
+    return normalizePlaceQuery(raw.replaceAll('_', ' '))
         .toUpperCase()
         .replaceAll('Á', 'A')
         .replaceAll('É', 'E')
@@ -232,6 +250,64 @@ class CabinRoutingService {
         .replaceAll('Ú', 'U')
         .replaceAll('Ü', 'U')
         .replaceAll('Ñ', 'N');
+  }
+
+  static LatLng? _extractLatLngFromDoc(Map<String, dynamic> d) {
+    final directLat = (d['lat'] as num?)?.toDouble() ??
+        (d['latitud'] as num?)?.toDouble() ??
+        (d['latitude'] as num?)?.toDouble();
+    final directLng = (d['lng'] as num?)?.toDouble() ??
+        (d['longitud'] as num?)?.toDouble() ??
+        (d['longitude'] as num?)?.toDouble();
+    if (directLat != null && directLng != null && directLat != 0 && directLng != 0) {
+      return LatLng(directLat, directLng);
+    }
+
+    for (final nestedKey in ['center', 'ubicacion', 'position', 'coordenadas']) {
+      final val = d[nestedKey];
+      if (val is GeoPoint && val.latitude != 0 && val.longitude != 0) {
+        return LatLng(val.latitude, val.longitude);
+      }
+      if (val is Map) {
+        final nLat = (val['lat'] as num?)?.toDouble() ??
+            (val['latitud'] as num?)?.toDouble() ??
+            (val['latitude'] as num?)?.toDouble();
+        final nLng = (val['lng'] as num?)?.toDouble() ??
+            (val['longitud'] as num?)?.toDouble() ??
+            (val['longitude'] as num?)?.toDouble();
+        if (nLat != null && nLng != null && nLat != 0 && nLng != 0) {
+          return LatLng(nLat, nLng);
+        }
+      }
+    }
+
+    for (final listKey in ['points', 'poligono', 'polygon']) {
+      final rawPts = d[listKey];
+      if (rawPts is List && rawPts.isNotEmpty) {
+        double sumLat = 0;
+        double sumLng = 0;
+        int count = 0;
+        for (final item in rawPts) {
+          if (item is GeoPoint && item.latitude != 0 && item.longitude != 0) {
+            sumLat += item.latitude;
+            sumLng += item.longitude;
+            count++;
+          } else if (item is Map) {
+            final pLat = (item['lat'] as num?)?.toDouble() ?? (item['latitud'] as num?)?.toDouble();
+            final pLng = (item['lng'] as num?)?.toDouble() ?? (item['longitud'] as num?)?.toDouble();
+            if (pLat != null && pLng != null && pLat != 0 && pLng != 0) {
+              sumLat += pLat;
+              sumLng += pLng;
+              count++;
+            }
+          }
+        }
+        if (count > 0) {
+          return LatLng(sumLat / count, sumLng / count);
+        }
+      }
+    }
+    return null;
   }
 
   Future<LatLng?> _readGeocodeCache(String normalizedKey) async {
@@ -343,12 +419,12 @@ class CabinRoutingService {
 
   /// Resuelve coordenadas de un lugar/cliente/puerto en orden de prioridad:
   /// 0) Si el texto corresponde a BASE / CASA (ej. "BASE//CASA"), NO consulta Nominatim OSM:
-  ///    retorna la geocerca de base si existe o las coordenadas GPS actuales del camión.
-  /// 1) Caché persistente (SharedPreferences)
-  /// 2) `rutas_oficiales` homologadas
-  /// 3) `clientes` de la empresa
-  /// 4) `infraestructura_vial`
-  /// 5) Fallback gratuito Nominatim OSM (Biobio, Chile -> Chile) y persiste en SharedPreferences.
+  ///    retorna GPS actual o geocerca de base en `geocercas` / `infraestructura_vial`.
+  /// 1) Caché en memoria (`_geocodeMemoryCache`)
+  /// 2) Caché persistente local (`SharedPreferences`)
+  /// 3) Colecciones Firestore `geocercas` e `infraestructura_vial` (coincidencia exacta o parcial sin tildes)
+  /// 4) Fallback en Firestore `rutas_oficiales` y `clientes`
+  /// 5) Último recurso Nominatim OSM (`$nombreLimpio, Biobio, Chile`).
   Future<LatLng?> geocodePlace(
     String query, {
     String idEmpresa = '',
@@ -365,42 +441,79 @@ class CabinRoutingService {
           currentPosition.longitude != 0) {
         return currentPosition;
       }
-      // Intenta geocerca de base en infraestructura_vial sin consultar Nominatim
-      try {
-        final snap = await _firestore.collection('infraestructura_vial').limit(200).get();
-        for (final doc in snap.docs) {
-          final d = doc.data();
-          final nombre = _normalizeForMatch((d['nombre'] ?? '').toString());
-          if (nombre.isEmpty) continue;
-          if (nombre == qMatch || nombre.contains('BASE') || qMatch.contains(nombre)) {
-            final lat = (d['lat'] as num?)?.toDouble() ?? (d['latitud'] as num?)?.toDouble();
-            final lng = (d['lng'] as num?)?.toDouble() ?? (d['longitud'] as num?)?.toDouble();
-            if (lat != null && lng != null && lat != 0 && lng != 0) {
-              return LatLng(lat, lng);
+      for (final col in ['geocercas', 'infraestructura_vial']) {
+        try {
+          final snap = await _firestore.collection(col).limit(300).get();
+          for (final doc in snap.docs) {
+            final d = doc.data();
+            final nombre = _normalizeForMatch(
+              (d['nombre'] ?? d['name'] ?? d['cliente'] ?? d['titulo'] ?? '').toString(),
+            );
+            if (nombre.isEmpty) continue;
+            if (nombre == qMatch || nombre.contains('BASE') || qMatch.contains(nombre)) {
+              final pos = _extractLatLngFromDoc(d);
+              if (pos != null) return pos;
             }
           }
-        }
-      } catch (_) {}
+        } catch (_) {}
+      }
       return currentPosition;
     }
 
-    // 1) Caché en memoria (evita consultas repetidas mientras se conduce) + caché persistente
+    // 1) Caché en memoria
     final memCached = _geocodeMemoryCache[qMatch];
     if (memCached != null) return memCached;
 
+    // 2) Caché persistente local (SharedPreferences)
     final cached = await _readGeocodeCache(qMatch);
     if (cached != null) {
       _geocodeMemoryCache[qMatch] = cached;
       return cached;
     }
 
-    bool matchesName(String candidate) {
+    bool isExactMatch(String candidate) {
+      final c = _normalizeForMatch(candidate);
+      return c.isNotEmpty && c == qMatch;
+    }
+
+    bool isPartialMatch(String candidate) {
       final c = _normalizeForMatch(candidate);
       if (c.isEmpty) return false;
       return c == qMatch || c.contains(qMatch) || qMatch.contains(c);
     }
 
-    // 2) rutas_oficiales
+    // 3) Colecciones prioritarias de Firestore: geocercas e infraestructura_vial
+    LatLng? partialGeofenceHit;
+    for (final collectionName in ['geocercas', 'infraestructura_vial']) {
+      try {
+        final snap = await _firestore.collection(collectionName).limit(500).get();
+        for (final doc in snap.docs) {
+          final d = doc.data();
+          final candidate = (d['nombre'] ??
+                  d['name'] ??
+                  d['cliente'] ??
+                  d['titulo'] ??
+                  d['razonSocial'] ??
+                  '')
+              .toString();
+          if (candidate.trim().isEmpty) continue;
+          final pos = _extractLatLngFromDoc(d);
+          if (pos == null) continue;
+
+          if (isExactMatch(candidate)) {
+            await _saveGeocodeCache(qMatch, pos);
+            return pos;
+          }
+          partialGeofenceHit ??= isPartialMatch(candidate) ? pos : null;
+        }
+      } catch (_) {}
+    }
+    if (partialGeofenceHit != null) {
+      await _saveGeocodeCache(qMatch, partialGeofenceHit);
+      return partialGeofenceHit;
+    }
+
+    // 4) Fallback adicional en Firestore: rutas_oficiales y clientes
     try {
       final routeDocs = <QueryDocumentSnapshot<Map<String, dynamic>>>[];
       if (idEmpresa.isNotEmpty) {
@@ -427,19 +540,17 @@ class CabinRoutingService {
             .whereType<LatLng>()
             .toList();
 
-        if (pts.isNotEmpty && matchesName((d['originName'] ?? '').toString())) {
+        if (pts.isNotEmpty && isPartialMatch((d['originName'] ?? '').toString())) {
           await _saveGeocodeCache(qMatch, pts.first);
           return pts.first;
         }
-        if (pts.isNotEmpty && matchesName((d['destinationName'] ?? '').toString())) {
+        if (pts.isNotEmpty && isPartialMatch((d['destinationName'] ?? '').toString())) {
           await _saveGeocodeCache(qMatch, pts.last);
           return pts.last;
         }
-        if (matchesName((d['clientName'] ?? '').toString())) {
-          final cLat = (d['clientLat'] as num?)?.toDouble() ?? (d['lat'] as num?)?.toDouble();
-          final cLng = (d['clientLng'] as num?)?.toDouble() ?? (d['lng'] as num?)?.toDouble();
-          if (cLat != null && cLng != null && cLat != 0 && cLng != 0) {
-            final pos = LatLng(cLat, cLng);
+        if (isPartialMatch((d['clientName'] ?? '').toString())) {
+          final pos = _extractLatLngFromDoc(d);
+          if (pos != null) {
             await _saveGeocodeCache(qMatch, pos);
             return pos;
           }
@@ -447,7 +558,6 @@ class CabinRoutingService {
       }
     } catch (_) {}
 
-    // 3) clientes
     try {
       final clientQuery = idEmpresa.isNotEmpty
           ? _firestore.collection('clientes').where('idEmpresa', isEqualTo: idEmpresa).limit(150)
@@ -456,39 +566,16 @@ class CabinRoutingService {
       for (final doc in clientSnap.docs) {
         final d = doc.data();
         final nameCandidate = (d['nombre'] ?? d['razonSocial'] ?? d['name'] ?? d['cliente'] ?? '').toString();
-        if (!matchesName(nameCandidate)) continue;
-        final lat = (d['lat'] as num?)?.toDouble() ??
-            (d['latitud'] as num?)?.toDouble() ??
-            (d['latitude'] as num?)?.toDouble();
-        final lng = (d['lng'] as num?)?.toDouble() ??
-            (d['longitud'] as num?)?.toDouble() ??
-            (d['longitude'] as num?)?.toDouble();
-        if (lat != null && lng != null && lat != 0 && lng != 0) {
-          final pos = LatLng(lat, lng);
+        if (!isPartialMatch(nameCandidate)) continue;
+        final pos = _extractLatLngFromDoc(d);
+        if (pos != null) {
           await _saveGeocodeCache(qMatch, pos);
           return pos;
         }
       }
     } catch (_) {}
 
-    // 4) infraestructura_vial
-    try {
-      final snap = await _firestore.collection('infraestructura_vial').limit(200).get();
-      for (final doc in snap.docs) {
-        final d = doc.data();
-        final nombre = (d['nombre'] ?? '').toString();
-        if (!matchesName(nombre)) continue;
-        final lat = (d['lat'] as num?)?.toDouble() ?? (d['latitud'] as num?)?.toDouble();
-        final lng = (d['lng'] as num?)?.toDouble() ?? (d['longitud'] as num?)?.toDouble();
-        if (lat != null && lng != null && lat != 0 && lng != 0) {
-          final pos = LatLng(lat, lng);
-          await _saveGeocodeCache(qMatch, pos);
-          return pos;
-        }
-      }
-    } catch (_) {}
-
-    // 5) Fallback Nominatim OSM (primero Biobío, Chile; luego Chile general)
+    // 5) Solo si no existe en Firestore, consulta Nominatim OSM
     for (final searchText in ['$nombreLimpio, Biobio, Chile', '$nombreLimpio, Chile']) {
       final url = Uri.parse(
         'https://nominatim.openstreetmap.org/search?q=${Uri.encodeComponent(searchText)}&format=json&limit=1',

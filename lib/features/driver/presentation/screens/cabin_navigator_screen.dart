@@ -97,6 +97,9 @@ class _CabinNavigatorScreenState extends ConsumerState<CabinNavigatorScreen> {
   CabinWaypoint? _destinationStop;
   List<ll.LatLng> _activeRoutePoints = [];
   List<ll.LatLng> _futureRoutePoints = [];
+  List<List<ll.LatLng>> _futureRouteSegments = [];
+  final Map<String, List<ll.LatLng>> _futureLegRouteCache = {};
+  int _routeRequestId = 0;
   List<RouteIncidentMarker> _activeIncidents = [];
 
   String _maneuverText = 'Calculando ruta...';
@@ -120,10 +123,10 @@ class _CabinNavigatorScreenState extends ConsumerState<CabinNavigatorScreen> {
     _waypoints = List<CabinWaypoint>.from(widget.waypoints);
     _activeRoutePoints = List<ll.LatLng>.from(widget.activeRoutePoints ?? const []);
     _futureRoutePoints = List<ll.LatLng>.from(widget.futureRoutePoints ?? const []);
-    _lastSyncedHito = widget.initialStatusLabel;
-    if (_waypoints.isNotEmpty && _isValidCoord(_waypoints.first.position)) {
-      _truckPosition = _waypoints.first.position;
+    if (_futureRoutePoints.length > 2) {
+      _futureRouteSegments = [List<ll.LatLng>.from(_futureRoutePoints)];
     }
+    _lastSyncedHito = widget.initialStatusLabel;
     LocationService.setCabinForeground(true);
     _initLocationAndRoute();
   }
@@ -298,15 +301,17 @@ class _CabinNavigatorScreenState extends ConsumerState<CabinNavigatorScreen> {
     await ctrl.clearLines();
     await ctrl.clearCircles();
 
-    // T2: Tramo Futuro proyectado (Cian tenue, strokeWidth: 4)
-    if (_futureRoutePoints.length >= 2) {
-      final pts = _futureRoutePoints.map(_toMl).toList();
-      await ctrl.addLine(LineOptions(
-        geometry: pts,
-        lineColor: '#00E5FF',
-        lineWidth: 4.0,
-        lineOpacity: 0.65,
-      ));
+    // Tramos futuros por red vial real (Cian, strokeWidth: 4.5)
+    for (final segPts in _futureRouteSegments) {
+      if (segPts.length >= 2) {
+        final pts = segPts.map(_toMl).toList();
+        await ctrl.addLine(LineOptions(
+          geometry: pts,
+          lineColor: '#00E5FF',
+          lineWidth: 4.5,
+          lineOpacity: 0.70,
+        ));
+      }
     }
 
     // T1 / Activo: Tramo Activo (Naranja brillante, strokeWidth: 6)
@@ -346,18 +351,11 @@ class _CabinNavigatorScreenState extends ConsumerState<CabinNavigatorScreen> {
   bool _isValidCoord(ll.LatLng p) =>
       p.latitude != 0 && p.longitude != 0 && !p.latitude.isNaN && !p.longitude.isNaN;
 
-  /// Punto B (Carga / Cliente): en el modelo TMS `originName` suele ser el Cliente de Carga
-  /// (ej. FIORDO AUSTRAL CASA MATRIZ), y `destinationName` el Puerto/Destino final.
-  /// Si `originName` es BASE/CASA, usa `clientName` como Punto B cuando sea distinto al destino.
+  /// Punto de carga inicial: usa exclusivamente `widget.clientName`.
+  /// `widget.originName` es solo documental y JAMÁS debe agregarse como parada o waypoint.
   String get _loadingStopName {
-    final origin = CabinRoutingService.normalizePlaceQuery(widget.originName);
     final client = CabinRoutingService.normalizePlaceQuery(widget.clientName);
     final dest = CabinRoutingService.normalizePlaceQuery(widget.destinationName);
-    if (origin.isNotEmpty &&
-        !CabinRoutingService.isBaseOrHomeQuery(origin) &&
-        origin.toUpperCase() != dest.toUpperCase()) {
-      return origin;
-    }
     if (client.isNotEmpty &&
         !CabinRoutingService.isBaseOrHomeQuery(client) &&
         client.toUpperCase() != dest.toUpperCase()) {
@@ -389,7 +387,8 @@ class _CabinNavigatorScreenState extends ConsumerState<CabinNavigatorScreen> {
       }
     }
 
-    addCandidate(_loadingStopName);
+    // Secuencia estricta de paradas: primero clientName, luego waypoints (Paradas Intermedias #1, #2...)
+    addCandidate(widget.clientName);
     for (final wp in widget.waypoints) {
       addCandidate(wp.name);
     }
@@ -506,17 +505,37 @@ class _CabinNavigatorScreenState extends ConsumerState<CabinNavigatorScreen> {
     await _recalculateRouteToCurrentWaypoint(isInitial: true);
   }
 
+  String _legCacheKey(ll.LatLng from, ll.LatLng to) =>
+      '${from.latitude.toStringAsFixed(5)},${from.longitude.toStringAsFixed(5)}->'
+      '${to.latitude.toStringAsFixed(5)},${to.longitude.toStringAsFixed(5)}';
+
+  List<List<ll.LatLng>> _collectCachedFutureSegments(int activeIdx) {
+    final segments = <List<ll.LatLng>>[];
+    for (int i = activeIdx; i < _waypoints.length - 1; i++) {
+      final fromWp = _waypoints[i];
+      final toWp = _waypoints[i + 1];
+      if (!_isValidCoord(fromWp.position) || !_isValidCoord(toWp.position)) continue;
+      final cached = _futureLegRouteCache[_legCacheKey(fromWp.position, toWp.position)];
+      if (cached != null && cached.length >= 2) {
+        segments.add(cached);
+      }
+    }
+    return segments;
+  }
+
   Future<void> _recalculateRouteToCurrentWaypoint({
     bool isOffRouteRecalc = false,
     bool forceRetry = false,
     bool isInitial = false,
   }) async {
     if (!mounted || _waypoints.isEmpty) return;
+    final int reqId = ++_routeRequestId;
     final idx = _currentWaypointIndex.clamp(0, _waypoints.length - 1);
     final currentTargetWp = _waypoints[idx];
-    const originLabel = 'Posición actual';
+    const originLabel = 'GPS Actual';
 
     if (forceRetry) {
+      _futureLegRouteCache.clear();
       CabinRoutingService.clearCacheForTesting();
     }
 
@@ -527,7 +546,7 @@ class _CabinNavigatorScreenState extends ConsumerState<CabinNavigatorScreen> {
           : 'Calculando ruta hacia ${currentTargetWp.name}...';
     });
 
-    // Una única llamada OSRM para el tramo naranja activo (GPS actual -> parada activa)
+    // Tramo activo por red vial real (GPS actual -> parada activa)
     final route = await _routingService.fetchRoute(
       originName: originLabel,
       destinationName: currentTargetWp.name,
@@ -536,18 +555,11 @@ class _CabinNavigatorScreenState extends ConsumerState<CabinNavigatorScreen> {
       idEmpresa: _effectiveEmpresaId,
     );
 
-    // Tramos futuros en línea recta cian tenue (sin llamadas OSRM adicionales)
-    final List<ll.LatLng> futurePts = [];
-    if (idx < _waypoints.length - 1) {
-      futurePts.add(currentTargetWp.position);
-      for (int i = idx + 1; i < _waypoints.length; i++) {
-        if (_isValidCoord(_waypoints[i].position)) {
-          futurePts.add(_waypoints[i].position);
-        }
-      }
-    }
+    if (!mounted || reqId != _routeRequestId) return;
 
-    if (!mounted) return;
+    final initialFutureSegments = _collectCachedFutureSegments(idx);
+    final initialFutureFlat = initialFutureSegments.expand((s) => s).toList();
+
     if (route != null && route.points.isNotEmpty) {
       _updateDirectFallbackTracking(route.isDirectFallback);
       final intel = await _intelligenceService.evaluateRouteAsync(
@@ -557,13 +569,16 @@ class _CabinNavigatorScreenState extends ConsumerState<CabinNavigatorScreen> {
         distanceKm: route.totalDistanceKm,
         routePoints: route.points,
       );
-      if (!mounted) return;
+      if (!mounted || reqId != _routeRequestId) return;
       final firstStep = route.steps.isNotEmpty
           ? route.steps.first.instruction
           : 'Sigue la ruta hacia ${currentTargetWp.name}';
+      final List<ll.LatLng> activeRoadPts =
+          route.isDirectFallback ? const <ll.LatLng>[] : route.points;
       setState(() {
-        _activeRoutePoints = route.points;
-        _futureRoutePoints = futurePts;
+        _activeRoutePoints = activeRoadPts;
+        _futureRouteSegments = initialFutureSegments;
+        _futureRoutePoints = initialFutureFlat;
         _isOfficialRoute = route.isOfficial;
         _maneuverText = firstStep;
         _routeSummaryText =
@@ -577,6 +592,39 @@ class _CabinNavigatorScreenState extends ConsumerState<CabinNavigatorScreen> {
         await _voiceService.speak('Desvío detectado. Recalculando ruta hacia ${currentTargetWp.name}.');
       } else {
         await _voiceService.speak('Iniciando ruta hacia ${currentTargetWp.name}. $firstStep');
+      }
+
+      // Calcular tramos futuros consecutivos por carretera en serie (pausa 300 ms, sin líneas rectas)
+      for (int i = idx; i < _waypoints.length - 1; i++) {
+        if (!mounted || reqId != _routeRequestId) return;
+        final fromWp = _waypoints[i];
+        final toWp = _waypoints[i + 1];
+        if (!_isValidCoord(fromWp.position) || !_isValidCoord(toWp.position)) continue;
+
+        final key = _legCacheKey(fromWp.position, toWp.position);
+        if (_futureLegRouteCache.containsKey(key)) continue;
+
+        await Future.delayed(const Duration(milliseconds: 300));
+        if (!mounted || reqId != _routeRequestId) return;
+
+        final legRoute = await _routingService.fetchRoute(
+          originName: fromWp.name,
+          destinationName: toWp.name,
+          origin: fromWp.position,
+          destination: toWp.position,
+          idEmpresa: _effectiveEmpresaId,
+        );
+        if (!mounted || reqId != _routeRequestId) return;
+
+        if (legRoute != null && !legRoute.isDirectFallback && legRoute.points.length >= 2) {
+          _futureLegRouteCache[key] = legRoute.points;
+          final updatedSegments = _collectCachedFutureSegments(idx);
+          setState(() {
+            _futureRouteSegments = updatedSegments;
+            _futureRoutePoints = updatedSegments.expand((s) => s).toList();
+          });
+          await _redrawMapLayers();
+        }
       }
     } else {
       setState(() {
@@ -622,11 +670,13 @@ class _CabinNavigatorScreenState extends ConsumerState<CabinNavigatorScreen> {
     if (!mounted) return;
     if (route != null && route.points.isNotEmpty) {
       _updateDirectFallbackTracking(route.isDirectFallback);
+      _routeRequestId++;
       setState(() {
         _waypoints = [CabinWaypoint(name: q, position: pos)];
         _currentWaypointIndex = 0;
-        _activeRoutePoints = route.points;
+        _activeRoutePoints = route.isDirectFallback ? const [] : route.points;
         _futureRoutePoints = [];
+        _futureRouteSegments = [];
         _isOfficialRoute = route.isOfficial;
         _maneuverText = route.steps.isNotEmpty ? route.steps.first.instruction : 'Ruta hacia $q';
         _routeSummaryText = '${route.totalDistanceKm.toStringAsFixed(1)} km · ${route.durationMinutes.round()} min';
@@ -696,9 +746,11 @@ class _CabinNavigatorScreenState extends ConsumerState<CabinNavigatorScreen> {
                                 .map((p) => ll.LatLng((p['lat'] as num).toDouble(), (p['lng'] as num).toDouble()))
                                 .toList();
                             if (pts.length >= 2) {
+                              _routeRequestId++;
                               setState(() {
                                 _activeRoutePoints = pts;
                                 _futureRoutePoints = [];
+                                _futureRouteSegments = [];
                                 _isOfficialRoute = true;
                                 _maneuverText = 'Ruta oficial: $dest';
                                 _routeSummaryText = '${km.toStringAsFixed(1)} km';
@@ -905,8 +957,8 @@ class _CabinNavigatorScreenState extends ConsumerState<CabinNavigatorScreen> {
             : widget.destinationName.trim());
     final hudHeaderTitle = hasClientStop
         ? (isT2Active
-            ? 'Descargar en: ${widget.destinationName.trim()}'
-            : 'Cargar en: $activeClientLabel')
+            ? 'Destino: ${widget.destinationName.trim()}'
+            : 'Hacia: $activeClientLabel')
         : 'Destino: ${widget.destinationName.trim()}';
 
     return Scaffold(
@@ -1327,25 +1379,66 @@ class _CabinNavigatorScreenState extends ConsumerState<CabinNavigatorScreen> {
                       ),
                     ),
                     const SizedBox(height: 12),
-                    Row(
-                      children: [
-                        Flexible(
-                          child: Text(
-                            widget.originName.trim().isNotEmpty
-                                ? 'GPS (${widget.originName.trim()})'
-                                : 'GPS Actual',
-                            style: const TextStyle(color: Color(0xFF4ADE80), fontSize: 11, fontWeight: FontWeight.bold),
-                            overflow: TextOverflow.ellipsis,
+                    SingleChildScrollView(
+                      scrollDirection: Axis.horizontal,
+                      child: Row(
+                        children: [
+                          Container(
+                            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                            decoration: BoxDecoration(
+                              color: const Color(0xFF4ADE80).withValues(alpha: 0.14),
+                              borderRadius: BorderRadius.circular(12),
+                              border: Border.all(color: const Color(0xFF4ADE80).withValues(alpha: 0.65)),
+                            ),
+                            child: const Text(
+                              'GPS Actual',
+                              style: TextStyle(color: Color(0xFF4ADE80), fontSize: 11, fontWeight: FontWeight.bold),
+                            ),
                           ),
-                        ),
-                        if (hasClientStop) ...[
-                          const Padding(
-                            padding: EdgeInsets.symmetric(horizontal: 4),
-                            child: Icon(Icons.arrow_forward, color: Colors.white38, size: 14),
-                          ),
-                          Flexible(
-                            flex: 2,
-                            child: Container(
+                          for (int i = 0; i < _clientStops.length; i++) ...[
+                            const Padding(
+                              padding: EdgeInsets.symmetric(horizontal: 4),
+                              child: Icon(Icons.arrow_forward, color: Colors.white38, size: 14),
+                            ),
+                            Container(
+                              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                              decoration: BoxDecoration(
+                                color: (!isT2Active && i == _activeStopIndex)
+                                    ? const Color(0xFFFF9800).withValues(alpha: 0.22)
+                                    : (isT2Active || i < _activeStopIndex)
+                                        ? const Color(0xFF4ADE80).withValues(alpha: 0.12)
+                                        : const Color(0xFF00E5FF).withValues(alpha: 0.10),
+                                borderRadius: BorderRadius.circular(12),
+                                border: Border.all(
+                                  color: (!isT2Active && i == _activeStopIndex)
+                                      ? const Color(0xFFFF9800)
+                                      : (isT2Active || i < _activeStopIndex)
+                                          ? const Color(0xFF4ADE80)
+                                          : const Color(0xFF00E5FF).withValues(alpha: 0.55),
+                                ),
+                              ),
+                              child: Text(
+                                _clientStops.length > 1
+                                    ? '${_clientStops[i].name} (${i + 1}/${_clientStops.length})'
+                                    : _clientStops[i].name,
+                                style: TextStyle(
+                                  color: (!isT2Active && i == _activeStopIndex)
+                                      ? const Color(0xFFFFB74D)
+                                      : (isT2Active || i < _activeStopIndex)
+                                          ? const Color(0xFF4ADE80)
+                                          : const Color(0xFF67E8F9),
+                                  fontSize: 11,
+                                  fontWeight: FontWeight.bold,
+                                ),
+                              ),
+                            ),
+                          ],
+                          if (hasClientStop && _clientStops.isEmpty && activeClientLabel.isNotEmpty) ...[
+                            const Padding(
+                              padding: EdgeInsets.symmetric(horizontal: 4),
+                              child: Icon(Icons.arrow_forward, color: Colors.white38, size: 14),
+                            ),
+                            Container(
                               padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
                               decoration: BoxDecoration(
                                 color: !isT2Active
@@ -1357,52 +1450,49 @@ class _CabinNavigatorScreenState extends ConsumerState<CabinNavigatorScreen> {
                                 ),
                               ),
                               child: Text(
-                                _clientStops.length > 1
-                                    ? '$activeClientLabel (${_activeStopIndex + 1}/${_clientStops.length})'
-                                    : activeClientLabel,
+                                activeClientLabel,
                                 style: TextStyle(
                                   color: !isT2Active ? const Color(0xFFFFB74D) : const Color(0xFF4ADE80),
                                   fontSize: 11,
                                   fontWeight: FontWeight.bold,
                                 ),
-                                overflow: TextOverflow.ellipsis,
                               ),
                             ),
-                          ),
-                        ],
-                        const Padding(
-                          padding: EdgeInsets.symmetric(horizontal: 4),
-                          child: Icon(Icons.arrow_forward, color: Colors.white38, size: 14),
-                        ),
-                        Flexible(
-                          flex: 2,
-                          child: Container(
-                            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-                            decoration: BoxDecoration(
-                              color: (!hasClientStop || isT2Active)
-                                  ? const Color(0xFFFF9800).withValues(alpha: 0.22)
-                                  : Colors.transparent,
-                              borderRadius: BorderRadius.circular(12),
-                              border: (!hasClientStop || isT2Active)
-                                  ? Border.all(color: const Color(0xFFFF9800))
-                                  : null,
+                          ],
+                          if (widget.destinationName.trim().isNotEmpty) ...[
+                            const Padding(
+                              padding: EdgeInsets.symmetric(horizontal: 4),
+                              child: Icon(Icons.arrow_forward, color: Colors.white38, size: 14),
                             ),
-                            child: Text(
-                              widget.destinationName.trim(),
-                              style: TextStyle(
+                            Container(
+                              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                              decoration: BoxDecoration(
                                 color: (!hasClientStop || isT2Active)
-                                    ? const Color(0xFFFFB74D)
-                                    : Colors.white60,
-                                fontSize: 11,
-                                fontWeight: (!hasClientStop || isT2Active)
-                                    ? FontWeight.bold
-                                    : FontWeight.normal,
+                                    ? const Color(0xFFFF9800).withValues(alpha: 0.22)
+                                    : Colors.transparent,
+                                borderRadius: BorderRadius.circular(12),
+                                border: Border.all(
+                                  color: (!hasClientStop || isT2Active)
+                                      ? const Color(0xFFFF9800)
+                                      : Colors.white24,
+                                ),
                               ),
-                              overflow: TextOverflow.ellipsis,
+                              child: Text(
+                                widget.destinationName.trim(),
+                                style: TextStyle(
+                                  color: (!hasClientStop || isT2Active)
+                                      ? const Color(0xFFFFB74D)
+                                      : Colors.white60,
+                                  fontSize: 11,
+                                  fontWeight: (!hasClientStop || isT2Active)
+                                      ? FontWeight.bold
+                                      : FontWeight.normal,
+                                ),
+                              ),
                             ),
-                          ),
-                        ),
-                      ],
+                          ],
+                        ],
+                      ),
                     ),
                     const SizedBox(height: 12),
                     Text(
