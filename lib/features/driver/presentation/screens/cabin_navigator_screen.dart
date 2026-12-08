@@ -21,7 +21,7 @@ class CabinWaypoint {
 
   const CabinWaypoint({
     required this.name,
-    required this.position,
+    this.position = const ll.LatLng(0, 0),
     this.completed = false,
   });
 
@@ -81,8 +81,6 @@ class _CabinNavigatorScreenState extends ConsumerState<CabinNavigatorScreen> {
   Timer? _directFallbackTimer;
 
   ll.LatLng _truckPosition = const ll.LatLng(-36.82699, -73.04977);
-  ll.LatLng? _originPosition;
-  bool _hasLiveGpsFix = false;
   double _truckHeading = 0.0;
   bool _followTruck = true;
   bool _is3DMode = true;
@@ -92,8 +90,11 @@ class _CabinNavigatorScreenState extends ConsumerState<CabinNavigatorScreen> {
   String _geocodingStatus = '';
   bool _styleLoaded = false;
   int _currentWaypointIndex = 0;
+  int _activeStopIndex = 0;
 
   late List<CabinWaypoint> _waypoints;
+  List<CabinWaypoint> _clientStops = [];
+  CabinWaypoint? _destinationStop;
   List<ll.LatLng> _activeRoutePoints = [];
   List<ll.LatLng> _futureRoutePoints = [];
   List<RouteIncidentMarker> _activeIncidents = [];
@@ -120,7 +121,7 @@ class _CabinNavigatorScreenState extends ConsumerState<CabinNavigatorScreen> {
     _activeRoutePoints = List<ll.LatLng>.from(widget.activeRoutePoints ?? const []);
     _futureRoutePoints = List<ll.LatLng>.from(widget.futureRoutePoints ?? const []);
     _lastSyncedHito = widget.initialStatusLabel;
-    if (_waypoints.isNotEmpty) {
+    if (_waypoints.isNotEmpty && _isValidCoord(_waypoints.first.position)) {
       _truckPosition = _waypoints.first.position;
     }
     LocationService.setCabinForeground(true);
@@ -158,28 +159,27 @@ class _CabinNavigatorScreenState extends ConsumerState<CabinNavigatorScreen> {
     try {
       final quickPos = await LocationService.getQuickPosition();
       if (quickPos != null && mounted) {
-        setState(() {
-          _truckPosition = quickPos;
-          _hasLiveGpsFix = true;
-        });
+        setState(() => _truckPosition = quickPos);
         if (_followTruck) _moveCameraToTruck();
       }
       _posSub?.cancel();
       _posSub = LocationService.watchUnifiedPositions().listen((pos) {
         if (!mounted) return;
-        _hasLiveGpsFix = true;
         _onPositionUpdate(
           ll.LatLng(pos.latitude, pos.longitude),
           pos.heading,
+          pos.speed,
         );
       });
     } catch (_) {}
   }
 
-  void _onPositionUpdate(ll.LatLng newPos, double heading) {
+  void _onPositionUpdate(ll.LatLng newPos, double heading, double speed) {
     setState(() {
       _truckPosition = newPos;
-      _truckHeading = heading;
+      if (speed > 1.5 && !heading.isNaN && heading >= 0) {
+        _truckHeading = heading;
+      }
     });
     if (_followTruck) _moveCameraToTruck();
     _evaluateOffRouteDeviation(newPos);
@@ -196,7 +196,7 @@ class _CabinNavigatorScreenState extends ConsumerState<CabinNavigatorScreen> {
       _activeRoutePoints,
     );
 
-    if (distMeters > 120.0) {
+    if (distMeters > 100.0) {
       final now = DateTime.now();
       _offRouteSince ??= now;
       if (now.difference(_offRouteSince!) > const Duration(seconds: 10)) {
@@ -366,7 +366,35 @@ class _CabinNavigatorScreenState extends ConsumerState<CabinNavigatorScreen> {
     return '';
   }
 
-  bool get _hasClientStop => _loadingStopName.isNotEmpty;
+  bool get _hasClientStop => _clientStops.isNotEmpty || _loadingStopName.isNotEmpty;
+
+  List<String> _buildOrderedClientNames() {
+    final destUpper = CabinRoutingService.normalizePlaceQuery(widget.destinationName).toUpperCase();
+    final seen = <String>{};
+    final result = <String>[];
+
+    void addCandidate(String raw) {
+      final cleaned = CabinRoutingService.normalizePlaceQuery(raw);
+      if (cleaned.isEmpty) return;
+      final upper = cleaned.toUpperCase();
+      if (CabinRoutingService.isBaseOrHomeQuery(cleaned)) return;
+      if (upper == destUpper ||
+          upper == 'RETIRO ANTICIPADO' ||
+          upper == 'MANTENIMIENTO' ||
+          upper == 'MOVIMIENTO INTERNO') {
+        return;
+      }
+      if (seen.add(upper)) {
+        result.add(cleaned);
+      }
+    }
+
+    addCandidate(_loadingStopName);
+    for (final wp in widget.waypoints) {
+      addCandidate(wp.name);
+    }
+    return result;
+  }
 
   bool canAutoAdvanceToFaena(double distanceToLoadingClientMeters) =>
       distanceToLoadingClientMeters <= 300.0;
@@ -394,12 +422,12 @@ class _CabinNavigatorScreenState extends ConsumerState<CabinNavigatorScreen> {
     return _routingService.geocodePlace(
       stopName,
       idEmpresa: _effectiveEmpresaId,
-      currentPosition: _hasLiveGpsFix && _isValidCoord(_truckPosition) ? _truckPosition : null,
+      currentPosition: _isValidCoord(_truckPosition) ? _truckPosition : null,
     );
   }
 
-  /// Resuelve los tramos del viaje (3 puntos / 2 tramos si hay cliente intermedio,
-  /// o 2 puntos directos si no hay cliente) tomando siempre el GPS actual como Nodo 0.
+  /// Resuelve cola de clientes y destino final tomando SIEMPRE el GPS actual del teléfono como Nodo 0.
+  /// `originName` es solo informativo en el HUD y jamás se geocodifica como origen de ruta.
   Future<void> _autoBuildTripRoute({String? hitoOverride}) async {
     if (!mounted) return;
     setState(() {
@@ -411,60 +439,35 @@ class _CabinNavigatorScreenState extends ConsumerState<CabinNavigatorScreen> {
 
     final presetValidWaypoints = widget.waypoints.where((w) => _isValidCoord(w.position)).toList();
 
-    // Nodo 0 (Inicio): siempre GPS actual si ya tiene fix válido; solo geocodifica origen si no hay fix aún.
-    if (_hasLiveGpsFix && _isValidCoord(_truckPosition)) {
-      _originPosition = _truckPosition;
-    } else if (widget.originName.trim().isNotEmpty) {
-      if (mounted) {
-        setState(() => _geocodingStatus = 'Ubicando punto de inicio...');
-      }
-      final originPos = await _resolveStopCoord(
-        widget.originName.trim(),
-        presetWaypoints: presetValidWaypoints,
-      );
-      if (originPos != null && _isValidCoord(originPos) && mounted) {
-        _originPosition = originPos;
-        _truckPosition = originPos;
-      }
-    }
-
     final activeHito = hitoOverride ?? _lastSyncedHito ?? widget.initialStatusLabel;
-    final hasClient = _hasClientStop;
-    final isT2 = hasClient && _isHitoInTramoT2(activeHito);
+    final clientNames = _buildOrderedClientNames();
+    final isT2 = clientNames.isNotEmpty && _isHitoInTramoT2(activeHito);
 
-    final clientText = _loadingStopName;
-    final destText = widget.destinationName.trim();
-
-    final resolvedWaypoints = <CabinWaypoint>[];
-    if (hasClient) {
-      if (clientText.isNotEmpty) {
-        if (!mounted) return;
-        setState(() => _geocodingStatus = 'Geocodificando cliente: $clientText');
-        final cPos = await _resolveStopCoord(clientText, presetWaypoints: presetValidWaypoints);
-        if (cPos != null && _isValidCoord(cPos)) {
-          resolvedWaypoints.add(CabinWaypoint(name: clientText, position: cPos, completed: isT2));
-        }
-      }
-      if (destText.isNotEmpty) {
-        if (!mounted) return;
-        setState(() => _geocodingStatus = 'Geocodificando destino: $destText');
-        final dPos = await _resolveStopCoord(destText, presetWaypoints: presetValidWaypoints);
-        if (dPos != null && _isValidCoord(dPos)) {
-          resolvedWaypoints.add(CabinWaypoint(name: destText, position: dPos));
-        }
-      }
-    } else {
-      // Viaje directo de 2 nodos: GPS/Origen -> destinationName (sin duplicar)
-      final singleTarget = destText.isNotEmpty ? destText : clientText;
-      if (singleTarget.isNotEmpty) {
-        if (!mounted) return;
-        setState(() => _geocodingStatus = 'Geocodificando destino: $singleTarget');
-        final dPos = await _resolveStopCoord(singleTarget, presetWaypoints: presetValidWaypoints);
-        if (dPos != null && _isValidCoord(dPos)) {
-          resolvedWaypoints.add(CabinWaypoint(name: singleTarget, position: dPos));
-        }
+    final resolvedClients = <CabinWaypoint>[];
+    for (final clientText in clientNames) {
+      if (!mounted) return;
+      setState(() => _geocodingStatus = 'Geocodificando parada: $clientText');
+      final cPos = await _resolveStopCoord(clientText, presetWaypoints: presetValidWaypoints);
+      if (cPos != null && _isValidCoord(cPos)) {
+        resolvedClients.add(CabinWaypoint(name: clientText, position: cPos, completed: isT2));
       }
     }
+
+    CabinWaypoint? resolvedDest;
+    final destText = widget.destinationName.trim();
+    if (destText.isNotEmpty) {
+      if (!mounted) return;
+      setState(() => _geocodingStatus = 'Geocodificando destino: $destText');
+      final dPos = await _resolveStopCoord(destText, presetWaypoints: presetValidWaypoints);
+      if (dPos != null && _isValidCoord(dPos)) {
+        resolvedDest = CabinWaypoint(name: destText, position: dPos);
+      }
+    }
+
+    final resolvedWaypoints = <CabinWaypoint>[
+      ...resolvedClients,
+      ?resolvedDest,
+    ];
 
     if (!mounted) return;
     setState(() {
@@ -475,19 +478,27 @@ class _CabinNavigatorScreenState extends ConsumerState<CabinNavigatorScreen> {
     if (resolvedWaypoints.isEmpty) {
       setState(() {
         _isLoadingRoute = false;
-        _maneuverText = hasClient
-            ? 'Sin coordenadas para $clientText / $destText'
+        _maneuverText = clientNames.isNotEmpty
+            ? 'Sin coordenadas para ${clientNames.first} / $destText'
             : 'Sin coordenadas para $destText';
       });
       return;
     }
 
-    int targetIdx = 0;
-    if (hasClient && isT2 && resolvedWaypoints.length > 1) {
-      targetIdx = resolvedWaypoints.length - 1;
+    int stopIdx = resolvedClients.isNotEmpty
+        ? _activeStopIndex.clamp(0, resolvedClients.length - 1)
+        : 0;
+    for (int i = 0; i < stopIdx; i++) {
+      resolvedClients[i] = resolvedClients[i].copyWith(completed: true);
     }
 
+    final bool goToDestination = isT2 || resolvedClients.isEmpty;
+    final int targetIdx = goToDestination ? (resolvedWaypoints.length - 1) : stopIdx;
+
     setState(() {
+      _clientStops = resolvedClients;
+      _destinationStop = resolvedDest;
+      _activeStopIndex = stopIdx;
       _waypoints = resolvedWaypoints;
       _currentWaypointIndex = targetIdx;
     });
@@ -503,7 +514,7 @@ class _CabinNavigatorScreenState extends ConsumerState<CabinNavigatorScreen> {
     if (!mounted || _waypoints.isEmpty) return;
     final idx = _currentWaypointIndex.clamp(0, _waypoints.length - 1);
     final currentTargetWp = _waypoints[idx];
-    final originLabel = isInitial ? widget.originName : 'Posición actual';
+    const originLabel = 'Posición actual';
 
     if (forceRetry) {
       CabinRoutingService.clearCacheForTesting();
@@ -516,6 +527,7 @@ class _CabinNavigatorScreenState extends ConsumerState<CabinNavigatorScreen> {
           : 'Calculando ruta hacia ${currentTargetWp.name}...';
     });
 
+    // Una única llamada OSRM para el tramo naranja activo (GPS actual -> parada activa)
     final route = await _routingService.fetchRoute(
       originName: originLabel,
       destinationName: currentTargetWp.name,
@@ -524,19 +536,14 @@ class _CabinNavigatorScreenState extends ConsumerState<CabinNavigatorScreen> {
       idEmpresa: _effectiveEmpresaId,
     );
 
+    // Tramos futuros en línea recta cian tenue (sin llamadas OSRM adicionales)
     final List<ll.LatLng> futurePts = [];
-    for (int i = idx; i < _waypoints.length - 1; i++) {
-      final fromWp = _waypoints[i];
-      final toWp = _waypoints[i + 1];
-      final nextRoute = await _routingService.fetchRoute(
-        originName: fromWp.name,
-        destinationName: toWp.name,
-        origin: fromWp.position,
-        destination: toWp.position,
-        idEmpresa: _effectiveEmpresaId,
-      );
-      if (nextRoute != null && nextRoute.points.isNotEmpty) {
-        futurePts.addAll(nextRoute.points);
+    if (idx < _waypoints.length - 1) {
+      futurePts.add(currentTargetWp.position);
+      for (int i = idx + 1; i < _waypoints.length; i++) {
+        if (_isValidCoord(_waypoints[i].position)) {
+          futurePts.add(_waypoints[i].position);
+        }
       }
     }
 
@@ -723,7 +730,6 @@ class _CabinNavigatorScreenState extends ConsumerState<CabinNavigatorScreen> {
   void _fitOverview() {
     setState(() => _followTruck = false);
     final allPts = <ll.LatLng>[
-      if (_originPosition != null && _isValidCoord(_originPosition!)) _originPosition!,
       if (_isValidCoord(_truckPosition)) _truckPosition,
       ..._waypoints.map((w) => w.position).where(_isValidCoord),
       ..._activeRoutePoints.where(_isValidCoord),
@@ -843,6 +849,25 @@ class _CabinNavigatorScreenState extends ConsumerState<CabinNavigatorScreen> {
   }
 
   Future<void> _advanceWaypoint() async {
+    final currentHito = ref.read(activeTripProvider(widget.tripId))?.hitoActual ??
+        _lastSyncedHito ??
+        widget.initialStatusLabel;
+    final inT2 = _isHitoInTramoT2(currentHito);
+
+    if (!inT2 && _clientStops.isNotEmpty && _activeStopIndex < _clientStops.length - 1) {
+      setState(() {
+        _clientStops[_activeStopIndex] = _clientStops[_activeStopIndex].copyWith(completed: true);
+        _activeStopIndex++;
+        _waypoints = [
+          ..._clientStops,
+          ?_destinationStop,
+        ];
+        _currentWaypointIndex = _activeStopIndex;
+      });
+      await _recalculateRouteToCurrentWaypoint();
+      return;
+    }
+
     await widget.onAdvanceMilestone?.call();
     if (!mounted) return;
     final updatedHito = ref.read(activeTripProvider(widget.tripId))?.hitoActual;
@@ -858,6 +883,11 @@ class _CabinNavigatorScreenState extends ConsumerState<CabinNavigatorScreen> {
     final currentHitoLabel = liveTrip?.hitoActual ?? _lastSyncedHito ?? widget.initialStatusLabel;
     final hasClientStop = _hasClientStop;
     final isT2Active = hasClientStop && _isHitoInTramoT2(currentHitoLabel);
+    final hasMoreClientStops =
+        !isT2Active && _clientStops.isNotEmpty && _activeStopIndex < _clientStops.length - 1;
+    final activeClientLabel = _clientStops.isNotEmpty
+        ? _clientStops[_activeStopIndex.clamp(0, _clientStops.length - 1)].name
+        : _loadingStopName;
 
     ref.listen<TripModel?>(activeTripProvider(widget.tripId), (prev, next) {
       if (next == null) return;
@@ -869,14 +899,14 @@ class _CabinNavigatorScreenState extends ConsumerState<CabinNavigatorScreen> {
     });
 
     final currentTarget = hasClientStop
-        ? (isT2Active ? widget.destinationName.trim() : _loadingStopName)
+        ? (isT2Active ? widget.destinationName.trim() : activeClientLabel)
         : (_waypoints.isNotEmpty
             ? _waypoints[_currentWaypointIndex.clamp(0, _waypoints.length - 1)].name
             : widget.destinationName.trim());
     final hudHeaderTitle = hasClientStop
         ? (isT2Active
             ? 'Descargar en: ${widget.destinationName.trim()}'
-            : 'Cargar en: $_loadingStopName')
+            : 'Cargar en: $activeClientLabel')
         : 'Destino: ${widget.destinationName.trim()}';
 
     return Scaffold(
@@ -901,15 +931,20 @@ class _CabinNavigatorScreenState extends ConsumerState<CabinNavigatorScreen> {
             },
           ),
 
-          // Camión top-down realista centrado en modo seguimiento 3D
+          // Camión top-down realista centrado en modo seguimiento (rotación suave con _truckHeading en 2D)
           if (_followTruck)
             IgnorePointer(
               child: Center(
                 child: Padding(
                   padding: const EdgeInsets.only(top: 110),
-                  child: CustomPaint(
-                    size: const Size(34, 62),
-                    painter: _TruckTopDownPainter(),
+                  child: AnimatedRotation(
+                    turns: _is3DMode ? 0.0 : (_truckHeading / 360.0),
+                    duration: const Duration(milliseconds: 350),
+                    curve: Curves.easeOut,
+                    child: CustomPaint(
+                      size: const Size(34, 62),
+                      painter: _TruckTopDownPainter(),
+                    ),
                   ),
                 ),
               ),
@@ -1172,7 +1207,7 @@ class _CabinNavigatorScreenState extends ConsumerState<CabinNavigatorScreen> {
                                     ),
                                   ),
                                   child: Text(
-                                    'T1: Vacío ($_loadingStopName)',
+                                    'T1: Vacío ($activeClientLabel)',
                                     style: TextStyle(
                                       color: !isT2Active ? const Color(0xFFFFB74D) : const Color(0xFF5EEAD4),
                                       fontSize: 11,
@@ -1296,9 +1331,9 @@ class _CabinNavigatorScreenState extends ConsumerState<CabinNavigatorScreen> {
                       children: [
                         Flexible(
                           child: Text(
-                            _hasLiveGpsFix
-                                ? 'Ubicación Actual'
-                                : (widget.originName.trim().isNotEmpty ? widget.originName.trim() : 'Base'),
+                            widget.originName.trim().isNotEmpty
+                                ? 'GPS (${widget.originName.trim()})'
+                                : 'GPS Actual',
                             style: const TextStyle(color: Color(0xFF4ADE80), fontSize: 11, fontWeight: FontWeight.bold),
                             overflow: TextOverflow.ellipsis,
                           ),
@@ -1322,7 +1357,9 @@ class _CabinNavigatorScreenState extends ConsumerState<CabinNavigatorScreen> {
                                 ),
                               ),
                               child: Text(
-                                _loadingStopName,
+                                _clientStops.length > 1
+                                    ? '$activeClientLabel (${_activeStopIndex + 1}/${_clientStops.length})'
+                                    : activeClientLabel,
                                 style: TextStyle(
                                   color: !isT2Active ? const Color(0xFFFFB74D) : const Color(0xFF4ADE80),
                                   fontSize: 11,
@@ -1391,7 +1428,12 @@ class _CabinNavigatorScreenState extends ConsumerState<CabinNavigatorScreen> {
                               shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
                             ),
                             icon: const Icon(Icons.fast_forward, size: 18),
-                            label: const Text('AVANZAR HITO', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 12)),
+                            label: Text(
+                              hasMoreClientStops
+                                  ? 'SIGUIENTE PARADA (${_activeStopIndex + 1}/${_clientStops.length})'
+                                  : 'AVANZAR HITO',
+                              style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 12),
+                            ),
                           ),
                         ),
                         const SizedBox(width: 10),

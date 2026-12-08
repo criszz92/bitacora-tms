@@ -195,7 +195,9 @@ class DriverDashboardScreen extends ConsumerWidget {
             const SizedBox(height: 12),
             GlassContainer(
               padding: const EdgeInsets.symmetric(horizontal: 26.0, vertical: 34.0),
-              borderRadius: BorderRadius.circular(24),
+              borderRadius: BorderRadius.circular(14),
+              backgroundColor: const Color(0xFF13161D),
+              backgroundOpacity: 0.96,
               child: Column(
                 mainAxisSize: MainAxisSize.min,
                 children: [
@@ -813,6 +815,8 @@ class DriverDashboardScreen extends ConsumerWidget {
               );
               return GlassContainer(
                 borderRadius: BorderRadius.circular(14),
+                backgroundColor: const Color(0xFF13161D),
+                backgroundOpacity: 0.96,
                 padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
                 child: Row(
                   children: [
@@ -1382,7 +1386,9 @@ class DriverDashboardScreen extends ConsumerWidget {
     return GlassContainer(
       isActive: true,
       margin: const EdgeInsets.only(bottom: 12),
-      borderRadius: BorderRadius.circular(16),
+      borderRadius: BorderRadius.circular(14),
+      backgroundColor: const Color(0xFF13161D),
+      backgroundOpacity: 0.96,
       padding: const EdgeInsets.all(14.0),
       child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
@@ -1715,20 +1721,21 @@ class DriverDashboardScreen extends ConsumerWidget {
               },
             ),
 
-            // Telemetría GPS en vivo / Geocerca detectada
+            // Telemetría GPS en vivo / Geocerca detectada (Píldora compacta con punto pulsante)
             gpsUnitAsync.when(
               data: (unit) {
                 if (unit == null) {
                   return Container(
-                    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
                     decoration: BoxDecoration(
-                      color: Colors.white.withValues(alpha: 0.04),
-                      borderRadius: BorderRadius.circular(8),
+                      color: const Color(0xFF13161D),
+                      borderRadius: BorderRadius.circular(999),
+                      border: Border.all(color: Colors.white.withValues(alpha: 0.07)),
                     ),
                     child: const Row(
                       mainAxisSize: MainAxisSize.min,
                       children: [
-                        Icon(Icons.satellite_alt, size: 12, color: Colors.white38),
+                        _PulsingStatusDot(color: Colors.white54),
                         SizedBox(width: 6),
                         Text('Sincronizando con ModoGPS...', style: TextStyle(color: Colors.white54, fontSize: 11)),
                       ],
@@ -1739,95 +1746,47 @@ class DriverDashboardScreen extends ConsumerWidget {
                 final inGeofence = unit.currentGeofence != null && unit.currentGeofence!.isNotEmpty;
                 final isIdle = unit.isRalenti;
 
+                final Color pillColor;
+                final String pillText;
                 if (isIdle) {
-                  return Container(
-                    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
-                    decoration: BoxDecoration(
-                      color: Colors.amber.withValues(alpha: 0.2),
-                      borderRadius: BorderRadius.circular(8),
-                      border: Border.all(color: Colors.amber.withValues(alpha: 0.6), width: 0.8),
-                    ),
-                    child: Row(
-                      children: [
-                        const Icon(Icons.pause_circle_outline, size: 14, color: Colors.amberAccent),
-                        const SizedBox(width: 6),
-                        Expanded(
-                          child: Text(
-                            inGeofence
-                                ? 'Motor en Ralentí • En ${unit.currentGeofence}'
-                                : 'Motor Encendido Detenido • Modo Ralentí (0 km/h)',
-                            style: const TextStyle(color: Colors.amberAccent, fontSize: 11.5, fontWeight: FontWeight.bold),
-                            overflow: TextOverflow.ellipsis,
-                          ),
-                        ),
-                      ],
-                    ),
-                  );
+                  pillColor = Colors.amberAccent;
+                  pillText = inGeofence
+                      ? 'Motor en Ralentí • En ${unit.currentGeofence}'
+                      : 'Motor Encendido Detenido • Ralentí (0 km/h)';
                 } else if (inGeofence) {
-                  return Container(
-                    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
-                    decoration: BoxDecoration(
-                      color: const Color(0xFF0F5132).withValues(alpha: 0.35),
-                      borderRadius: BorderRadius.circular(8),
-                      border: Border.all(color: Colors.greenAccent.withValues(alpha: 0.5), width: 0.8),
-                    ),
-                    child: Row(
-                      children: [
-                        const Icon(Icons.location_on, size: 14, color: Colors.greenAccent),
-                        const SizedBox(width: 6),
-                        Expanded(
-                          child: Text(
-                            unit.isEngineOff
-                                ? 'En ${unit.currentGeofence} • Motor Apagado'
-                                : 'Geocerca GPS: ${unit.currentGeofence}',
-                            style: const TextStyle(color: Colors.greenAccent, fontSize: 11.5, fontWeight: FontWeight.bold),
-                            overflow: TextOverflow.ellipsis,
-                          ),
-                        ),
-                      ],
-                    ),
-                  );
+                  pillColor = Colors.greenAccent;
+                  pillText = unit.isEngineOff
+                      ? 'En ${unit.currentGeofence} • Motor Apagado'
+                      : 'Geocerca GPS: ${unit.currentGeofence}';
                 } else {
-                  final isRalenti = unit.isRalenti;
-                  return Container(
-                    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
-                    decoration: BoxDecoration(
-                      color: isRalenti 
-                          ? Colors.orange.withValues(alpha: 0.2) 
-                          : const Color(0xFF1E3A8A).withValues(alpha: 0.25),
-                      borderRadius: BorderRadius.circular(8),
-                      border: Border.all(
-                        color: isRalenti ? Colors.orangeAccent.withValues(alpha: 0.6) : Colors.blueAccent.withValues(alpha: 0.4), 
-                        width: 0.8,
-                      ),
-                    ),
-                    child: Row(
-                      children: [
-                        Icon(
-                          isRalenti ? Icons.hourglass_top_rounded : Icons.satellite_alt, 
-                          size: 13, 
-                          color: isRalenti ? Colors.orangeAccent : Colors.lightBlueAccent,
-                        ),
-                        const SizedBox(width: 6),
-                        Expanded(
-                          child: Text(
-                            isRalenti
-                                ? 'Motor Encendido • Modo Ralentí (0 km/h) • Cuidado Turbo'
-                                : (unit.speed > 2.0
-                                    ? 'GPS Conectado • En Ruta (${unit.speed.toStringAsFixed(0)} km/h)'
-                                    : 'GPS Conectado • Detenido (Motor Apagado)'),
-                            style: TextStyle(
-                              color: isRalenti ? Colors.orangeAccent : const Color(0xFF93C5FD), 
-                              fontSize: 11.5, 
-                              fontWeight: FontWeight.bold,
-                            ),
-                            overflow: TextOverflow.ellipsis,
-                          ),
-                        ),
-                      ],
-                    ),
-                  );
+                  pillColor = const Color(0xFF93C5FD);
+                  pillText = unit.speed > 2.0
+                      ? 'GPS Conectado • En Ruta (${unit.speed.toStringAsFixed(0)} km/h)'
+                      : 'GPS Conectado • Detenido (Motor Apagado)';
                 }
+
+                return Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+                  decoration: BoxDecoration(
+                    color: pillColor.withValues(alpha: 0.12),
+                    borderRadius: BorderRadius.circular(999),
+                    border: Border.all(color: pillColor.withValues(alpha: 0.35), width: 0.9),
+                  ),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      _PulsingStatusDot(color: pillColor),
+                      const SizedBox(width: 8),
+                      Flexible(
+                        child: Text(
+                          pillText,
+                          style: TextStyle(color: pillColor, fontSize: 11.5, fontWeight: FontWeight.bold),
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                      ),
+                    ],
+                  ),
+                );
               },
               loading: () => const SizedBox.shrink(),
               error: (_, _) => const SizedBox.shrink(),
@@ -2003,23 +1962,42 @@ class DriverDashboardScreen extends ConsumerWidget {
               child: Row(
                 children: [
                   Expanded(
-                    child: ElevatedButton.icon(
-                      style: ElevatedButton.styleFrom(
-                        backgroundColor: Colors.white,
-                        foregroundColor: Colors.black,
-                        minimumSize: const Size.fromHeight(48),
-                        padding: const EdgeInsets.symmetric(horizontal: 6),
-                        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-                        elevation: 2,
+                    child: Container(
+                      height: 48,
+                      decoration: BoxDecoration(
+                        borderRadius: BorderRadius.circular(12),
+                        gradient: const LinearGradient(
+                          colors: [Color(0xFFFFFFFF), Color(0xFFE2E8F0)],
+                          begin: Alignment.topCenter,
+                          end: Alignment.bottomCenter,
+                        ),
+                        boxShadow: [
+                          BoxShadow(
+                            color: Colors.white.withValues(alpha: 0.14),
+                            blurRadius: 10,
+                            offset: const Offset(0, 3),
+                          ),
+                        ],
                       ),
-                      onPressed: () => _showEndTripDialog(context, ref, trip, targetPlate),
-                      icon: const Icon(Icons.check_circle, color: Colors.black, size: 16),
-                      label: const Text(
-                        'Finalizar',
-                        maxLines: 1,
-                        softWrap: false,
-                        overflow: TextOverflow.ellipsis,
-                        style: TextStyle(fontWeight: FontWeight.bold, fontSize: 12),
+                      child: ElevatedButton.icon(
+                        style: ElevatedButton.styleFrom(
+                          backgroundColor: Colors.transparent,
+                          shadowColor: Colors.transparent,
+                          foregroundColor: Colors.black,
+                          minimumSize: const Size.fromHeight(48),
+                          padding: const EdgeInsets.symmetric(horizontal: 6),
+                          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                          elevation: 0,
+                        ),
+                        onPressed: () => _showEndTripDialog(context, ref, trip, targetPlate),
+                        icon: const Icon(Icons.check_circle, color: Colors.black, size: 16),
+                        label: const Text(
+                          'Finalizar',
+                          maxLines: 1,
+                          softWrap: false,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(fontWeight: FontWeight.bold, fontSize: 12),
+                        ),
                       ),
                     ),
                   ),
@@ -2044,7 +2022,11 @@ class DriverDashboardScreen extends ConsumerWidget {
                               originName: trip.origin,
                               clientName: trip.client,
                               destinationName: trip.destination,
-                              waypoints: const [],
+                              waypoints: (trip.paradasIntermedias ?? const <String>[])
+                                  .map((s) => s.trim())
+                                  .where((s) => s.isNotEmpty)
+                                  .map((s) => CabinWaypoint(name: s))
+                                  .toList(),
                               initialStatusLabel: trip.hitoActual ?? 'En Tránsito',
                               onAdvanceMilestone: () async {
                                 final liveTrip = ref.read(activeTripProvider(trip.id)) ?? trip;
@@ -2104,7 +2086,9 @@ class DriverDashboardScreen extends ConsumerWidget {
   Widget _buildCompletedTripCard(BuildContext context, WidgetRef ref, TripModel trip, String targetPlate) {
     return GlassContainer(
       margin: const EdgeInsets.only(bottom: 12),
-      borderRadius: BorderRadius.circular(16),
+      borderRadius: BorderRadius.circular(14),
+      backgroundColor: const Color(0xFF13161D),
+      backgroundOpacity: 0.96,
       padding: const EdgeInsets.all(14.0),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -3014,6 +2998,52 @@ class DriverDashboardScreen extends ConsumerWidget {
       },
       loading: () => const SizedBox.shrink(),
       error: (err, stack) => const SizedBox.shrink(),
+    );
+  }
+}
+
+class _PulsingStatusDot extends StatefulWidget {
+  final Color color;
+
+  const _PulsingStatusDot({required this.color});
+
+  @override
+  State<_PulsingStatusDot> createState() => _PulsingStatusDotState();
+}
+
+class _PulsingStatusDotState extends State<_PulsingStatusDot> with SingleTickerProviderStateMixin {
+  late final AnimationController _ctrl = AnimationController(
+    vsync: this,
+    duration: const Duration(milliseconds: 1100),
+  )..repeat(reverse: true);
+
+  @override
+  void dispose() {
+    _ctrl.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AnimatedBuilder(
+      animation: _ctrl,
+      builder: (context, _) {
+        return Container(
+          width: 8,
+          height: 8,
+          decoration: BoxDecoration(
+            color: widget.color,
+            shape: BoxShape.circle,
+            boxShadow: [
+              BoxShadow(
+                color: widget.color.withValues(alpha: 0.3 + (_ctrl.value * 0.5)),
+                blurRadius: 4 + (_ctrl.value * 4),
+                spreadRadius: _ctrl.value * 1.2,
+              ),
+            ],
+          ),
+        );
+      },
     );
   }
 }

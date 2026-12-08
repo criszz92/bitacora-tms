@@ -55,13 +55,17 @@ class CabinRoutingService {
   static const Duration _cacheTtl = Duration(minutes: 5);
   static const Distance _haversine = Distance();
   static final Map<String, ({CabinRouteResult result, DateTime cachedAt})> _routeCache = {};
+  static final Map<String, LatLng> _geocodeMemoryCache = {};
 
   final FirebaseFirestore _firestore;
 
   CabinRoutingService({FirebaseFirestore? firestore})
       : _firestore = firestore ?? FirebaseFirestore.instance;
 
-  static void clearCacheForTesting() => _routeCache.clear();
+  static void clearCacheForTesting() {
+    _routeCache.clear();
+    _geocodeMemoryCache.clear();
+  }
 
   static String _coordCacheKey(LatLng origin, LatLng destination) {
     return '${origin.latitude.toStringAsFixed(4)},${origin.longitude.toStringAsFixed(4)}->'
@@ -247,6 +251,7 @@ class CabinRoutingService {
 
   Future<void> _saveGeocodeCache(String normalizedKey, LatLng pos) async {
     if (pos.latitude == 0 || pos.longitude == 0) return;
+    _geocodeMemoryCache[normalizedKey] = pos;
     try {
       final prefs = await SharedPreferences.getInstance();
       await prefs.setString(
@@ -379,9 +384,15 @@ class CabinRoutingService {
       return currentPosition;
     }
 
-    // 1) Caché persistente
+    // 1) Caché en memoria (evita consultas repetidas mientras se conduce) + caché persistente
+    final memCached = _geocodeMemoryCache[qMatch];
+    if (memCached != null) return memCached;
+
     final cached = await _readGeocodeCache(qMatch);
-    if (cached != null) return cached;
+    if (cached != null) {
+      _geocodeMemoryCache[qMatch] = cached;
+      return cached;
+    }
 
     bool matchesName(String candidate) {
       final c = _normalizeForMatch(candidate);
