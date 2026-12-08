@@ -23,6 +23,7 @@ import 'package:bitacora/features/admin/presentation/screens/cotizador_screen.da
 import 'package:bitacora/features/admin/presentation/providers/admin_provider.dart';
 import 'package:bitacora/features/admin/domain/services/cierre_mensual_service.dart';
 import 'package:intl/intl.dart';
+import 'package:bitacora/core/theme/app_theme.dart';
 
 class AdminDashboardScreen extends ConsumerStatefulWidget {
   const AdminDashboardScreen({super.key});
@@ -145,16 +146,16 @@ class _AdminDashboardScreenState extends ConsumerState<AdminDashboardScreen> {
           canPop: false,
           child: StatefulBuilder(
             builder: (ctx, setDialogState) => AlertDialog(
-              backgroundColor: const Color(0xFF1A1A1A),
+              backgroundColor: context.palette.bgSurface,
               shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
-              title: const Row(
+              title: Row(
                 children: [
                   Icon(Icons.lock_clock, color: Colors.orange),
                   SizedBox(width: 10),
                   Expanded(
                     child: Text(
                       'Mes-Ancla del Remanente Inicial',
-                      style: TextStyle(color: Colors.white, fontSize: 17, fontWeight: FontWeight.bold),
+                      style: TextStyle(color: context.palette.textPrimary, fontSize: 17, fontWeight: FontWeight.bold),
                     ),
                   ),
                 ],
@@ -165,17 +166,17 @@ class _AdminDashboardScreenState extends ConsumerState<AdminDashboardScreen> {
                 children: [
                   Text(
                     'Tu empresa tiene un Remanente IVA Crédito Acumulado inicial de $fmtRemanente, pero aún no se ha indicado a qué mes (YYYY-MM) corresponde.',
-                    style: const TextStyle(color: Colors.white70, fontSize: 13),
+                    style: TextStyle(color: context.palette.textSecondary, fontSize: 13),
                   ),
-                  const SizedBox(height: 10),
-                  const Text(
+                  SizedBox(height: 10),
+                  Text(
                     'Para blindar la contabilidad SII sin recalcular meses anteriores ni asumir fechas incorrectas, ingresa el mes-ancla exacto (ej: 2026-10).',
-                    style: TextStyle(color: Colors.white54, fontSize: 12),
+                    style: TextStyle(color: context.palette.textMuted, fontSize: 12),
                   ),
-                  const SizedBox(height: 16),
+                  SizedBox(height: 16),
                   TextField(
                     controller: controller,
-                    style: const TextStyle(color: Colors.white),
+                    style: TextStyle(color: context.palette.textPrimary),
                     decoration: InputDecoration(
                       labelText: 'Mes-Ancla (YYYY-MM) *',
                       hintText: 'Ej: 2026-10',
@@ -276,8 +277,8 @@ class _AdminDashboardScreenState extends ConsumerState<AdminDashboardScreen> {
         return Scaffold(
           appBar: isMobile
               ? AppBar(
-                  title: const Text('Panel de Administración'),
-                  backgroundColor: const Color(0xFF161616),
+                  title: Text('Panel de Administración'),
+                  backgroundColor: context.palette.bgSidebar,
                   elevation: 0,
                 )
               : null,
@@ -324,14 +325,14 @@ class _AdminDashboardScreenState extends ConsumerState<AdminDashboardScreen> {
 
     return Container(
       width: isDrawer ? null : 240,
-      color: const Color(0xFF161616),
+      color: context.palette.bgSidebar,
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           if (isDrawer)
-            const Padding(
+            Padding(
               padding: EdgeInsets.all(24.0),
-              child: Text('MENÚ PRINCIPAL', style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold)),
+              child: Text('MENÚ PRINCIPAL', style: TextStyle(color: context.palette.textPrimary, fontWeight: FontWeight.bold)),
             ),
           const Padding(
             padding: EdgeInsets.fromLTRB(20, 28, 20, 12),
@@ -347,22 +348,22 @@ class _AdminDashboardScreenState extends ConsumerState<AdminDashboardScreen> {
                 final isSelected = _selectedIndex == index;
 
                 return Padding(
-                  padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 2),
+                  padding: EdgeInsets.symmetric(horizontal: 12, vertical: 2),
                   child: ListTile(
                     dense: true,
                     shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
                     selected: isSelected,
-                    selectedTileColor: const Color(0xFF262626),
+                    selectedTileColor: context.palette.accentSoft,
                     leading: Icon(
                       item.$1,
                       size: 20,
-                      color: isSelected ? Colors.white : Colors.grey,
+                      color: isSelected ? context.palette.textPrimary : context.palette.textSecondary,
                     ),
                     title: Text(
                       item.$2,
                       style: TextStyle(
                         fontSize: 13,
-                        color: isSelected ? Colors.white : Colors.grey,
+                        color: isSelected ? context.palette.textPrimary : context.palette.textSecondary,
                         fontWeight: isSelected ? FontWeight.bold : FontWeight.normal,
                       ),
                     ),
@@ -388,7 +389,7 @@ class _AdminDashboardScreenState extends ConsumerState<AdminDashboardScreen> {
               },
             ),
           ),
-          const Divider(color: Colors.white12, height: 1),
+          Divider(color: context.palette.borderSubtle, height: 1),
           Padding(
             padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
             child: ListTile(
@@ -403,11 +404,11 @@ class _AdminDashboardScreenState extends ConsumerState<AdminDashboardScreen> {
               },
             ),
           ),
-          const Padding(
+          Padding(
             padding: EdgeInsets.fromLTRB(20, 8, 20, 16),
             child: Text(
               'HEIRLOG-TMS v1.0\npowered by Bitácora TMS',
-              style: TextStyle(color: Colors.white24, fontSize: 10, height: 1.4),
+              style: TextStyle(color: context.palette.textMuted, fontSize: 10, height: 1.4),
             ),
           ),
         ],
@@ -453,11 +454,11 @@ class _FleetDocumentAlertBanner extends StatelessWidget {
     final hasCritical = alerts.any((a) => a.doc['esCritico'] == true);
     final bgColor = hasCritical ? const Color(0xFF3B1010) : const Color(0xFF332005);
     final borderColor = hasCritical ? Colors.redAccent.shade700 : Colors.amber.shade700;
-    final iconColor = hasCritical ? Colors.redAccent : Colors.amberAccent;
+    final iconColor = hasCritical ? Colors.redAccent : context.palette.accentText;
 
     return Container(
       width: double.infinity,
-      padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 10),
+      padding: EdgeInsets.symmetric(horizontal: 20, vertical: 10),
       decoration: BoxDecoration(
         color: bgColor,
         border: Border(bottom: BorderSide(color: borderColor, width: 1.5)),
@@ -465,7 +466,7 @@ class _FleetDocumentAlertBanner extends StatelessWidget {
       child: Row(
         children: [
           Icon(Icons.warning_amber_rounded, color: iconColor, size: 22),
-          const SizedBox(width: 12),
+          SizedBox(width: 12),
           Expanded(
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
@@ -473,7 +474,7 @@ class _FleetDocumentAlertBanner extends StatelessWidget {
               children: [
                 RichText(
                   text: TextSpan(
-                    style: const TextStyle(fontSize: 12, color: Colors.white),
+                    style: TextStyle(fontSize: 12, color: context.palette.textPrimary),
                     children: [
                       TextSpan(
                         text: '⚠ DOCUMENTOS DE FLOTA: ',
@@ -499,7 +500,7 @@ class _FleetDocumentAlertBanner extends StatelessWidget {
                             : 'vence en ${dias}d';
                     return '${a.vehicle.patente}: ${a.doc['nombre']} ($plazo)';
                   }).join('  ·  ') + (alerts.length > 3 ? '  ·  ...' : ''),
-                  style: const TextStyle(fontSize: 11, color: Colors.white70),
+                  style: TextStyle(fontSize: 11, color: context.palette.textSecondary),
                   overflow: TextOverflow.ellipsis,
                 ),
               ],

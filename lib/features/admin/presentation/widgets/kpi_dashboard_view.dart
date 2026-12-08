@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../providers/admin_provider.dart';
 import 'package:intl/intl.dart';
+import '../../../../core/theme/app_theme.dart';
 import '../../../auth/presentation/providers/auth_provider.dart';
 import '../../../trips/domain/models/trip_model.dart';
 import '../../../trips/domain/models/expense_model.dart';
@@ -58,13 +59,13 @@ class KpiDashboardView extends ConsumerWidget {
           _buildHeader(context, ref, vehicles),
           const SizedBox(height: 32),
           kpiAsync.when(
-            loading: () => const Center(child: CircularProgressIndicator(color: Color(0xFFFFFFFF))),
+            loading: () => _buildKpiShimmerSkeleton(context),
             error: (e, s) => Text('Error cargando KPIs: $e', style: const TextStyle(color: Colors.red)),
             data: (kpi) => Column(
               children: [
-                _buildOperationalKpis(kpi),
+                _buildOperationalKpis(context, kpi),
                 const SizedBox(height: 24),
-                _buildTaxAnalysisPanel(kpi, utmUsed, dieselUsed, config),
+                _buildTaxAnalysisPanel(context, kpi, utmUsed, dieselUsed, config),
               ],
             ),
           ),
@@ -73,14 +74,14 @@ class KpiDashboardView extends ConsumerWidget {
           Row(
             mainAxisAlignment: MainAxisAlignment.spaceBetween,
             children: [
-              const Text('Viajes del Mes',
-                  style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold, color: Colors.white)),
-              Text('${trips.length} registros', style: const TextStyle(color: Colors.grey, fontSize: 12)),
+              Text('Viajes del Mes',
+                  style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold, color: AppTheme.primaryText(context))),
+              Text('${trips.length} registros', style: TextStyle(color: AppTheme.secondaryText(context), fontSize: 12)),
             ],
           ),
           const SizedBox(height: 16),
           tripsAsync.when(
-            loading: () => const LinearProgressIndicator(color: Color(0xFFFFFFFF)),
+            loading: () => _buildListShimmerSkeleton(context),
             error: (e, s) => Text('Error: $e', style: const TextStyle(color: Colors.red)),
             data: (_) => trips.isEmpty
                 ? _emptyState('No hay viajes registrados.')
@@ -90,14 +91,14 @@ class KpiDashboardView extends ConsumerWidget {
           Row(
             mainAxisAlignment: MainAxisAlignment.spaceBetween,
             children: [
-              const Text('Gastos del Mes',
-                  style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold, color: Colors.white)),
-              Text('${expenses.length} registros', style: const TextStyle(color: Colors.grey, fontSize: 12)),
+              Text('Gastos del Mes',
+                  style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold, color: AppTheme.primaryText(context))),
+              Text('${expenses.length} registros', style: TextStyle(color: AppTheme.secondaryText(context), fontSize: 12)),
             ],
           ),
           const SizedBox(height: 16),
           expensesAsync.when(
-            loading: () => const LinearProgressIndicator(color: Colors.orange),
+            loading: () => _buildListShimmerSkeleton(context),
             error: (e, s) => Text('Error: $e', style: const TextStyle(color: Colors.red)),
             data: (_) => expenses.isEmpty
                 ? _emptyState('No hay gastos registrados.')
@@ -115,40 +116,49 @@ class KpiDashboardView extends ConsumerWidget {
     final now = DateTime.now();
     final isCurrentMonth = selected.year == now.year && selected.month == now.month;
 
+    final dark = AppTheme.isDark(context);
+    final secondaryBg = dark ? AppColors.surfaceElevated : AppLightColors.surfaceElevated;
+    final secondaryBorder = dark ? AppColors.surfaceBorder : AppLightColors.surfaceBorder;
+    final secondaryFg = AppTheme.primaryText(context);
+
     return Row(
       children: [
         Expanded(
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              const Text('Dashboard Ejecutivo',
-                  style: TextStyle(fontSize: 28, fontWeight: FontWeight.bold, color: Colors.white)),
-              const SizedBox(height: 2),
-                const Text('Módulo de Análisis Tributario F29 Activo', style: TextStyle(color: Colors.orange, fontSize: 11, fontWeight: FontWeight.bold)),
+              Text('Dashboard Ejecutivo',
+                  style: TextStyle(fontSize: 28, fontWeight: FontWeight.bold, color: AppTheme.primaryText(context))),
+              SizedBox(height: 2),
+              Text('Módulo de Análisis Tributario F29 Activo',
+                  style: TextStyle(color: dark ? AppColors.primary : AppLightColors.primary, fontSize: 11, fontWeight: FontWeight.bold)),
             ],
           ),
         ),
         ElevatedButton.icon(
           onPressed: () => _showAddTripDialog(context, ref, vehicles),
-          icon: const Icon(Icons.add_road, size: 18),
-          label: const Text('Registrar Viaje'),
+          icon: Icon(Icons.add_rounded, size: 18),
+          label: Text('Registrar Viaje', style: TextStyle(fontWeight: FontWeight.w700)),
           style: ElevatedButton.styleFrom(
-            backgroundColor: Colors.blueAccent,
-            foregroundColor: Colors.white,
-            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
-            padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 14),
+            backgroundColor: AppColors.primary,
+            foregroundColor: context.palette.bgCanvas,
+            elevation: 0,
+            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+            padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 14),
           ),
         ),
         const SizedBox(width: 8),
         ElevatedButton.icon(
           onPressed: () => _showAddExpenseDialog(context, ref, vehicles),
-          icon: const Icon(Icons.add, size: 18),
-          label: const Text('Registrar Gasto'),
+          icon: const Icon(Icons.receipt_long_outlined, size: 17),
+          label: const Text('Registrar Gasto', style: TextStyle(fontWeight: FontWeight.w600)),
           style: ElevatedButton.styleFrom(
-            backgroundColor: Colors.orange,
-            foregroundColor: Colors.white,
-            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
-            padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 14),
+            backgroundColor: secondaryBg,
+            foregroundColor: secondaryFg,
+            elevation: 0,
+            side: BorderSide(color: secondaryBorder),
+            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
           ),
         ),
         const SizedBox(width: 8),
@@ -163,69 +173,110 @@ class KpiDashboardView extends ConsumerWidget {
             
             return ElevatedButton.icon(
               onPressed: yaAplicados ? null : () => _showApplyRecurringExpensesDialog(context, ref, gastosFijos, vehicles),
-              icon: Icon(yaAplicados ? Icons.check_circle_outline : Icons.repeat, size: 18),
-              label: Text(yaAplicados ? 'Gastos Fijos ✓' : 'Aplicar Gastos Fijos'),
+              icon: Icon(yaAplicados ? Icons.check_circle_outline : Icons.repeat, size: 17),
+              label: Text(yaAplicados ? 'Gastos Fijos ✓' : 'Aplicar Gastos Fijos',
+                  style: const TextStyle(fontWeight: FontWeight.w600)),
               style: ElevatedButton.styleFrom(
-                backgroundColor: yaAplicados ? Colors.green.withValues(alpha: 0.2) : Colors.deepPurple,
-                foregroundColor: yaAplicados ? Colors.green : Colors.white,
-                disabledBackgroundColor: Colors.green.withValues(alpha: 0.15),
-                disabledForegroundColor: Colors.green.withValues(alpha: 0.7),
-                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
-                padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 14),
+                backgroundColor: secondaryBg,
+                foregroundColor: yaAplicados ? AppColors.success : secondaryFg,
+                disabledBackgroundColor: secondaryBg.withValues(alpha: 0.7),
+                disabledForegroundColor: AppColors.success.withValues(alpha: 0.85),
+                elevation: 0,
+                side: BorderSide(color: yaAplicados ? AppColors.success.withValues(alpha: 0.35) : secondaryBorder),
+                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
               ),
             );
           },
         ),
-        const SizedBox(width: 16),
-        _buildVehicleSelector(ref, vehicles),
-        const SizedBox(width: 16),
-        _buildMonthSelector(ref, selected, isCurrentMonth, months),
+        const SizedBox(width: 12),
+        _buildThemeToggle(context),
+        const SizedBox(width: 12),
+        _buildVehicleSelector(context, ref, vehicles),
+        const SizedBox(width: 12),
+        _buildMonthSelector(context, ref, selected, isCurrentMonth, months),
       ],
     );
   }
 
-  Widget _buildOperationalKpis(KpiData kpi) {
+  Widget _buildThemeToggle(BuildContext context) {
+    final dark = AppTheme.isDark(context);
+    return InkWell(
+      onTap: () => AppTheme.themeNotifier.toggle(),
+      borderRadius: BorderRadius.circular(10),
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+        decoration: BoxDecoration(
+          color: dark ? AppColors.surfaceElevated : AppLightColors.surface,
+          borderRadius: BorderRadius.circular(10),
+          border: Border.all(color: AppTheme.panelBorder(context)),
+        ),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(
+              dark ? Icons.light_mode_rounded : Icons.dark_mode_rounded,
+              size: 16,
+              color: dark ? AppColors.primary : AppLightColors.primary,
+            ),
+            const SizedBox(width: 6),
+            Text(
+              dark ? 'Modo Claro' : 'Modo Oscuro',
+              style: TextStyle(
+                color: AppTheme.primaryText(context),
+                fontSize: 12,
+                fontWeight: FontWeight.w600,
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildOperationalKpis(BuildContext context, KpiData kpi) {
     return Row(
       children: [
-        _miniKpiCard('Viajes', '${kpi.totalViajes}', Icons.local_shipping_outlined, Colors.blue),
+        _miniKpiCard(context, 'Viajes', '${kpi.totalViajes}', Icons.local_shipping_outlined, Colors.blue),
         const SizedBox(width: 12),
-        _miniKpiCard('Ingreso Neto', _fmt(kpi.totalIngresosNetos), Icons.trending_up, Colors.green),
+        _miniKpiCard(context, 'Ingreso Neto', _fmt(kpi.totalIngresosNetos), Icons.trending_up, Colors.green),
         const SizedBox(width: 12),
-        _miniKpiCard('Gasto Bruto', _fmt(kpi.totalGastosBrutos), Icons.trending_down, Colors.orange),
+        _miniKpiCard(context, 'Gasto Bruto', _fmt(kpi.totalGastosBrutos), Icons.trending_down, Colors.orange),
         const SizedBox(width: 12),
-        _miniKpiCard('Costo Personal', _fmt(kpi.totalPersonal), Icons.people_outline, Colors.purple),
+        _miniKpiCard(context, 'Costo Personal', _fmt(kpi.totalPersonal), Icons.people_outline, Colors.purple),
         const SizedBox(width: 12),
-        _miniKpiCard('Margen Op.', '${kpi.margenOperacional.toStringAsFixed(1)}%', Icons.pie_chart_outline, kpi.margenOperacional >= 0 ? Colors.greenAccent : Colors.redAccent),
+        _miniKpiCard(context, 'Margen Op.', '${kpi.margenOperacional.toStringAsFixed(1)}%', Icons.pie_chart_outline, kpi.margenOperacional >= 0 ? AppColors.success : AppColors.error),
       ],
     );
   }
 
-  Widget _buildTaxAnalysisPanel(KpiData kpi, double utmUsed, double dieselUsed, CompanyConfigModel? config) {
+  Widget _buildTaxAnalysisPanel(BuildContext context, KpiData kpi, double utmUsed, double dieselUsed, CompanyConfigModel? config) {
+    final dark = AppTheme.isDark(context);
+    final innerBg = dark ? context.palette.borderSubtle.withValues(alpha: 0.45) : AppLightColors.surfaceElevated.withValues(alpha: 0.65);
+    final innerBorder = AppTheme.panelBorder(context);
+    final dividerColor = dark ? context.palette.borderSubtle : AppLightColors.surfaceBorder;
+
     return Container(
-      padding: const EdgeInsets.all(32),
-      decoration: BoxDecoration(
-        color: const Color(0xFF1A1A1A),
-        borderRadius: BorderRadius.circular(20),
-        border: Border.all(color: Colors.white.withValues(alpha: 0.05)),
-      ),
+      padding: const EdgeInsets.all(28),
+      decoration: AppTheme.panelDecoration(context, radius: 16),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Row(
             children: [
-              const Icon(Icons.account_balance_outlined, color: Colors.greenAccent, size: 24),
+              const Icon(Icons.account_balance_outlined, color: AppColors.success, size: 22),
               const SizedBox(width: 12),
-              const Text('Análisis Financiero, F29 & Fuente de Verdad',
-                  style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold, color: Colors.white)),
+              Text('Análisis Financiero, F29 & Fuente de Verdad',
+                  style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold, color: AppTheme.primaryText(context))),
               const Spacer(),
               _infoBadge('Diesel Neto: \$${dieselUsed.toStringAsFixed(0)}', Colors.blueAccent),
               const SizedBox(width: 8),
               _infoBadge('UTM Mes: ${_fmt(utmUsed)}', Colors.orange),
               const SizedBox(width: 8),
-              _infoBadge('Recuperación IEPD ${(config?.porcentajeRecuperacionIepd ?? 80.0).toStringAsFixed(0)}% Activa', Colors.greenAccent),
+              _infoBadge('Recuperación IEPD ${(config?.porcentajeRecuperacionIepd ?? 80.0).toStringAsFixed(0)}% Activa', AppColors.success),
             ],
           ),
-          const SizedBox(height: 28),
+          const SizedBox(height: 24),
 
           // ─── 3 BLOQUES EJECUTIVOS CONEXOS ───
           Row(
@@ -237,34 +288,31 @@ class KpiDashboardView extends ConsumerWidget {
                 child: Container(
                   padding: const EdgeInsets.all(20),
                   decoration: BoxDecoration(
-                    color: Colors.white.withValues(alpha: 0.02),
-                    borderRadius: BorderRadius.circular(16),
-                    border: Border.all(color: Colors.white.withValues(alpha: 0.06)),
+                    color: innerBg,
+                    borderRadius: BorderRadius.circular(14),
+                    border: Border.all(color: innerBorder),
                   ),
                   child: _taxSubSection(
+                    context: context,
                     title: '1. RESULTADO OPERATIVO (P&L NETO)',
                     items: [
-                      _taxRow('Facturación Fletes (Neto)', kpi.totalIngresosNetos, isBold: true),
-                      _taxRow('(-) Gastos Operativos (Netos)', -kpi.gastosNetos, isNegative: true),
+                      _taxRow(context, 'Facturación Fletes (Neto)', kpi.totalIngresosNetos, isBold: true),
+                      _taxRow(context, '(-) Gastos Operativos (Netos)', -kpi.gastosNetos, isNegative: true),
                       if (kpi.totalPeajesExentos > 0)
                         Padding(
                           padding: const EdgeInsets.only(left: 12, bottom: 4),
                           child: Text('• Incluye Peajes Exentos: ${_fmt(kpi.totalPeajesExentos)}',
-                              style: const TextStyle(color: Colors.grey, fontSize: 10)),
+                              style: TextStyle(color: AppTheme.secondaryText(context), fontSize: 10, fontFeatures: const [FontFeature.tabularFigures()])),
                         ),
-                      _taxRow('(-) Costos de Personal (Haberes+SIS)', -kpi.totalPersonal, isNegative: true),
-                      const Divider(color: Colors.white12, height: 20),
-                      _taxRow('MARGEN OPERATIVO (EBITDA)', kpi.resultadoOperacional,
-                          isBold: true, customColor: kpi.resultadoOperacional >= 0 ? Colors.greenAccent : Colors.redAccent),
-                      const SizedBox(height: 4),
+                      _taxRow(context, '(-) Costos de Personal (Haberes+SIS)', -kpi.totalPersonal, isNegative: true),
+                      Divider(color: dividerColor, height: 20),
+                      _taxRow(context, 'MARGEN OPERATIVO (EBITDA)', kpi.resultadoOperacional,
+                          isBold: true, customColor: kpi.resultadoOperacional >= 0 ? AppColors.success : AppColors.error),
+                      const SizedBox(height: 6),
                       Row(
                         mainAxisAlignment: MainAxisAlignment.end,
                         children: [
-                          Text('Rentabilidad Op: ${kpi.margenOperacional.toStringAsFixed(1)}%',
-                              style: TextStyle(
-                                  color: kpi.margenOperacional >= 0 ? Colors.greenAccent : Colors.redAccent,
-                                  fontSize: 11,
-                                  fontWeight: FontWeight.bold)),
+                          _percentageBadge(kpi.margenOperacional, label: 'Rentabilidad Op'),
                         ],
                       ),
                     ],
@@ -280,141 +328,142 @@ class KpiDashboardView extends ConsumerWidget {
                 child: Container(
                   padding: const EdgeInsets.all(20),
                   decoration: BoxDecoration(
-                    color: Colors.white.withValues(alpha: 0.02),
-                    borderRadius: BorderRadius.circular(16),
-                    border: Border.all(color: Colors.white.withValues(alpha: 0.06)),
+                    color: innerBg,
+                    borderRadius: BorderRadius.circular(14),
+                    border: Border.all(color: innerBorder),
                   ),
                   child: _taxSubSection(
+                    context: context,
                     title: '2. RADIOGRAFÍA TRIBUTARIA F29',
                     items: [
-                      _taxRow('IVA Débito Fiscal (19%)', kpi.ivaDebito),
-                      _taxRow('(-) IVA Crédito (Compras/Diésel)', -kpi.ivaCredito, isNegative: true),
-                      _taxRow('(-) Beneficio Ley 19.764', -kpi.recuperacionDiesel, isNegative: true, isHighlight: true),
+                      _taxRow(context, 'IVA Débito Fiscal (19%)', kpi.ivaDebito),
+                      _taxRow(context, '(-) IVA Crédito (Compras/Diésel)', -kpi.ivaCredito, isNegative: true),
+                      _taxRow(context, '(-) Beneficio Ley 19.764', -kpi.recuperacionDiesel, isNegative: true, isHighlight: true),
                       if (kpi.remanenteAnterior > 0)
-                        _taxRow('(-) Remanente IVA Anterior', -kpi.remanenteAnterior, isNegative: true, isHighlight: true),
-                      _taxRow('(+) PPM Obligatorio (${(config?.tasaPPM ?? 1.5).toStringAsFixed(1)}%)', kpi.ppmObligatorio, isHighlight: true),
-                      const Divider(color: Colors.white12, height: 20),
+                        _taxRow(context, '(-) Remanente IVA Anterior', -kpi.remanenteAnterior, isNegative: true, isHighlight: true),
+                      _taxRow(context, '(+) PPM Obligatorio (${(config?.tasaPPM ?? 1.5).toStringAsFixed(1)}%)', kpi.ppmObligatorio, isHighlight: true),
+                      Divider(color: dividerColor, height: 20),
                       if (kpi.nuevoRemanenteFavor > 0) ...[
-                        _taxRow('IVA NETO A PAGAR', 0.0, isBold: true, customColor: Colors.greenAccent),
+                        _taxRow(context, 'IVA NETO A PAGAR', 0.0, isBold: true, customColor: AppColors.success),
                         Padding(
-                          padding: const EdgeInsets.symmetric(vertical: 2),
+                          padding: EdgeInsets.symmetric(vertical: 2),
                           child: Row(
                             mainAxisAlignment: MainAxisAlignment.spaceBetween,
                             children: [
-                              const Text('⭐ Remanente a Favor Mes Sig:',
-                                  style: TextStyle(color: Colors.cyanAccent, fontSize: 11, fontWeight: FontWeight.bold)),
+                              Text('⭐ Remanente a Favor Mes Sig:',
+                                  style: TextStyle(color: dark ? context.palette.infoText : const Color(0xFF0284C7), fontSize: 11, fontWeight: FontWeight.bold)),
                               Text(_fmt(kpi.nuevoRemanenteFavor),
-                                  style: const TextStyle(color: Colors.cyanAccent, fontSize: 12, fontWeight: FontWeight.bold)),
+                                  style: TextStyle(
+                                    color: dark ? context.palette.infoText : const Color(0xFF0284C7),
+                                    fontSize: 12,
+                                    fontWeight: FontWeight.bold,
+                                    fontFeatures: const [FontFeature.tabularFigures()],
+                                  )),
                             ],
                           ),
                         ),
                       ] else ...[
-                        _taxRow('IVA NETO A PAGAR', kpi.ivaNetoPagar, isBold: true, customColor: Colors.orangeAccent),
+                        _taxRow(context, 'IVA NETO A PAGAR', kpi.ivaNetoPagar, isBold: true, customColor: Colors.orangeAccent),
                       ],
-                      _taxRow('TOTAL A PAGAR F29 (DÍA 20)', kpi.totalF29Pagar,
-                          isBold: true, customColor: kpi.totalF29Pagar > 0 ? Colors.orange : Colors.greenAccent),
+                      _taxRow(context, 'TOTAL A PAGAR F29 (DÍA 20)', kpi.totalF29Pagar,
+                          isBold: true, customColor: kpi.totalF29Pagar > 0 ? Colors.orange : AppColors.success),
                     ],
                   ),
                 ),
               ),
 
-              const SizedBox(width: 20),
+              SizedBox(width: 20),
 
               // BLOQUE 3: FLUJO DE CAJA LIBRE EN BANCO
               Expanded(
                 flex: 3,
                 child: Container(
-                  padding: const EdgeInsets.all(20),
+                  padding: EdgeInsets.all(20),
                   decoration: BoxDecoration(
-                    color: Colors.white.withValues(alpha: 0.02),
-                    borderRadius: BorderRadius.circular(16),
-                    border: Border.all(color: Colors.white.withValues(alpha: 0.06)),
+                    color: innerBg,
+                    borderRadius: BorderRadius.circular(14),
+                    border: Border.all(color: innerBorder),
                   ),
                   child: Column(
                     children: [
                       _taxSubSection(
+                        context: context,
                         title: '3. CAJA BANCARIA ("EN BOLSILLO")',
                         items: [
-                          _taxRow('Cobrado Clientes (Bruto)', kpi.ingresosBrutos),
-                          _taxRow('(-) Gastos Desembolsados', -kpi.totalGastosBrutos, isNegative: true),
-                          _taxRow('(-) Sueldos y Leyes Sociales', -kpi.totalPersonal, isNegative: true),
-                          _taxRow('(-) Cargo F29 día 20', -kpi.totalF29Pagar, isNegative: true),
+                          _taxRow(context, 'Cobrado Clientes (Bruto)', kpi.ingresosBrutos),
+                          _taxRow(context, '(-) Gastos Desembolsados', -kpi.totalGastosBrutos, isNegative: true),
+                          _taxRow(context, '(-) Sueldos y Leyes Sociales', -kpi.totalPersonal, isNegative: true),
+                          _taxRow(context, '(-) Cargo F29 día 20', -kpi.totalF29Pagar, isNegative: true),
                         ],
                       ),
-                      const SizedBox(height: 12),
+                      SizedBox(height: 12),
                       Row(
                         children: [
                           // TARJETA 1: DISPONIBLE CON RECUPERACIÓN DE IVA (CAJA BRUTA)
                           Expanded(
                             child: Container(
-                              padding: const EdgeInsets.symmetric(vertical: 12, horizontal: 8),
+                              padding: EdgeInsets.symmetric(vertical: 12, horizontal: 8),
                               decoration: BoxDecoration(
                                 color: kpi.flujoCajaReal >= 0
-                                    ? Colors.greenAccent.withValues(alpha: 0.06)
-                                    : Colors.redAccent.withValues(alpha: 0.06),
+                                    ? AppColors.success.withValues(alpha: 0.08)
+                                    : AppColors.error.withValues(alpha: 0.08),
                                 borderRadius: BorderRadius.circular(12),
                                 border: Border.all(
                                   color: kpi.flujoCajaReal >= 0
-                                      ? Colors.greenAccent.withValues(alpha: 0.25)
-                                      : Colors.redAccent.withValues(alpha: 0.25),
+                                      ? AppColors.success.withValues(alpha: 0.25)
+                                      : AppColors.error.withValues(alpha: 0.25),
                                 ),
                               ),
                               child: Column(
                                 children: [
-                                  const Text('DISP. CON IVA',
+                                  Text('DISP. CON IVA',
                                       textAlign: TextAlign.center,
-                                      style: TextStyle(color: Colors.cyanAccent, fontSize: 9, fontWeight: FontWeight.bold)),
-                                  const SizedBox(height: 4),
+                                      style: TextStyle(color: dark ? context.palette.infoText : const Color(0xFF0284C7), fontSize: 9, fontWeight: FontWeight.bold)),
+                                  SizedBox(height: 4),
                                   Text(_fmt(kpi.flujoCajaReal),
                                       textAlign: TextAlign.center,
                                       style: TextStyle(
-                                          color: kpi.flujoCajaReal >= 0 ? Colors.white : Colors.redAccent,
+                                          color: kpi.flujoCajaReal >= 0 ? AppTheme.primaryText(context) : AppColors.error,
                                           fontSize: 16,
-                                          fontWeight: FontWeight.bold)),
-                                  const SizedBox(height: 2),
-                                  Text('Margen: ${kpi.margenNetoCaja.toStringAsFixed(1)}%',
-                                      style: TextStyle(
-                                          color: kpi.margenNetoCaja >= 0 ? Colors.greenAccent : Colors.redAccent,
-                                          fontSize: 10,
-                                          fontWeight: FontWeight.bold)),
+                                          fontWeight: FontWeight.bold,
+                                          fontFeatures: const [FontFeature.tabularFigures()])),
+                                  SizedBox(height: 6),
+                                  _percentageBadge(kpi.margenNetoCaja, label: 'Margen'),
                                 ],
                               ),
                             ),
                           ),
-                          const SizedBox(width: 8),
+                          SizedBox(width: 8),
                           // TARJETA 2: DISPONIBLE SIN IVA (OPERACIÓN PURA)
                           Expanded(
                             child: Container(
-                              padding: const EdgeInsets.symmetric(vertical: 12, horizontal: 8),
+                              padding: EdgeInsets.symmetric(vertical: 12, horizontal: 8),
                               decoration: BoxDecoration(
                                 color: kpi.flujoCajaSinIva >= 0
-                                    ? Colors.amberAccent.withValues(alpha: 0.06)
-                                    : Colors.redAccent.withValues(alpha: 0.06),
+                                    ? AppColors.primary.withValues(alpha: 0.08)
+                                    : AppColors.error.withValues(alpha: 0.08),
                                 borderRadius: BorderRadius.circular(12),
                                 border: Border.all(
                                   color: kpi.flujoCajaSinIva >= 0
-                                      ? Colors.amberAccent.withValues(alpha: 0.25)
-                                      : Colors.redAccent.withValues(alpha: 0.25),
+                                      ? AppColors.primary.withValues(alpha: 0.25)
+                                      : AppColors.error.withValues(alpha: 0.25),
                                 ),
                               ),
                               child: Column(
                                 children: [
-                                  const Text('DISP. SIN IVA',
+                                  Text('DISP. SIN IVA',
                                       textAlign: TextAlign.center,
-                                      style: TextStyle(color: Colors.amberAccent, fontSize: 9, fontWeight: FontWeight.bold)),
-                                  const SizedBox(height: 4),
+                                      style: TextStyle(color: dark ? context.palette.accentText : AppLightColors.primary, fontSize: 9, fontWeight: FontWeight.bold)),
+                                  SizedBox(height: 4),
                                   Text(_fmt(kpi.flujoCajaSinIva),
                                       textAlign: TextAlign.center,
                                       style: TextStyle(
-                                          color: kpi.flujoCajaSinIva >= 0 ? Colors.white : Colors.redAccent,
+                                          color: kpi.flujoCajaSinIva >= 0 ? AppTheme.primaryText(context) : AppColors.error,
                                           fontSize: 16,
-                                          fontWeight: FontWeight.bold)),
-                                  const SizedBox(height: 2),
-                                  Text('Margen: ${kpi.margenCajaSinIva.toStringAsFixed(1)}%',
-                                      style: TextStyle(
-                                          color: kpi.margenCajaSinIva >= 0 ? Colors.amberAccent : Colors.redAccent,
-                                          fontSize: 10,
-                                          fontWeight: FontWeight.bold)),
+                                          fontWeight: FontWeight.bold,
+                                          fontFeatures: const [FontFeature.tabularFigures()])),
+                                  SizedBox(height: 6),
+                                  _percentageBadge(kpi.margenCajaSinIva, label: 'Margen'),
                                 ],
                               ),
                             ),
@@ -428,43 +477,43 @@ class KpiDashboardView extends ConsumerWidget {
             ],
           ),
 
-          const SizedBox(height: 24),
+          SizedBox(height: 24),
 
           // ─── BLOQUE 4: COMPARADOR DE MANTENIMIENTO: TEÓRICO SEGÚN KM vs. FACTURAS TALLER ───
           Container(
-            padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 16),
+            padding: EdgeInsets.symmetric(horizontal: 20, vertical: 16),
             decoration: BoxDecoration(
-              color: Colors.white.withValues(alpha: 0.02),
+              color: context.palette.borderSubtle.withValues(alpha: 0.45),
               borderRadius: BorderRadius.circular(14),
-              border: Border.all(color: Colors.white.withValues(alpha: 0.06)),
+              border: Border.all(color: context.palette.borderSubtle.withValues(alpha: 0.45)),
             ),
             child: Row(
               children: [
-                const Icon(Icons.build_circle_outlined, color: Colors.amberAccent, size: 26),
-                const SizedBox(width: 14),
+                Icon(Icons.build_circle_outlined, color: context.palette.accentText, size: 26),
+                SizedBox(width: 14),
                 Expanded(
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      const Text('CONTROL DE MANTENIMIENTO: DESGASTE TEÓRICO vs. GASTO EJECUTADO EN TALLER',
-                          style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold, color: Colors.white)),
+                      Text('CONTROL DE MANTENIMIENTO: DESGASTE TEÓRICO vs. GASTO EJECUTADO EN TALLER',
+                          style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold, color: context.palette.textPrimary)),
                       const SizedBox(height: 4),
                       Text(
                         'Desgaste presupuestado por KM recorridos: ${_fmt(kpi.mantenimientoTeoricoKm)}  |  Facturas reales pagadas en taller: ${_fmt(kpi.mantenimientoRealEjecutado)}',
-                        style: const TextStyle(color: Colors.grey, fontSize: 11),
+                        style: TextStyle(color: Colors.grey, fontSize: 11),
                       ),
                     ],
                   ),
                 ),
                 Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+                  padding: EdgeInsets.symmetric(horizontal: 14, vertical: 8),
                   decoration: BoxDecoration(
                     color: kpi.saldoFondoMantenimiento >= 0
-                        ? Colors.greenAccent.withValues(alpha: 0.1)
+                        ? context.palette.successText.withValues(alpha: 0.1)
                         : Colors.orangeAccent.withValues(alpha: 0.1),
                     borderRadius: BorderRadius.circular(10),
                     border: Border.all(
-                      color: kpi.saldoFondoMantenimiento >= 0 ? Colors.greenAccent : Colors.orangeAccent,
+                      color: kpi.saldoFondoMantenimiento >= 0 ? context.palette.successText : Colors.orangeAccent,
                       width: 1,
                     ),
                   ),
@@ -472,15 +521,15 @@ class KpiDashboardView extends ConsumerWidget {
                     children: [
                       Icon(
                         kpi.saldoFondoMantenimiento >= 0 ? Icons.check_circle_outline : Icons.warning_amber_rounded,
-                        color: kpi.saldoFondoMantenimiento >= 0 ? Colors.greenAccent : Colors.orangeAccent,
+                        color: kpi.saldoFondoMantenimiento >= 0 ? context.palette.successText : Colors.orangeAccent,
                         size: 16,
                       ),
-                      const SizedBox(width: 8),
+                      SizedBox(width: 8),
                       Text(
                         (kpi.saldoFondoMantenimiento >= 0 ? 'Fondo Reserva: +' : 'Sobregasto Taller: ') +
                             _fmt(kpi.saldoFondoMantenimiento),
                         style: TextStyle(
-                          color: kpi.saldoFondoMantenimiento >= 0 ? Colors.greenAccent : Colors.orangeAccent,
+                          color: kpi.saldoFondoMantenimiento >= 0 ? context.palette.successText : Colors.orangeAccent,
                           fontWeight: FontWeight.bold,
                           fontSize: 12,
                         ),
@@ -498,37 +547,167 @@ class KpiDashboardView extends ConsumerWidget {
 
   // --- WIDGETS AUXILIARES ---
 
-  Widget _miniKpiCard(String label, String value, IconData icon, Color color) {
+  Widget _miniKpiCard(BuildContext context, String label, String value, IconData icon, Color color) {
     return Expanded(
       child: Container(
         padding: const EdgeInsets.all(16),
-        decoration: BoxDecoration(color: const Color(0xFF1A1A1A), borderRadius: BorderRadius.circular(12), border: Border.all(color: color.withValues(alpha: 0.1))),
+        decoration: AppTheme.panelDecoration(context, radius: 14),
         child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-          Row(children: [Icon(icon, color: color.withValues(alpha: 0.5), size: 14), const SizedBox(width: 8), Text(label, style: const TextStyle(color: Colors.grey, fontSize: 10))]),
+          Row(children: [
+            Icon(icon, color: color.withValues(alpha: 0.75), size: 14),
+            const SizedBox(width: 8),
+            Text(label, style: TextStyle(color: AppTheme.secondaryText(context), fontSize: 11, fontWeight: FontWeight.w500)),
+          ]),
           const SizedBox(height: 8),
-          Text(value, style: const TextStyle(color: Colors.white, fontSize: 16, fontWeight: FontWeight.bold)),
+          Text(
+            value,
+            style: TextStyle(
+              color: AppTheme.primaryText(context),
+              fontSize: 17,
+              fontWeight: FontWeight.bold,
+              fontFeatures: const [FontFeature.tabularFigures()],
+            ),
+          ),
         ]),
       ),
     );
   }
 
-  Widget _taxSubSection({required String title, required List<Widget> items}) => Column(crossAxisAlignment: CrossAxisAlignment.start, children: [Text(title, style: const TextStyle(color: Colors.white70, fontSize: 10, fontWeight: FontWeight.bold, letterSpacing: 1.2)), const SizedBox(height: 16), ...items]);
+  Widget _percentageBadge(double value, {String? label}) {
+    final isPositive = value >= 0;
+    final color = isPositive ? AppColors.success : AppColors.error;
+    final formatted = '${isPositive ? '+' : ''}${value.toStringAsFixed(1)}%';
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+      decoration: BoxDecoration(
+        color: color.withValues(alpha: 0.14),
+        borderRadius: BorderRadius.circular(999),
+        border: Border.all(color: color.withValues(alpha: 0.35)),
+      ),
+      child: Text(
+        label != null ? '$label: $formatted' : formatted,
+        style: TextStyle(
+          color: color,
+          fontSize: 10.5,
+          fontWeight: FontWeight.bold,
+          fontFeatures: const [FontFeature.tabularFigures()],
+        ),
+      ),
+    );
+  }
 
-  Widget _taxRow(String label, double value, {bool isNegative = false, bool isHighlight = false, bool isBold = false, Color? customColor}) => Padding(
+  Widget _buildKpiShimmerSkeleton(BuildContext context) {
+    return Column(
+      children: [
+        Row(
+          children: List.generate(
+            5,
+            (i) => Expanded(
+              child: Padding(
+                padding: EdgeInsets.only(right: i < 4 ? 12 : 0),
+                child: const _DashboardShimmerBox(height: 78, radius: 14),
+              ),
+            ),
+          ),
+        ),
+        const SizedBox(height: 24),
+        const _DashboardShimmerBox(height: 260, radius: 16),
+      ],
+    );
+  }
+
+  Widget _buildListShimmerSkeleton(BuildContext context) {
+    return Column(
+      children: List.generate(
+        3,
+        (i) => const Padding(
+          padding: EdgeInsets.only(bottom: 10),
+          child: _DashboardShimmerBox(height: 54, radius: 12),
+        ),
+      ),
+    );
+  }
+
+  Widget _taxSubSection({required BuildContext context, required String title, required List<Widget> items}) => Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            title,
+            style: TextStyle(
+              color: AppTheme.secondaryText(context),
+              fontSize: 10,
+              fontWeight: FontWeight.bold,
+              letterSpacing: 1.2,
+            ),
+          ),
+          const SizedBox(height: 16),
+          ...items,
+        ],
+      );
+
+  Widget _taxRow(BuildContext context, String label, double value, {bool isNegative = false, bool isHighlight = false, bool isBold = false, Color? customColor}) => Padding(
     padding: const EdgeInsets.symmetric(vertical: 4),
     child: Row(mainAxisAlignment: MainAxisAlignment.spaceBetween, children: [
-      Text(label, style: TextStyle(color: isHighlight ? Colors.orange : Colors.grey, fontSize: 12, fontWeight: isBold ? FontWeight.bold : FontWeight.normal)),
-      Text(_fmt(value), style: TextStyle(color: customColor ?? (isNegative ? Colors.redAccent : Colors.white), fontSize: 13, fontWeight: isBold ? FontWeight.bold : FontWeight.normal)),
+      Expanded(
+        child: Text(
+          label,
+          style: TextStyle(
+            color: isHighlight ? Colors.orange : AppTheme.secondaryText(context),
+            fontSize: 12,
+            fontWeight: isBold ? FontWeight.bold : FontWeight.normal,
+          ),
+          overflow: TextOverflow.ellipsis,
+        ),
+      ),
+      const SizedBox(width: 8),
+      Text(
+        _fmt(value),
+        style: TextStyle(
+          color: customColor ?? (isNegative ? AppColors.error : AppTheme.primaryText(context)),
+          fontSize: 13,
+          fontWeight: isBold ? FontWeight.bold : FontWeight.w500,
+          fontFeatures: const [FontFeature.tabularFigures()],
+        ),
+      ),
     ]),
   );
 
+  Widget _infoBadge(String text, Color color) => Container(padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4), decoration: BoxDecoration(color: color.withValues(alpha: 0.1), borderRadius: BorderRadius.circular(6), border: Border.all(color: color.withValues(alpha: 0.25))), child: Text(text, style: TextStyle(color: color, fontSize: 10, fontWeight: FontWeight.bold, fontFeatures: const [FontFeature.tabularFigures()])));
 
+  Widget _buildVehicleSelector(BuildContext context, WidgetRef ref, List<VehicleModel> vehicles) {
+    final dark = AppTheme.isDark(context);
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 14),
+      decoration: AppTheme.panelDecoration(context, radius: 10),
+      child: DropdownButtonHideUnderline(
+        child: DropdownButton<String?>(
+          value: ref.watch(selectedVehicleProvider),
+          dropdownColor: dark ? AppColors.surfaceElevated : AppLightColors.surface,
+          icon: Icon(Icons.local_shipping, color: dark ? AppColors.primary : AppLightColors.primary, size: 18),
+          hint: Text('Toda la Flota', style: TextStyle(color: AppTheme.primaryText(context), fontSize: 13)),
+          items: [
+            DropdownMenuItem(value: null, child: Text('Toda la Flota', style: TextStyle(color: AppTheme.primaryText(context), fontWeight: FontWeight.bold))),
+            ...vehicles.map((v) => DropdownMenuItem(value: v.id, child: Text(v.patente, style: TextStyle(color: AppTheme.primaryText(context))))),
+          ],
+          onChanged: (val) => ref.read(selectedVehicleProvider.notifier).setVehicle(val),
+        ),
+      ),
+    );
+  }
 
-  Widget _infoBadge(String text, Color color) => Container(padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4), decoration: BoxDecoration(color: color.withValues(alpha: 0.1), borderRadius: BorderRadius.circular(6), border: Border.all(color: color.withValues(alpha: 0.2))), child: Text(text, style: TextStyle(color: color, fontSize: 10, fontWeight: FontWeight.bold)));
-
-  Widget _buildVehicleSelector(WidgetRef ref, List<VehicleModel> vehicles) => Container(padding: const EdgeInsets.symmetric(horizontal: 16), decoration: BoxDecoration(color: Colors.white.withValues(alpha: 0.05), borderRadius: BorderRadius.circular(10), border: Border.all(color: Colors.white12)), child: DropdownButtonHideUnderline(child: DropdownButton<String?>(value: ref.watch(selectedVehicleProvider), dropdownColor: const Color(0xFF1E1E1E), icon: const Icon(Icons.local_shipping, color: Colors.orange, size: 18), hint: const Text('Toda la Flota', style: TextStyle(color: Colors.white, fontSize: 13)), items: [const DropdownMenuItem(value: null, child: Text('Toda la Flota', style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold))), ...vehicles.map((v) => DropdownMenuItem(value: v.id, child: Text(v.patente, style: const TextStyle(color: Colors.white))))], onChanged: (val) => ref.read(selectedVehicleProvider.notifier).setVehicle(val))));
-
-  Widget _buildMonthSelector(WidgetRef ref, DateTime selected, bool isCurrentMonth, List<String> months) => Container(decoration: BoxDecoration(color: const Color(0xFF1A1A1A), borderRadius: BorderRadius.circular(10), border: Border.all(color: Colors.white12)), child: Row(children: [IconButton(icon: const Icon(Icons.chevron_left, color: Colors.grey, size: 18), onPressed: () => ref.read(selectedMonthProvider.notifier).setMonth(DateTime(selected.year, selected.month - 1, 1))), Text('${months[selected.month]} ${selected.year}', style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 13)), IconButton(icon: Icon(Icons.chevron_right, color: isCurrentMonth ? Colors.white24 : Colors.grey, size: 18), onPressed: isCurrentMonth ? null : () => ref.read(selectedMonthProvider.notifier).setMonth(DateTime(selected.year, selected.month + 1, 1)))]));
+  Widget _buildMonthSelector(BuildContext context, WidgetRef ref, DateTime selected, bool isCurrentMonth, List<String> months) {
+    final dark = AppTheme.isDark(context);
+    return Container(
+      decoration: AppTheme.panelDecoration(context, radius: 10),
+      child: Row(
+        children: [
+          IconButton(icon: Icon(Icons.chevron_left, color: AppTheme.secondaryText(context), size: 18), onPressed: () => ref.read(selectedMonthProvider.notifier).setMonth(DateTime(selected.year, selected.month - 1, 1))),
+          Text('${months[selected.month]} ${selected.year}', style: TextStyle(color: AppTheme.primaryText(context), fontWeight: FontWeight.bold, fontSize: 13)),
+          IconButton(icon: Icon(Icons.chevron_right, color: isCurrentMonth ? (dark ? context.palette.textMuted : Colors.black26) : AppTheme.secondaryText(context), size: 18), onPressed: isCurrentMonth ? null : () => ref.read(selectedMonthProvider.notifier).setMonth(DateTime(selected.year, selected.month + 1, 1))),
+        ],
+      ),
+    );
+  }
 
   // --- LISTAS Y DIÁLOGOS DE MÁXIMA ESTABILIDAD Y SEGURIDAD NUMÉRICA ---
 
@@ -548,32 +727,32 @@ class KpiDashboardView extends ConsumerWidget {
       return InkWell(
         onTap: () => _showEditTripDialog(context, ref, t, vehicles),
         child: Container(
-          margin: const EdgeInsets.only(bottom: 8),
-          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
-          decoration: BoxDecoration(color: const Color(0xFF1A1A1A), borderRadius: BorderRadius.circular(10)),
+          margin: EdgeInsets.only(bottom: 8),
+          padding: EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+          decoration: AppTheme.panelDecoration(context, radius: 12),
           child: Row(children: [
-            Container(width: 8, height: 8, decoration: BoxDecoration(color: t.billingType == 'OS' ? Colors.white38 : Colors.orange, shape: BoxShape.circle)),
-            const SizedBox(width: 12),
+            Container(width: 8, height: 8, decoration: BoxDecoration(color: t.billingType == 'OS' ? context.palette.textMuted : Colors.orange, shape: BoxShape.circle)),
+            SizedBox(width: 12),
             Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
               Row(children: [
-                Expanded(child: Text(t.displayRoute3Steps, style: const TextStyle(fontWeight: FontWeight.w500, fontSize: 13), overflow: TextOverflow.ellipsis)), 
-                const SizedBox(width: 8), 
-                Text(vehicle.patente, style: const TextStyle(color: Colors.white38, fontSize: 10))
+                Expanded(child: Text(t.displayRoute3Steps, style: TextStyle(fontWeight: FontWeight.w500, fontSize: 13), overflow: TextOverflow.ellipsis)), 
+                SizedBox(width: 8), 
+                Text(vehicle.patente, style: TextStyle(color: context.palette.textMuted, fontSize: 10))
               ]),
               Row(children: [
                 Expanded(
                   child: Text(
                     '[${DateFormat('dd/MM').format(t.startDate)}] ${t.client} | ${(t.containerNumber != null && t.containerNumber!.isNotEmpty) ? t.containerNumber! : (t.guideNumber ?? "S/ID")}',
-                    style: const TextStyle(color: Colors.grey, fontSize: 11),
+                    style: TextStyle(color: Colors.grey, fontSize: 11),
                     overflow: TextOverflow.ellipsis,
                   ),
                 ),
                 if (anomaly.isAnomaly) ...[
-                  const SizedBox(width: 6),
+                  SizedBox(width: 6),
                   Tooltip(
                     message: anomaly.reason,
                     child: Container(
-                      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                      padding: EdgeInsets.symmetric(horizontal: 6, vertical: 2),
                       decoration: BoxDecoration(
                         color: anomaly.isCritical 
                             ? Colors.redAccent.withValues(alpha: 0.15) 
@@ -596,7 +775,7 @@ class KpiDashboardView extends ConsumerWidget {
                                 ? Colors.redAccent 
                                 : Colors.amber
                           ),
-                          const SizedBox(width: 3),
+                          SizedBox(width: 3),
                           Text(
                             anomaly.isCritical ? 'Tarifa Anómala' : 'Revisar Tarifa',
                             style: TextStyle(
@@ -614,8 +793,8 @@ class KpiDashboardView extends ConsumerWidget {
                 ],
               ]),
             ])),
-            const SizedBox(width: 8),
-            Text(_fmt(t.value + (t.extraCostos ?? 0) + (t.sobreEstadia ?? 0)), style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold)),
+            SizedBox(width: 8),
+            Text(_fmt(t.value + (t.extraCostos ?? 0) + (t.sobreEstadia ?? 0)), style: TextStyle(color: context.palette.textPrimary, fontWeight: FontWeight.bold)),
           ]),
         ),
       );
@@ -640,7 +819,7 @@ class KpiDashboardView extends ConsumerWidget {
         child: Container(
           margin: const EdgeInsets.only(bottom: 8),
           padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
-          decoration: BoxDecoration(color: const Color(0xFF1A1A1A), borderRadius: BorderRadius.circular(10)),
+          decoration: AppTheme.panelDecoration(context, radius: 12),
           child: Row(children: [
             Icon(e.type.toLowerCase() == 'combustible' ? Icons.local_gas_station : Icons.receipt_long, color: Colors.orange, size: 16),
             const SizedBox(width: 12),
@@ -680,17 +859,17 @@ class KpiDashboardView extends ConsumerWidget {
     final trips = ref.read(monthlyTripsProvider).value ?? [];
 
     showDialog(context: context, builder: (ctx) => Dialog(
-      backgroundColor: const Color(0xFF1A1A1A),
+      backgroundColor: context.palette.bgSurface,
       shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(24)),
       child: Container(
         width: 450,
         constraints: const BoxConstraints(maxHeight: 750),
-        padding: const EdgeInsets.all(24),
+        padding: EdgeInsets.all(24),
         child: StatefulBuilder(builder: (context, setDialogState) => Column(
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            const Text('Registrar Gasto', style: TextStyle(color: Colors.white, fontSize: 24, fontWeight: FontWeight.bold)),
+            Text('Registrar Gasto', style: TextStyle(color: context.palette.textPrimary, fontSize: 24, fontWeight: FontWeight.bold)),
             const SizedBox(height: 24),
             Flexible(
               child: SingleChildScrollView(
@@ -701,10 +880,10 @@ class KpiDashboardView extends ConsumerWidget {
                         final d = await showDatePicker(context: context, initialDate: selectedDate, firstDate: DateTime(2020), lastDate: DateTime(2100));
                         if (d != null) setDialogState(() => selectedDate = d);
                       },
-                      child: Container(padding: const EdgeInsets.all(16), decoration: BoxDecoration(color: Colors.white.withValues(alpha: 0.05), border: Border.all(color: Colors.white12), borderRadius: BorderRadius.circular(12)), child: Row(children: [const Icon(Icons.calendar_today, color: Colors.orange, size: 16), const SizedBox(width: 12), Column(crossAxisAlignment: CrossAxisAlignment.start, children: [const Text('Fecha del Gasto', style: TextStyle(color: Colors.grey, fontSize: 10)), Text('${selectedDate.day}/${selectedDate.month}/${selectedDate.year}', style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold))])])),
+                      child: Container(padding: EdgeInsets.all(16), decoration: BoxDecoration(color: context.palette.borderSubtle.withValues(alpha: 0.45), border: Border.all(color: context.palette.borderSubtle), borderRadius: BorderRadius.circular(12)), child: Row(children: [const Icon(Icons.calendar_today, color: Colors.orange, size: 16), const SizedBox(width: 12), Column(crossAxisAlignment: CrossAxisAlignment.start, children: [const Text('Fecha del Gasto', style: TextStyle(color: Colors.grey, fontSize: 10)), Text('${selectedDate.day}/${selectedDate.month}/${selectedDate.year}', style: TextStyle(color: context.palette.textPrimary, fontWeight: FontWeight.bold))])])),
                     ),
-                    const SizedBox(height: 16),
-                    DropdownButtonFormField<String>(initialValue: type, dropdownColor: const Color(0xFF1A1A1A), style: const TextStyle(color: Colors.white), decoration: const InputDecoration(labelText: 'Tipo de Gasto', labelStyle: TextStyle(color: Colors.grey)), items: [
+                    SizedBox(height: 16),
+                    DropdownButtonFormField<String>(initialValue: type, dropdownColor: context.palette.bgSurface, style: TextStyle(color: context.palette.textPrimary), decoration: const InputDecoration(labelText: 'Tipo de Gasto', labelStyle: TextStyle(color: Colors.grey)), items: [
                       'Combustible',
                       'Peaje',
                       'Mantención',
@@ -720,7 +899,7 @@ class KpiDashboardView extends ConsumerWidget {
                         isExento = tLower == 'peaje' || tLower == 'seguro';
                       });
                     }),
-                    const SizedBox(height: 12),
+                    SizedBox(height: 12),
                     SwitchListTile(
                       contentPadding: EdgeInsets.zero,
                       title: Text(
@@ -735,18 +914,18 @@ class KpiDashboardView extends ConsumerWidget {
                         isExento
                             ? 'El total pagado va 100% al costo (Peajes, contratos s/IVA).'
                             : 'El IVA (19%) se separa automáticamente para el F29.',
-                        style: const TextStyle(color: Colors.white54, fontSize: 11),
+                        style: TextStyle(color: context.palette.textMuted, fontSize: 11),
                       ),
                       value: isExento,
                       activeTrackColor: Colors.grey,
                       onChanged: (val) => setDialogState(() => isExento = val),
                     ),
-                    const SizedBox(height: 16),
-                    if (type.toLowerCase() == 'combustible') ...[ _buildNumericField(litrosCtrl, 'Litros Reales'), const SizedBox(height: 16)],
-                    DropdownButtonFormField<String>(initialValue: selectedVehicle, dropdownColor: const Color(0xFF1A1A1A), style: const TextStyle(color: Colors.white), decoration: const InputDecoration(labelText: 'Vehículo', labelStyle: TextStyle(color: Colors.grey)), items: [const DropdownMenuItem(value: null, child: Text('General')), ...vehicles.map((v) => DropdownMenuItem(value: v.id, child: Text(v.patente)))], onChanged: (val) => setDialogState(() => selectedVehicle = val)),
-                    const SizedBox(height: 16),
+                    SizedBox(height: 16),
+                    if (type.toLowerCase() == 'combustible') ...[ _buildNumericField(litrosCtrl, 'Litros Reales'), SizedBox(height: 16)],
+                    DropdownButtonFormField<String>(initialValue: selectedVehicle, dropdownColor: context.palette.bgSurface, style: TextStyle(color: context.palette.textPrimary), decoration: InputDecoration(labelText: 'Vehículo', labelStyle: TextStyle(color: Colors.grey)), items: [DropdownMenuItem(value: null, child: Text('General')), ...vehicles.map((v) => DropdownMenuItem(value: v.id, child: Text(v.patente)))], onChanged: (val) => setDialogState(() => selectedVehicle = val)),
+                    SizedBox(height: 16),
                     if (type.toLowerCase() == 'peaje') ...[
-                      DropdownButtonFormField<String>(initialValue: selectedTripId, dropdownColor: const Color(0xFF1A1A1A), style: const TextStyle(color: Colors.white, fontSize: 13), decoration: const InputDecoration(labelText: 'Vincular a Viaje (Opcional)', labelStyle: TextStyle(color: Colors.orange, fontWeight: FontWeight.bold, fontSize: 12)), items: [const DropdownMenuItem(value: null, child: Text('Gasto General (Prorrateado)')), ...trips.where((t) => selectedVehicle == null || t.vehicleId == selectedVehicle).map((t) => DropdownMenuItem(value: t.id, child: Text('${t.origin} -> ${t.destination} (${t.guideNumber ?? "S/G"})', style: const TextStyle(fontSize: 12))))], onChanged: (val) {
+                      DropdownButtonFormField<String>(initialValue: selectedTripId, dropdownColor: context.palette.bgSurface, style: TextStyle(color: context.palette.textPrimary, fontSize: 13), decoration: const InputDecoration(labelText: 'Vincular a Viaje (Opcional)', labelStyle: TextStyle(color: Colors.orange, fontWeight: FontWeight.bold, fontSize: 12)), items: [const DropdownMenuItem(value: null, child: Text('Gasto General (Prorrateado)')), ...trips.where((t) => selectedVehicle == null || t.vehicleId == selectedVehicle).map((t) => DropdownMenuItem(value: t.id, child: Text('${t.origin} -> ${t.destination} (${t.guideNumber ?? "S/G"})', style: const TextStyle(fontSize: 12))))], onChanged: (val) {
                         setDialogState(() {
                           selectedTripId = val;
                           if (val != null) {
@@ -802,17 +981,17 @@ class KpiDashboardView extends ConsumerWidget {
     final drivers = ref.read(choferesProvider).value ?? [];
 
     showDialog(context: context, builder: (ctx) => Dialog(
-      backgroundColor: const Color(0xFF1A1A1A),
+      backgroundColor: context.palette.bgSurface,
       shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(24)),
       child: Container(
         width: 450,
         constraints: const BoxConstraints(maxHeight: 750),
-        padding: const EdgeInsets.all(24),
+        padding: EdgeInsets.all(24),
         child: StatefulBuilder(builder: (context, setDialogState) => Column(
           mainAxisSize: MainAxisSize.min,
           children: [
-            const Row(mainAxisAlignment: MainAxisAlignment.spaceBetween, children: [
-              Text('Registrar Viaje', style: TextStyle(color: Colors.white, fontSize: 24, fontWeight: FontWeight.bold)),
+            Row(mainAxisAlignment: MainAxisAlignment.spaceBetween, children: [
+              Text('Registrar Viaje', style: TextStyle(color: context.palette.textPrimary, fontSize: 24, fontWeight: FontWeight.bold)),
             ]),
             const SizedBox(height: 24),
             Flexible(
@@ -824,24 +1003,24 @@ class KpiDashboardView extends ConsumerWidget {
                         final d = await showDatePicker(context: context, initialDate: selectedDate, firstDate: DateTime(2020), lastDate: DateTime(2100));
                         if (d != null) setDialogState(() => selectedDate = d);
                       },
-                      child: Container(padding: const EdgeInsets.all(16), decoration: BoxDecoration(color: Colors.white.withValues(alpha: 0.05), border: Border.all(color: Colors.white12), borderRadius: BorderRadius.circular(12)), child: Row(children: [const Icon(Icons.calendar_today, color: Colors.blueAccent, size: 16), const SizedBox(width: 12), Column(crossAxisAlignment: CrossAxisAlignment.start, children: [const Text('Fecha del Viaje', style: TextStyle(color: Colors.grey, fontSize: 10)), Text('${selectedDate.day}/${selectedDate.month}/${selectedDate.year}', style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold))])])),
+                      child: Container(padding: EdgeInsets.all(16), decoration: BoxDecoration(color: context.palette.borderSubtle.withValues(alpha: 0.45), border: Border.all(color: context.palette.borderSubtle), borderRadius: BorderRadius.circular(12)), child: Row(children: [const Icon(Icons.calendar_today, color: Colors.blueAccent, size: 16), const SizedBox(width: 12), Column(crossAxisAlignment: CrossAxisAlignment.start, children: [const Text('Fecha del Viaje', style: TextStyle(color: Colors.grey, fontSize: 10)), Text('${selectedDate.day}/${selectedDate.month}/${selectedDate.year}', style: TextStyle(color: context.palette.textPrimary, fontWeight: FontWeight.bold))])])),
                     ),
-                    const SizedBox(height: 16),
-                    DropdownButtonFormField<String>(initialValue: selectedDriverId, dropdownColor: const Color(0xFF1A1A1A), style: const TextStyle(color: Colors.white), decoration: const InputDecoration(labelText: 'Chofer (Requerido)', labelStyle: TextStyle(color: Colors.grey)), items: drivers.map((d) => DropdownMenuItem(value: d.uid, child: Text(d.nombre))).toList(), onChanged: (val) => setDialogState(() => selectedDriverId = val)),
-                    const SizedBox(height: 16),
+                    SizedBox(height: 16),
+                    DropdownButtonFormField<String>(initialValue: selectedDriverId, dropdownColor: context.palette.bgSurface, style: TextStyle(color: context.palette.textPrimary), decoration: InputDecoration(labelText: 'Chofer (Requerido)', labelStyle: TextStyle(color: Colors.grey)), items: drivers.map((d) => DropdownMenuItem(value: d.uid, child: Text(d.nombre))).toList(), onChanged: (val) => setDialogState(() => selectedDriverId = val)),
+                    SizedBox(height: 16),
                     _buildField(originCtrl, 'Origen'),
-                    const SizedBox(height: 16),
+                    SizedBox(height: 16),
                     _buildField(destCtrl, 'Destino'),
-                    const SizedBox(height: 16),
+                    SizedBox(height: 16),
                     _buildField(clientCtrl, 'Cliente'),
-                    const SizedBox(height: 16),
+                    SizedBox(height: 16),
                     _buildNumericField(valueCtrl, 'Valor Base (\$)'),
-                    const SizedBox(height: 16),
+                    SizedBox(height: 16),
                     _buildNumericField(extraCtrl, 'Extra Costos (\$)'),
-                    const SizedBox(height: 16),
+                    SizedBox(height: 16),
                     _buildNumericField(sobreEstadiaCtrl, 'Sobre Estadía (\$)'),
-                    const SizedBox(height: 16),
-                    DropdownButtonFormField<String>(initialValue: selectedVehicle, dropdownColor: const Color(0xFF1A1A1A), style: const TextStyle(color: Colors.white), decoration: const InputDecoration(labelText: 'Vehículo', labelStyle: TextStyle(color: Colors.grey)), items: [const DropdownMenuItem(value: null, child: Text('No asignado')), ...vehicles.map((v) => DropdownMenuItem(value: v.id, child: Text(v.patente)))], onChanged: (val) => setDialogState(() => selectedVehicle = val)),
+                    SizedBox(height: 16),
+                    DropdownButtonFormField<String>(initialValue: selectedVehicle, dropdownColor: context.palette.bgSurface, style: TextStyle(color: context.palette.textPrimary), decoration: const InputDecoration(labelText: 'Vehículo', labelStyle: TextStyle(color: Colors.grey)), items: [const DropdownMenuItem(value: null, child: Text('No asignado')), ...vehicles.map((v) => DropdownMenuItem(value: v.id, child: Text(v.patente)))], onChanged: (val) => setDialogState(() => selectedVehicle = val)),
                     const SizedBox(height: 16),
                     _buildField(containerCtrl, 'Nº Contenedor'),
                     const SizedBox(height: 16),
@@ -930,12 +1109,12 @@ class KpiDashboardView extends ConsumerWidget {
     );
 
     showDialog(context: context, builder: (ctx) => Dialog(
-      backgroundColor: const Color(0xFF161B22),
+      backgroundColor: context.palette.bgSurface,
       shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(24)),
       child: Container(
         width: 950,
         constraints: const BoxConstraints(maxHeight: 780),
-        padding: const EdgeInsets.all(24),
+        padding: EdgeInsets.all(24),
         child: StatefulBuilder(builder: (context, setDialogState) => Column(
           mainAxisSize: MainAxisSize.min,
           children: [
@@ -943,23 +1122,23 @@ class KpiDashboardView extends ConsumerWidget {
               Row(
                 children: [
                   Container(
-                    padding: const EdgeInsets.all(8),
+                    padding: EdgeInsets.all(8),
                     decoration: BoxDecoration(
                       color: Colors.blueAccent.withValues(alpha: 0.2),
                       borderRadius: BorderRadius.circular(10),
                     ),
-                    child: const Icon(Icons.edit_note, color: Colors.blueAccent, size: 22),
+                    child: Icon(Icons.edit_note, color: Colors.blueAccent, size: 22),
                   ),
-                  const SizedBox(width: 12),
-                  const Text('Editar Viaje', style: TextStyle(color: Colors.white, fontSize: 22, fontWeight: FontWeight.bold)),
+                  SizedBox(width: 12),
+                  Text('Editar Viaje', style: TextStyle(color: context.palette.textPrimary, fontSize: 22, fontWeight: FontWeight.bold)),
                 ],
               ),
               TextButton(onPressed: () async {
                 final confirm = await _showDeleteConfirm(context, 'viaje');
                 if (confirm) { await ref.read(adminRepositoryProvider).deleteTrip(t.id); if (ctx.mounted) Navigator.pop(ctx); }
-              }, child: const Text('Eliminar', style: TextStyle(color: Colors.redAccent))),
+              }, child: Text('Eliminar', style: TextStyle(color: Colors.redAccent))),
             ]),
-            const SizedBox(height: 20),
+            SizedBox(height: 20),
             Expanded(
               child: Row(
                 crossAxisAlignment: CrossAxisAlignment.start,
@@ -968,11 +1147,11 @@ class KpiDashboardView extends ConsumerWidget {
                   Expanded(
                     flex: 5,
                     child: SingleChildScrollView(
-                      padding: const EdgeInsets.only(right: 16),
+                      padding: EdgeInsets.only(right: 16),
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
-                          const Text('DATOS DEL VIAJE', style: TextStyle(color: Colors.white60, fontSize: 11, fontWeight: FontWeight.bold, letterSpacing: 1)),
+                          Text('DATOS DEL VIAJE', style: TextStyle(color: context.palette.textSecondary, fontSize: 11, fontWeight: FontWeight.bold, letterSpacing: 1)),
                           const SizedBox(height: 12),
                           _buildField(originCtrl, 'Origen'),
                           const SizedBox(height: 14),
@@ -1012,27 +1191,27 @@ class KpiDashboardView extends ConsumerWidget {
                                 padding: const EdgeInsets.only(top: 4, bottom: 8),
                                 child: Text(
                                   '✓ En rango histórico (Promedio: ${_fmt(suggested)})',
-                                  style: const TextStyle(color: Colors.greenAccent, fontSize: 11),
+                                  style: TextStyle(color: context.palette.successText, fontSize: 11),
                                 ),
                               );
                             }
                             return const SizedBox.shrink();
                           }),
-                          const SizedBox(height: 14),
+                          SizedBox(height: 14),
                           _buildNumericField(extraCtrl, 'Extra Costos (\$)'),
-                          const SizedBox(height: 14),
+                          SizedBox(height: 14),
                           _buildNumericField(sobreEstadiaCtrl, 'Sobre Estadía (\$)'),
-                          const SizedBox(height: 14),
+                          SizedBox(height: 14),
                           Row(children: [
-                            const Icon(Icons.local_shipping, color: Colors.white, size: 20),
-                            const SizedBox(width: 12),
-                            Expanded(child: DropdownButtonFormField<String>(initialValue: selectedVehicle, dropdownColor: const Color(0xFF161B22), style: const TextStyle(color: Colors.white), decoration: const InputDecoration(labelText: 'Vehículo', labelStyle: TextStyle(color: Colors.grey, fontSize: 12), border: UnderlineInputBorder(borderSide: BorderSide(color: Colors.white24))), items: [const DropdownMenuItem(value: null, child: Text('No asignado')), ...vehicles.map((v) => DropdownMenuItem(value: v.id, child: Text(v.patente)))], onChanged: (val) => setDialogState(() => selectedVehicle = val))),
+                            Icon(Icons.local_shipping, color: context.palette.textPrimary, size: 20),
+                            SizedBox(width: 12),
+                            Expanded(child: DropdownButtonFormField<String>(initialValue: selectedVehicle, dropdownColor: context.palette.bgSurface, style: TextStyle(color: context.palette.textPrimary), decoration: InputDecoration(labelText: 'Vehículo', labelStyle: TextStyle(color: Colors.grey, fontSize: 12), border: UnderlineInputBorder(borderSide: BorderSide(color: context.palette.textMuted))), items: [DropdownMenuItem(value: null, child: Text('No asignado')), ...vehicles.map((v) => DropdownMenuItem(value: v.id, child: Text(v.patente)))], onChanged: (val) => setDialogState(() => selectedVehicle = val))),
                           ]),
-                          const SizedBox(height: 14),
+                          SizedBox(height: 14),
                           _buildField(containerCtrl, 'Nº Contenedor'),
-                          const SizedBox(height: 14),
+                          SizedBox(height: 14),
                           _buildField(guideCtrl, 'Nº Guía'),
-                          const SizedBox(height: 14),
+                          SizedBox(height: 14),
                           _buildNumericField(kmCtrl, 'Kilómetros Recorridos'),
                         ],
                       ),
@@ -1040,17 +1219,17 @@ class KpiDashboardView extends ConsumerWidget {
                   ),
 
                   // ── SEPARADOR VERTICAL ──
-                  const VerticalDivider(color: Colors.white12, width: 24),
+                  VerticalDivider(color: context.palette.borderSubtle, width: 24),
 
                   // ── COLUMNA DERECHA: RESUMEN GPS, HITOS Y ESTIMACIÓN DE COMBUSTIBLE ──
                   Expanded(
                     flex: 6,
                     child: Container(
-                      padding: const EdgeInsets.all(16),
+                      padding: EdgeInsets.all(16),
                       decoration: BoxDecoration(
-                        color: Colors.white.withValues(alpha: 0.03),
+                        color: context.palette.borderSubtle.withValues(alpha: 0.45),
                         borderRadius: BorderRadius.circular(16),
-                        border: Border.all(color: Colors.white10),
+                        border: Border.all(color: context.palette.borderSubtle),
                       ),
                       child: FutureBuilder<GpsHistoricalTrip?>(
                         future: targetPlate.isEmpty
@@ -1063,13 +1242,13 @@ class KpiDashboardView extends ConsumerWidget {
                               ),
                         builder: (context, snapshot) {
                           if (snapshot.connectionState == ConnectionState.waiting) {
-                            return const Center(
+                            return Center(
                               child: Column(
                                 mainAxisSize: MainAxisSize.min,
                                 children: [
                                   CircularProgressIndicator(color: Colors.blueAccent),
                                   SizedBox(height: 14),
-                                  Text('Cargando telemetría e hitos de ModoGPS...', style: TextStyle(color: Colors.white60, fontSize: 12)),
+                                  Text('Cargando telemetría e hitos de ModoGPS...', style: TextStyle(color: context.palette.textSecondary, fontSize: 12)),
                                 ],
                               ),
                             );
@@ -1090,9 +1269,9 @@ class KpiDashboardView extends ConsumerWidget {
                               children: [
                                 Row(
                                   children: [
-                                    const Icon(Icons.satellite_alt, color: Colors.blueAccent, size: 18),
-                                    const SizedBox(width: 8),
-                                    const Text('TELEMETRÍA E HITOS DE RUTA', style: TextStyle(color: Colors.white, fontSize: 12, fontWeight: FontWeight.bold, letterSpacing: 0.8)),
+                                    Icon(Icons.satellite_alt, color: Colors.blueAccent, size: 18),
+                                    SizedBox(width: 8),
+                                    Text('TELEMETRÍA E HITOS DE RUTA', style: TextStyle(color: context.palette.textPrimary, fontSize: 12, fontWeight: FontWeight.bold, letterSpacing: 0.8)),
                                     const Spacer(),
                                     Container(
                                       padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
@@ -1104,12 +1283,12 @@ class KpiDashboardView extends ConsumerWidget {
                                         (hTrip?.journeyStart != null && hTrip?.journeyEnd != null)
                                             ? '${timeFmt.format(hTrip!.journeyStart!.determinedStartTime)} - ${timeFmt.format(hTrip.journeyEnd!.determinedEndTime)}'
                                             : '${timeFmt.format(startTime)} - ${timeFmt.format(endTime)}',
-                                        style: const TextStyle(color: Colors.blueAccent, fontSize: 11, fontWeight: FontWeight.bold),
+                                        style: TextStyle(color: Colors.blueAccent, fontSize: 11, fontWeight: FontWeight.bold),
                                       ),
                                     ),
                                   ],
                                 ),
-                                const SizedBox(height: 16),
+                                SizedBox(height: 16),
 
                                 // Métricas rápidas
                                 Row(
@@ -1117,13 +1296,13 @@ class KpiDashboardView extends ConsumerWidget {
                                     Expanded(
                                       child: Container(
                                         padding: const EdgeInsets.all(10),
-                                        decoration: BoxDecoration(color: Colors.black26, borderRadius: BorderRadius.circular(10), border: Border.all(color: Colors.white10)),
+                                        decoration: BoxDecoration(color: context.palette.bgSurfaceElevated, borderRadius: BorderRadius.circular(10), border: Border.all(color: context.palette.borderSubtle)),
                                         child: Column(
                                           crossAxisAlignment: CrossAxisAlignment.start,
                                           children: [
-                                            const Text('Distancia GPS', style: TextStyle(color: Colors.white54, fontSize: 10)),
+                                            Text('Distancia GPS', style: TextStyle(color: context.palette.textMuted, fontSize: 10)),
                                             const SizedBox(height: 4),
-                                            Text('${kmCalculados.toStringAsFixed(1)} KM', style: const TextStyle(color: Colors.greenAccent, fontSize: 14, fontWeight: FontWeight.bold)),
+                                            Text('${kmCalculados.toStringAsFixed(1)} KM', style: TextStyle(color: context.palette.successText, fontSize: 14, fontWeight: FontWeight.bold)),
                                           ],
                                         ),
                                       ),
@@ -1132,15 +1311,15 @@ class KpiDashboardView extends ConsumerWidget {
                                     Expanded(
                                       child: Container(
                                         padding: const EdgeInsets.all(10),
-                                        decoration: BoxDecoration(color: Colors.black26, borderRadius: BorderRadius.circular(10), border: Border.all(color: Colors.white10)),
+                                        decoration: BoxDecoration(color: context.palette.bgSurfaceElevated, borderRadius: BorderRadius.circular(10), border: Border.all(color: context.palette.borderSubtle)),
                                         child: Column(
                                           crossAxisAlignment: CrossAxisAlignment.start,
                                           children: [
-                                            const Text('Diesel + Ralentí', style: TextStyle(color: Colors.white54, fontSize: 10)),
+                                            Text('Diesel + Ralentí', style: TextStyle(color: context.palette.textMuted, fontSize: 10)),
                                             const SizedBox(height: 4),
-                                            Text('${litrosEstimados.toStringAsFixed(1)} Lts', style: const TextStyle(color: Colors.amberAccent, fontSize: 14, fontWeight: FontWeight.bold)),
+                                            Text('${litrosEstimados.toStringAsFixed(1)} Lts', style: TextStyle(color: context.palette.accentText, fontSize: 14, fontWeight: FontWeight.bold)),
                                             if (idleMin > 0)
-                                              Text('+${idleLts.toStringAsFixed(1)} L (${idleMin}m ralentí)', style: const TextStyle(color: Colors.white54, fontSize: 9)),
+                                              Text('+${idleLts.toStringAsFixed(1)} L (${idleMin}m ralentí)', style: TextStyle(color: context.palette.textMuted, fontSize: 9)),
                                           ],
                                         ),
                                       ),
@@ -1149,29 +1328,29 @@ class KpiDashboardView extends ConsumerWidget {
                                     Expanded(
                                       child: Container(
                                         padding: const EdgeInsets.all(10),
-                                        decoration: BoxDecoration(color: Colors.black26, borderRadius: BorderRadius.circular(10), border: Border.all(color: Colors.white10)),
+                                        decoration: BoxDecoration(color: context.palette.bgSurfaceElevated, borderRadius: BorderRadius.circular(10), border: Border.all(color: context.palette.borderSubtle)),
                                         child: Column(
                                           crossAxisAlignment: CrossAxisAlignment.start,
                                           children: [
-                                            const Text('Costo Combustible', style: TextStyle(color: Colors.white54, fontSize: 10)),
+                                            Text('Costo Combustible', style: TextStyle(color: context.palette.textMuted, fontSize: 10)),
                                             const SizedBox(height: 4),
-                                            Text('\$${costoCombustibleEstimado.toStringAsFixed(0)}', style: const TextStyle(color: Colors.orangeAccent, fontSize: 14, fontWeight: FontWeight.bold)),
+                                            Text('\$${costoCombustibleEstimado.toStringAsFixed(0)}', style: TextStyle(color: context.palette.accentText, fontSize: 14, fontWeight: FontWeight.bold)),
                                           ],
                                         ),
                                       ),
                                     ),
                                   ],
                                 ),
-                                const SizedBox(height: 16),
+                                SizedBox(height: 16),
 
                                 if (hTrip != null && (hTrip.totalDistanceKm > 0) && (t.totalKm == null || (hTrip.totalDistanceKm - t.totalKm!).abs() > 0.5)) ...[
                                   SizedBox(
                                     width: double.infinity,
                                     child: ElevatedButton.icon(
                                       style: ElevatedButton.styleFrom(
-                                        backgroundColor: Colors.greenAccent.withValues(alpha: 0.15),
-                                        foregroundColor: Colors.greenAccent,
-                                        side: const BorderSide(color: Colors.greenAccent, width: 0.8),
+                                        backgroundColor: context.palette.successText.withValues(alpha: 0.15),
+                                        foregroundColor: context.palette.successText,
+                                        side: BorderSide(color: context.palette.successText, width: 0.8),
                                         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
                                       ),
                                       onPressed: () {
@@ -1179,11 +1358,11 @@ class KpiDashboardView extends ConsumerWidget {
                                           kmCtrl.text = hTrip.totalDistanceKm.toStringAsFixed(1);
                                         });
                                       },
-                                      icon: const Icon(Icons.auto_fix_high, size: 16),
-                                      label: const Text('Aplicar KM Calculados por GPS al Viaje', style: TextStyle(fontSize: 11, fontWeight: FontWeight.bold)),
+                                      icon: Icon(Icons.auto_fix_high, size: 16),
+                                      label: Text('Aplicar KM Calculados por GPS al Viaje', style: TextStyle(fontSize: 11, fontWeight: FontWeight.bold)),
                                     ),
                                   ),
-                                  const SizedBox(height: 16),
+                                  SizedBox(height: 16),
                                 ],
 
                                 // ── JORNADA INTELIGENTE DETECTADA POR MODOGPS ──
@@ -1196,27 +1375,27 @@ class KpiDashboardView extends ConsumerWidget {
                                           child: _buildDashboardJourneyStartCard(hTrip.journeyStart!, timeFmt),
                                         ),
                                       if (hTrip.journeyStart != null && hTrip.journeyEnd != null)
-                                        const SizedBox(width: 8),
+                                        SizedBox(width: 8),
                                       if (hTrip.journeyEnd != null)
                                         Expanded(
                                           child: _buildDashboardJourneyEndCard(hTrip.journeyEnd!, timeFmt),
                                         ),
                                     ],
                                   ),
-                                  const SizedBox(height: 16),
+                                  SizedBox(height: 16),
                                 ],
 
                                 // Lista de Hitos Operativos Registrados
-                                const Text('Hitos Registrados por Conductor:', style: TextStyle(color: Colors.white70, fontSize: 11, fontWeight: FontWeight.bold)),
+                                Text('Hitos Registrados por Conductor:', style: TextStyle(color: context.palette.textSecondary, fontSize: 11, fontWeight: FontWeight.bold)),
                                 const SizedBox(height: 8),
                                 if (t.hitos == null || t.hitos!.isEmpty)
                                   Container(
                                     width: double.infinity,
                                     padding: const EdgeInsets.all(10),
-                                    decoration: BoxDecoration(color: Colors.black12, borderRadius: BorderRadius.circular(8)),
+                                    decoration: BoxDecoration(color: context.palette.bgSurfaceElevated, borderRadius: BorderRadius.circular(8), border: Border.all(color: context.palette.borderSubtle)),
                                     child: Text(
                                       t.hitoActual != null ? 'Hito actual: ${t.hitoActual}' : 'Sin hitos registrados manualmente aún.',
-                                      style: const TextStyle(color: Colors.white38, fontSize: 11),
+                                      style: TextStyle(color: context.palette.textMuted, fontSize: 11),
                                     ),
                                   )
                                 else
@@ -1224,38 +1403,38 @@ class KpiDashboardView extends ConsumerWidget {
                                     margin: const EdgeInsets.only(bottom: 6),
                                     padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
                                     decoration: BoxDecoration(
-                                      color: Colors.black26,
+                                      color: context.palette.bgSurfaceElevated,
                                       borderRadius: BorderRadius.circular(8),
-                                      border: Border.all(color: Colors.white10),
+                                      border: Border.all(color: context.palette.borderSubtle),
                                     ),
                                     child: Row(
                                       children: [
-                                        const Icon(Icons.flag, size: 14, color: Colors.amber),
-                                        const SizedBox(width: 8),
-                                        Expanded(child: Text(h['nombre']?.toString() ?? '', style: const TextStyle(color: Colors.white, fontSize: 12, fontWeight: FontWeight.bold))),
+                                        Icon(Icons.flag, size: 14, color: Colors.amber),
+                                        SizedBox(width: 8),
+                                        Expanded(child: Text(h['nombre']?.toString() ?? '', style: TextStyle(color: context.palette.textPrimary, fontSize: 12, fontWeight: FontWeight.bold))),
                                         Text(
                                           h['timestamp'] != null ? DateFormat('HH:mm').format(DateTime.parse(h['timestamp'])) : '',
-                                          style: const TextStyle(color: Colors.white54, fontSize: 11),
+                                          style: TextStyle(color: context.palette.textMuted, fontSize: 11),
                                         ),
                                       ],
                                     ),
                                   )),
-                                const SizedBox(height: 16),
+                                SizedBox(height: 16),
 
                                 // Detenciones en Geocercas de ModoGPS
-                                const Text('Permanencia en Geocercas GPS (Espera / Faena):', style: TextStyle(color: Colors.white70, fontSize: 11, fontWeight: FontWeight.bold)),
-                                const SizedBox(height: 8),
+                                Text('Permanencia en Geocercas GPS (Espera / Faena):', style: TextStyle(color: context.palette.textSecondary, fontSize: 11, fontWeight: FontWeight.bold)),
+                                SizedBox(height: 8),
                                 if (hTrip == null || hTrip.stays.isEmpty)
                                   Container(
                                     width: double.infinity,
-                                    padding: const EdgeInsets.all(10),
+                                    padding: EdgeInsets.all(10),
                                     decoration: BoxDecoration(color: Colors.black12, borderRadius: BorderRadius.circular(8)),
-                                    child: const Text('No se detectaron detenciones en geocercas registradas para este tramo.', style: TextStyle(color: Colors.white38, fontSize: 11)),
+                                    child: Text('No se detectaron detenciones en geocercas registradas para este tramo.', style: TextStyle(color: context.palette.textMuted, fontSize: 11)),
                                   )
                                 else
                                   ...hTrip.stays.map((stay) => Container(
-                                    margin: const EdgeInsets.only(bottom: 6),
-                                    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                                    margin: EdgeInsets.only(bottom: 6),
+                                    padding: EdgeInsets.symmetric(horizontal: 10, vertical: 8),
                                     decoration: BoxDecoration(
                                       color: Colors.blue.withValues(alpha: 0.08),
                                       borderRadius: BorderRadius.circular(8),
@@ -1263,9 +1442,9 @@ class KpiDashboardView extends ConsumerWidget {
                                     ),
                                     child: Row(
                                       children: [
-                                        const Icon(Icons.location_on, size: 14, color: Colors.blueAccent),
-                                        const SizedBox(width: 8),
-                                        Expanded(child: Text(stay.geofenceName, style: const TextStyle(color: Colors.white, fontSize: 12, fontWeight: FontWeight.bold))),
+                                        Icon(Icons.location_on, size: 14, color: Colors.blueAccent),
+                                        SizedBox(width: 8),
+                                        Expanded(child: Text(stay.geofenceName, style: TextStyle(color: context.palette.textPrimary, fontSize: 12, fontWeight: FontWeight.bold))),
                                         Text(
                                           '${timeFmt.format(stay.entryTime)} - ${timeFmt.format(stay.exitTime)} (${stay.durationMinutes} min)',
                                           style: const TextStyle(color: Colors.blueAccent, fontSize: 11, fontWeight: FontWeight.bold),
@@ -1341,17 +1520,17 @@ class KpiDashboardView extends ConsumerWidget {
     }.toList();
 
     showDialog(context: context, builder: (ctx) => Dialog(
-      backgroundColor: const Color(0xFF1A1A1A),
+      backgroundColor: context.palette.bgSurface,
       shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(24)),
       child: Container(
         width: 450,
         constraints: const BoxConstraints(maxHeight: 750),
-        padding: const EdgeInsets.all(24),
+        padding: EdgeInsets.all(24),
         child: StatefulBuilder(builder: (context, setDialogState) => Column(
           mainAxisSize: MainAxisSize.min,
           children: [
             Row(mainAxisAlignment: MainAxisAlignment.spaceBetween, children: [
-              const Text('Editar Gasto', style: TextStyle(color: Colors.white, fontSize: 24, fontWeight: FontWeight.bold)),
+              Text('Editar Gasto', style: TextStyle(color: context.palette.textPrimary, fontSize: 24, fontWeight: FontWeight.bold)),
               TextButton(onPressed: () async {
                 final confirm = await _showDeleteConfirm(context, 'gasto');
                 if (confirm) { await ref.read(adminRepositoryProvider).deleteExpense(e.id); if (ctx.mounted) Navigator.pop(ctx); }
@@ -1367,13 +1546,13 @@ class KpiDashboardView extends ConsumerWidget {
                         final d = await showDatePicker(context: context, initialDate: selectedDate, firstDate: DateTime(2020), lastDate: DateTime(2100));
                         if (d != null) setDialogState(() => selectedDate = d);
                       },
-                      child: Container(padding: const EdgeInsets.all(16), decoration: BoxDecoration(color: Colors.white.withValues(alpha: 0.05), border: Border.all(color: Colors.white12), borderRadius: BorderRadius.circular(12)), child: Row(children: [const Icon(Icons.calendar_today, color: Colors.orange, size: 16), const SizedBox(width: 12), Column(crossAxisAlignment: CrossAxisAlignment.start, children: [const Text('Fecha del Gasto', style: TextStyle(color: Colors.grey, fontSize: 10)), Text('${selectedDate.day}/${selectedDate.month}/${selectedDate.year}', style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold))])])),
+                      child: Container(padding: EdgeInsets.all(16), decoration: BoxDecoration(color: context.palette.borderSubtle.withValues(alpha: 0.45), border: Border.all(color: context.palette.borderSubtle), borderRadius: BorderRadius.circular(12)), child: Row(children: [const Icon(Icons.calendar_today, color: Colors.orange, size: 16), const SizedBox(width: 12), Column(crossAxisAlignment: CrossAxisAlignment.start, children: [const Text('Fecha del Gasto', style: TextStyle(color: Colors.grey, fontSize: 10)), Text('${selectedDate.day}/${selectedDate.month}/${selectedDate.year}', style: TextStyle(color: context.palette.textPrimary, fontWeight: FontWeight.bold))])])),
                     ),
-                    const SizedBox(height: 16),
+                    SizedBox(height: 16),
                     DropdownButtonFormField<String>(
                       initialValue: type,
-                      dropdownColor: const Color(0xFF1A1A1A),
-                      style: const TextStyle(color: Colors.white),
+                      dropdownColor: context.palette.bgSurface,
+                      style: TextStyle(color: context.palette.textPrimary),
                       decoration: const InputDecoration(labelText: 'Tipo', labelStyle: TextStyle(color: Colors.grey)),
                       items: expenseTypes.map((t) => DropdownMenuItem(value: t, child: Text(t))).toList(),
                       onChanged: (val) => setDialogState(() {
@@ -1382,7 +1561,7 @@ class KpiDashboardView extends ConsumerWidget {
                         isExento = tLower == 'peaje' || tLower == 'seguro';
                       }),
                     ),
-                    const SizedBox(height: 12),
+                    SizedBox(height: 12),
                     SwitchListTile(
                       contentPadding: EdgeInsets.zero,
                       title: Text(
@@ -1397,18 +1576,18 @@ class KpiDashboardView extends ConsumerWidget {
                         isExento
                             ? 'El total pagado va 100% al costo (Peajes, seguros, contratos s/IVA).'
                             : 'El IVA (19%) se separa automáticamente para el F29.',
-                        style: const TextStyle(color: Colors.white54, fontSize: 11),
+                        style: TextStyle(color: context.palette.textMuted, fontSize: 11),
                       ),
                       value: isExento,
                       activeTrackColor: Colors.grey,
                       onChanged: (val) => setDialogState(() => isExento = val),
                     ),
-                    const SizedBox(height: 16),
-                    if (type.toLowerCase() == 'combustible') ...[ _buildNumericField(litrosCtrl, 'Litros Reales'), const SizedBox(height: 16)],
-                    DropdownButtonFormField<String>(initialValue: selectedVehicle, dropdownColor: const Color(0xFF1A1A1A), style: const TextStyle(color: Colors.white), decoration: const InputDecoration(labelText: 'Vehículo', labelStyle: TextStyle(color: Colors.grey)), items: [const DropdownMenuItem(value: null, child: Text('General')), ...vehicles.map((v) => DropdownMenuItem(value: v.id, child: Text(v.patente)))], onChanged: (val) => setDialogState(() => selectedVehicle = val)),
-                    const SizedBox(height: 16),
+                    SizedBox(height: 16),
+                    if (type.toLowerCase() == 'combustible') ...[ _buildNumericField(litrosCtrl, 'Litros Reales'), SizedBox(height: 16)],
+                    DropdownButtonFormField<String>(initialValue: selectedVehicle, dropdownColor: context.palette.bgSurface, style: TextStyle(color: context.palette.textPrimary), decoration: InputDecoration(labelText: 'Vehículo', labelStyle: TextStyle(color: Colors.grey)), items: [DropdownMenuItem(value: null, child: Text('General')), ...vehicles.map((v) => DropdownMenuItem(value: v.id, child: Text(v.patente)))], onChanged: (val) => setDialogState(() => selectedVehicle = val)),
+                    SizedBox(height: 16),
                     if (type.toLowerCase() == 'peaje') ...[
-                      DropdownButtonFormField<String>(initialValue: selectedTripId, dropdownColor: const Color(0xFF1A1A1A), style: const TextStyle(color: Colors.white, fontSize: 13), decoration: const InputDecoration(labelText: 'Vincular a Viaje (Opcional)', labelStyle: TextStyle(color: Colors.orange, fontWeight: FontWeight.bold, fontSize: 12)), items: [const DropdownMenuItem(value: null, child: Text('Gasto General (Prorrateado)')), ...trips.where((t) => selectedVehicle == null || t.vehicleId == selectedVehicle).map((t) => DropdownMenuItem(value: t.id, child: Text('${t.origin} -> ${t.destination} (${t.guideNumber ?? "S/G"})', style: const TextStyle(fontSize: 12))))], onChanged: (val) {
+                      DropdownButtonFormField<String>(initialValue: selectedTripId, dropdownColor: context.palette.bgSurface, style: TextStyle(color: context.palette.textPrimary, fontSize: 13), decoration: const InputDecoration(labelText: 'Vincular a Viaje (Opcional)', labelStyle: TextStyle(color: Colors.orange, fontWeight: FontWeight.bold, fontSize: 12)), items: [const DropdownMenuItem(value: null, child: Text('Gasto General (Prorrateado)')), ...trips.where((t) => selectedVehicle == null || t.vehicleId == selectedVehicle).map((t) => DropdownMenuItem(value: t.id, child: Text('${t.origin} -> ${t.destination} (${t.guideNumber ?? "S/G"})', style: const TextStyle(fontSize: 12))))], onChanged: (val) {
                         setDialogState(() {
                           selectedTripId = val;
                           if (val != null) {
@@ -1467,12 +1646,12 @@ class KpiDashboardView extends ConsumerWidget {
       context: context,
       builder: (ctx) => StatefulBuilder(
         builder: (context, setDialogState) => Dialog(
-          backgroundColor: const Color(0xFF1A1A1A),
+          backgroundColor: context.palette.bgSurface,
           shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(24)),
           child: Container(
             width: 500,
             constraints: const BoxConstraints(maxHeight: 600),
-            padding: const EdgeInsets.all(32),
+            padding: EdgeInsets.all(32),
             child: Column(
               mainAxisSize: MainAxisSize.min,
               crossAxisAlignment: CrossAxisAlignment.start,
@@ -1480,29 +1659,29 @@ class KpiDashboardView extends ConsumerWidget {
                 Row(
                   children: [
                     Container(
-                      padding: const EdgeInsets.all(10),
+                      padding: EdgeInsets.all(10),
                       decoration: BoxDecoration(
                         color: Colors.deepPurple.withValues(alpha: 0.2),
                         borderRadius: BorderRadius.circular(12),
                       ),
-                      child: const Icon(Icons.repeat, color: Colors.deepPurple, size: 24),
+                      child: Icon(Icons.repeat, color: Colors.deepPurple, size: 24),
                     ),
-                    const SizedBox(width: 16),
+                    SizedBox(width: 16),
                     Expanded(
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
-                          const Text('Aplicar Gastos Fijos', style: TextStyle(color: Colors.white, fontSize: 22, fontWeight: FontWeight.bold)),
-                          Text(monthName, style: const TextStyle(color: Colors.deepPurple, fontSize: 13, fontWeight: FontWeight.w500)),
+                          Text('Aplicar Gastos Fijos', style: TextStyle(color: context.palette.textPrimary, fontSize: 22, fontWeight: FontWeight.bold)),
+                          Text(monthName, style: TextStyle(color: Colors.deepPurple, fontSize: 13, fontWeight: FontWeight.w500)),
                         ],
                       ),
                     ),
                   ],
                 ),
-                const SizedBox(height: 8),
-                const Text(
+                SizedBox(height: 8),
+                Text(
                   'Los siguientes gastos se crearán como registros del mes seleccionado:',
-                  style: TextStyle(color: Colors.white54, fontSize: 12),
+                  style: TextStyle(color: context.palette.textMuted, fontSize: 12),
                 ),
                 const SizedBox(height: 20),
                 Flexible(
@@ -1513,47 +1692,47 @@ class KpiDashboardView extends ConsumerWidget {
                             ? vehicles.where((v) => v.id == g.vehicleId).firstOrNull?.patente ?? 'Vehículo'
                             : 'General';
                         return Container(
-                          margin: const EdgeInsets.only(bottom: 8),
-                          padding: const EdgeInsets.all(14),
+                          margin: EdgeInsets.only(bottom: 8),
+                          padding: EdgeInsets.all(14),
                           decoration: BoxDecoration(
-                            color: Colors.white.withValues(alpha: 0.05),
+                            color: context.palette.borderSubtle.withValues(alpha: 0.45),
                             borderRadius: BorderRadius.circular(10),
-                            border: Border.all(color: Colors.white.withValues(alpha: 0.08)),
+                            border: Border.all(color: context.palette.borderSubtle.withValues(alpha: 0.45)),
                           ),
                           child: Row(
                             children: [
                               Container(
-                                padding: const EdgeInsets.all(8),
+                                padding: EdgeInsets.all(8),
                                 decoration: BoxDecoration(
                                   color: Colors.orange.withValues(alpha: 0.15),
                                   borderRadius: BorderRadius.circular(8),
                                 ),
-                                child: const Icon(Icons.receipt_long, color: Colors.orange, size: 18),
+                                child: Icon(Icons.receipt_long, color: Colors.orange, size: 18),
                               ),
-                              const SizedBox(width: 14),
+                              SizedBox(width: 14),
                               Expanded(
                                 child: Column(
                                   crossAxisAlignment: CrossAxisAlignment.start,
                                   children: [
-                                    Text(g.nombre, style: const TextStyle(color: Colors.white, fontWeight: FontWeight.w600, fontSize: 13)),
-                                    const SizedBox(height: 2),
+                                    Text(g.nombre, style: TextStyle(color: context.palette.textPrimary, fontWeight: FontWeight.w600, fontSize: 13)),
+                                    SizedBox(height: 2),
                                     Row(
                                       children: [
                                         Container(
-                                          padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1),
+                                          padding: EdgeInsets.symmetric(horizontal: 6, vertical: 1),
                                           decoration: BoxDecoration(color: Colors.orange.withValues(alpha: 0.15), borderRadius: BorderRadius.circular(3)),
-                                          child: Text(g.tipo, style: const TextStyle(color: Colors.orange, fontSize: 9, fontWeight: FontWeight.bold)),
+                                          child: Text(g.tipo, style: TextStyle(color: Colors.orange, fontSize: 9, fontWeight: FontWeight.bold)),
                                         ),
-                                        const SizedBox(width: 8),
-                                        Icon(g.vehicleId != null ? Icons.local_shipping : Icons.business, size: 11, color: Colors.white30),
-                                        const SizedBox(width: 4),
-                                        Text(vehicleName, style: const TextStyle(color: Colors.white38, fontSize: 11)),
+                                        SizedBox(width: 8),
+                                        Icon(g.vehicleId != null ? Icons.local_shipping : Icons.business, size: 11, color: context.palette.textMuted),
+                                        SizedBox(width: 4),
+                                        Text(vehicleName, style: TextStyle(color: context.palette.textMuted, fontSize: 11)),
                                       ],
                                     ),
                                   ],
                                 ),
                               ),
-                              Text(_fmt(g.monto), style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 14)),
+                              Text(_fmt(g.monto), style: TextStyle(color: context.palette.textPrimary, fontWeight: FontWeight.bold, fontSize: 14)),
                             ],
                           ),
                         );
@@ -1573,7 +1752,7 @@ class KpiDashboardView extends ConsumerWidget {
                     mainAxisAlignment: MainAxisAlignment.spaceBetween,
                     children: [
                       Text('${gastosFijos.length} gastos fijos', style: const TextStyle(color: Colors.deepPurple, fontWeight: FontWeight.w500, fontSize: 13)),
-                      Text('Total: ${_fmt(total)}', style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 16)),
+                      Text('Total: ${_fmt(total)}', style: TextStyle(color: context.palette.textPrimary, fontWeight: FontWeight.bold, fontSize: 16)),
                     ],
                   ),
                 ),
@@ -1622,7 +1801,7 @@ class KpiDashboardView extends ConsumerWidget {
                         }
                       },
                       icon: isApplying
-                          ? const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white))
+                          ? SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2, color: context.palette.textPrimary))
                           : const Icon(Icons.check, size: 18),
                       label: Text(isApplying ? 'Aplicando...' : 'Confirmar y Aplicar'),
                       style: ElevatedButton.styleFrom(
@@ -1643,42 +1822,52 @@ class KpiDashboardView extends ConsumerWidget {
   }
 
   Widget _buildField(TextEditingController ctrl, String label) {
+    return Builder(builder: (context) {
+
     return TextField(
       controller: ctrl,
-      style: const TextStyle(color: Colors.white, fontSize: 14),
+      style: TextStyle(color: context.palette.textPrimary, fontSize: 14),
       decoration: InputDecoration(
         labelText: label,
-        labelStyle: const TextStyle(color: Colors.grey, fontSize: 13),
-        enabledBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(12), borderSide: const BorderSide(color: Colors.white24)),
-        focusedBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(12), borderSide: const BorderSide(color: Colors.white, width: 2)),
+        labelStyle: TextStyle(color: Colors.grey, fontSize: 13),
+        enabledBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(12), borderSide: BorderSide(color: context.palette.textMuted)),
+        focusedBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(12), borderSide: BorderSide(color: context.palette.textPrimary, width: 2)),
         contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 16),
       ),
     );
+  
+    });
   }
 
   Widget _buildNumericField(TextEditingController ctrl, String label) {
+    return Builder(builder: (context) {
+
     return TextField(
       controller: ctrl,
       keyboardType: const TextInputType.numberWithOptions(decimal: true),
       inputFormatters: [DecimalTextInputFormatter()],
-      style: const TextStyle(color: Colors.white, fontSize: 14),
+      style: TextStyle(color: context.palette.textPrimary, fontSize: 14),
       decoration: InputDecoration(
         labelText: label,
-        labelStyle: const TextStyle(color: Colors.grey, fontSize: 13),
-        enabledBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(12), borderSide: const BorderSide(color: Colors.white24)),
-        focusedBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(12), borderSide: const BorderSide(color: Colors.white, width: 2)),
+        labelStyle: TextStyle(color: Colors.grey, fontSize: 13),
+        enabledBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(12), borderSide: BorderSide(color: context.palette.textMuted)),
+        focusedBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(12), borderSide: BorderSide(color: context.palette.textPrimary, width: 2)),
         contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 16),
       ),
     );
+  
+    });
   }
 
   Future<bool> _showDeleteConfirm(BuildContext context, String tipo) async {
-    return await showDialog<bool>(context: context, builder: (ctx) => AlertDialog(backgroundColor: const Color(0xFF1E1E1E), title: Text('Eliminar $tipo', style: const TextStyle(color: Colors.redAccent)), content: Text('¿Estás seguro de eliminar este $tipo?'), actions: [TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancelar')), ElevatedButton(style: ElevatedButton.styleFrom(backgroundColor: Colors.redAccent), onPressed: () => Navigator.pop(ctx, true), child: const Text('Eliminar'))])) ?? false;
+    return await showDialog<bool>(context: context, builder: (ctx) => AlertDialog(backgroundColor: context.palette.bgSurfaceElevated, title: Text('Eliminar $tipo', style: const TextStyle(color: Colors.redAccent)), content: Text('¿Estás seguro de eliminar este $tipo?'), actions: [TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancelar')), ElevatedButton(style: ElevatedButton.styleFrom(backgroundColor: Colors.redAccent), onPressed: () => Navigator.pop(ctx, true), child: const Text('Eliminar'))])) ?? false;
   }
 
   String _fmt(double amount) { final isNeg = amount < 0; final abs = amount.abs(); final parts = abs.toStringAsFixed(0).split(''); final buf = StringBuffer(isNeg ? '-\$' : '\$'); for (int i = 0; i < parts.length; i++) { if (i > 0 && (parts.length - i) % 3 == 0) buf.write('.'); buf.write(parts[i]); } return buf.toString(); }
 
   Widget _buildOperationalAuditAlerts(List<TripModel> trips, List<VehicleModel> vehicles) {
+    return Builder(builder: (context) {
+
     final zeroKmTrips = trips.where((t) => t.status != 'En Ruta' && (t.totalKm ?? 0) <= 0).toList();
     final lowEffVehicles = vehicles.where((v) {
       if (v.ultimoRendimientoReal == null || v.rendimientoKmPorLitro <= 0) return false;
@@ -1690,28 +1879,28 @@ class KpiDashboardView extends ConsumerWidget {
     }
 
     return Container(
-      margin: const EdgeInsets.only(bottom: 20),
-      padding: const EdgeInsets.all(14),
+      margin: EdgeInsets.only(bottom: 20),
+      padding: EdgeInsets.all(14),
       decoration: BoxDecoration(
-        color: Colors.amberAccent.withValues(alpha: 0.08),
+        color: context.palette.accentText.withValues(alpha: 0.08),
         borderRadius: BorderRadius.circular(12),
-        border: Border.all(color: Colors.amberAccent.withValues(alpha: 0.35)),
+        border: Border.all(color: context.palette.accentText.withValues(alpha: 0.35)),
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          const Row(
+          Row(
             children: [
-              Icon(Icons.warning_amber_rounded, color: Colors.amberAccent, size: 18),
+              Icon(Icons.warning_amber_rounded, color: context.palette.accentText, size: 18),
               SizedBox(width: 8),
-              Text('AUDITORÍA OPERATIVA: DISCREPANCIAS DETECTADAS', style: TextStyle(color: Colors.amberAccent, fontSize: 12, fontWeight: FontWeight.bold)),
+              Text('AUDITORÍA OPERATIVA: DISCREPANCIAS DETECTADAS', style: TextStyle(color: context.palette.accentText, fontSize: 12, fontWeight: FontWeight.bold)),
             ],
           ),
           if (zeroKmTrips.isNotEmpty) ...[
             const SizedBox(height: 6),
             Text(
               '• ${zeroKmTrips.length} viaje(s) finalizado(s) con 0 KM registrados (afecta prorrateo de combustible y CPK).',
-              style: const TextStyle(color: Colors.white70, fontSize: 12),
+              style: TextStyle(color: context.palette.textSecondary, fontSize: 12),
             ),
           ],
           for (final v in lowEffVehicles) ...[
@@ -1724,11 +1913,15 @@ class KpiDashboardView extends ConsumerWidget {
         ],
       ),
     );
+  
+    });
   }
 
-  Widget _emptyState(String message) => Center(child: Column(mainAxisSize: MainAxisSize.min, children: [const Icon(Icons.inbox_outlined, size: 40, color: Colors.white10), const SizedBox(height: 12), Text(message, style: const TextStyle(color: Colors.grey, fontSize: 12))]));
+  Widget _emptyState(String message) => Builder(builder: (context) => Center(child: Column(mainAxisSize: MainAxisSize.min, children: [Icon(Icons.inbox_outlined, size: 40, color: context.palette.borderSubtle), SizedBox(height: 12), Text(message, style: TextStyle(color: context.palette.textSecondary, fontSize: 12))])));
 
   Widget _buildDashboardJourneyStartCard(GpsJourneyStart start, DateFormat timeFmt) {
+    return Builder(builder: (context) {
+
     final determinedTime = start.determinedStartTime;
     final timeStr = timeFmt.format(determinedTime);
 
@@ -1736,10 +1929,10 @@ class KpiDashboardView extends ConsumerWidget {
     final Color confidenceColor;
     if (start.firstMotionTime != null && start.engineOnAtStart) {
       confidence = 'ALTA';
-      confidenceColor = Colors.greenAccent;
+      confidenceColor = context.palette.successText;
     } else if (start.firstMotionTime != null) {
       confidence = 'MEDIA';
-      confidenceColor = Colors.amberAccent;
+      confidenceColor = context.palette.accentText;
     } else {
       confidence = 'BAJA';
       confidenceColor = Colors.redAccent;
@@ -1748,9 +1941,9 @@ class KpiDashboardView extends ConsumerWidget {
     return Container(
       padding: const EdgeInsets.all(12),
       decoration: BoxDecoration(
-        color: const Color(0xFF0D2137),
+        color: context.palette.bgSurfaceElevated,
         borderRadius: BorderRadius.circular(10),
-        border: Border.all(color: Colors.blueAccent.withValues(alpha: 0.35)),
+        border: Border.all(color: context.palette.borderSubtle),
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -1758,22 +1951,22 @@ class KpiDashboardView extends ConsumerWidget {
           Row(
             children: [
               Container(
-                padding: const EdgeInsets.all(4),
+                padding: EdgeInsets.all(4),
                 decoration: BoxDecoration(
                   color: Colors.blueAccent.withValues(alpha: 0.2),
                   borderRadius: BorderRadius.circular(4),
                 ),
-                child: const Icon(Icons.play_circle_fill, color: Colors.blueAccent, size: 13),
+                child: Icon(Icons.play_circle_fill, color: Colors.blueAccent, size: 13),
               ),
-              const SizedBox(width: 6),
-              const Expanded(
+              SizedBox(width: 6),
+              Expanded(
                 child: Text(
                   'INICIO JORNADA',
-                  style: TextStyle(color: Colors.white, fontSize: 10, fontWeight: FontWeight.bold, letterSpacing: 0.6),
+                  style: TextStyle(color: context.palette.textPrimary, fontSize: 10, fontWeight: FontWeight.bold, letterSpacing: 0.6),
                 ),
               ),
               Container(
-                padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 2),
+                padding: EdgeInsets.symmetric(horizontal: 5, vertical: 2),
                 decoration: BoxDecoration(
                   color: confidenceColor.withValues(alpha: 0.15),
                   borderRadius: BorderRadius.circular(4),
@@ -1786,33 +1979,33 @@ class KpiDashboardView extends ConsumerWidget {
               ),
             ],
           ),
-          const SizedBox(height: 8),
+          SizedBox(height: 8),
           Row(
             crossAxisAlignment: CrossAxisAlignment.baseline,
             textBaseline: TextBaseline.alphabetic,
             children: [
               Text(
                 timeStr,
-                style: const TextStyle(
-                  color: Colors.white,
+                style: TextStyle(
+                  color: context.palette.textPrimary,
                   fontSize: 22,
                   fontWeight: FontWeight.bold,
                   fontFamily: 'monospace',
                 ),
               ),
-              const SizedBox(width: 6),
+              SizedBox(width: 6),
               Expanded(
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     Text(
                       start.firstMotionTime != null ? 'Primer movimiento' : 'Primer GPS',
-                      style: const TextStyle(color: Colors.white54, fontSize: 9),
+                      style: TextStyle(color: context.palette.textMuted, fontSize: 9),
                     ),
                     if (start.startGeofenceName != null)
                       Text(
                         start.startGeofenceName!,
-                        style: const TextStyle(color: Colors.cyanAccent, fontSize: 9, fontWeight: FontWeight.bold),
+                        style: TextStyle(color: context.palette.infoText, fontSize: 9, fontWeight: FontWeight.bold),
                         overflow: TextOverflow.ellipsis,
                       ),
                   ],
@@ -1820,30 +2013,34 @@ class KpiDashboardView extends ConsumerWidget {
               ),
             ],
           ),
-          const SizedBox(height: 6),
-          const Divider(color: Colors.white10, height: 1),
-          const SizedBox(height: 6),
-          _buildJourneyMiniRow(Icons.gps_fixed, '1er GPS:', timeFmt.format(start.firstGpsTime), Colors.cyanAccent),
-          const SizedBox(height: 3),
+          SizedBox(height: 6),
+          Divider(color: context.palette.borderSubtle, height: 1),
+          SizedBox(height: 6),
+          _buildJourneyMiniRow(Icons.gps_fixed, '1er GPS:', timeFmt.format(start.firstGpsTime), context.palette.infoText),
+          SizedBox(height: 3),
           _buildJourneyMiniRow(
             Icons.directions_car,
             'Movimiento:',
             start.firstMotionTime != null ? timeFmt.format(start.firstMotionTime!) : 'S/D',
-            Colors.greenAccent,
+            context.palette.successText,
           ),
-          const SizedBox(height: 3),
+          SizedBox(height: 3),
           _buildJourneyMiniRow(
             Icons.power,
             'Motor:',
             start.engineOnAtStart ? 'Encendido ✓' : 'Sin datos',
-            start.engineOnAtStart ? Colors.greenAccent : Colors.white38,
+            start.engineOnAtStart ? context.palette.successText : context.palette.textMuted,
           ),
         ],
       ),
     );
+  
+    });
   }
 
   Widget _buildDashboardJourneyEndCard(GpsJourneyEnd end, DateFormat timeFmt) {
+    return Builder(builder: (context) {
+
     final determinedTime = end.determinedEndTime;
     final timeStr = timeFmt.format(determinedTime);
     final dur = end.totalDuration;
@@ -1852,9 +2049,9 @@ class KpiDashboardView extends ConsumerWidget {
     return Container(
       padding: const EdgeInsets.all(12),
       decoration: BoxDecoration(
-        color: const Color(0xFF20132A),
+        color: context.palette.bgSurfaceElevated,
         borderRadius: BorderRadius.circular(10),
-        border: Border.all(color: Colors.purpleAccent.withValues(alpha: 0.35)),
+        border: Border.all(color: context.palette.borderSubtle),
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -1862,22 +2059,22 @@ class KpiDashboardView extends ConsumerWidget {
           Row(
             children: [
               Container(
-                padding: const EdgeInsets.all(4),
+                padding: EdgeInsets.all(4),
                 decoration: BoxDecoration(
                   color: Colors.purpleAccent.withValues(alpha: 0.2),
                   borderRadius: BorderRadius.circular(4),
                 ),
-                child: const Icon(Icons.stop_circle, color: Colors.purpleAccent, size: 13),
+                child: Icon(Icons.stop_circle, color: Colors.purpleAccent, size: 13),
               ),
-              const SizedBox(width: 6),
-              const Expanded(
+              SizedBox(width: 6),
+              Expanded(
                 child: Text(
                   'TÉRMINO JORNADA',
-                  style: TextStyle(color: Colors.white, fontSize: 10, fontWeight: FontWeight.bold, letterSpacing: 0.6),
+                  style: TextStyle(color: context.palette.textPrimary, fontSize: 10, fontWeight: FontWeight.bold, letterSpacing: 0.6),
                 ),
               ),
               Container(
-                padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 2),
+                padding: EdgeInsets.symmetric(horizontal: 5, vertical: 2),
                 decoration: BoxDecoration(
                   color: Colors.purpleAccent.withValues(alpha: 0.15),
                   borderRadius: BorderRadius.circular(4),
@@ -1885,38 +2082,38 @@ class KpiDashboardView extends ConsumerWidget {
                 ),
                 child: Text(
                   durStr,
-                  style: const TextStyle(color: Colors.purpleAccent, fontSize: 8, fontWeight: FontWeight.bold),
+                  style: TextStyle(color: Colors.purpleAccent, fontSize: 8, fontWeight: FontWeight.bold),
                 ),
               ),
             ],
           ),
-          const SizedBox(height: 8),
+          SizedBox(height: 8),
           Row(
             crossAxisAlignment: CrossAxisAlignment.baseline,
             textBaseline: TextBaseline.alphabetic,
             children: [
               Text(
                 timeStr,
-                style: const TextStyle(
-                  color: Colors.white,
+                style: TextStyle(
+                  color: context.palette.textPrimary,
                   fontSize: 22,
                   fontWeight: FontWeight.bold,
                   fontFamily: 'monospace',
                 ),
               ),
-              const SizedBox(width: 6),
+              SizedBox(width: 6),
               Expanded(
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     Text(
                       end.isStopped ? 'Vehículo detenido' : 'En movimiento',
-                      style: const TextStyle(color: Colors.white54, fontSize: 9),
+                      style: TextStyle(color: context.palette.textMuted, fontSize: 9),
                     ),
                     if (end.endGeofenceName != null)
                       Text(
                         end.endGeofenceName!,
-                        style: const TextStyle(color: Colors.purpleAccent, fontSize: 9, fontWeight: FontWeight.bold),
+                        style: TextStyle(color: Colors.purpleAccent, fontSize: 9, fontWeight: FontWeight.bold),
                         overflow: TextOverflow.ellipsis,
                       ),
                   ],
@@ -1924,8 +2121,8 @@ class KpiDashboardView extends ConsumerWidget {
               ),
             ],
           ),
-          const SizedBox(height: 6),
-          const Divider(color: Colors.white10, height: 1),
+          SizedBox(height: 6),
+          Divider(color: context.palette.borderSubtle, height: 1),
           const SizedBox(height: 6),
           _buildJourneyMiniRow(Icons.flag, 'Último GPS:', timeStr, Colors.purpleAccent),
           const SizedBox(height: 3),
@@ -1933,21 +2130,25 @@ class KpiDashboardView extends ConsumerWidget {
             Icons.pause_circle_outline,
             'Estado:',
             end.isStopped ? 'Detenido (0 km/h)' : '${end.lastSpeed.toStringAsFixed(0)} km/h',
-            end.isStopped ? Colors.greenAccent : Colors.amberAccent,
+            end.isStopped ? context.palette.successText : context.palette.accentText,
           ),
-          const SizedBox(height: 3),
-          _buildJourneyMiniRow(Icons.timelapse, 'Duración:', durStr, Colors.amberAccent),
+          SizedBox(height: 3),
+          _buildJourneyMiniRow(Icons.timelapse, 'Duración:', durStr, context.palette.accentText),
         ],
       ),
     );
+  
+    });
   }
 
   Widget _buildJourneyMiniRow(IconData icon, String label, String value, Color valColor) {
+    return Builder(builder: (context) {
+
     return Row(
       children: [
-        Icon(icon, size: 10, color: Colors.white38),
-        const SizedBox(width: 4),
-        Text(label, style: const TextStyle(color: Colors.white54, fontSize: 9)),
+        Icon(icon, size: 10, color: context.palette.textMuted),
+        SizedBox(width: 4),
+        Text(label, style: TextStyle(color: context.palette.textMuted, fontSize: 9)),
         const SizedBox(width: 4),
         Expanded(
           child: Text(
@@ -1958,6 +2159,52 @@ class KpiDashboardView extends ConsumerWidget {
           ),
         ),
       ],
+    );
+  
+    });
+  }
+}
+
+class _DashboardShimmerBox extends StatefulWidget {
+  final double height;
+  final double radius;
+
+  const _DashboardShimmerBox({required this.height, required this.radius});
+
+  @override
+  State<_DashboardShimmerBox> createState() => _DashboardShimmerBoxState();
+}
+
+class _DashboardShimmerBoxState extends State<_DashboardShimmerBox> with SingleTickerProviderStateMixin {
+  late final AnimationController _controller = AnimationController(
+    vsync: this,
+    duration: const Duration(milliseconds: 1200),
+  )..repeat(reverse: true);
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final dark = AppTheme.isDark(context);
+    final baseColor = dark ? context.palette.bgSurface : AppLightColors.surface;
+    final highlightColor = dark ? AppColors.surfaceElevated : AppLightColors.surfaceElevated;
+
+    return AnimatedBuilder(
+      animation: _controller,
+      builder: (context, _) {
+        return Container(
+          height: widget.height,
+          decoration: BoxDecoration(
+            color: Color.lerp(baseColor, highlightColor, _controller.value),
+            borderRadius: BorderRadius.circular(widget.radius),
+            border: Border.all(color: AppTheme.panelBorder(context)),
+          ),
+        );
+      },
     );
   }
 }

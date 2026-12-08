@@ -37,6 +37,7 @@ void main() async {
   // Permite sugerir KM estimados automáticamente al cerrar un viaje.
   final distanceService = DistanceService();
   await distanceService.loadFromAsset('assets/distancias_clientes.json');
+  await AppTheme.themeNotifier.load();
 
   runApp(
     ProviderScope(
@@ -57,11 +58,18 @@ class BitacoraApp extends ConsumerWidget {
   Widget build(BuildContext context, WidgetRef ref) {
     final router = ref.watch(appRouterProvider);
 
-    return MaterialApp.router(
-      title: 'HEIRLOG-TMS',
-      theme: AppTheme.darkTheme,
-      routerConfig: router,
-      debugShowCheckedModeBanner: false,
+    return ValueListenableBuilder<ThemeMode>(
+      valueListenable: AppTheme.themeNotifier,
+      builder: (context, themeMode, _) {
+        return MaterialApp.router(
+          title: 'HEIRLOG-TMS',
+          theme: AppTheme.lightTheme,
+          darkTheme: AppTheme.darkTheme,
+          themeMode: themeMode,
+          routerConfig: router,
+          debugShowCheckedModeBanner: false,
+        );
+      },
     );
   }
 }

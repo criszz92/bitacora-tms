@@ -7,6 +7,7 @@ import '../../data/repositories/infraestructura_repository.dart';
 import '../../domain/models/infraestructura_vial_model.dart';
 import '../../domain/services/modogps_service.dart';
 import '../../../auth/presentation/providers/auth_provider.dart';
+import 'package:bitacora/core/theme/app_theme.dart';
 
 /// Diálogo y Asistente de Carga Masiva CSV para:
 /// 1. Peajes con tarifas por ejes
@@ -50,12 +51,12 @@ class _CsvImporterDialogState extends ConsumerState<CsvImporterDialog> with Sing
   @override
   Widget build(BuildContext context) {
     return Dialog(
-      backgroundColor: const Color(0xFF161B22),
+      backgroundColor: context.palette.bgSurface,
       shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
       child: Container(
         width: 820,
         height: 640,
-        padding: const EdgeInsets.all(24),
+        padding: EdgeInsets.all(24),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
@@ -63,51 +64,51 @@ class _CsvImporterDialogState extends ConsumerState<CsvImporterDialog> with Sing
             Row(
               children: [
                 Container(
-                  padding: const EdgeInsets.all(10),
+                  padding: EdgeInsets.all(10),
                   decoration: BoxDecoration(
                     color: Colors.blueAccent.withValues(alpha: 0.15),
                     borderRadius: BorderRadius.circular(10),
                   ),
-                  child: const Icon(Icons.upload_file, color: Colors.blueAccent, size: 24),
+                  child: Icon(Icons.upload_file, color: Colors.blueAccent, size: 24),
                 ),
-                const SizedBox(width: 14),
-                const Expanded(
+                SizedBox(width: 14),
+                Expanded(
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
                       Text(
                         'CENTRO DE IMPORTACIÓN MASIVA (CSV)',
-                        style: TextStyle(color: Colors.white, fontSize: 16, fontWeight: FontWeight.bold, letterSpacing: 0.5),
+                        style: TextStyle(color: context.palette.textPrimary, fontSize: 16, fontWeight: FontWeight.bold, letterSpacing: 0.5),
                       ),
                       SizedBox(height: 2),
                       Text(
                         'Importa peajes y clientes directamente a la base de datos sin duplicaciones.',
-                        style: TextStyle(color: Colors.white60, fontSize: 12),
+                        style: TextStyle(color: context.palette.textSecondary, fontSize: 12),
                       ),
                     ],
                   ),
                 ),
                 IconButton(
                   onPressed: () => Navigator.of(context).pop(),
-                  icon: const Icon(Icons.close, color: Colors.white54),
+                  icon: Icon(Icons.close, color: context.palette.textMuted),
                 ),
               ],
             ),
 
-            const SizedBox(height: 16),
+            SizedBox(height: 16),
 
             // Selector de Pestañas
             Container(
               decoration: BoxDecoration(
                 color: Colors.black26,
                 borderRadius: BorderRadius.circular(10),
-                border: Border.all(color: Colors.white10),
+                border: Border.all(color: context.palette.borderSubtle),
               ),
               child: TabBar(
                 controller: _tabController,
                 indicatorColor: Colors.blueAccent,
                 labelColor: Colors.blueAccent,
-                unselectedLabelColor: Colors.white60,
+                unselectedLabelColor: context.palette.textSecondary,
                 tabs: const [
                   Tab(icon: Icon(Icons.toll, size: 18), text: 'Importar Peajes (Tarifas por Ejes)'),
                   Tab(icon: Icon(Icons.location_on, size: 18), text: 'Importar Clientes / Plantas'),
@@ -147,17 +148,17 @@ class _CsvImporterDialogState extends ConsumerState<CsvImporterDialog> with Sing
               style: ElevatedButton.styleFrom(
                 backgroundColor: const Color(0xFF1E3A8A),
                 foregroundColor: Colors.white,
-                padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+                padding: EdgeInsets.symmetric(horizontal: 16, vertical: 12),
                 shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
               ),
-              icon: const Icon(Icons.file_open, size: 18),
+              icon: Icon(Icons.file_open, size: 18),
               label: Text(_peajesFileName != null ? 'Cambiar Archivo CSV' : 'Seleccionar CSV de Peajes'),
             ),
             if (_peajesFileName != null) ...[
-              const SizedBox(width: 12),
+              SizedBox(width: 12),
               Text(
                 'Archivo: $_peajesFileName',
-                style: const TextStyle(color: Colors.white70, fontSize: 12, fontWeight: FontWeight.bold),
+                style: TextStyle(color: context.palette.textSecondary, fontSize: 12, fontWeight: FontWeight.bold),
               ),
             ],
             const Spacer(),
@@ -165,48 +166,48 @@ class _CsvImporterDialogState extends ConsumerState<CsvImporterDialog> with Sing
               ElevatedButton.icon(
                 onPressed: _isProcessingPeajes ? null : _savePeajesToFirestore,
                 style: ElevatedButton.styleFrom(
-                  backgroundColor: Colors.greenAccent[700],
-                  foregroundColor: Colors.black,
+                  backgroundColor: context.palette.successText,
+                  foregroundColor: Colors.white,
                   padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 12),
                   shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
                 ),
                 icon: _isProcessingPeajes
-                    ? const SizedBox(width: 16, height: 16, child: CircularProgressIndicator(color: Colors.black, strokeWidth: 2))
+                    ? const SizedBox(width: 16, height: 16, child: CircularProgressIndicator(color: Colors.white, strokeWidth: 2))
                     : const Icon(Icons.save, size: 18),
                 label: Text(
                   _isProcessingPeajes ? 'Guardando en Base de Datos...' : 'Guardar ${_parsedPeajes.length} Peajes',
-                  style: const TextStyle(fontWeight: FontWeight.bold),
+                  style: TextStyle(fontWeight: FontWeight.bold),
                 ),
               ),
           ],
         ),
 
         if (_peajesError != null) ...[
-          const SizedBox(height: 10),
+          SizedBox(height: 10),
           Container(
-            padding: const EdgeInsets.all(10),
+            padding: EdgeInsets.all(10),
             decoration: BoxDecoration(color: Colors.redAccent.withValues(alpha: 0.1), borderRadius: BorderRadius.circular(6)),
-            child: Text(_peajesError!, style: const TextStyle(color: Colors.redAccent, fontSize: 11)),
+            child: Text(_peajesError!, style: TextStyle(color: Colors.redAccent, fontSize: 11)),
           ),
         ],
 
         if (_peajesDuplicatesCount > 0) ...[
-          const SizedBox(height: 10),
+          SizedBox(height: 10),
           Container(
-            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+            padding: EdgeInsets.symmetric(horizontal: 12, vertical: 8),
             decoration: BoxDecoration(
-              color: Colors.amberAccent.withValues(alpha: 0.1),
+              color: context.palette.accentText.withValues(alpha: 0.1),
               borderRadius: BorderRadius.circular(6),
-              border: Border.all(color: Colors.amberAccent.withValues(alpha: 0.3)),
+              border: Border.all(color: context.palette.accentText.withValues(alpha: 0.3)),
             ),
             child: Text(
               'ℹ️ Se omitieron $_peajesDuplicatesCount peajes que ya existían previamente en la base de datos para no duplicar.',
-              style: const TextStyle(color: Colors.amberAccent, fontSize: 11),
+              style: TextStyle(color: context.palette.accentText, fontSize: 11),
             ),
           ),
         ],
 
-        const SizedBox(height: 14),
+        SizedBox(height: 14),
 
         // Previsualización de tabla
         Expanded(
@@ -216,17 +217,17 @@ class _CsvImporterDialogState extends ConsumerState<CsvImporterDialog> with Sing
                   decoration: BoxDecoration(
                     color: Colors.black12,
                     borderRadius: BorderRadius.circular(10),
-                    border: Border.all(color: Colors.white10),
+                    border: Border.all(color: context.palette.borderSubtle),
                   ),
-                  child: const Center(
+                  child: Center(
                     child: Column(
                       mainAxisSize: MainAxisSize.min,
                       children: [
-                        Icon(Icons.table_chart_outlined, color: Colors.white24, size: 40),
+                        Icon(Icons.table_chart_outlined, color: context.palette.textMuted, size: 40),
                         SizedBox(height: 10),
                         Text(
                           'Selecciona tu CSV de peajes para previsualizar los datos antes de guardar.',
-                          style: TextStyle(color: Colors.white38, fontSize: 12),
+                          style: TextStyle(color: context.palette.textMuted, fontSize: 12),
                         ),
                       ],
                     ),
@@ -236,20 +237,20 @@ class _CsvImporterDialogState extends ConsumerState<CsvImporterDialog> with Sing
                   decoration: BoxDecoration(
                     color: const Color(0xFF0D1117),
                     borderRadius: BorderRadius.circular(10),
-                    border: Border.all(color: Colors.white10),
+                    border: Border.all(color: context.palette.borderSubtle),
                   ),
                   child: ListView.separated(
                     itemCount: _parsedPeajes.length,
-                    separatorBuilder: (context, index) => const Divider(height: 1, color: Colors.white10),
+                    separatorBuilder: (context, index) => Divider(height: 1, color: context.palette.borderSubtle),
                     itemBuilder: (context, idx) {
                       final p = _parsedPeajes[idx];
                       return ListTile(
                         dense: true,
-                        leading: const Icon(Icons.toll, color: Colors.amberAccent, size: 20),
-                        title: Text(p['nombre'] ?? '', style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 12)),
+                        leading: Icon(Icons.toll, color: context.palette.accentText, size: 20),
+                        title: Text(p['nombre'] ?? '', style: TextStyle(color: context.palette.textPrimary, fontWeight: FontWeight.bold, fontSize: 12)),
                         subtitle: Text(
                           '${p['ruta']} • Lat: ${p['lat']} Lng: ${p['lng']}',
-                          style: const TextStyle(color: Colors.white54, fontSize: 10.5),
+                          style: TextStyle(color: context.palette.textMuted, fontSize: 10.5),
                         ),
                         trailing: Row(
                           mainAxisSize: MainAxisSize.min,
@@ -296,17 +297,17 @@ class _CsvImporterDialogState extends ConsumerState<CsvImporterDialog> with Sing
               style: ElevatedButton.styleFrom(
                 backgroundColor: const Color(0xFF1E3A8A),
                 foregroundColor: Colors.white,
-                padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+                padding: EdgeInsets.symmetric(horizontal: 16, vertical: 12),
                 shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
               ),
-              icon: const Icon(Icons.file_open, size: 18),
+              icon: Icon(Icons.file_open, size: 18),
               label: Text(_clientesFileName != null ? 'Cambiar Archivo CSV' : 'Seleccionar CSV de Clientes'),
             ),
             if (_clientesFileName != null) ...[
-              const SizedBox(width: 12),
+              SizedBox(width: 12),
               Text(
                 'Archivo: $_clientesFileName',
-                style: const TextStyle(color: Colors.white70, fontSize: 12, fontWeight: FontWeight.bold),
+                style: TextStyle(color: context.palette.textSecondary, fontSize: 12, fontWeight: FontWeight.bold),
               ),
             ],
             const Spacer(),
@@ -314,48 +315,48 @@ class _CsvImporterDialogState extends ConsumerState<CsvImporterDialog> with Sing
               ElevatedButton.icon(
                 onPressed: _isProcessingClientes ? null : _saveClientesToFirestore,
                 style: ElevatedButton.styleFrom(
-                  backgroundColor: Colors.greenAccent[700],
-                  foregroundColor: Colors.black,
+                  backgroundColor: context.palette.successText,
+                  foregroundColor: Colors.white,
                   padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 12),
                   shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
                 ),
                 icon: _isProcessingClientes
-                    ? const SizedBox(width: 16, height: 16, child: CircularProgressIndicator(color: Colors.black, strokeWidth: 2))
+                    ? const SizedBox(width: 16, height: 16, child: CircularProgressIndicator(color: Colors.white, strokeWidth: 2))
                     : const Icon(Icons.save, size: 18),
                 label: Text(
                   _isProcessingClientes ? 'Guardando...' : 'Guardar ${_parsedClientes.length} Clientes',
-                  style: const TextStyle(fontWeight: FontWeight.bold),
+                  style: TextStyle(fontWeight: FontWeight.bold),
                 ),
               ),
           ],
         ),
 
         if (_clientesError != null) ...[
-          const SizedBox(height: 10),
+          SizedBox(height: 10),
           Container(
-            padding: const EdgeInsets.all(10),
+            padding: EdgeInsets.all(10),
             decoration: BoxDecoration(color: Colors.redAccent.withValues(alpha: 0.1), borderRadius: BorderRadius.circular(6)),
-            child: Text(_clientesError!, style: const TextStyle(color: Colors.redAccent, fontSize: 11)),
+            child: Text(_clientesError!, style: TextStyle(color: Colors.redAccent, fontSize: 11)),
           ),
         ],
 
         if (_clientesDuplicatesCount > 0) ...[
-          const SizedBox(height: 10),
+          SizedBox(height: 10),
           Container(
-            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+            padding: EdgeInsets.symmetric(horizontal: 12, vertical: 8),
             decoration: BoxDecoration(
-              color: Colors.amberAccent.withValues(alpha: 0.1),
+              color: context.palette.accentText.withValues(alpha: 0.1),
               borderRadius: BorderRadius.circular(6),
-              border: Border.all(color: Colors.amberAccent.withValues(alpha: 0.3)),
+              border: Border.all(color: context.palette.accentText.withValues(alpha: 0.3)),
             ),
             child: Text(
               'ℹ️ Se omitieron $_clientesDuplicatesCount clientes duplicados o que ya se encontraban registrados.',
-              style: const TextStyle(color: Colors.amberAccent, fontSize: 11),
+              style: TextStyle(color: context.palette.accentText, fontSize: 11),
             ),
           ),
         ],
 
-        const SizedBox(height: 14),
+        SizedBox(height: 14),
 
         // Previsualización de tabla
         Expanded(
@@ -365,17 +366,17 @@ class _CsvImporterDialogState extends ConsumerState<CsvImporterDialog> with Sing
                   decoration: BoxDecoration(
                     color: Colors.black12,
                     borderRadius: BorderRadius.circular(10),
-                    border: Border.all(color: Colors.white10),
+                    border: Border.all(color: context.palette.borderSubtle),
                   ),
-                  child: const Center(
+                  child: Center(
                     child: Column(
                       mainAxisSize: MainAxisSize.min,
                       children: [
-                        Icon(Icons.business_outlined, color: Colors.white24, size: 40),
+                        Icon(Icons.business_outlined, color: context.palette.textMuted, size: 40),
                         SizedBox(height: 10),
                         Text(
                           'Selecciona tu CSV de clientes para previsualizar las geocercas.',
-                          style: TextStyle(color: Colors.white38, fontSize: 12),
+                          style: TextStyle(color: context.palette.textMuted, fontSize: 12),
                         ),
                       ],
                     ),
@@ -385,27 +386,27 @@ class _CsvImporterDialogState extends ConsumerState<CsvImporterDialog> with Sing
                   decoration: BoxDecoration(
                     color: const Color(0xFF0D1117),
                     borderRadius: BorderRadius.circular(10),
-                    border: Border.all(color: Colors.white10),
+                    border: Border.all(color: context.palette.borderSubtle),
                   ),
                   child: ListView.separated(
                     itemCount: _parsedClientes.length,
-                    separatorBuilder: (context, index) => const Divider(height: 1, color: Colors.white10),
+                    separatorBuilder: (context, index) => Divider(height: 1, color: context.palette.borderSubtle),
                     itemBuilder: (context, idx) {
                       final c = _parsedClientes[idx];
                       return ListTile(
                         dense: true,
-                        leading: const Icon(Icons.location_on, color: Colors.cyanAccent, size: 20),
-                        title: Text(c['cliente'] ?? '', style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 12)),
-                        subtitle: Text('Lat: ${c['lat']} Lng: ${c['lng']}', style: const TextStyle(color: Colors.white54, fontSize: 10.5)),
+                        leading: Icon(Icons.location_on, color: context.palette.infoText, size: 20),
+                        title: Text(c['cliente'] ?? '', style: TextStyle(color: context.palette.textPrimary, fontWeight: FontWeight.bold, fontSize: 12)),
+                        subtitle: Text('Lat: ${c['lat']} Lng: ${c['lng']}', style: TextStyle(color: context.palette.textMuted, fontSize: 10.5)),
                         trailing: Container(
-                          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                          padding: EdgeInsets.symmetric(horizontal: 8, vertical: 4),
                           decoration: BoxDecoration(
-                            color: Colors.cyanAccent.withValues(alpha: 0.15),
+                            color: context.palette.infoText.withValues(alpha: 0.15),
                             borderRadius: BorderRadius.circular(4),
                           ),
                           child: Text(
                             'Confianza: ${c['confianza']}',
-                            style: const TextStyle(color: Colors.cyanAccent, fontSize: 10.5, fontWeight: FontWeight.bold),
+                            style: TextStyle(color: context.palette.infoText, fontSize: 10.5, fontWeight: FontWeight.bold),
                           ),
                         ),
                       );

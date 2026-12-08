@@ -6,6 +6,7 @@ import '../providers/admin_provider.dart';
 import '../../../auth/domain/models/user_model.dart';
 import '../../../../core/utils/chilean_financial_calculator.dart';
 import '../../../../core/utils/pdf_generator.dart';
+import 'package:bitacora/core/theme/app_theme.dart';
 
 class RemuneracionesView extends ConsumerStatefulWidget {
   const RemuneracionesView({super.key});
@@ -26,7 +27,7 @@ class _RemuneracionesViewState extends ConsumerState<RemuneracionesView> {
     final currency = NumberFormat.currency(locale: 'es_CL', symbol: '\$', decimalDigits: 0);
 
     return Padding(
-      padding: const EdgeInsets.all(40),
+      padding: EdgeInsets.all(40),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
@@ -37,10 +38,10 @@ class _RemuneracionesViewState extends ConsumerState<RemuneracionesView> {
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    const Text('Remuneraciones',
-                        style: TextStyle(fontSize: 28, fontWeight: FontWeight.bold, color: Colors.white)),
-                    const SizedBox(height: 6),
-                    const Text('Liquidaciones de Sueldo (Nómina Mensual).',
+                    Text('Remuneraciones',
+                        style: TextStyle(fontSize: 28, fontWeight: FontWeight.bold, color: context.palette.textPrimary)),
+                    SizedBox(height: 6),
+                    Text('Liquidaciones de Sueldo (Nómina Mensual).',
                         style: TextStyle(color: Colors.grey, fontSize: 13)),
                   ],
                 ),
@@ -48,11 +49,11 @@ class _RemuneracionesViewState extends ConsumerState<RemuneracionesView> {
               _buildMonthSelector(ref),
             ],
           ),
-          const SizedBox(height: 32),
+          SizedBox(height: 32),
 
           Expanded(
             child: driversAsync.when(
-              loading: () => const Center(child: CircularProgressIndicator(color: Colors.white)),
+              loading: () => Center(child: CircularProgressIndicator(color: context.palette.textPrimary)),
               error: (e, s) => Center(child: Text('Error: $e')),
               data: (drivers) {
                 final config = configAsync.value;
@@ -101,11 +102,11 @@ class _RemuneracionesViewState extends ConsumerState<RemuneracionesView> {
   Widget _buildMonthSelector(WidgetRef ref) {
     final currentMonth = ref.watch(selectedMonthProvider);
     return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 16),
+      padding: EdgeInsets.symmetric(horizontal: 16),
       decoration: BoxDecoration(
-        color: const Color(0xFF1A1A1A),
+        color: context.palette.bgSurface,
         borderRadius: BorderRadius.circular(10),
-        border: Border.all(color: Colors.white10),
+        border: Border.all(color: context.palette.borderSubtle),
       ),
       child: DropdownButtonHideUnderline(
         child: Builder(
@@ -120,13 +121,13 @@ class _RemuneracionesViewState extends ConsumerState<RemuneracionesView> {
             }
             return DropdownButton<DateTime>(
               value: selectedVal,
-              dropdownColor: const Color(0xFF1E1E1E),
+              dropdownColor: context.palette.bgSurfaceElevated,
               icon: const Icon(Icons.calendar_month, color: Colors.grey, size: 18),
               items: monthsList.map((date) {
                 final dateStr = '${date.month}/${date.year}';
                 return DropdownMenuItem(
                   value: date,
-                  child: Text(dateStr, style: const TextStyle(color: Colors.white, fontSize: 13)),
+                  child: Text(dateStr, style: TextStyle(color: context.palette.textPrimary, fontSize: 13)),
                 );
               }).toList(),
               onChanged: (val) {
@@ -141,34 +142,34 @@ class _RemuneracionesViewState extends ConsumerState<RemuneracionesView> {
 
   Widget _buildDriverPayrollCard(UserModel driver, Map<String, dynamic> payslip, NumberFormat currency, DateTime month) {
     return Container(
-      margin: const EdgeInsets.only(bottom: 16),
-      padding: const EdgeInsets.all(24),
+      margin: EdgeInsets.only(bottom: 16),
+      padding: EdgeInsets.all(24),
       decoration: BoxDecoration(
-        color: const Color(0xFF1A1A1A),
+        color: context.palette.bgSurface,
         borderRadius: BorderRadius.circular(16),
-        border: Border.all(color: Colors.white10),
+        border: Border.all(color: context.palette.borderSubtle),
       ),
       child: Row(
         children: [
           CircleAvatar(
             backgroundColor: Colors.white.withValues(alpha: 0.1),
             radius: 24,
-            child: const Icon(Icons.person, color: Colors.white),
+            child: Icon(Icons.person, color: context.palette.textPrimary),
           ),
-          const SizedBox(width: 20),
+          SizedBox(width: 20),
           Expanded(
             flex: 2,
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Text(driver.nombre, style: const TextStyle(color: Colors.white, fontSize: 16, fontWeight: FontWeight.bold)),
-                Text(driver.rut ?? 'Sin RUT', style: const TextStyle(color: Colors.grey, fontSize: 12)),
-                const SizedBox(height: 8),
+                Text(driver.nombre, style: TextStyle(color: context.palette.textPrimary, fontSize: 16, fontWeight: FontWeight.bold)),
+                Text(driver.rut ?? 'Sin RUT', style: TextStyle(color: Colors.grey, fontSize: 12)),
+                SizedBox(height: 8),
                 if (driver.empresaAsumeLeyes == true)
                   Container(
-                    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                    padding: EdgeInsets.symmetric(horizontal: 8, vertical: 4),
                     decoration: BoxDecoration(color: Colors.green.withValues(alpha: 0.1), borderRadius: BorderRadius.circular(4)),
-                    child: const Text('SUELDO LÍQUIDO PACTADO', style: TextStyle(color: Colors.green, fontSize: 10, fontWeight: FontWeight.bold)),
+                    child: Text('SUELDO LÍQUIDO PACTADO', style: TextStyle(color: Colors.green, fontSize: 10, fontWeight: FontWeight.bold)),
                   )
               ],
             ),
@@ -179,7 +180,7 @@ class _RemuneracionesViewState extends ConsumerState<RemuneracionesView> {
             child: Row(
               mainAxisAlignment: MainAxisAlignment.spaceAround,
               children: [
-                _statColumn('Haberes', payslip['Total Haberes'] ?? 0, currency, Colors.white),
+                _statColumn('Haberes', payslip['Total Haberes'] ?? 0, currency, context.palette.textPrimary),
                 _statColumn('Descuentos', payslip['Total Descuentos'] ?? 0, currency, Colors.redAccent),
                 _statColumn('A Pago', payslip['Sueldo Líquido'] ?? 0, currency, Colors.green),
               ],
@@ -217,11 +218,11 @@ class _RemuneracionesViewState extends ConsumerState<RemuneracionesView> {
     showDialog(
       context: context,
       builder: (ctx) => AlertDialog(
-        backgroundColor: const Color(0xFF1E1E1E),
+        backgroundColor: context.palette.bgSurfaceElevated,
         title: Row(
           mainAxisAlignment: MainAxisAlignment.spaceBetween,
           children: [
-            const Text('Liquidación de Sueldo', style: TextStyle(color: Colors.white)),
+            Text('Liquidación de Sueldo', style: TextStyle(color: context.palette.textPrimary)),
             IconButton(icon: const Icon(Icons.close, color: Colors.grey), onPressed: () => Navigator.pop(ctx)),
           ],
         ),

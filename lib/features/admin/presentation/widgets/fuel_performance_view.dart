@@ -6,6 +6,7 @@ import 'package:bitacora/features/trips/domain/models/expense_model.dart';
 import 'package:bitacora/features/admin/domain/services/fuel_performance_service.dart';
 import 'package:bitacora/core/utils/number_utils.dart';
 import 'package:bitacora/core/utils/tms_backbone.dart';
+import 'package:bitacora/core/theme/app_theme.dart';
 
 class FuelPerformanceView extends ConsumerStatefulWidget {
   const FuelPerformanceView({super.key});
@@ -35,9 +36,9 @@ class _FuelPerformanceViewState extends ConsumerState<FuelPerformanceView> {
     );
 
     return Scaffold(
-      backgroundColor: const Color(0xFF121212),
+      backgroundColor: context.palette.bgSurfaceElevated,
       body: Padding(
-        padding: const EdgeInsets.all(32.0),
+        padding: EdgeInsets.all(32.0),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
@@ -50,16 +51,16 @@ class _FuelPerformanceViewState extends ConsumerState<FuelPerformanceView> {
                   children: [
                     Row(
                       children: [
-                        const Icon(Icons.local_gas_station, color: Colors.greenAccent, size: 28),
-                        const SizedBox(width: 12),
-                        const Text(
+                        Icon(Icons.local_gas_station, color: context.palette.successText, size: 28),
+                        SizedBox(width: 12),
+                        Text(
                           'Rendimiento & Estanque Digital',
-                          style: TextStyle(fontSize: 26, fontWeight: FontWeight.bold, color: Colors.white),
+                          style: TextStyle(fontSize: 26, fontWeight: FontWeight.bold, color: context.palette.textPrimary),
                         ),
                       ],
                     ),
-                    const SizedBox(height: 4),
-                    const Text(
+                    SizedBox(height: 4),
+                    Text(
                       'Monitoreo quirúrgico de combustible, autonomía y equipos de refrigeración auxiliar.',
                       style: TextStyle(color: Colors.grey, fontSize: 13),
                     ),
@@ -67,25 +68,25 @@ class _FuelPerformanceViewState extends ConsumerState<FuelPerformanceView> {
                 ),
                 // Selector Unidad vs Flota
                 Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
+                  padding: EdgeInsets.symmetric(horizontal: 16, vertical: 4),
                   decoration: BoxDecoration(
-                    color: const Color(0xFF1E1E1E),
+                    color: context.palette.bgSurfaceElevated,
                     borderRadius: BorderRadius.circular(12),
-                    border: Border.all(color: Colors.white12),
+                    border: Border.all(color: context.palette.borderSubtle),
                   ),
                   child: DropdownButtonHideUnderline(
                     child: DropdownButton<String?>(
                       value: _selectedVehicleId,
-                      dropdownColor: const Color(0xFF1E1E1E),
-                      hint: const Text('🌟 Toda la Flota (Consolidado)', style: TextStyle(color: Colors.white)),
+                      dropdownColor: context.palette.bgSurfaceElevated,
+                      hint: Text('🌟 Toda la Flota (Consolidado)', style: TextStyle(color: context.palette.textPrimary)),
                       items: [
-                        const DropdownMenuItem<String?>(
+                        DropdownMenuItem<String?>(
                           value: null,
-                          child: Text('🌟 Toda la Flota (Consolidado)', style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold)),
+                          child: Text('🌟 Toda la Flota (Consolidado)', style: TextStyle(color: context.palette.textPrimary, fontWeight: FontWeight.bold)),
                         ),
                         ...vehicles.map((v) => DropdownMenuItem<String?>(
                               value: v.id,
-                              child: Text('${v.patente} · ${v.marca ?? ''} ${v.modelo ?? ''}', style: const TextStyle(color: Colors.white)),
+                              child: Text('${v.patente} · ${v.marca ?? ''} ${v.modelo ?? ''}', style: TextStyle(color: context.palette.textPrimary)),
                             )),
                       ],
                       onChanged: (val) {
@@ -138,7 +139,7 @@ class _FuelPerformanceViewState extends ConsumerState<FuelPerformanceView> {
                 value: '\$ ${NumberUtils.formatCurrency(summary.totalMoneyInTanksClp)}',
                 subtitle: '${summary.totalFleetCurrentLitros.toStringAsFixed(0)} Litros activos en la calle',
                 icon: Icons.savings_outlined,
-                color: Colors.greenAccent,
+                color: context.palette.successText,
               ),
               const SizedBox(width: 16),
               _buildKpiCard(
@@ -146,7 +147,7 @@ class _FuelPerformanceViewState extends ConsumerState<FuelPerformanceView> {
                 value: '${summary.fleetAveragePercentage.toStringAsFixed(1)}%',
                 subtitle: 'Capacidad total: ${summary.totalFleetCapacityLitros.toStringAsFixed(0)} Lts',
                 icon: Icons.speed,
-                color: summary.fleetAveragePercentage < 30 ? Colors.redAccent : Colors.cyanAccent,
+                color: summary.fleetAveragePercentage < 30 ? Colors.redAccent : context.palette.infoText,
               ),
               const SizedBox(width: 16),
               _buildKpiCard(
@@ -166,29 +167,29 @@ class _FuelPerformanceViewState extends ConsumerState<FuelPerformanceView> {
               ),
             ],
           ),
-          const SizedBox(height: 28),
+          SizedBox(height: 28),
 
           // TABLA RESUMEN POR CAMIÓN
           Container(
-            padding: const EdgeInsets.all(24),
+            padding: EdgeInsets.all(24),
             decoration: BoxDecoration(
-              color: const Color(0xFF1E1E1E),
+              color: context.palette.bgSurfaceElevated,
               borderRadius: BorderRadius.circular(16),
-              border: Border.all(color: Colors.white12),
+              border: Border.all(color: context.palette.borderSubtle),
             ),
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                const Text(
+                Text(
                   'Estado del Estanque por Unidad & Auxiliares',
-                  style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold, color: Colors.white),
+                  style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold, color: context.palette.textPrimary),
                 ),
-                const SizedBox(height: 16),
+                SizedBox(height: 16),
                 ListView.separated(
                   shrinkWrap: true,
                   physics: const NeverScrollableScrollPhysics(),
                   itemCount: vehicles.length,
-                  separatorBuilder: (context, index) => const Divider(color: Colors.white10),
+                  separatorBuilder: (context, index) => Divider(color: context.palette.borderSubtle),
                   itemBuilder: (ctx, i) {
                     final v = vehicles[i];
                     final vExpenses = allExpenses.where((e) => e.vehicleId == v.id || e.vehicleId == v.patente).toList();
@@ -203,18 +204,18 @@ class _FuelPerformanceViewState extends ConsumerState<FuelPerformanceView> {
                       onTap: () => setState(() => _selectedVehicleId = v.id),
                       borderRadius: BorderRadius.circular(10),
                       child: Padding(
-                        padding: const EdgeInsets.symmetric(vertical: 12.0, horizontal: 8.0),
+                        padding: EdgeInsets.symmetric(vertical: 12.0, horizontal: 8.0),
                         child: Row(
                           children: [
                             Container(
-                              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                              padding: EdgeInsets.symmetric(horizontal: 10, vertical: 6),
                               decoration: BoxDecoration(
-                                color: Colors.white12,
+                                color: context.palette.borderSubtle,
                                 borderRadius: BorderRadius.circular(6),
                               ),
                               child: Text(
                                 v.patente,
-                                style: const TextStyle(fontWeight: FontWeight.bold, color: Colors.white, fontSize: 14),
+                                style: TextStyle(fontWeight: FontWeight.bold, color: context.palette.textPrimary, fontSize: 14),
                               ),
                             ),
                             const SizedBox(width: 16),
@@ -223,7 +224,7 @@ class _FuelPerformanceViewState extends ConsumerState<FuelPerformanceView> {
                               child: Column(
                                 crossAxisAlignment: CrossAxisAlignment.start,
                                 children: [
-                                  Text('${v.marca ?? ''} ${v.modelo ?? ''}', style: const TextStyle(color: Colors.white, fontWeight: FontWeight.w500)),
+                                  Text('${v.marca ?? ''} ${v.modelo ?? ''}', style: TextStyle(color: context.palette.textPrimary, fontWeight: FontWeight.w500)),
                                   Text(
                                     v.tieneEquipoAuxiliar
                                         ? '❄️ Aux: ${v.identificadorAuxiliar ?? 'Thermo'} | Ralentí: ${v.consumoRalentiLitrosHora.toStringAsFixed(1)} L/h'
@@ -248,19 +249,19 @@ class _FuelPerformanceViewState extends ConsumerState<FuelPerformanceView> {
                                         style: TextStyle(
                                           fontSize: 12,
                                           fontWeight: FontWeight.bold,
-                                          color: tank.isCalibrated ? Colors.white : Colors.orangeAccent,
+                                          color: tank.isCalibrated ? context.palette.textPrimary : context.palette.accentText,
                                         ),
                                       ),
                                       if (tank.isCalibrated)
-                                        Text('${tank.percentage.toStringAsFixed(0)}%', style: const TextStyle(fontSize: 12, color: Colors.grey)),
+                                        Text('${tank.percentage.toStringAsFixed(0)}%', style: TextStyle(fontSize: 12, color: Colors.grey)),
                                     ],
                                   ),
-                                  const SizedBox(height: 6),
+                                  SizedBox(height: 6),
                                   ClipRRect(
                                     borderRadius: BorderRadius.circular(4),
                                     child: LinearProgressIndicator(
                                       value: tank.isCalibrated ? (tank.percentage / 100.0).clamp(0.0, 1.0) : 0.05,
-                                      backgroundColor: Colors.white12,
+                                      backgroundColor: context.palette.borderSubtle,
                                       valueColor: AlwaysStoppedAnimation<Color>(
                                         !tank.isCalibrated
                                             ? Colors.orangeAccent
@@ -268,7 +269,7 @@ class _FuelPerformanceViewState extends ConsumerState<FuelPerformanceView> {
                                                 ? Colors.redAccent
                                                 : tank.percentage < 50
                                                     ? Colors.amber
-                                                    : Colors.greenAccent,
+                                                    : context.palette.successText,
                                       ),
                                       minHeight: 8,
                                     ),
@@ -284,14 +285,14 @@ class _FuelPerformanceViewState extends ConsumerState<FuelPerformanceView> {
                                 children: [
                                   Text(
                                     tank.isCalibrated ? '~${tank.estimatedAutonomyKm.toStringAsFixed(0)} KM' : '--',
-                                    style: const TextStyle(fontWeight: FontWeight.bold, color: Colors.cyanAccent, fontSize: 15),
+                                    style: TextStyle(fontWeight: FontWeight.bold, color: context.palette.infoText, fontSize: 15),
                                   ),
-                                  const Text('Autonomía Est.', style: TextStyle(fontSize: 11, color: Colors.grey)),
+                                  Text('Autonomía Est.', style: TextStyle(fontSize: 11, color: Colors.grey)),
                                 ],
                               ),
                             ),
-                            const SizedBox(width: 16),
-                            const Icon(Icons.chevron_right, color: Colors.white24),
+                            SizedBox(width: 16),
+                            Icon(Icons.chevron_right, color: context.palette.textMuted),
                           ],
                         ),
                       ),
@@ -331,11 +332,11 @@ class _FuelPerformanceViewState extends ConsumerState<FuelPerformanceView> {
               Expanded(
                 flex: 3,
                 child: Container(
-                  padding: const EdgeInsets.all(28),
+                  padding: EdgeInsets.all(28),
                   decoration: BoxDecoration(
-                    color: const Color(0xFF1E1E1E),
+                    color: context.palette.bgSurfaceElevated,
                     borderRadius: BorderRadius.circular(16),
-                    border: Border.all(color: Colors.white12),
+                    border: Border.all(color: context.palette.borderSubtle),
                   ),
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
@@ -345,18 +346,18 @@ class _FuelPerformanceViewState extends ConsumerState<FuelPerformanceView> {
                         children: [
                           Row(
                             children: [
-                              const Icon(Icons.local_shipping, color: Colors.white, size: 24),
+                              Icon(Icons.local_shipping, color: context.palette.textPrimary, size: 24),
                               const SizedBox(width: 10),
                               Text(
                                 'Estanque Camión (${vehicle.patente})',
-                                style: const TextStyle(fontSize: 18, fontWeight: FontWeight.bold, color: Colors.white),
+                                style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold, color: context.palette.textPrimary),
                               ),
                             ],
                           ),
                           Row(
                             children: [
                               Container(
-                                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                                padding: EdgeInsets.symmetric(horizontal: 10, vertical: 4),
                                 decoration: BoxDecoration(
                                   color: tank.isCalibrated ? Colors.green.withValues(alpha: 0.2) : Colors.orange.withValues(alpha: 0.2),
                                   borderRadius: BorderRadius.circular(8),
@@ -366,19 +367,19 @@ class _FuelPerformanceViewState extends ConsumerState<FuelPerformanceView> {
                                   style: TextStyle(
                                     fontSize: 11,
                                     fontWeight: FontWeight.bold,
-                                    color: tank.isCalibrated ? Colors.greenAccent : Colors.orangeAccent,
+                                    color: tank.isCalibrated ? context.palette.successText : Colors.orangeAccent,
                                   ),
                                 ),
                               ),
-                              const SizedBox(width: 8),
+                              SizedBox(width: 8),
                               ElevatedButton.icon(
                                 style: ElevatedButton.styleFrom(
-                                  backgroundColor: Colors.white10,
+                                  backgroundColor: context.palette.borderSubtle,
                                   foregroundColor: Colors.white,
-                                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                                  padding: EdgeInsets.symmetric(horizontal: 10, vertical: 6),
                                   shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
                                 ),
-                                icon: const Icon(Icons.tune, size: 14, color: Colors.greenAccent),
+                                icon: Icon(Icons.tune, size: 14, color: context.palette.successText),
                                 label: Text(tank.isCalibrated ? 'Re-calibrar' : 'Calibrar Estanque', style: const TextStyle(fontSize: 11)),
                                 onPressed: () => _showCalibrationDialog(context, vehicle),
                               ),
@@ -397,26 +398,26 @@ class _FuelPerformanceViewState extends ConsumerState<FuelPerformanceView> {
                               style: TextStyle(
                                 fontSize: 52,
                                 fontWeight: FontWeight.w900,
-                                color: tank.percentage < 25 ? Colors.redAccent : Colors.white,
+                                color: tank.percentage < 25 ? context.palette.dangerText : context.palette.textPrimary,
                               ),
                             ),
                             Text(
                               tank.isCalibrated
                                   ? 'de ${tank.capacityLitros.toStringAsFixed(0)} Litros (${tank.percentage.toStringAsFixed(0)}%)'
                                   : 'Capacidad nominal: ${tank.capacityLitros.toStringAsFixed(0)} Litros',
-                              style: const TextStyle(fontSize: 14, color: Colors.grey),
+                              style: TextStyle(fontSize: 14, color: Colors.grey),
                             ),
                           ],
                         ),
                       ),
-                      const SizedBox(height: 24),
+                      SizedBox(height: 24),
 
                       // BARRA DE NIVEL
                       ClipRRect(
                         borderRadius: BorderRadius.circular(8),
                         child: LinearProgressIndicator(
                           value: tank.isCalibrated ? (tank.percentage / 100.0).clamp(0.0, 1.0) : 0.05,
-                          backgroundColor: Colors.white12,
+                          backgroundColor: context.palette.borderSubtle,
                           valueColor: AlwaysStoppedAnimation<Color>(
                             !tank.isCalibrated
                                 ? Colors.orangeAccent
@@ -424,7 +425,7 @@ class _FuelPerformanceViewState extends ConsumerState<FuelPerformanceView> {
                                     ? Colors.redAccent
                                     : tank.percentage < 50
                                         ? Colors.amber
-                                        : Colors.greenAccent,
+                                        : context.palette.successText,
                           ),
                           minHeight: 16,
                         ),
@@ -435,14 +436,14 @@ class _FuelPerformanceViewState extends ConsumerState<FuelPerformanceView> {
                       Row(
                         mainAxisAlignment: MainAxisAlignment.spaceAround,
                         children: [
-                          _buildSubMetric('Autonomía Estimada', '~${tank.estimatedAutonomyKm.toStringAsFixed(0)} KM', Colors.cyanAccent),
+                          _buildSubMetric('Autonomía Estimada', '~${tank.estimatedAutonomyKm.toStringAsFixed(0)} KM', context.palette.infoText),
                           _buildSubMetric(
                             'Rendimiento Efectivo',
                             '${tank.rendimientoEfectivo.toStringAsFixed(2)} km/L (Base: ${tank.expectedRendimiento.toStringAsFixed(2)})',
                             Colors.white,
                           ),
                           _buildSubMetric('Consumo Ralentí', '${vehicle.consumoRalentiLitrosHora.toStringAsFixed(1)} L/h (Max ${vehicle.maxMinutosRalentiAlerta}m)', Colors.orangeAccent),
-                          _buildSubMetric('Dinero en Estanque', '\$ ${NumberUtils.formatCurrency(tank.fuelValueClp)}', Colors.greenAccent),
+                          _buildSubMetric('Dinero en Estanque', '\$ ${NumberUtils.formatCurrency(tank.fuelValueClp)}', context.palette.successText),
                         ],
                       ),
                     ],
@@ -452,27 +453,27 @@ class _FuelPerformanceViewState extends ConsumerState<FuelPerformanceView> {
 
               // ESTANQUE AUXILIAR (THERMO KING / GENSET) SI CORRESPONDE
               if (vehicle.tieneEquipoAuxiliar) ...[
-                const SizedBox(width: 20),
+                SizedBox(width: 20),
                 Expanded(
                   flex: 2,
                   child: Container(
-                    padding: const EdgeInsets.all(28),
+                    padding: EdgeInsets.all(28),
                     decoration: BoxDecoration(
-                      color: const Color(0xFF1E1E1E),
+                      color: context.palette.bgSurfaceElevated,
                       borderRadius: BorderRadius.circular(16),
-                      border: Border.all(color: Colors.cyanAccent.withValues(alpha: 0.3)),
+                      border: Border.all(color: context.palette.infoText.withValues(alpha: 0.3)),
                     ),
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
                         Row(
                           children: [
-                            const Icon(Icons.ac_unit, color: Colors.cyanAccent, size: 24),
-                            const SizedBox(width: 10),
+                            Icon(Icons.ac_unit, color: context.palette.infoText, size: 24),
+                            SizedBox(width: 10),
                             Expanded(
                               child: Text(
                                 vehicle.identificadorAuxiliar ?? 'Thermo King / Reefer',
-                                style: const TextStyle(fontSize: 18, fontWeight: FontWeight.bold, color: Colors.white),
+                                style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold, color: context.palette.textPrimary),
                               ),
                             ),
                           ],
@@ -483,22 +484,22 @@ class _FuelPerformanceViewState extends ConsumerState<FuelPerformanceView> {
                             children: [
                               Text(
                                 '${tank.auxCurrentLitros.toStringAsFixed(0)} L',
-                                style: const TextStyle(fontSize: 52, fontWeight: FontWeight.w900, color: Colors.cyanAccent),
+                                style: TextStyle(fontSize: 52, fontWeight: FontWeight.w900, color: context.palette.infoText),
                               ),
                               Text(
                                 'de ${tank.auxCapacityLitros.toStringAsFixed(0)} Litros (${tank.auxPercentage.toStringAsFixed(0)}%)',
-                                style: const TextStyle(fontSize: 14, color: Colors.grey),
+                                style: TextStyle(fontSize: 14, color: Colors.grey),
                               ),
                             ],
                           ),
                         ),
-                        const SizedBox(height: 24),
+                        SizedBox(height: 24),
                         ClipRRect(
                           borderRadius: BorderRadius.circular(8),
                           child: LinearProgressIndicator(
                             value: (tank.auxPercentage / 100.0).clamp(0.0, 1.0),
-                            backgroundColor: Colors.white12,
-                            valueColor: const AlwaysStoppedAnimation<Color>(Colors.cyanAccent),
+                            backgroundColor: context.palette.borderSubtle,
+                            valueColor: AlwaysStoppedAnimation<Color>(context.palette.infoText),
                             minHeight: 16,
                           ),
                         ),
@@ -506,8 +507,8 @@ class _FuelPerformanceViewState extends ConsumerState<FuelPerformanceView> {
                         Row(
                           mainAxisAlignment: MainAxisAlignment.spaceAround,
                           children: [
-                            _buildSubMetric('Autonomía Frío', '~${tank.auxAutonomyHours.toStringAsFixed(1)} Horas', Colors.cyanAccent),
-                            _buildSubMetric('Consumo Teórico', '${vehicle.consumoHoraAuxiliar.toStringAsFixed(1)} L/h', Colors.white),
+                            _buildSubMetric('Autonomía Frío', '~${tank.auxAutonomyHours.toStringAsFixed(1)} Horas', context.palette.infoText),
+                            _buildSubMetric('Consumo Teórico', '${vehicle.consumoHoraAuxiliar.toStringAsFixed(1)} L/h', context.palette.textPrimary),
                           ],
                         ),
                       ],
@@ -517,15 +518,15 @@ class _FuelPerformanceViewState extends ConsumerState<FuelPerformanceView> {
               ],
             ],
           ),
-          const SizedBox(height: 28),
+          SizedBox(height: 28),
 
           // AUDITORÍA DE RENDIMIENTO: REAL VS COMPUTADOR A BORDO VS BASE
           Container(
-            padding: const EdgeInsets.all(24),
+            padding: EdgeInsets.all(24),
             decoration: BoxDecoration(
-              color: const Color(0xFF1E1E1E),
+              color: context.palette.bgSurfaceElevated,
               borderRadius: BorderRadius.circular(16),
-              border: Border.all(color: Colors.white12),
+              border: Border.all(color: context.palette.borderSubtle),
             ),
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
@@ -536,18 +537,18 @@ class _FuelPerformanceViewState extends ConsumerState<FuelPerformanceView> {
                     Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
-                        const Row(
+                        Row(
                           children: [
-                            Icon(Icons.query_stats, color: Colors.greenAccent, size: 22),
+                            Icon(Icons.query_stats, color: context.palette.successText, size: 22),
                             SizedBox(width: 10),
                             Text(
                               'Auditoría de Rendimiento: Real vs Computador a Bordo',
-                              style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold, color: Colors.white),
+                              style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold, color: context.palette.textPrimary),
                             ),
                           ],
                         ),
-                        const SizedBox(height: 4),
-                        const Text(
+                        SizedBox(height: 4),
+                        Text(
                           'Contraste empírico (Full-to-Full) contra el computador de abordo (CAN Bus) y el parámetro base del camión.',
                           style: TextStyle(color: Colors.grey, fontSize: 12),
                         ),
@@ -555,15 +556,15 @@ class _FuelPerformanceViewState extends ConsumerState<FuelPerformanceView> {
                     ),
                     if (tank.factorCorreccion != null)
                       Container(
-                        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+                        padding: EdgeInsets.symmetric(horizontal: 12, vertical: 6),
                         decoration: BoxDecoration(
-                          color: Colors.cyanAccent.withValues(alpha: 0.15),
+                          color: context.palette.infoText.withValues(alpha: 0.15),
                           borderRadius: BorderRadius.circular(8),
-                          border: Border.all(color: Colors.cyanAccent.withValues(alpha: 0.4)),
+                          border: Border.all(color: context.palette.infoText.withValues(alpha: 0.4)),
                         ),
                         child: Text(
                           'Factor de Calibración Tablero: ${tank.factorCorreccion!.toStringAsFixed(3)}x',
-                          style: const TextStyle(color: Colors.cyanAccent, fontWeight: FontWeight.bold, fontSize: 12),
+                          style: TextStyle(color: context.palette.infoText, fontWeight: FontWeight.bold, fontSize: 12),
                         ),
                       ),
                   ],
@@ -582,7 +583,7 @@ class _FuelPerformanceViewState extends ConsumerState<FuelPerformanceView> {
                             : '(0.0 L/100km)',
                         subtitle: 'Valor teórico configurado para costeo y autonomía estimada.',
                         icon: Icons.tune,
-                        accentColor: Colors.white70,
+                        accentColor: context.palette.textSecondary,
                       ),
                     ),
                     const SizedBox(width: 16),
@@ -601,15 +602,15 @@ class _FuelPerformanceViewState extends ConsumerState<FuelPerformanceView> {
                             ? 'Calculado empíricamente por odómetro y litros en surtidor.'
                             : 'Requiere dos cargas Full Tank consecutivas para triangulación exacta.',
                         icon: Icons.verified,
-                        accentColor: tank.lastRealRendimiento != null ? Colors.greenAccent : Colors.orangeAccent,
+                        accentColor: tank.lastRealRendimiento != null ? context.palette.successText : Colors.orangeAccent,
                         extraBadge: tank.lastRealRendimiento != null
                             ? Container(
-                                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+                                padding: EdgeInsets.symmetric(horizontal: 8, vertical: 2),
                                 decoration: BoxDecoration(
-                                  color: Colors.greenAccent.withValues(alpha: 0.2),
+                                  color: context.palette.successText.withValues(alpha: 0.2),
                                   borderRadius: BorderRadius.circular(6),
                                 ),
-                                child: const Text('EMPÍRICO', style: TextStyle(color: Colors.greenAccent, fontSize: 10, fontWeight: FontWeight.bold)),
+                                child: Text('EMPÍRICO', style: TextStyle(color: context.palette.successText, fontSize: 10, fontWeight: FontWeight.bold)),
                               )
                             : null,
                         actionButton: (tank.lastRealRendimiento != null &&
@@ -618,7 +619,7 @@ class _FuelPerformanceViewState extends ConsumerState<FuelPerformanceView> {
                                 width: double.infinity,
                                 child: ElevatedButton.icon(
                                   style: ElevatedButton.styleFrom(
-                                    backgroundColor: Colors.greenAccent,
+                                    backgroundColor: context.palette.successText,
                                     foregroundColor: Colors.black,
                                     padding: const EdgeInsets.symmetric(vertical: 8),
                                     shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
@@ -650,7 +651,7 @@ class _FuelPerformanceViewState extends ConsumerState<FuelPerformanceView> {
                             ? 'Lectura ingresada directamente del computador de viaje del camión.'
                             : 'El chofer puede ingresar este dato al cargar combustible.',
                         icon: Icons.speed,
-                        accentColor: Colors.cyanAccent,
+                        accentColor: context.palette.infoText,
                         extraBadge: tank.computerDifferencePct != null
                             ? Container(
                                 padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
@@ -664,7 +665,7 @@ class _FuelPerformanceViewState extends ConsumerState<FuelPerformanceView> {
                                 child: Text(
                                   '${tank.computerDifferencePct! > 0 ? "+" : ""}${tank.computerDifferencePct!.toStringAsFixed(1)}% vs Real',
                                   style: TextStyle(
-                                    color: tank.computerDifferencePct!.abs() <= 5.0 ? Colors.greenAccent : Colors.amberAccent,
+                                    color: tank.computerDifferencePct!.abs() <= 5.0 ? context.palette.successText : context.palette.accentText,
                                     fontSize: 10,
                                     fontWeight: FontWeight.bold,
                                   ),
@@ -678,22 +679,22 @@ class _FuelPerformanceViewState extends ConsumerState<FuelPerformanceView> {
               ],
             ),
           ),
-          const SizedBox(height: 28),
+          SizedBox(height: 28),
 
           // HISTORIAL DE CARGAS DE ESTA UNIDAD
           Container(
-            padding: const EdgeInsets.all(24),
+            padding: EdgeInsets.all(24),
             decoration: BoxDecoration(
-              color: const Color(0xFF1E1E1E),
+              color: context.palette.bgSurfaceElevated,
               borderRadius: BorderRadius.circular(16),
-              border: Border.all(color: Colors.white12),
+              border: Border.all(color: context.palette.borderSubtle),
             ),
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                const Text(
+                Text(
                   'Historial de Cargas & Rendimiento Real Registrado',
-                  style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold, color: Colors.white),
+                  style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold, color: context.palette.textPrimary),
                 ),
                 const SizedBox(height: 16),
                 if (vExpenses.where((e) => e.type.toLowerCase() == 'combustible').isEmpty)
@@ -726,9 +727,9 @@ class _FuelPerformanceViewState extends ConsumerState<FuelPerformanceView> {
                               : '${exp.odometerAtFill?.toStringAsFixed(0) ?? '--'} km')),
                           DataCell(
                             Container(
-                              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                              padding: EdgeInsets.symmetric(horizontal: 8, vertical: 3),
                               decoration: BoxDecoration(
-                                color: exp.isFullTank ? Colors.green.withValues(alpha: 0.2) : Colors.white10,
+                                color: exp.isFullTank ? Colors.green.withValues(alpha: 0.2) : context.palette.borderSubtle,
                                 borderRadius: BorderRadius.circular(6),
                               ),
                               child: Text(
@@ -736,14 +737,14 @@ class _FuelPerformanceViewState extends ConsumerState<FuelPerformanceView> {
                                 style: TextStyle(
                                   fontSize: 11,
                                   fontWeight: FontWeight.bold,
-                                  color: exp.isFullTank ? Colors.greenAccent : Colors.grey,
+                                  color: exp.isFullTank ? context.palette.successText : Colors.grey,
                                 ),
                               ),
                             ),
                           ),
                           DataCell(
                             exp.rendimientoTramo != null
-                                ? Text('${exp.rendimientoTramo} km/L', style: const TextStyle(fontWeight: FontWeight.bold, color: Colors.greenAccent))
+                                ? Text('${exp.rendimientoTramo} km/L', style: TextStyle(fontWeight: FontWeight.bold, color: context.palette.successText))
                                 : const Text('--', style: TextStyle(color: Colors.grey)),
                           ),
                         ],
@@ -767,11 +768,11 @@ class _FuelPerformanceViewState extends ConsumerState<FuelPerformanceView> {
   }) {
     return Expanded(
       child: Container(
-        padding: const EdgeInsets.all(20),
+        padding: EdgeInsets.all(20),
         decoration: BoxDecoration(
-          color: const Color(0xFF1E1E1E),
+          color: context.palette.bgSurfaceElevated,
           borderRadius: BorderRadius.circular(16),
-          border: Border.all(color: Colors.white12),
+          border: Border.all(color: context.palette.borderSubtle),
         ),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
@@ -779,14 +780,14 @@ class _FuelPerformanceViewState extends ConsumerState<FuelPerformanceView> {
             Row(
               mainAxisAlignment: MainAxisAlignment.spaceBetween,
               children: [
-                Text(title, style: const TextStyle(color: Colors.grey, fontSize: 11, fontWeight: FontWeight.bold)),
+                Text(title, style: TextStyle(color: Colors.grey, fontSize: 11, fontWeight: FontWeight.bold)),
                 Icon(icon, color: color, size: 20),
               ],
             ),
-            const SizedBox(height: 12),
-            Text(value, style: const TextStyle(fontSize: 22, fontWeight: FontWeight.bold, color: Colors.white)),
-            const SizedBox(height: 4),
-            Text(subtitle, style: const TextStyle(fontSize: 11, color: Colors.white54)),
+            SizedBox(height: 12),
+            Text(value, style: TextStyle(fontSize: 22, fontWeight: FontWeight.bold, color: context.palette.textPrimary)),
+            SizedBox(height: 4),
+            Text(subtitle, style: TextStyle(fontSize: 11, color: context.palette.textMuted)),
           ],
         ),
       ),
@@ -794,6 +795,8 @@ class _FuelPerformanceViewState extends ConsumerState<FuelPerformanceView> {
   }
 
   Widget _buildSubMetric(String label, String value, Color color) {
+    return Builder(builder: (context) {
+
     return Column(
       children: [
         Text(value, style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold, color: color)),
@@ -801,6 +804,8 @@ class _FuelPerformanceViewState extends ConsumerState<FuelPerformanceView> {
         Text(label, style: const TextStyle(fontSize: 12, color: Colors.grey)),
       ],
     );
+  
+    });
   }
 
   Widget _buildComparisonTile({
@@ -814,9 +819,9 @@ class _FuelPerformanceViewState extends ConsumerState<FuelPerformanceView> {
     Widget? actionButton,
   }) {
     return Container(
-      padding: const EdgeInsets.all(20),
+      padding: EdgeInsets.all(20),
       decoration: BoxDecoration(
-        color: const Color(0xFF161616),
+        color: context.palette.bgSidebar,
         borderRadius: BorderRadius.circular(14),
         border: Border.all(color: accentColor.withValues(alpha: 0.3)),
       ),
@@ -826,17 +831,17 @@ class _FuelPerformanceViewState extends ConsumerState<FuelPerformanceView> {
           Row(
             children: [
               Icon(icon, color: accentColor, size: 20),
-              const SizedBox(width: 8),
+              SizedBox(width: 8),
               Expanded(
                 child: Text(
                   title,
-                  style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 13, color: Colors.white70),
+                  style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13, color: context.palette.textSecondary),
                 ),
               ),
               ?extraBadge,
             ],
           ),
-          const SizedBox(height: 16),
+          SizedBox(height: 16),
           Row(
             crossAxisAlignment: CrossAxisAlignment.baseline,
             textBaseline: TextBaseline.alphabetic,
@@ -845,17 +850,17 @@ class _FuelPerformanceViewState extends ConsumerState<FuelPerformanceView> {
                 kmPerLiter,
                 style: TextStyle(fontSize: 26, fontWeight: FontWeight.w900, color: accentColor),
               ),
-              const SizedBox(width: 8),
+              SizedBox(width: 8),
               Text(
                 l100km,
-                style: const TextStyle(fontSize: 13, color: Colors.grey, fontWeight: FontWeight.w500),
+                style: TextStyle(fontSize: 13, color: Colors.grey, fontWeight: FontWeight.w500),
               ),
             ],
           ),
-          const SizedBox(height: 8),
+          SizedBox(height: 8),
           Text(
             subtitle,
-            style: const TextStyle(fontSize: 12, color: Colors.white54),
+            style: TextStyle(fontSize: 12, color: context.palette.textMuted),
           ),
           if (actionButton != null) ...[
             const SizedBox(height: 16),
@@ -902,15 +907,15 @@ class _FuelPerformanceViewState extends ConsumerState<FuelPerformanceView> {
       context: context,
       builder: (ctx) => StatefulBuilder(
         builder: (ctx, setDialogState) => AlertDialog(
-          backgroundColor: const Color(0xFF1E1E1E),
+          backgroundColor: context.palette.bgSurfaceElevated,
           shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
           title: Row(
             children: [
-              const Icon(Icons.tune, color: Colors.greenAccent),
+              Icon(Icons.tune, color: context.palette.successText),
               const SizedBox(width: 10),
               Text(
                 'Calibración de Estanque (${vehicle.patente})',
-                style: const TextStyle(color: Colors.white, fontSize: 18, fontWeight: FontWeight.bold),
+                style: TextStyle(color: context.palette.textPrimary, fontSize: 18, fontWeight: FontWeight.bold),
               ),
             ],
           ),
@@ -921,68 +926,68 @@ class _FuelPerformanceViewState extends ConsumerState<FuelPerformanceView> {
                 mainAxisSize: MainAxisSize.min,
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  const Text(
+                  Text(
                     'Establece el punto cero del estanque digital al llenar el estanque al 100%. A partir de este momento, cada kilómetro recorrido descontará combustible con precisión.',
                     style: TextStyle(color: Colors.grey, fontSize: 13),
                   ),
-                  const SizedBox(height: 20),
+                  SizedBox(height: 20),
 
-                  const Text('Odómetro Actual Tablero (KM)', style: TextStyle(color: Colors.white70, fontSize: 13, fontWeight: FontWeight.bold)),
-                  const SizedBox(height: 6),
+                  Text('Odómetro Actual Tablero (KM)', style: TextStyle(color: context.palette.textSecondary, fontSize: 13, fontWeight: FontWeight.bold)),
+                  SizedBox(height: 6),
                   TextFormField(
                     controller: odoController,
                     keyboardType: TextInputType.number,
-                    style: const TextStyle(color: Colors.white, fontSize: 18, fontWeight: FontWeight.bold),
+                    style: TextStyle(color: context.palette.textPrimary, fontSize: 18, fontWeight: FontWeight.bold),
                     decoration: InputDecoration(
                       filled: true,
-                      fillColor: const Color(0xFF121212),
+                      fillColor: context.palette.bgSurfaceElevated,
                       suffixText: 'KM',
-                      suffixStyle: const TextStyle(color: Colors.white54),
+                      suffixStyle: TextStyle(color: context.palette.textMuted),
                       border: OutlineInputBorder(borderRadius: BorderRadius.circular(10), borderSide: BorderSide.none),
                     ),
                   ),
-                  const SizedBox(height: 16),
+                  SizedBox(height: 16),
 
-                  const Text('Capacidad del Estanque (Litros)', style: TextStyle(color: Colors.white70, fontSize: 13, fontWeight: FontWeight.bold)),
-                  const SizedBox(height: 6),
+                  Text('Capacidad del Estanque (Litros)', style: TextStyle(color: context.palette.textSecondary, fontSize: 13, fontWeight: FontWeight.bold)),
+                  SizedBox(height: 6),
                   TextFormField(
                     controller: capacityController,
                     keyboardType: TextInputType.number,
-                    style: const TextStyle(color: Colors.white, fontSize: 18, fontWeight: FontWeight.bold),
+                    style: TextStyle(color: context.palette.textPrimary, fontSize: 18, fontWeight: FontWeight.bold),
                     decoration: InputDecoration(
                       filled: true,
-                      fillColor: const Color(0xFF121212),
+                      fillColor: context.palette.bgSurfaceElevated,
                       suffixText: 'L',
-                      suffixStyle: const TextStyle(color: Colors.white54),
+                      suffixStyle: TextStyle(color: context.palette.textMuted),
                       border: OutlineInputBorder(borderRadius: BorderRadius.circular(10), borderSide: BorderSide.none),
                     ),
                   ),
-                  const SizedBox(height: 16),
+                  SizedBox(height: 16),
 
-                  const Text('Lectura Computador a Bordo (L/100km) (Opcional)', style: TextStyle(color: Colors.white70, fontSize: 13, fontWeight: FontWeight.bold)),
-                  const SizedBox(height: 6),
+                  Text('Lectura Computador a Bordo (L/100km) (Opcional)', style: TextStyle(color: context.palette.textSecondary, fontSize: 13, fontWeight: FontWeight.bold)),
+                  SizedBox(height: 6),
                   TextFormField(
                     controller: computerController,
                     keyboardType: const TextInputType.numberWithOptions(decimal: true),
-                    style: const TextStyle(color: Colors.cyanAccent, fontSize: 18, fontWeight: FontWeight.bold),
+                    style: TextStyle(color: context.palette.infoText, fontSize: 18, fontWeight: FontWeight.bold),
                     decoration: InputDecoration(
                       filled: true,
-                      fillColor: const Color(0xFF121212),
+                      fillColor: context.palette.bgSurfaceElevated,
                       hintText: 'Ej: 34.1',
-                      hintStyle: const TextStyle(color: Colors.white24),
+                      hintStyle: TextStyle(color: context.palette.textMuted),
                       suffixText: 'L/100km',
-                      suffixStyle: const TextStyle(color: Colors.cyanAccent),
+                      suffixStyle: TextStyle(color: context.palette.infoText),
                       border: OutlineInputBorder(borderRadius: BorderRadius.circular(10), borderSide: BorderSide.none),
                     ),
                   ),
-                  const SizedBox(height: 16),
+                  SizedBox(height: 16),
 
                   SwitchListTile(
                     contentPadding: EdgeInsets.zero,
-                    title: const Text('Estanque lleno al 100% ahora', style: TextStyle(color: Colors.white, fontSize: 14)),
-                    subtitle: const Text('Marca el estanque como completamente lleno para iniciar el cálculo Full-to-Full', style: TextStyle(color: Colors.grey, fontSize: 12)),
+                    title: Text('Estanque lleno al 100% ahora', style: TextStyle(color: context.palette.textPrimary, fontSize: 14)),
+                    subtitle: Text('Marca el estanque como completamente lleno para iniciar el cálculo Full-to-Full', style: TextStyle(color: Colors.grey, fontSize: 12)),
                     value: fullTank,
-                    activeThumbColor: Colors.greenAccent,
+                    activeThumbColor: context.palette.successText,
                     onChanged: (val) => setDialogState(() => fullTank = val),
                   ),
                 ],
@@ -992,11 +997,11 @@ class _FuelPerformanceViewState extends ConsumerState<FuelPerformanceView> {
           actions: [
             TextButton(
               onPressed: () => Navigator.of(ctx).pop(),
-              child: const Text('Cancelar', style: TextStyle(color: Colors.grey)),
+              child: Text('Cancelar', style: TextStyle(color: Colors.grey)),
             ),
             ElevatedButton(
               style: ElevatedButton.styleFrom(
-                backgroundColor: Colors.greenAccent,
+                backgroundColor: context.palette.successText,
                 foregroundColor: Colors.black,
                 shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
               ),

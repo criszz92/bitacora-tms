@@ -5,6 +5,7 @@ import 'package:intl/intl.dart';
 import '../../domain/models/service_request_model.dart';
 import '../providers/admin_provider.dart';
 import '../../../auth/presentation/providers/auth_provider.dart';
+import 'package:bitacora/core/theme/app_theme.dart';
 
 // ── PROVIDERS ───────────────────────────────────────────────────────────────
 
@@ -35,13 +36,13 @@ class ServiceRequestsInboxView extends ConsumerWidget {
       body: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          const Padding(
+          Padding(
             padding: EdgeInsets.all(40),
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 Text('Bandeja de Entrada Inteligente',
-                    style: TextStyle(fontSize: 28, fontWeight: FontWeight.bold, color: Colors.white)),
+                    style: TextStyle(fontSize: 28, fontWeight: FontWeight.bold, color: context.palette.textPrimary)),
                 SizedBox(height: 8),
                 Text('Solicitudes procesadas automáticamente por la IA desde WhatsApp y Correo.',
                     style: TextStyle(color: Colors.grey, fontSize: 14)),
@@ -53,13 +54,13 @@ class ServiceRequestsInboxView extends ConsumerWidget {
             child: requestsAsync.when(
               data: (requests) {
                 if (requests.isEmpty) {
-                  return const Center(
+                  return Center(
                     child: Column(
                       mainAxisSize: MainAxisSize.min,
                       children: [
-                        Icon(Icons.inbox_outlined, size: 64, color: Colors.white10),
+                        Icon(Icons.inbox_outlined, size: 64, color: context.palette.borderSubtle),
                         SizedBox(height: 16),
-                        Text('No hay solicitudes pendientes', style: TextStyle(color: Colors.white24)),
+                        Text('No hay solicitudes pendientes', style: TextStyle(color: context.palette.textMuted)),
                       ],
                     ),
                   );
@@ -85,53 +86,53 @@ class ServiceRequestsInboxView extends ConsumerWidget {
 
   Widget _buildRequestCard(BuildContext context, WidgetRef ref, ServiceRequest request) {
     return Container(
-      margin: const EdgeInsets.only(bottom: 20),
+      margin: EdgeInsets.only(bottom: 20),
       decoration: BoxDecoration(
-        color: const Color(0xFF1A1A1A),
+        color: context.palette.bgSurface,
         borderRadius: BorderRadius.circular(16),
-        border: Border.all(color: Colors.white.withValues(alpha: 0.05)),
+        border: Border.all(color: context.palette.borderSubtle.withValues(alpha: 0.45)),
       ),
       child: Column(
         children: [
           ListTile(
-            contentPadding: const EdgeInsets.all(20),
+            contentPadding: EdgeInsets.all(20),
             title: Row(
               children: [
                 Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                  padding: EdgeInsets.symmetric(horizontal: 8, vertical: 4),
                   decoration: BoxDecoration(
                     color: Colors.blueAccent.withValues(alpha: 0.1),
                     borderRadius: BorderRadius.circular(6),
                   ),
                   child: Text(request.clientName, 
-                    style: const TextStyle(color: Colors.blueAccent, fontWeight: FontWeight.bold, fontSize: 12)),
+                    style: TextStyle(color: Colors.blueAccent, fontWeight: FontWeight.bold, fontSize: 12)),
                 ),
                 const Spacer(),
                 Text(DateFormat('dd MMM, HH:mm').format(request.createdAt), 
-                  style: const TextStyle(color: Colors.white24, fontSize: 11)),
+                  style: TextStyle(color: context.palette.textMuted, fontSize: 11)),
               ],
             ),
             subtitle: Padding(
-              padding: const EdgeInsets.only(top: 15),
+              padding: EdgeInsets.only(top: 15),
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   Row(
                     children: [
-                      const Icon(Icons.location_on_outlined, color: Colors.white38, size: 16),
+                      Icon(Icons.location_on_outlined, color: context.palette.textMuted, size: 16),
                       const SizedBox(width: 8),
                       Text('${request.origin} → ${request.destination}', 
-                        style: const TextStyle(color: Colors.white70, fontSize: 14, fontWeight: FontWeight.w500)),
+                        style: TextStyle(color: context.palette.textSecondary, fontSize: 14, fontWeight: FontWeight.w500)),
                     ],
                   ),
-                  const SizedBox(height: 8),
+                  SizedBox(height: 8),
                   if (request.loadType != null)
                     Row(
                       children: [
-                        const Icon(Icons.inventory_2_outlined, color: Colors.white38, size: 16),
+                        Icon(Icons.inventory_2_outlined, color: context.palette.textMuted, size: 16),
                         const SizedBox(width: 8),
                         Text('Carga: ${request.loadType}', 
-                          style: const TextStyle(color: Colors.white38, fontSize: 13)),
+                          style: TextStyle(color: context.palette.textMuted, fontSize: 13)),
                       ],
                     ),
                   const SizedBox(height: 20),
@@ -159,21 +160,21 @@ class ServiceRequestsInboxView extends ConsumerWidget {
                           if (request.proposedValue != null)
                             Text(
                               'Tarifa: \$${NumberFormat('#,###', 'es_CL').format(request.proposedValue)}',
-                              style: const TextStyle(color: Colors.white60, fontSize: 11),
+                              style: TextStyle(color: context.palette.textSecondary, fontSize: 11),
                             ),
                         ],
                       ),
                     )
                   else
                     Container(
-                      padding: const EdgeInsets.all(12),
+                      padding: EdgeInsets.all(12),
                       decoration: BoxDecoration(
-                        color: Colors.black.withValues(alpha: 0.3),
+                        color: context.palette.bgSurfaceElevated,
                         borderRadius: BorderRadius.circular(8),
                       ),
                       child: Text(
                         request.rawText,
-                        style: const TextStyle(color: Colors.white38, fontSize: 12, fontStyle: FontStyle.italic),
+                        style: TextStyle(color: context.palette.textMuted, fontSize: 12, fontStyle: FontStyle.italic),
                         maxLines: 2,
                         overflow: TextOverflow.ellipsis,
                       ),
@@ -185,9 +186,9 @@ class ServiceRequestsInboxView extends ConsumerWidget {
           
           // Acciones
           Container(
-            padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 15),
+            padding: EdgeInsets.symmetric(horizontal: 20, vertical: 15),
             decoration: BoxDecoration(
-              color: Colors.white.withValues(alpha: 0.02),
+              color: context.palette.borderSubtle.withValues(alpha: 0.45),
               borderRadius: const BorderRadius.only(bottomLeft: Radius.circular(16), bottomRight: Radius.circular(16)),
             ),
             child: Row(
@@ -195,9 +196,9 @@ class ServiceRequestsInboxView extends ConsumerWidget {
               children: [
                 TextButton(
                   onPressed: () => _rejectRequest(request.id),
-                  child: const Text('RECHAZAR', style: TextStyle(color: Colors.redAccent, fontSize: 12)),
+                  child: Text('RECHAZAR', style: TextStyle(color: Colors.redAccent, fontSize: 12)),
                 ),
-                const SizedBox(width: 16),
+                SizedBox(width: 16),
                 if (request.status == ServiceRequestStatus.pending)
                   ElevatedButton.icon(
                     onPressed: () => _showAssignDriverDialog(context, ref, request),
@@ -206,15 +207,15 @@ class ServiceRequestsInboxView extends ConsumerWidget {
                       foregroundColor: Colors.white,
                       shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
                     ),
-                    icon: const Icon(Icons.person_add_outlined, size: 18),
-                    label: const Text('ASIGNAR A CONDUCTOR'),
+                    icon: Icon(Icons.person_add_outlined, size: 18),
+                    label: Text('ASIGNAR A CONDUCTOR'),
                   )
                 else
                   OutlinedButton.icon(
                     onPressed: () => _showAssignDriverDialog(context, ref, request),
                     style: OutlinedButton.styleFrom(
-                      foregroundColor: Colors.white54,
-                      side: const BorderSide(color: Colors.white10),
+                      foregroundColor: context.palette.textMuted,
+                      side: BorderSide(color: context.palette.borderSubtle),
                       shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
                     ),
                     icon: const Icon(Icons.sync, size: 18),
@@ -266,8 +267,8 @@ class ServiceRequestsInboxView extends ConsumerWidget {
       showDialog(
         context: context,
         builder: (context) => AlertDialog(
-          backgroundColor: const Color(0xFF1A1A1A),
-          title: const Text('Asignar Conductor', style: TextStyle(color: Colors.white)),
+          backgroundColor: context.palette.bgSurface,
+          title: Text('Asignar Conductor', style: TextStyle(color: context.palette.textPrimary)),
           content: SizedBox(
             width: 400,
             child: Column(
@@ -289,7 +290,7 @@ class ServiceRequestsInboxView extends ConsumerWidget {
                           Expanded(
                             child: Text(
                               'Tarifa sugerida (historial): \$${NumberFormat('#,###', 'es_CL').format(suggestedRate)}',
-                              style: const TextStyle(color: Colors.green, fontSize: 12, fontWeight: FontWeight.bold),
+                              style: TextStyle(color: Colors.green, fontSize: 12, fontWeight: FontWeight.bold),
                             ),
                           ),
                         ],
@@ -299,20 +300,20 @@ class ServiceRequestsInboxView extends ConsumerWidget {
                 TextField(
                   controller: valueController,
                   keyboardType: TextInputType.number,
-                  style: const TextStyle(color: Colors.white),
-                  decoration: const InputDecoration(
+                  style: TextStyle(color: context.palette.textPrimary),
+                  decoration: InputDecoration(
                     labelText: 'Tarifa del Viaje (\$)',
                     labelStyle: TextStyle(color: Colors.grey),
-                    enabledBorder: UnderlineInputBorder(borderSide: BorderSide(color: Colors.white10)),
+                    enabledBorder: UnderlineInputBorder(borderSide: BorderSide(color: context.palette.borderSubtle)),
                   ),
                 ),
-                const SizedBox(height: 20),
-                const Text('Seleccione Conductor:', style: TextStyle(color: Colors.grey, fontSize: 12)),
-                const SizedBox(height: 12),
+                SizedBox(height: 20),
+                Text('Seleccione Conductor:', style: TextStyle(color: Colors.grey, fontSize: 12)),
+                SizedBox(height: 12),
                 if (choferes.isEmpty)
-                  const Padding(
+                  Padding(
                     padding: EdgeInsets.symmetric(vertical: 20),
-                    child: Text('No hay conductores registrados', style: TextStyle(color: Colors.white24)),
+                    child: Text('No hay conductores registrados', style: TextStyle(color: context.palette.textMuted)),
                   )
                 else
                   Flexible(
@@ -322,9 +323,9 @@ class ServiceRequestsInboxView extends ConsumerWidget {
                       itemBuilder: (context, index) {
                         final chofer = choferes[index];
                         return ListTile(
-                          leading: const CircleAvatar(backgroundColor: Colors.white10, child: Icon(Icons.person, color: Colors.white70)),
-                          title: Text(chofer.nombre, style: const TextStyle(color: Colors.white, fontSize: 14)),
-                          subtitle: Text(chofer.rut ?? '', style: const TextStyle(color: Colors.white24, fontSize: 11)),
+                          leading: CircleAvatar(backgroundColor: context.palette.borderSubtle, child: Icon(Icons.person, color: context.palette.textSecondary)),
+                          title: Text(chofer.nombre, style: TextStyle(color: context.palette.textPrimary, fontSize: 14)),
+                          subtitle: Text(chofer.rut ?? '', style: TextStyle(color: context.palette.textMuted, fontSize: 11)),
                           onTap: () async {
                             final val = double.tryParse(valueController.text.replaceAll('.', '')) ?? suggestedRate ?? 0.0;
                             await repo.updateServiceRequest(request.id, {

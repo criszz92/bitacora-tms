@@ -67,10 +67,10 @@ class _DriverEfficiencyMatrixViewState
                 }).toList();
 
                 if (filtered.isEmpty) {
-                  return const Center(
+                  return Center(
                     child: Text(
                       'No se encontraron conductores con los criterios de búsqueda.',
-                      style: TextStyle(color: AppColors.textSecondary),
+                      style: TextStyle(color: context.palette.textSecondary),
                     ),
                   );
                 }
@@ -116,24 +116,24 @@ class _DriverEfficiencyMatrixViewState
             Row(
               children: [
                 Container(
-                  padding: const EdgeInsets.all(8),
+                  padding: EdgeInsets.all(8),
                   decoration: BoxDecoration(
                     color: AppColors.primary.withValues(alpha: 0.15),
                     borderRadius: BorderRadius.circular(10),
                     border: Border.all(
                         color: AppColors.primary.withValues(alpha: 0.3)),
                   ),
-                  child: const Icon(Icons.workspace_premium,
+                  child: Icon(Icons.workspace_premium,
                       color: AppColors.primary, size: 22),
                 ),
-                const SizedBox(width: 12),
-                const Column(
+                SizedBox(width: 12),
+                Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     Text(
                       'RANKING & MATRIZ DE EFICIENCIA',
                       style: TextStyle(
-                        color: Colors.white,
+                        color: context.palette.textPrimary,
                         fontSize: 18,
                         fontWeight: FontWeight.w900,
                         letterSpacing: 1.2,
@@ -142,7 +142,7 @@ class _DriverEfficiencyMatrixViewState
                     Text(
                       'Monitoreo objetivo de consistencia operativa, cuidado de flota y combustible.',
                       style: TextStyle(
-                          color: AppColors.textSecondary, fontSize: 12),
+                          color: context.palette.textSecondary, fontSize: 12),
                     ),
                   ],
                 ),
@@ -179,7 +179,7 @@ class _DriverEfficiencyMatrixViewState
             accentColor: const Color(0xFF60A5FA),
           ),
         ),
-        const SizedBox(width: 12),
+        SizedBox(width: 12),
         Expanded(
           child: _kpiMiniCard(
             title: 'LICENCIAS AL DÍA',
@@ -188,7 +188,7 @@ class _DriverEfficiencyMatrixViewState
             accentColor: const Color(0xFF10B981),
           ),
         ),
-        const SizedBox(width: 12),
+        SizedBox(width: 12),
         Expanded(
           child: _kpiMiniCard(
             title: 'ALERTAS VENCIMIENTO',
@@ -196,7 +196,7 @@ class _DriverEfficiencyMatrixViewState
             icon: Icons.warning_amber_rounded,
             accentColor: licenciasPorVencer > 0
                 ? const Color(0xFFF59E0B)
-                : AppColors.textMuted,
+                : context.palette.textMuted,
           ),
         ),
       ],
@@ -213,21 +213,21 @@ class _DriverEfficiencyMatrixViewState
       child: Row(
         children: [
           Container(
-            padding: const EdgeInsets.all(10),
+            padding: EdgeInsets.all(10),
             decoration: BoxDecoration(
               color: accentColor.withValues(alpha: 0.12),
               borderRadius: BorderRadius.circular(10),
             ),
             child: Icon(icon, color: accentColor, size: 20),
           ),
-          const SizedBox(width: 12),
+          SizedBox(width: 12),
           Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               Text(
                 title,
-                style: const TextStyle(
-                  color: AppColors.textMuted,
+                style: TextStyle(
+                  color: context.palette.textMuted,
                   fontSize: 10,
                   fontWeight: FontWeight.w800,
                   letterSpacing: 1.0,
@@ -258,18 +258,18 @@ class _DriverEfficiencyMatrixViewState
           child: Container(
             height: 44,
             decoration: BoxDecoration(
-              color: AppColors.surface,
+              color: context.palette.bgSurface,
               borderRadius: BorderRadius.circular(10),
-              border: Border.all(color: Colors.white10),
+              border: Border.all(color: context.palette.borderSubtle),
             ),
             child: TextField(
-              style: const TextStyle(color: Colors.white, fontSize: 13),
+              style: TextStyle(color: context.palette.textPrimary, fontSize: 13),
               onChanged: (val) => setState(() => _searchQuery = val),
-              decoration: const InputDecoration(
+              decoration: InputDecoration(
                 hintText: 'Buscar conductor por nombre o RUT...',
-                hintStyle: TextStyle(color: AppColors.textMuted, fontSize: 13),
+                hintStyle: TextStyle(color: context.palette.textMuted, fontSize: 13),
                 prefixIcon:
-                    Icon(Icons.search, color: AppColors.textSecondary, size: 18),
+                    Icon(Icons.search, color: context.palette.textSecondary, size: 18),
                 border: InputBorder.none,
                 contentPadding: EdgeInsets.symmetric(vertical: 12),
               ),
@@ -294,9 +294,9 @@ class _DriverEfficiencyMatrixViewState
   }) {
     return Container(
       decoration: BoxDecoration(
-        color: AppColors.surface,
+        color: context.palette.bgSurface,
         borderRadius: BorderRadius.circular(14),
-        border: Border.all(color: Colors.white.withValues(alpha: 0.08)),
+        border: Border.all(color: context.palette.borderSubtle.withValues(alpha: 0.45)),
       ),
       child: ClipRRect(
         borderRadius: BorderRadius.circular(14),
@@ -304,19 +304,19 @@ class _DriverEfficiencyMatrixViewState
           padding: EdgeInsets.zero,
           children: [
             Container(
-              padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 14),
+              padding: EdgeInsets.symmetric(horizontal: 20, vertical: 14),
               color: AppColors.surfaceElevated,
-              child: const Row(
+              child: Row(
                 children: [
-                  Expanded(flex: 3, child: Text('CONDUCTOR / RUT', style: _headerStyle)),
-                  Expanded(flex: 2, child: Text('LICENCIAS & VENC.', style: _headerStyle)),
-                  Expanded(flex: 2, child: Text('CÉDULA IDENTIDAD', style: _headerStyle)),
-                  Expanded(flex: 2, child: Text('TRACTO ASIGNADO', style: _headerStyle)),
-                  Expanded(flex: 2, child: Text('ROAD MASTER SCORE', textAlign: TextAlign.right, style: _headerStyle)),
+                  Expanded(flex: 3, child: Text('CONDUCTOR / RUT', style: _headerStyle(context))),
+                  Expanded(flex: 2, child: Text('LICENCIAS & VENC.', style: _headerStyle(context))),
+                  Expanded(flex: 2, child: Text('CÉDULA IDENTIDAD', style: _headerStyle(context))),
+                  Expanded(flex: 2, child: Text('TRACTO ASIGNADO', style: _headerStyle(context))),
+                  Expanded(flex: 2, child: Text('ROAD MASTER SCORE', textAlign: TextAlign.right, style: _headerStyle(context))),
                 ],
               ),
             ),
-            const Divider(color: Colors.white10, height: 1),
+            Divider(color: context.palette.borderSubtle, height: 1),
             ...choferes.asMap().entries.map((entry) {
               final idx = entry.key;
               final c = entry.value;
@@ -331,13 +331,13 @@ class _DriverEfficiencyMatrixViewState
                 incidencias: incidencias,
               );
               return Container(
-                padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 12),
+                padding: EdgeInsets.symmetric(horizontal: 20, vertical: 12),
                 decoration: BoxDecoration(
                   color: idx.isEven
                       ? Colors.transparent
-                      : Colors.white.withValues(alpha: 0.02),
-                  border: const Border(
-                      bottom: BorderSide(color: Colors.white10, width: 0.5)),
+                      : context.palette.borderSubtle.withValues(alpha: 0.45),
+                  border: Border(
+                      bottom: BorderSide(color: context.palette.borderSubtle, width: 0.5)),
                 ),
                 child: Row(
                   children: [
@@ -350,28 +350,28 @@ class _DriverEfficiencyMatrixViewState
                             backgroundColor: AppColors.primary.withValues(alpha: 0.15),
                             child: Text(
                               c.nombre.isNotEmpty ? c.nombre[0].toUpperCase() : '?',
-                              style: const TextStyle(
+                              style: TextStyle(
                                   color: AppColors.primary,
                                   fontWeight: FontWeight.bold,
                                   fontSize: 12),
                             ),
                           ),
-                          const SizedBox(width: 12),
+                          SizedBox(width: 12),
                           Expanded(
                             child: Column(
                               crossAxisAlignment: CrossAxisAlignment.start,
                               children: [
                                 Text(
                                   c.nombre,
-                                  style: const TextStyle(
-                                      color: Colors.white,
+                                  style: TextStyle(
+                                      color: context.palette.textPrimary,
                                       fontWeight: FontWeight.bold,
                                       fontSize: 13),
                                 ),
                                 Text(
                                   c.rut ?? 'Sin RUT',
-                                  style: const TextStyle(
-                                      color: AppColors.textMuted, fontSize: 11),
+                                  style: TextStyle(
+                                      color: context.palette.textMuted, fontSize: 11),
                                 ),
                               ],
                             ),
@@ -388,8 +388,8 @@ class _DriverEfficiencyMatrixViewState
                             (c.licencias ?? []).isNotEmpty
                                 ? c.licencias!.join(', ')
                                 : 'No registrada',
-                            style: const TextStyle(
-                                color: Colors.white,
+                            style: TextStyle(
+                                color: context.palette.textPrimary,
                                 fontSize: 12,
                                 fontWeight: FontWeight.w600),
                           ),
@@ -405,8 +405,8 @@ class _DriverEfficiencyMatrixViewState
                       flex: 2,
                       child: Text(
                         c.patenteAsignada ?? 'Sin asignar',
-                        style: const TextStyle(
-                            color: Colors.white70,
+                        style: TextStyle(
+                            color: context.palette.textSecondary,
                             fontSize: 12,
                             fontWeight: FontWeight.bold),
                       ),
@@ -480,12 +480,12 @@ class _DriverEfficiencyMatrixViewState
           incidencias: incidencias,
         );
         return Container(
-          margin: const EdgeInsets.only(bottom: 12),
-          padding: const EdgeInsets.all(14),
+          margin: EdgeInsets.only(bottom: 12),
+          padding: EdgeInsets.all(14),
           decoration: BoxDecoration(
-            color: AppColors.surface,
+            color: context.palette.bgSurface,
             borderRadius: BorderRadius.circular(12),
-            border: Border.all(color: Colors.white10),
+            border: Border.all(color: context.palette.borderSubtle),
           ),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
@@ -496,8 +496,8 @@ class _DriverEfficiencyMatrixViewState
                   Expanded(
                     child: Text(
                       c.nombre,
-                      style: const TextStyle(
-                          color: Colors.white,
+                      style: TextStyle(
+                          color: context.palette.textPrimary,
                           fontWeight: FontWeight.bold,
                           fontSize: 14),
                     ),
@@ -521,15 +521,15 @@ class _DriverEfficiencyMatrixViewState
               ),
               const SizedBox(height: 4),
               Text('RUT: ${c.rut ?? "Sin RUT"}',
-                  style: const TextStyle(color: AppColors.textMuted, fontSize: 11)),
-              const Divider(color: Colors.white10, height: 16),
+                  style: TextStyle(color: context.palette.textMuted, fontSize: 11)),
+              Divider(color: context.palette.borderSubtle, height: 16),
               Row(
                 children: [
                   Expanded(
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
-                        const Text('Licencia', style: TextStyle(color: AppColors.textMuted, fontSize: 10)),
+                        Text('Licencia', style: TextStyle(color: context.palette.textMuted, fontSize: 10)),
                         _vencimientoBadge(c.fechaVencimientoLicencia),
                       ],
                     ),
@@ -538,7 +538,7 @@ class _DriverEfficiencyMatrixViewState
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
-                        const Text('Cédula', style: TextStyle(color: AppColors.textMuted, fontSize: 10)),
+                        Text('Cédula', style: TextStyle(color: context.palette.textMuted, fontSize: 10)),
                         _vencimientoBadge(c.fechaVencimientoCedula),
                       ],
                     ),
@@ -554,8 +554,8 @@ class _DriverEfficiencyMatrixViewState
 
   Widget _vencimientoBadge(DateTime? date) {
     if (date == null) {
-      return const Text('Sin fecha',
-          style: TextStyle(color: AppColors.textMuted, fontSize: 11));
+      return Text('Sin fecha',
+          style: TextStyle(color: context.palette.textMuted, fontSize: 11));
     }
     final now = DateTime.now();
     final diff = date.difference(now).inDays;
@@ -581,8 +581,8 @@ class _DriverEfficiencyMatrixViewState
     );
   }
 
-  static const TextStyle _headerStyle = TextStyle(
-    color: AppColors.textMuted,
+  static TextStyle _headerStyle(BuildContext context) => TextStyle(
+    color: context.palette.textMuted,
     fontSize: 11,
     fontWeight: FontWeight.w900,
     letterSpacing: 1.0,

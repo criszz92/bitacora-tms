@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import '../../../trips/domain/services/route_mission_service.dart';
 import 'route_elevation_profile_widget.dart';
+import 'package:bitacora/core/theme/app_theme.dart';
 
 /// Modelo de datos para una ruta seleccionada en el comparador
 class ComparedRouteData {
@@ -50,18 +51,18 @@ class RouteComparatorWidget extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return SingleChildScrollView(
-      padding: const EdgeInsets.all(16),
+      padding: EdgeInsets.all(16),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           // Banner explicativo superior
           Container(
-            padding: const EdgeInsets.all(14),
+            padding: EdgeInsets.all(14),
             decoration: BoxDecoration(
               gradient: LinearGradient(
                 colors: [
                   const Color(0xFF1E3A8A).withValues(alpha: 0.4),
-                  const Color(0xFF161B22),
+                  context.palette.bgSurface,
                 ],
                 begin: Alignment.topLeft,
                 end: Alignment.bottomRight,
@@ -71,20 +72,20 @@ class RouteComparatorWidget extends StatelessWidget {
             ),
             child: Row(
               children: [
-                const Icon(Icons.compare_arrows_rounded, color: Colors.blueAccent, size: 22),
-                const SizedBox(width: 10),
-                const Expanded(
+                Icon(Icons.compare_arrows_rounded, color: Colors.blueAccent, size: 22),
+                SizedBox(width: 10),
+                Expanded(
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
                       Text(
                         'COMPARADOR ANALÍTICO DE RUTAS & CORREDORES',
-                        style: TextStyle(color: Colors.white, fontSize: 12, fontWeight: FontWeight.bold, letterSpacing: 0.5),
+                        style: TextStyle(color: context.palette.textPrimary, fontSize: 12, fontWeight: FontWeight.bold, letterSpacing: 0.5),
                       ),
                       SizedBox(height: 2),
                       Text(
                         'Inspección punto a punto de distancia, topografía satelital, esfuerzo motriz en cuestas y consumo real.',
-                        style: TextStyle(color: Colors.white60, fontSize: 11),
+                        style: TextStyle(color: context.palette.textSecondary, fontSize: 11),
                       ),
                     ],
                   ),
@@ -93,36 +94,36 @@ class RouteComparatorWidget extends StatelessWidget {
                   IconButton(
                     onPressed: onClearRouteB,
                     tooltip: 'Quitar Ruta B (Comparativa)',
-                    icon: const Icon(Icons.close, color: Colors.white54, size: 18),
+                    icon: Icon(Icons.close, color: context.palette.textMuted, size: 18),
                   ),
               ],
             ),
           ),
 
-          const SizedBox(height: 16),
+          SizedBox(height: 16),
 
           // ── TABLA COMPARATIVA DIRECTA (A vs B) ──────────────────
           if (routeB != null) ...[
             _buildSideBySideComparisonTable(routeA, routeB!),
-            const SizedBox(height: 16),
+            SizedBox(height: 16),
             _buildVerdictCard(routeA, routeB!),
-            const SizedBox(height: 20),
+            SizedBox(height: 20),
           ] else ...[
             Container(
-              padding: const EdgeInsets.all(14),
+              padding: EdgeInsets.all(14),
               decoration: BoxDecoration(
-                color: Colors.amberAccent.withValues(alpha: 0.08),
+                color: context.palette.accentText.withValues(alpha: 0.08),
                 borderRadius: BorderRadius.circular(10),
-                border: Border.all(color: Colors.amberAccent.withValues(alpha: 0.3)),
+                border: Border.all(color: context.palette.accentText.withValues(alpha: 0.3)),
               ),
-              child: const Row(
+              child: Row(
                 children: [
-                  Icon(Icons.info_outline, color: Colors.amberAccent, size: 20),
+                  Icon(Icons.info_outline, color: context.palette.accentText, size: 20),
                   SizedBox(width: 10),
                   Expanded(
                     child: Text(
                       'Ruta 1 cargada. Para comparar contra otra alternativa, selecciona otra fecha/camión y presiona "Fijar como Ruta 2 (Comparar)".',
-                      style: TextStyle(color: Colors.amberAccent, fontSize: 11),
+                      style: TextStyle(color: context.palette.accentText, fontSize: 11),
                     ),
                   ),
                 ],
@@ -156,169 +157,179 @@ class RouteComparatorWidget extends StatelessWidget {
 
   /// Tabla de Contraste Cara a Cara
   Widget _buildSideBySideComparisonTable(ComparedRouteData a, ComparedRouteData b) {
-    final distDiff = (b.distanceKm - a.distanceKm);
-    final timeDiffMin = b.totalDuration.inMinutes - a.totalDuration.inMinutes;
-    final climbDiff = (b.topography.ascentMeters - a.topography.ascentMeters);
-    final steepDiff = (b.topography.steepClimbKm - a.topography.steepClimbKm);
+    return Builder(
+      builder: (context) {
+        final distDiff = (b.distanceKm - a.distanceKm);
+        final timeDiffMin = b.totalDuration.inMinutes - a.totalDuration.inMinutes;
+        final climbDiff = (b.topography.ascentMeters - a.topography.ascentMeters);
+        final steepDiff = (b.topography.steepClimbKm - a.topography.steepClimbKm);
 
-    return Container(
-      decoration: BoxDecoration(
-        color: const Color(0xFF161B22),
-        borderRadius: BorderRadius.circular(12),
-        border: Border.all(color: Colors.white12),
-      ),
-      child: Column(
-        children: [
-          // Encabezado de columnas
-          Container(
-            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
-            decoration: BoxDecoration(
-              color: Colors.white.withValues(alpha: 0.03),
-              borderRadius: const BorderRadius.vertical(top: Radius.circular(12)),
-            ),
-            child: Row(
-              children: [
-                const Expanded(
-                  flex: 3,
-                  child: Text('MÉTRICA / FACTOR', style: TextStyle(color: Colors.white54, fontSize: 10, fontWeight: FontWeight.bold)),
-                ),
-                Expanded(
-                  flex: 3,
-                  child: Row(
-                    children: [
-                      Container(width: 8, height: 8, decoration: BoxDecoration(color: a.color, shape: BoxShape.circle)),
-                      const SizedBox(width: 6),
-                      Expanded(
-                        child: Text(
-                          a.label,
-                          style: TextStyle(color: a.color, fontSize: 11, fontWeight: FontWeight.bold),
-                          overflow: TextOverflow.ellipsis,
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-                Expanded(
-                  flex: 3,
-                  child: Row(
-                    children: [
-                      Container(width: 8, height: 8, decoration: BoxDecoration(color: b.color, shape: BoxShape.circle)),
-                      const SizedBox(width: 6),
-                      Expanded(
-                        child: Text(
-                          b.label,
-                          style: TextStyle(color: b.color, fontSize: 11, fontWeight: FontWeight.bold),
-                          overflow: TextOverflow.ellipsis,
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-                const Expanded(
-                  flex: 3,
-                  child: Text('DIFERENCIA (B vs A)', style: TextStyle(color: Colors.white54, fontSize: 10, fontWeight: FontWeight.bold)),
-                ),
-              ],
-            ),
+        return Container(
+          decoration: BoxDecoration(
+            color: context.palette.bgSurface,
+            borderRadius: BorderRadius.circular(12),
+            border: Border.all(color: context.palette.borderSubtle),
           ),
-          const Divider(height: 1, color: Colors.white10),
+          child: Column(
+            children: [
+              // Encabezado de columnas
+              Container(
+                padding: EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+                decoration: BoxDecoration(
+                  color: context.palette.bgSurfaceElevated,
+                  borderRadius: const BorderRadius.vertical(top: Radius.circular(12)),
+                ),
+                child: Row(
+                  children: [
+                    Expanded(
+                      flex: 3,
+                      child: Text('MÉTRICA / FACTOR', style: TextStyle(color: context.palette.textMuted, fontSize: 10, fontWeight: FontWeight.bold)),
+                    ),
+                    Expanded(
+                      flex: 3,
+                      child: Row(
+                        children: [
+                          Container(width: 8, height: 8, decoration: BoxDecoration(color: a.color, shape: BoxShape.circle)),
+                          SizedBox(width: 6),
+                          Expanded(
+                            child: Text(
+                              a.label,
+                              style: TextStyle(color: a.color, fontSize: 11, fontWeight: FontWeight.bold),
+                              overflow: TextOverflow.ellipsis,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                    Expanded(
+                      flex: 3,
+                      child: Row(
+                        children: [
+                          Container(width: 8, height: 8, decoration: BoxDecoration(color: b.color, shape: BoxShape.circle)),
+                          SizedBox(width: 6),
+                          Expanded(
+                            child: Text(
+                              b.label,
+                              style: TextStyle(color: b.color, fontSize: 11, fontWeight: FontWeight.bold),
+                              overflow: TextOverflow.ellipsis,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                    Expanded(
+                      flex: 3,
+                      child: Text('DIFERENCIA (B vs A)', style: TextStyle(color: context.palette.textMuted, fontSize: 10, fontWeight: FontWeight.bold)),
+                    ),
+                  ],
+                ),
+              ),
+              Divider(height: 1, color: context.palette.borderSubtle),
 
-          // Filas
-          _buildMetricRow('Distancia Total', '${a.distanceKm.toStringAsFixed(1)} km', '${b.distanceKm.toStringAsFixed(1)} km',
-              '${distDiff >= 0 ? "+" : ""}${distDiff.toStringAsFixed(1)} km', distDiff <= 0),
-          _buildMetricRow('Tiempo de Viaje', _formatDuration(a.totalDuration), _formatDuration(b.totalDuration),
-              '${timeDiffMin >= 0 ? "+" : ""}$timeDiffMin min', timeDiffMin <= 0),
-          _buildMetricRow('Velocidad Promedio', '${a.avgSpeed.toStringAsFixed(0)} km/h', '${b.avgSpeed.toStringAsFixed(0)} km/h',
-              '${(b.avgSpeed - a.avgSpeed) >= 0 ? "+" : ""}${(b.avgSpeed - a.avgSpeed).toStringAsFixed(0)} km/h', b.avgSpeed >= a.avgSpeed),
-          _buildMetricRow('Desnivel Subida (+Δz)', '+${a.topography.ascentMeters.toStringAsFixed(0)} m', '+${b.topography.ascentMeters.toStringAsFixed(0)} m',
-              '${climbDiff >= 0 ? "+" : ""}${climbDiff.toStringAsFixed(0)} m', climbDiff <= 0),
-          _buildMetricRow('Km en Subida Fuerte (>3.5%)', '${a.topography.steepClimbKm.toStringAsFixed(1)} km', '${b.topography.steepClimbKm.toStringAsFixed(1)} km',
-              '${steepDiff >= 0 ? "+" : ""}${steepDiff.toStringAsFixed(1)} km', steepDiff <= 0),
-          _buildMetricRow('Rampas Críticas (Cuestas)', '${a.topography.criticalRamps.length} cuestas', '${b.topography.criticalRamps.length} cuestas',
-              '${b.topography.criticalRamps.length - a.topography.criticalRamps.length} cuestas', b.topography.criticalRamps.length <= a.topography.criticalRamps.length),
-          _buildMetricRow('Consumo Est. Diésel', '${a.estimatedLiters.toStringAsFixed(1)} Lts', '${b.estimatedLiters.toStringAsFixed(1)} Lts',
-              '${(b.estimatedLiters - a.estimatedLiters) >= 0 ? "+" : ""}${(b.estimatedLiters - a.estimatedLiters).toStringAsFixed(1)} Lts', (b.estimatedLiters - a.estimatedLiters) <= 0),
-        ],
-      ),
+              // Filas
+              _buildMetricRow('Distancia Total', '${a.distanceKm.toStringAsFixed(1)} km', '${b.distanceKm.toStringAsFixed(1)} km',
+                  '${distDiff >= 0 ? "+" : ""}${distDiff.toStringAsFixed(1)} km', distDiff <= 0),
+              _buildMetricRow('Tiempo de Viaje', _formatDuration(a.totalDuration), _formatDuration(b.totalDuration),
+                  '${timeDiffMin >= 0 ? "+" : ""}$timeDiffMin min', timeDiffMin <= 0),
+              _buildMetricRow('Velocidad Promedio', '${a.avgSpeed.toStringAsFixed(0)} km/h', '${b.avgSpeed.toStringAsFixed(0)} km/h',
+                  '${(b.avgSpeed - a.avgSpeed) >= 0 ? "+" : ""}${(b.avgSpeed - a.avgSpeed).toStringAsFixed(0)} km/h', b.avgSpeed >= a.avgSpeed),
+              _buildMetricRow('Desnivel Subida (+Δz)', '+${a.topography.ascentMeters.toStringAsFixed(0)} m', '+${b.topography.ascentMeters.toStringAsFixed(0)} m',
+                  '${climbDiff >= 0 ? "+" : ""}${climbDiff.toStringAsFixed(0)} m', climbDiff <= 0),
+              _buildMetricRow('Km en Subida Fuerte (>3.5%)', '${a.topography.steepClimbKm.toStringAsFixed(1)} km', '${b.topography.steepClimbKm.toStringAsFixed(1)} km',
+                  '${steepDiff >= 0 ? "+" : ""}${steepDiff.toStringAsFixed(1)} km', steepDiff <= 0),
+              _buildMetricRow('Rampas Críticas (Cuestas)', '${a.topography.criticalRamps.length} cuestas', '${b.topography.criticalRamps.length} cuestas',
+                  '${b.topography.criticalRamps.length - a.topography.criticalRamps.length} cuestas', b.topography.criticalRamps.length <= a.topography.criticalRamps.length),
+              _buildMetricRow('Consumo Est. Diésel', '${a.estimatedLiters.toStringAsFixed(1)} Lts', '${b.estimatedLiters.toStringAsFixed(1)} Lts',
+                  '${(b.estimatedLiters - a.estimatedLiters) >= 0 ? "+" : ""}${(b.estimatedLiters - a.estimatedLiters).toStringAsFixed(1)} Lts', (b.estimatedLiters - a.estimatedLiters) <= 0),
+            ],
+          ),
+        );
+      },
     );
   }
 
   Widget _buildMetricRow(String title, String valA, String valB, String diff, bool isGoodForB) {
-    return Padding(
-      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
-      child: Row(
-        children: [
-          Expanded(flex: 3, child: Text(title, style: const TextStyle(color: Colors.white70, fontSize: 11))),
-          Expanded(flex: 3, child: Text(valA, style: const TextStyle(color: Colors.white, fontSize: 12, fontWeight: FontWeight.bold))),
-          Expanded(flex: 3, child: Text(valB, style: const TextStyle(color: Colors.white, fontSize: 12, fontWeight: FontWeight.bold))),
-          Expanded(
-            flex: 3,
-            child: Container(
-              padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-              decoration: BoxDecoration(
-                color: (isGoodForB ? Colors.greenAccent : Colors.redAccent).withValues(alpha: 0.1),
-                borderRadius: BorderRadius.circular(4),
-              ),
-              child: Text(
-                diff,
-                style: TextStyle(
-                  color: isGoodForB ? Colors.greenAccent : Colors.redAccent,
-                  fontSize: 11,
-                  fontWeight: FontWeight.bold,
+    return Builder(
+      builder: (context) => Padding(
+        padding: EdgeInsets.symmetric(horizontal: 16, vertical: 10),
+        child: Row(
+          children: [
+            Expanded(flex: 3, child: Text(title, style: TextStyle(color: context.palette.textSecondary, fontSize: 11))),
+            Expanded(flex: 3, child: Text(valA, style: TextStyle(color: context.palette.textPrimary, fontSize: 12, fontWeight: FontWeight.bold))),
+            Expanded(flex: 3, child: Text(valB, style: TextStyle(color: context.palette.textPrimary, fontSize: 12, fontWeight: FontWeight.bold))),
+            Expanded(
+              flex: 3,
+              child: Container(
+                padding: EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                decoration: BoxDecoration(
+                  color: isGoodForB ? context.palette.successSoft : context.palette.dangerSoft,
+                  borderRadius: BorderRadius.circular(4),
+                ),
+                child: Text(
+                  diff,
+                  style: TextStyle(
+                    color: isGoodForB ? context.palette.successText : context.palette.dangerText,
+                    fontSize: 11,
+                    fontWeight: FontWeight.bold,
+                  ),
                 ),
               ),
             ),
-          ),
-        ],
+          ],
+        ),
       ),
     );
   }
 
   /// Tarjeta de Veredicto Operacional
   Widget _buildVerdictCard(ComparedRouteData a, ComparedRouteData b) {
-    final distDiff = (b.distanceKm - a.distanceKm).abs();
-    final climbDiff = (b.topography.ascentMeters - a.topography.ascentMeters).abs();
-    final isAShorter = a.distanceKm < b.distanceKm;
-    final isAFlatter = a.topography.ascentMeters < b.topography.ascentMeters;
+    return Builder(
+      builder: (context) {
+        final distDiff = (b.distanceKm - a.distanceKm).abs();
+        final climbDiff = (b.topography.ascentMeters - a.topography.ascentMeters).abs();
+        final isAShorter = a.distanceKm < b.distanceKm;
+        final isAFlatter = a.topography.ascentMeters < b.topography.ascentMeters;
 
-    String recommendation = '';
-    if (isAShorter && isAFlatter) {
-      recommendation = '🏆 La Ruta 1 (${a.label}) es objetivamente superior en todos los aspectos: es $distDiff km más corta y acumula $climbDiff m menos de subida.';
-    } else if (!isAShorter && !isAFlatter) {
-      recommendation = '🏆 La Ruta 2 (${b.label}) es objetivamente superior en todos los aspectos: es $distDiff km más corta y acumula $climbDiff m menos de subida.';
-    } else {
-      final shorterRoute = isAShorter ? 'Ruta 1 (${a.label})' : 'Ruta 2 (${b.label})';
-      final flatterRoute = isAFlatter ? 'Ruta 1 (${a.label})' : 'Ruta 2 (${b.label})';
-      recommendation = '⚖️ Compromiso Topográfico vs Distancia: $shorterRoute ahorra $distDiff km en odómetro, pero $flatterRoute tiene $climbDiff m menos de esfuerzo en cuestas. Para camión CARGADO (45 ton) conviene $flatterRoute para evitar sobreconsumo de inyección en subida; para camión VACÍO conviene $shorterRoute por menor desgaste kilométrico.';
-    }
+        String recommendation = '';
+        if (isAShorter && isAFlatter) {
+          recommendation = '🏆 La Ruta 1 (${a.label}) es objetivamente superior en todos los aspectos: es $distDiff km más corta y acumula $climbDiff m menos de subida.';
+        } else if (!isAShorter && !isAFlatter) {
+          recommendation = '🏆 La Ruta 2 (${b.label}) es objetivamente superior en todos los aspectos: es $distDiff km más corta y acumula $climbDiff m menos de subida.';
+        } else {
+          final shorterRoute = isAShorter ? 'Ruta 1 (${a.label})' : 'Ruta 2 (${b.label})';
+          final flatterRoute = isAFlatter ? 'Ruta 1 (${a.label})' : 'Ruta 2 (${b.label})';
+          recommendation = '⚖️ Compromiso Topográfico vs Distancia: $shorterRoute ahorra $distDiff km en odómetro, pero $flatterRoute tiene $climbDiff m menos de esfuerzo en cuestas. Para camión CARGADO (45 ton) conviene $flatterRoute para evitar sobreconsumo de inyección en subida; para camión VACÍO conviene $shorterRoute por menor desgaste kilométrico.';
+        }
 
-    return Container(
-      padding: const EdgeInsets.all(14),
-      decoration: BoxDecoration(
-        color: const Color(0xFF0D2818),
-        borderRadius: BorderRadius.circular(10),
-        border: Border.all(color: Colors.greenAccent.withValues(alpha: 0.35)),
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          const Row(
+        return Container(
+          padding: EdgeInsets.all(14),
+          decoration: BoxDecoration(
+            color: context.palette.successSoft,
+            borderRadius: BorderRadius.circular(10),
+            border: Border.all(color: context.palette.successText.withValues(alpha: 0.35)),
+          ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              Icon(Icons.psychology, color: Colors.greenAccent, size: 18),
-              SizedBox(width: 8),
+              Row(
+                children: [
+                  Icon(Icons.psychology, color: context.palette.successText, size: 18),
+                  SizedBox(width: 8),
+                  Text(
+                    'VEREDICTO ANALÍTICO DE DECISIÓN',
+                    style: TextStyle(color: context.palette.successText, fontSize: 11, fontWeight: FontWeight.bold, letterSpacing: 0.5),
+                  ),
+                ],
+              ),
+              SizedBox(height: 8),
               Text(
-                'VEREDICTO ANALÍTICO DE DECISIÓN',
-                style: TextStyle(color: Colors.greenAccent, fontSize: 11, fontWeight: FontWeight.bold, letterSpacing: 0.5),
+                recommendation,
+                style: TextStyle(color: context.palette.textPrimary, fontSize: 12, height: 1.4),
               ),
             ],
           ),
-          const SizedBox(height: 8),
-          Text(
-            recommendation,
-            style: const TextStyle(color: Colors.white, fontSize: 12, height: 1.4),
-          ),
-        ],
-      ),
+        );
+      },
     );
   }
 

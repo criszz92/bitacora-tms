@@ -6,6 +6,7 @@ import '../../../trips/domain/models/trip_model.dart';
 import '../../../trips/presentation/providers/trip_provider.dart';
 import '../../../auth/domain/models/user_model.dart';
 import '../../../../core/utils/tms_backbone.dart';
+import 'package:bitacora/core/theme/app_theme.dart';
 
 /// Vista del Admin para gestionar rendiciones de viáticos.
 /// Muestra las pendientes primero, permite marcarlas como pagadas.
@@ -18,12 +19,12 @@ class ViaticosAdminView extends ConsumerWidget {
     final viaticosAsync = ref.watch(adminViaticosProvider);
 
     return Padding(
-      padding: const EdgeInsets.all(40),
+      padding: EdgeInsets.all(40),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          const Text('Bandeja de Viáticos',
-              style: TextStyle(fontSize: 28, fontWeight: FontWeight.bold, color: Colors.white)),
+          Text('Bandeja de Viáticos',
+              style: TextStyle(fontSize: 28, fontWeight: FontWeight.bold, color: context.palette.textPrimary)),
           const SizedBox(height: 6),
           const Text(
             'Gestiona las rendiciones enviadas por tus conductores. Haz clic en una rendición para ver el detalle de los viajes realizados.',
@@ -56,7 +57,7 @@ class ViaticosAdminView extends ConsumerWidget {
           const SizedBox(height: 24),
         ],
         if (pagados.isNotEmpty) ...[
-          _sectionHeader('PAGADOS', pagados.length, const Color(0xFFFFFFFF)),
+          _sectionHeader('PAGADOS', pagados.length, context.palette.textSecondary),
           ...pagados.map((v) => _buildViaticoCard(context, ref, v)),
         ],
       ],
@@ -101,10 +102,10 @@ class ViaticosAdminView extends ConsumerWidget {
       onTap: () => _showViaticoDetails(context, ref, v, choferName),
       borderRadius: BorderRadius.circular(12),
       child: Container(
-        margin: const EdgeInsets.only(bottom: 10),
-        padding: const EdgeInsets.all(16),
+        margin: EdgeInsets.only(bottom: 10),
+        padding: EdgeInsets.all(16),
         decoration: BoxDecoration(
-          color: const Color(0xFF1A1A1A),
+          color: context.palette.bgSurface,
           borderRadius: BorderRadius.circular(12),
           border: Border.all(color: color.withValues(alpha: 0.3)),
         ),
@@ -154,8 +155,18 @@ class ViaticosAdminView extends ConsumerWidget {
                     style: TextStyle(fontWeight: FontWeight.bold, fontSize: 12)),
               )
             else
-              const Text('Pagado ✓',
-                  style: TextStyle(color: Color(0xFFFFFFFF), fontWeight: FontWeight.bold)),
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+                decoration: BoxDecoration(
+                  color: context.palette.successSoft,
+                  borderRadius: BorderRadius.circular(999),
+                  border: Border.all(color: context.palette.successText.withValues(alpha: 0.3)),
+                ),
+                child: Text(
+                  'Pagado ✓',
+                  style: TextStyle(color: context.palette.successText, fontWeight: FontWeight.bold, fontSize: 12),
+                ),
+              ),
           ],
         ),
       ),
@@ -171,8 +182,8 @@ class ViaticosAdminView extends ConsumerWidget {
       context: context,
       builder: (ctx) => StatefulBuilder(
         builder: (ctx, setDialogState) => AlertDialog(
-          backgroundColor: const Color(0xFF1E1E1E),
-          title: Text('Rendición: $choferName', style: const TextStyle(color: Colors.white, fontSize: 18)),
+          backgroundColor: context.palette.bgSurfaceElevated,
+          title: Text('Rendición: $choferName', style: TextStyle(color: context.palette.textPrimary, fontSize: 18)),
           content: SizedBox(
             width: 500, // Fijar un ancho para evitar el gris de layout
             child: FutureBuilder<List<TripModel>>(
@@ -237,15 +248,15 @@ class ViaticosAdminView extends ConsumerWidget {
                           return ListTile(
                             contentPadding: EdgeInsets.zero,
                             leading: const Icon(Icons.local_shipping, color: Color(0xFFE0E0E0)),
-                            title: Text('${t.origin} → ${t.destination}', style: const TextStyle(color: Colors.white, fontSize: 13)),
-                            subtitle: Text('${_fmtDate(t.startDate)} · ${(t.totalKm ?? 0).toStringAsFixed(1)} KM · ${t.client.isEmpty ? 'Sin cliente' : t.client}', style: const TextStyle(color: Colors.grey, fontSize: 11)),
+                            title: Text('${t.origin} → ${t.destination}', style: TextStyle(color: context.palette.textPrimary, fontSize: 13)),
+                            subtitle: Text('${_fmtDate(t.startDate)} · ${(t.totalKm ?? 0).toStringAsFixed(1)} KM · ${t.client.isEmpty ? 'Sin cliente' : t.client}', style: TextStyle(color: Colors.grey, fontSize: 11)),
                             trailing: Row(
                               mainAxisSize: MainAxisSize.min,
                               children: [
-                                Text('Viático: $viaticoLabel', style: const TextStyle(color: Colors.greenAccent, fontSize: 12, fontWeight: FontWeight.bold)),
-                                const SizedBox(width: 4),
+                                Text('Viático: $viaticoLabel', style: TextStyle(color: context.palette.successText, fontSize: 12, fontWeight: FontWeight.bold)),
+                                SizedBox(width: 4),
                                 IconButton(
-                                  icon: const Icon(Icons.edit, size: 16, color: Colors.white54),
+                                  icon: Icon(Icons.edit, size: 16, color: context.palette.textMuted),
                                   tooltip: 'Editar KM y Guía',
                                   onPressed: () => _showEditKmAdminDialog(context, ref, t, () {
                                     setDialogState(() {});
@@ -257,17 +268,17 @@ class ViaticosAdminView extends ConsumerWidget {
                         },
                       ),
                     ),
-                  const Divider(color: Colors.grey),
+                  Divider(color: Colors.grey),
                   Padding(
-                    padding: const EdgeInsets.symmetric(vertical: 8.0),
+                    padding: EdgeInsets.symmetric(vertical: 8.0),
                     child: Row(
                       mainAxisAlignment: MainAxisAlignment.spaceBetween,
                       children: [
-                        const Text('Totales:', style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 16)),
+                        Text('Totales:', style: TextStyle(color: context.palette.textPrimary, fontWeight: FontWeight.bold, fontSize: 16)),
                         Column(
                           crossAxisAlignment: CrossAxisAlignment.end,
                           children: [
-                            Text('TOTAL VIÁTICOS: \$${totalViatico.toStringAsFixed(0)}', style: const TextStyle(color: Colors.greenAccent, fontSize: 16, fontWeight: FontWeight.bold)),
+                            Text('TOTAL VIÁTICOS: \$${totalViatico.toStringAsFixed(0)}', style: TextStyle(color: context.palette.successText, fontSize: 16, fontWeight: FontWeight.bold)),
                           ],
                         )
                       ],
@@ -307,8 +318,8 @@ class ViaticosAdminView extends ConsumerWidget {
     final confirm = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
-        backgroundColor: const Color(0xFF1E1E1E),
-        title: const Text('Eliminar Rendición', style: TextStyle(color: Colors.white)),
+        backgroundColor: context.palette.bgSurfaceElevated,
+        title: Text('Eliminar Rendición', style: TextStyle(color: context.palette.textPrimary)),
         content: const Text(
           '¿Estás seguro de que deseas eliminar esta rendición pendiente?\n\nAl eliminarla, el conductor podrá volver a solicitar viáticos para estos días.',
           style: TextStyle(color: Colors.grey),
@@ -342,7 +353,7 @@ class ViaticosAdminView extends ConsumerWidget {
     final confirm = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
-        backgroundColor: const Color(0xFF1E1E1E),
+        backgroundColor: context.palette.bgSurfaceElevated,
         title: const Text('Confirmar Pago'),
         content: Text(
           '¿Confirmas el pago de la rendición del periodo\n${_fmtDate(v.fechaInicio)} al ${_fmtDate(v.fechaFin)}?\n\nEl conductor verá el cambio inmediatamente.',
@@ -416,29 +427,29 @@ class ViaticosAdminView extends ConsumerWidget {
     showDialog(
       context: context,
       builder: (ctx) => AlertDialog(
-        backgroundColor: const Color(0xFF1E1E1E),
-        title: const Text('Editar Kilometraje / Guía', style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold)),
+        backgroundColor: context.palette.bgSurfaceElevated,
+        title: Text('Editar Kilometraje / Guía', style: TextStyle(color: context.palette.textPrimary, fontWeight: FontWeight.bold)),
         content: Form(
           key: formKey,
           child: Column(
             mainAxisSize: MainAxisSize.min,
             children: [
-              Text('${t.origin} → ${t.destination}', style: const TextStyle(color: Colors.grey, fontSize: 13)),
-              const SizedBox(height: 16),
+              Text('${t.origin} → ${t.destination}', style: TextStyle(color: Colors.grey, fontSize: 13)),
+              SizedBox(height: 16),
               TextFormField(
                 controller: guideCtrl,
-                style: const TextStyle(color: Colors.white),
-                decoration: const InputDecoration(
+                style: TextStyle(color: context.palette.textPrimary),
+                decoration: InputDecoration(
                   labelText: 'Nº Guía',
                   filled: true,
                   fillColor: Colors.black26,
                 ),
               ),
-              const SizedBox(height: 16),
+              SizedBox(height: 16),
               TextFormField(
                 controller: kmCtrl,
                 keyboardType: const TextInputType.numberWithOptions(decimal: true),
-                style: const TextStyle(color: Colors.white),
+                style: TextStyle(color: context.palette.textPrimary),
                 decoration: const InputDecoration(
                   labelText: 'Kilómetros aprox.',
                   suffixText: 'KM',

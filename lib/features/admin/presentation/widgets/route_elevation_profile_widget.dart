@@ -1,6 +1,7 @@
 import 'dart:math' as math;
 import 'package:flutter/material.dart';
 import '../../../trips/domain/services/route_mission_service.dart';
+import 'package:bitacora/core/theme/app_theme.dart';
 
 /// Widget de Perfil de Elevación Interactivo Punto a Punto
 /// Muestra el gráfico continuo de altitud, cotas msnm, pendientes % y rampas críticas.
@@ -14,7 +15,7 @@ class RouteElevationProfileWidget extends StatefulWidget {
     super.key,
     required this.analysis,
     this.routeTitle = 'Perfil Topográfico de Ruta',
-    this.primaryColor = Colors.cyanAccent,
+    this.primaryColor = const Color(0xFF0369A1),
     this.onPointHover,
   });
 
@@ -30,16 +31,16 @@ class _RouteElevationProfileWidgetState extends State<RouteElevationProfileWidge
     final pts = widget.analysis.points;
     if (pts.isEmpty) {
       return Container(
-        padding: const EdgeInsets.all(16),
+        padding: EdgeInsets.all(16),
         decoration: BoxDecoration(
-          color: const Color(0xFF161B22),
+          color: context.palette.bgSurface,
           borderRadius: BorderRadius.circular(12),
-          border: Border.all(color: Colors.white10),
+          border: Border.all(color: context.palette.borderSubtle),
         ),
-        child: const Center(
+        child: Center(
           child: Text(
             'Sin puntos de elevación disponibles para graficar',
-            style: TextStyle(color: Colors.white38, fontSize: 12),
+            style: TextStyle(color: context.palette.textMuted, fontSize: 12),
           ),
         ),
       );
@@ -50,9 +51,9 @@ class _RouteElevationProfileWidgetState extends State<RouteElevationProfileWidge
         : null;
 
     return Container(
-      padding: const EdgeInsets.all(16),
+      padding: EdgeInsets.all(16),
       decoration: BoxDecoration(
-        color: const Color(0xFF161B22),
+        color: context.palette.bgSurface,
         borderRadius: BorderRadius.circular(12),
         border: Border.all(color: widget.primaryColor.withValues(alpha: 0.3)),
       ),
@@ -80,34 +81,34 @@ class _RouteElevationProfileWidgetState extends State<RouteElevationProfileWidge
               ),
               Text(
                 '${widget.analysis.totalDistanceKm.toStringAsFixed(1)} km • Cotas: ${widget.analysis.minAltitude.toStringAsFixed(0)}m - ${widget.analysis.maxAltitude.toStringAsFixed(0)}m',
-                style: const TextStyle(color: Colors.white60, fontSize: 11),
+                style: TextStyle(color: context.palette.textSecondary, fontSize: 11),
               ),
             ],
           ),
 
-          const SizedBox(height: 12),
+          SizedBox(height: 12),
 
           // Información interactiva del punto seleccionado al pasar el mouse/tocar
           Container(
             padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
             decoration: BoxDecoration(
-              color: Colors.black38,
+              color: context.palette.bgSurfaceElevated,
               borderRadius: BorderRadius.circular(8),
-              border: Border.all(color: Colors.white10),
+              border: Border.all(color: context.palette.borderSubtle),
             ),
             child: Row(
               mainAxisAlignment: MainAxisAlignment.spaceBetween,
               children: [
                 Row(
                   children: [
-                    const Icon(Icons.pin_drop, size: 14, color: Colors.white54),
+                    Icon(Icons.pin_drop, size: 14, color: context.palette.textSecondary),
                     const SizedBox(width: 6),
                     Text(
                       hoveredPoint != null
                           ? 'Km ${hoveredPoint.distanceKm.toStringAsFixed(1)}'
                           : 'Pasa el cursor sobre el gráfico para ver el detalle punto a punto',
                       style: TextStyle(
-                        color: hoveredPoint != null ? Colors.white : Colors.white54,
+                        color: hoveredPoint != null ? context.palette.textPrimary : context.palette.textSecondary,
                         fontSize: 11,
                         fontWeight: hoveredPoint != null ? FontWeight.bold : FontWeight.normal,
                       ),
@@ -117,19 +118,19 @@ class _RouteElevationProfileWidgetState extends State<RouteElevationProfileWidge
                 if (hoveredPoint != null) ...[
                   Row(
                     children: [
-                      const Text('Altitud: ', style: TextStyle(color: Colors.white54, fontSize: 11)),
+                      Text('Altitud: ', style: TextStyle(color: context.palette.textMuted, fontSize: 11)),
                       Text(
                         '${hoveredPoint.altitudeMeters.toStringAsFixed(0)} msnm',
-                        style: const TextStyle(color: Colors.white, fontSize: 11, fontWeight: FontWeight.bold),
+                        style: TextStyle(color: context.palette.textPrimary, fontSize: 11, fontWeight: FontWeight.bold),
                       ),
-                      const SizedBox(width: 12),
-                      const Text('Pendiente: ', style: TextStyle(color: Colors.white54, fontSize: 11)),
+                      SizedBox(width: 12),
+                      Text('Pendiente: ', style: TextStyle(color: context.palette.textMuted, fontSize: 11)),
                       Text(
                         '${hoveredPoint.gradePercent >= 0 ? "+" : ""}${hoveredPoint.gradePercent.toStringAsFixed(1)}%',
                         style: TextStyle(
                           color: hoveredPoint.gradePercent > 3.5
                               ? Colors.redAccent
-                              : (hoveredPoint.gradePercent < -3.5 ? Colors.orangeAccent : Colors.greenAccent),
+                              : (hoveredPoint.gradePercent < -3.5 ? Colors.orangeAccent : context.palette.successText),
                           fontSize: 11,
                           fontWeight: FontWeight.bold,
                         ),
@@ -174,24 +175,24 @@ class _RouteElevationProfileWidgetState extends State<RouteElevationProfileWidge
             ),
           ),
 
-          const SizedBox(height: 12),
+          SizedBox(height: 12),
 
           // Desglose de Esfuerzo de Motor por Kilómetros
           Container(
-            padding: const EdgeInsets.all(10),
+            padding: EdgeInsets.all(10),
             decoration: BoxDecoration(
-              color: Colors.white.withValues(alpha: 0.03),
+              color: context.palette.borderSubtle.withValues(alpha: 0.45),
               borderRadius: BorderRadius.circular(8),
-              border: Border.all(color: Colors.white10),
+              border: Border.all(color: context.palette.borderSubtle),
             ),
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                const Text(
+                Text(
                   'DESGLOSE DE PENDIENTES & CONDICIÓN DE MARCHA',
-                  style: TextStyle(color: Colors.white54, fontSize: 9.5, fontWeight: FontWeight.bold, letterSpacing: 0.5),
+                  style: TextStyle(color: context.palette.textMuted, fontSize: 9.5, fontWeight: FontWeight.bold, letterSpacing: 0.5),
                 ),
-                const SizedBox(height: 8),
+                SizedBox(height: 8),
                 Row(
                   children: [
                     _buildGradePill(
@@ -200,18 +201,18 @@ class _RouteElevationProfileWidgetState extends State<RouteElevationProfileWidge
                       color: Colors.redAccent,
                       totalKm: widget.analysis.totalDistanceKm,
                     ),
-                    const SizedBox(width: 8),
+                    SizedBox(width: 8),
                     _buildGradePill(
                       label: 'Subida Moderada (1.5% - 3.5%)',
                       km: widget.analysis.moderateClimbKm,
-                      color: Colors.amberAccent,
+                      color: context.palette.accentText,
                       totalKm: widget.analysis.totalDistanceKm,
                     ),
-                    const SizedBox(width: 8),
+                    SizedBox(width: 8),
                     _buildGradePill(
                       label: 'Plano (-1.5% a +1.5%)',
                       km: widget.analysis.flatKm,
-                      color: Colors.greenAccent,
+                      color: context.palette.successText,
                       totalKm: widget.analysis.totalDistanceKm,
                     ),
                     const SizedBox(width: 8),
@@ -259,7 +260,7 @@ class _RouteElevationProfileWidgetState extends State<RouteElevationProfileWidge
                         children: [
                           Text(
                             '• ${ramp.label} (${ramp.lengthKm.toStringAsFixed(1)} km)',
-                            style: const TextStyle(color: Colors.white, fontSize: 11),
+                            style: TextStyle(color: context.palette.textPrimary, fontSize: 11),
                           ),
                           Text(
                             '+${ramp.elevationGainMeters.toStringAsFixed(0)}m  (Pend. máx: ${ramp.maxGradePercent.toStringAsFixed(1)}%)',
@@ -300,7 +301,7 @@ class _RouteElevationProfileWidgetState extends State<RouteElevationProfileWidge
             const SizedBox(height: 2),
             Text(
               '${km.toStringAsFixed(1)} km ($pct%)',
-              style: const TextStyle(color: Colors.white, fontSize: 11, fontWeight: FontWeight.bold),
+              style: TextStyle(color: context.palette.textPrimary, fontSize: 11, fontWeight: FontWeight.bold),
             ),
           ],
         ),
@@ -414,7 +415,7 @@ class _ElevationCurvePainter extends CustomPainter {
     if (hoveredIndex != null && hoveredIndex! >= 0 && hoveredIndex! < points.length) {
       final hoverOffset = getPointOffset(hoveredIndex!);
       final cursorPaint = Paint()
-        ..color = Colors.white54
+        ..color = Colors.grey.withValues(alpha: 0.45)
         ..style = PaintingStyle.stroke
         ..strokeWidth = 1.0;
 

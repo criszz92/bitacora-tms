@@ -77,7 +77,7 @@ class _FleetAnnouncementsAdminViewState extends ConsumerState<FleetAnnouncements
     return Scaffold(
       backgroundColor: Colors.transparent,
       body: Padding(
-        padding: const EdgeInsets.all(24.0),
+        padding: EdgeInsets.all(24.0),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
@@ -88,23 +88,23 @@ class _FleetAnnouncementsAdminViewState extends ConsumerState<FleetAnnouncements
                 Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    const Text(
+                    Text(
                       '📢 Despacho & Avisos Masivos a la Flota',
-                      style: TextStyle(fontSize: 22, fontWeight: FontWeight.bold, color: Colors.white),
+                      style: TextStyle(fontSize: 22, fontWeight: FontWeight.bold, color: context.palette.textPrimary),
                     ),
-                    const SizedBox(height: 4),
+                    SizedBox(height: 4),
                     Text(
                       'Emite directrices operacionales y consulta qué choferes han confirmado lectura en cabina.',
-                      style: TextStyle(color: Colors.white.withValues(alpha: 0.6), fontSize: 13),
+                      style: TextStyle(color: context.palette.textMuted, fontSize: 13),
                     ),
                   ],
                 ),
                 Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+                  padding: EdgeInsets.symmetric(horizontal: 14, vertical: 8),
                   decoration: BoxDecoration(
-                    color: const Color(0xFF1E242E),
+                    color: context.palette.bgSurfaceElevated,
                     borderRadius: BorderRadius.circular(10),
-                    border: Border.all(color: Colors.white12),
+                    border: Border.all(color: context.palette.borderSubtle),
                   ),
                   child: Row(
                     children: [
@@ -112,47 +112,47 @@ class _FleetAnnouncementsAdminViewState extends ConsumerState<FleetAnnouncements
                       const SizedBox(width: 8),
                       Text(
                         'Empresa: ${companyId.toUpperCase()}',
-                        style: const TextStyle(fontWeight: FontWeight.bold, color: Colors.white),
+                        style: TextStyle(fontWeight: FontWeight.bold, color: context.palette.textPrimary),
                       ),
                     ],
                   ),
                 ),
               ],
             ),
-            const SizedBox(height: 20),
+            SizedBox(height: 20),
 
             // Formulario de emisión
             Container(
-              padding: const EdgeInsets.all(20),
+              padding: EdgeInsets.all(20),
               decoration: BoxDecoration(
-                color: const Color(0xFF161A22),
+                color: context.palette.bgSurface,
                 borderRadius: BorderRadius.circular(16),
-                border: Border.all(color: Colors.white10),
+                border: Border.all(color: context.palette.borderSubtle),
               ),
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  const Text(
+                  Text(
                     'Redactar Nuevo Comunicado Oficial',
-                    style: TextStyle(fontWeight: FontWeight.bold, fontSize: 15, color: Colors.white),
+                    style: TextStyle(fontWeight: FontWeight.bold, fontSize: 15, color: context.palette.textPrimary),
                   ),
-                  const SizedBox(height: 12),
+                  SizedBox(height: 12),
                   TextField(
                     controller: _announcementController,
                     maxLines: 3,
-                    style: const TextStyle(color: Colors.white),
+                    style: TextStyle(color: context.palette.textPrimary),
                     decoration: InputDecoration(
                       hintText: 'Ej: Puerto Coronel cerrará ventana de stacking a las 23:00 hrs. Todos los camiones con destino Coronel reportar estado por favor.',
-                      hintStyle: const TextStyle(color: Colors.white30),
+                      hintStyle: TextStyle(color: context.palette.textMuted),
                       filled: true,
-                      fillColor: const Color(0xFF1F2530),
+                      fillColor: context.palette.bgSurfaceElevated,
                       border: OutlineInputBorder(
                         borderRadius: BorderRadius.circular(12),
                         borderSide: BorderSide.none,
                       ),
                     ),
                   ),
-                  const SizedBox(height: 14),
+                  SizedBox(height: 14),
                   Row(
                     mainAxisAlignment: MainAxisAlignment.spaceBetween,
                     children: [
@@ -163,11 +163,11 @@ class _FleetAnnouncementsAdminViewState extends ConsumerState<FleetAnnouncements
                             activeThumbColor: Colors.redAccent,
                             onChanged: (val) => setState(() => _isUrgent = val),
                           ),
-                          const SizedBox(width: 6),
+                          SizedBox(width: 6),
                           Text(
                             _isUrgent ? 'URGENTE (Alerta sonora prioritaria en teléfonos)' : 'Prioridad Normal',
                             style: TextStyle(
-                              color: _isUrgent ? Colors.redAccent : Colors.white70,
+                              color: _isUrgent ? Colors.redAccent : context.palette.textSecondary,
                               fontWeight: _isUrgent ? FontWeight.bold : FontWeight.normal,
                               fontSize: 13,
                             ),
@@ -178,16 +178,16 @@ class _FleetAnnouncementsAdminViewState extends ConsumerState<FleetAnnouncements
                         style: ElevatedButton.styleFrom(
                           backgroundColor: _isUrgent ? Colors.redAccent : AppColors.primary,
                           foregroundColor: Colors.black,
-                          padding: const EdgeInsets.symmetric(horizontal: 22, vertical: 14),
+                          padding: EdgeInsets.symmetric(horizontal: 22, vertical: 14),
                           shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
                         ),
                         onPressed: _isSending ? null : () => _sendBroadcast(companyId, user),
                         icon: _isSending
-                            ? const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2))
-                            : const Icon(Icons.send_rounded, size: 20),
+                            ? SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2))
+                            : Icon(Icons.send_rounded, size: 20),
                         label: Text(
                           _isSending ? 'Emitiendo...' : 'Transmitir a Flota',
-                          style: const TextStyle(fontWeight: FontWeight.bold),
+                          style: TextStyle(fontWeight: FontWeight.bold),
                         ),
                       ),
                     ],
@@ -195,12 +195,12 @@ class _FleetAnnouncementsAdminViewState extends ConsumerState<FleetAnnouncements
                 ],
               ),
             ),
-            const SizedBox(height: 24),
+            SizedBox(height: 24),
 
             // Lista y Métricas de confirmación de lectura
-            const Text(
+            Text(
               'Historial de Comunicados y Métricas de Lectura',
-              style: TextStyle(fontSize: 17, fontWeight: FontWeight.bold, color: Colors.white),
+              style: TextStyle(fontSize: 17, fontWeight: FontWeight.bold, color: context.palette.textPrimary),
             ),
             const SizedBox(height: 12),
 
@@ -213,7 +213,7 @@ class _FleetAnnouncementsAdminViewState extends ConsumerState<FleetAnnouncements
                     return Center(
                       child: Text(
                         'No hay comunicados registrados aún.',
-                        style: TextStyle(color: Colors.white.withValues(alpha: 0.4)),
+                        style: TextStyle(color: context.palette.textMuted),
                       ),
                     );
                   }
@@ -225,20 +225,20 @@ class _FleetAnnouncementsAdminViewState extends ConsumerState<FleetAnnouncements
                       final readCount = msg.readBy.length;
 
                       return Container(
-                        margin: const EdgeInsets.only(bottom: 12),
-                        padding: const EdgeInsets.all(16),
+                        margin: EdgeInsets.only(bottom: 12),
+                        padding: EdgeInsets.all(16),
                         decoration: BoxDecoration(
-                          color: const Color(0xFF161A22),
+                          color: context.palette.bgSurface,
                           borderRadius: BorderRadius.circular(14),
                           border: Border.all(
-                            color: msg.isUrgent ? Colors.redAccent.withValues(alpha: 0.5) : Colors.white12,
+                            color: msg.isUrgent ? Colors.redAccent.withValues(alpha: 0.5) : context.palette.borderSubtle,
                           ),
                         ),
                         child: Row(
                           crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
                             Container(
-                              padding: const EdgeInsets.all(10),
+                              padding: EdgeInsets.all(10),
                               decoration: BoxDecoration(
                                 color: msg.isUrgent ? Colors.redAccent.withValues(alpha: 0.2) : Colors.amber.withValues(alpha: 0.15),
                                 shape: BoxShape.circle,
@@ -249,7 +249,7 @@ class _FleetAnnouncementsAdminViewState extends ConsumerState<FleetAnnouncements
                                 size: 22,
                               ),
                             ),
-                            const SizedBox(width: 14),
+                            SizedBox(width: 14),
                             Expanded(
                               child: Column(
                                 crossAxisAlignment: CrossAxisAlignment.start,
@@ -267,23 +267,23 @@ class _FleetAnnouncementsAdminViewState extends ConsumerState<FleetAnnouncements
                                       ),
                                       Text(
                                         DateFormat('dd/MM/yyyy HH:mm').format(msg.createdAt),
-                                        style: const TextStyle(color: Colors.white38, fontSize: 12),
+                                        style: TextStyle(color: context.palette.textMuted, fontSize: 12),
                                       ),
                                     ],
                                   ),
-                                  const SizedBox(height: 6),
+                                  SizedBox(height: 6),
                                   Text(
                                     msg.content,
-                                    style: const TextStyle(color: Colors.white, fontSize: 14),
+                                    style: TextStyle(color: context.palette.textPrimary, fontSize: 14),
                                   ),
                                   const SizedBox(height: 10),
                                   Row(
                                     children: [
-                                      const Icon(Icons.people_alt_outlined, size: 16, color: Colors.tealAccent),
+                                      Icon(Icons.people_alt_outlined, size: 16, color: context.palette.successText),
                                       const SizedBox(width: 6),
                                       Text(
                                         '$readCount conductores han confirmado lectura',
-                                        style: const TextStyle(color: Colors.tealAccent, fontSize: 12, fontWeight: FontWeight.bold),
+                                        style: TextStyle(color: context.palette.successText, fontSize: 12, fontWeight: FontWeight.bold),
                                       ),
                                     ],
                                   ),

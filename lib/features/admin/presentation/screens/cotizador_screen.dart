@@ -10,6 +10,7 @@ import '../../../auth/domain/models/user_model.dart';
 import '../../domain/models/cotizacion_model.dart';
 import '../../../../core/utils/number_utils.dart';
 import 'package:intl/intl.dart';
+import 'package:bitacora/core/theme/app_theme.dart';
 
 class CotizadorScreen extends ConsumerStatefulWidget {
   const CotizadorScreen({super.key});
@@ -243,40 +244,40 @@ class _CotizadorScreenState extends ConsumerState<CotizadorScreen> {
     final isMobile = MediaQuery.of(context).size.width < 900;
 
     return SingleChildScrollView(
-      padding: const EdgeInsets.all(40),
+      padding: EdgeInsets.all(40),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           // Header
           Text(formState.editandoId == null ? 'Cotizador de Rutas' : 'Editando Cotización',
-              style: const TextStyle(fontSize: 28, fontWeight: FontWeight.bold, color: Colors.white)),
-          const SizedBox(height: 2),
-          const Text('Calcula la rentabilidad real de un servicio antes de aceptarlo.',
+              style: TextStyle(fontSize: 28, fontWeight: FontWeight.bold, color: context.palette.textPrimary)),
+          SizedBox(height: 2),
+          Text('Calcula la rentabilidad real de un servicio antes de aceptarlo.',
               style: TextStyle(color: Colors.grey, fontSize: 13)),
-          const SizedBox(height: 32),
+          SizedBox(height: 32),
 
           // Main content: Form + Results
           isMobile
               ? Column(children: [
                   _buildFormColumn(vehiclesAsync, choferesAsync, formState),
-                  const SizedBox(height: 24),
+                  SizedBox(height: 24),
                   _buildResultsColumn(result, formState),
                 ])
               : Row(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     Expanded(flex: 5, child: _buildFormColumn(vehiclesAsync, choferesAsync, formState)),
-                    const SizedBox(width: 24),
+                    SizedBox(width: 24),
                     Expanded(flex: 7, child: _buildResultsColumn(result, formState)),
                   ],
                 ),
 
           // Historial
-          const SizedBox(height: 48),
-          const Divider(color: Colors.white10),
-          const SizedBox(height: 24),
-          const Text('Historial de Cotizaciones',
-              style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold, color: Colors.white)),
+          SizedBox(height: 48),
+          Divider(color: context.palette.borderSubtle),
+          SizedBox(height: 24),
+          Text('Historial de Cotizaciones',
+              style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold, color: context.palette.textPrimary)),
           const SizedBox(height: 16),
           _buildHistorial(cotizacionesAsync, vehiclesAsync.value ?? [], choferesAsync.value ?? []),
         ],
@@ -288,47 +289,47 @@ class _CotizadorScreenState extends ConsumerState<CotizadorScreen> {
 
   Widget _buildFormColumn(AsyncValue<List<VehicleModel>> vehiclesAsync, AsyncValue<List<UserModel>> choferesAsync, CotizadorFormState formState) {
     return Container(
-      padding: const EdgeInsets.all(24),
+      padding: EdgeInsets.all(24),
       decoration: BoxDecoration(
-        color: const Color(0xFF1A1A1A),
+        color: context.palette.bgSurface,
         borderRadius: BorderRadius.circular(20),
-        border: Border.all(color: Colors.white.withValues(alpha: 0.05)),
+        border: Border.all(color: context.palette.borderSubtle.withValues(alpha: 0.45)),
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Row(children: [
-            const Icon(Icons.edit_note, color: Colors.orange, size: 22),
-            const SizedBox(width: 12),
-            const Text('DATOS DEL SERVICIO', style: TextStyle(color: Colors.white70, fontSize: 11, fontWeight: FontWeight.bold, letterSpacing: 1.2)),
+            Icon(Icons.edit_note, color: Colors.orange, size: 22),
+            SizedBox(width: 12),
+            Text('DATOS DEL SERVICIO', style: TextStyle(color: context.palette.textSecondary, fontSize: 11, fontWeight: FontWeight.bold, letterSpacing: 1.2)),
           ]),
-          const SizedBox(height: 24),
+          SizedBox(height: 24),
 
           _buildInputField(_origenCtrl, 'Origen', Icons.location_on_outlined),
-          const SizedBox(height: 16),
+          SizedBox(height: 16),
           _buildInputField(_destinoCtrl, 'Destino', Icons.flag_outlined),
-          const SizedBox(height: 24),
+          SizedBox(height: 24),
 
           Row(children: [
-            const Icon(Icons.business_center_outlined, color: Colors.orange, size: 22),
-            const SizedBox(width: 12),
-            const Text('DATOS DEL CLIENTE', style: TextStyle(color: Colors.white70, fontSize: 11, fontWeight: FontWeight.bold, letterSpacing: 1.2)),
+            Icon(Icons.business_center_outlined, color: Colors.orange, size: 22),
+            SizedBox(width: 12),
+            Text('DATOS DEL CLIENTE', style: TextStyle(color: context.palette.textSecondary, fontSize: 11, fontWeight: FontWeight.bold, letterSpacing: 1.2)),
           ]),
-          const SizedBox(height: 16),
+          SizedBox(height: 16),
           
           _buildInputField(_clienteNombreCtrl, 'Nombre del Cliente', Icons.person_outline),
-          const SizedBox(height: 16),
+          SizedBox(height: 16),
           Row(children: [
             Expanded(child: _buildInputField(_clienteRutCtrl, 'RUT', Icons.badge_outlined)),
-            const SizedBox(width: 12),
+            SizedBox(width: 12),
             Expanded(child: _buildInputField(_clienteContactoCtrl, 'Contacto/Teléfono', Icons.contact_phone_outlined)),
           ]),
-          const SizedBox(height: 24),
+          SizedBox(height: 24),
 
           Row(children: [
-            const Icon(Icons.local_shipping_outlined, color: Colors.orange, size: 22),
-            const SizedBox(width: 12),
-            const Text('DATOS OPERATIVOS', style: TextStyle(color: Colors.white70, fontSize: 11, fontWeight: FontWeight.bold, letterSpacing: 1.2)),
+            Icon(Icons.local_shipping_outlined, color: Colors.orange, size: 22),
+            SizedBox(width: 12),
+            Text('DATOS OPERATIVOS', style: TextStyle(color: context.palette.textSecondary, fontSize: 11, fontWeight: FontWeight.bold, letterSpacing: 1.2)),
           ]),
           const SizedBox(height: 16),
 
@@ -364,18 +365,18 @@ class _CotizadorScreenState extends ConsumerState<CotizadorScreen> {
               },
             ),
           ),
-          const SizedBox(height: 16),
+          SizedBox(height: 16),
 
           Row(children: [
             Expanded(child: _buildNumField(_kmPosicionamientoCtrl, 'KM Posicionamiento')),
-            const SizedBox(width: 12),
+            SizedBox(width: 12),
             Expanded(child: _buildNumField(_kmRutaCtrl, 'KM Ruta')),
           ]),
-          const SizedBox(height: 12),
+          SizedBox(height: 12),
           
           SwitchListTile(
-            title: const Text('Ida y vuelta', style: TextStyle(color: Colors.white, fontSize: 13, fontWeight: FontWeight.bold)),
-            subtitle: Text('Duplica los km de ruta y los peajes. No afecta el posicionamiento.', style: TextStyle(color: Colors.white.withValues(alpha: 0.5), fontSize: 11)),
+            title: Text('Ida y vuelta', style: TextStyle(color: context.palette.textPrimary, fontSize: 13, fontWeight: FontWeight.bold)),
+            subtitle: Text('Duplica los km de ruta y los peajes. No afecta el posicionamiento.', style: TextStyle(color: context.palette.textMuted, fontSize: 11)),
             value: formState.idaYVuelta,
             activeTrackColor: Colors.orange,
             contentPadding: EdgeInsets.zero,
@@ -383,26 +384,26 @@ class _CotizadorScreenState extends ConsumerState<CotizadorScreen> {
               ref.read(cotizadorFormProvider.notifier).updateField(idaYVuelta: val);
             },
           ),
-          const SizedBox(height: 16),
+          SizedBox(height: 16),
 
           // Tarifa destacada
           _buildTarifaField(),
-          const SizedBox(height: 24),
+          SizedBox(height: 24),
 
           // Sección avanzada colapsable
           InkWell(
             onTap: () => setState(() => _showAdvanced = !_showAdvanced),
             child: Container(
-              padding: const EdgeInsets.symmetric(vertical: 12, horizontal: 16),
+              padding: EdgeInsets.symmetric(vertical: 12, horizontal: 16),
               decoration: BoxDecoration(
-                color: Colors.white.withValues(alpha: 0.03),
+                color: context.palette.borderSubtle.withValues(alpha: 0.45),
                 borderRadius: BorderRadius.circular(10),
-                border: Border.all(color: Colors.white12),
+                border: Border.all(color: context.palette.borderSubtle),
               ),
               child: Row(
                 mainAxisAlignment: MainAxisAlignment.spaceBetween,
                 children: [
-                  const Text('Avanzado / Opcionales', style: TextStyle(color: Colors.grey, fontSize: 12, fontWeight: FontWeight.bold)),
+                  Text('Avanzado / Opcionales', style: TextStyle(color: Colors.grey, fontSize: 12, fontWeight: FontWeight.bold)),
                   Icon(_showAdvanced ? Icons.expand_less : Icons.expand_more, color: Colors.grey, size: 18),
                 ],
               ),
@@ -410,36 +411,36 @@ class _CotizadorScreenState extends ConsumerState<CotizadorScreen> {
           ),
 
           if (_showAdvanced) ...[
-            const SizedBox(height: 16),
+            SizedBox(height: 16),
             _buildNumField(_dieselCtrl, 'Precio Diésel Neto (\$)'),
-            const SizedBox(height: 12),
+            SizedBox(height: 12),
             _buildNumField(_peajesCtrl, 'Peajes (\$)'),
-            const SizedBox(height: 12),
+            SizedBox(height: 12),
             _buildNumField(_viaticoCtrl, 'Viático Total del Viaje (\$)'),
             Padding(
-              padding: const EdgeInsets.only(left: 4, top: 4),
+              padding: EdgeInsets.only(left: 4, top: 4),
               child: Text('Ingrese el viático total. Ej: 2 días con pernoctación = 2 × viático largo.',
                   style: TextStyle(color: Colors.white.withValues(alpha: 0.3), fontSize: 10)),
             ),
-            const SizedBox(height: 12),
+            SizedBox(height: 12),
             _buildNumField(_diasCtrl, 'Días del Viaje'),
-            const SizedBox(height: 12),
+            SizedBox(height: 12),
             _buildNumField(_margenCtrl, 'Margen Objetivo (%)'),
           ],
 
-          const SizedBox(height: 24),
+          SizedBox(height: 24),
           Row(children: [
             Expanded(
               child: ElevatedButton.icon(
                 style: ElevatedButton.styleFrom(
                   backgroundColor: Colors.orange,
                   foregroundColor: Colors.white,
-                  padding: const EdgeInsets.symmetric(vertical: 16),
+                  padding: EdgeInsets.symmetric(vertical: 16),
                   shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
                 ),
                 onPressed: _isSaving ? null : _guardarCotizacion,
                 icon: _isSaving 
-                  ? const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white))
+                  ? SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2, color: context.palette.textPrimary))
                   : const Icon(Icons.save_outlined, size: 18),
                 label: Text(formState.editandoId == null ? 'Guardar Cotización' : 'Actualizar Cotización', style: const TextStyle(fontWeight: FontWeight.bold)),
               ),
@@ -471,17 +472,17 @@ class _CotizadorScreenState extends ConsumerState<CotizadorScreen> {
   Widget _buildResultsColumn(Map<String, double>? result, CotizadorFormState formState) {
     if (result == null) {
       return Container(
-        padding: const EdgeInsets.all(40),
+        padding: EdgeInsets.all(40),
         decoration: BoxDecoration(
-          color: const Color(0xFF1A1A1A),
+          color: context.palette.bgSurface,
           borderRadius: BorderRadius.circular(20),
-          border: Border.all(color: Colors.white.withValues(alpha: 0.05)),
+          border: Border.all(color: context.palette.borderSubtle.withValues(alpha: 0.45)),
         ),
-        child: const Center(
+        child: Center(
           child: Column(
             mainAxisSize: MainAxisSize.min,
             children: [
-              Icon(Icons.calculate_outlined, size: 48, color: Colors.white10),
+              Icon(Icons.calculate_outlined, size: 48, color: context.palette.borderSubtle),
               SizedBox(height: 12),
               Text('Selecciona camión y chofer para calcular',
                   style: TextStyle(color: Colors.grey, fontSize: 13)),
@@ -502,7 +503,7 @@ class _CotizadorScreenState extends ConsumerState<CotizadorScreen> {
     Color semaforoColor;
     String semaforoEmoji;
     if (margenPct >= 25) {
-      semaforoColor = Colors.greenAccent;
+      semaforoColor = context.palette.successText;
       semaforoEmoji = '🟢';
     } else if (margenPct >= 10) {
       semaforoColor = Colors.orangeAccent;
@@ -517,35 +518,35 @@ class _CotizadorScreenState extends ConsumerState<CotizadorScreen> {
         // Tarjeta grande: Margen Neto Real
         Container(
           width: double.infinity,
-          padding: const EdgeInsets.all(28),
+          padding: EdgeInsets.all(28),
           decoration: BoxDecoration(
-            color: const Color(0xFF1A1A1A),
+            color: context.palette.bgSurfaceElevated,
             borderRadius: BorderRadius.circular(20),
             border: Border.all(color: semaforoColor.withValues(alpha: 0.3), width: 1.5),
           ),
           child: Column(
             children: [
               Text('$semaforoEmoji  MARGEN NETO REAL',
-                  style: const TextStyle(color: Colors.grey, fontSize: 11, fontWeight: FontWeight.bold, letterSpacing: 1.2)),
+                  style: TextStyle(color: context.palette.textMuted, fontSize: 11, fontWeight: FontWeight.bold, letterSpacing: 1.2)),
               const SizedBox(height: 12),
               Text(_fmt(margenNeto),
-                  style: TextStyle(color: margenNeto >= 0 ? Colors.white : Colors.redAccent, fontSize: 36, fontWeight: FontWeight.bold)),
+                  style: TextStyle(color: margenNeto >= 0 ? context.palette.successText : context.palette.dangerText, fontSize: 36, fontWeight: FontWeight.bold)),
               const SizedBox(height: 6),
               Text('${margenPct.toStringAsFixed(1)}% de la tarifa',
                   style: TextStyle(color: semaforoColor, fontSize: 14, fontWeight: FontWeight.w500)),
             ],
           ),
         ),
-        const SizedBox(height: 16),
+        SizedBox(height: 16),
 
         // Tarifa mínima sugerida
         Container(
           width: double.infinity,
-          padding: const EdgeInsets.all(20),
+          padding: EdgeInsets.all(20),
           decoration: BoxDecoration(
-            color: const Color(0xFF1A1A1A),
+            color: context.palette.bgSurface,
             borderRadius: BorderRadius.circular(16),
-            border: Border.all(color: Colors.white.withValues(alpha: 0.05)),
+            border: Border.all(color: context.palette.borderSubtle.withValues(alpha: 0.45)),
           ),
           child: Row(
             children: [
@@ -554,30 +555,30 @@ class _CotizadorScreenState extends ConsumerState<CotizadorScreen> {
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     Text('Tarifa Mínima Sugerida (margen ${margenObj.toStringAsFixed(0)}%)',
-                        style: const TextStyle(color: Colors.grey, fontSize: 11, fontWeight: FontWeight.bold)),
-                    const SizedBox(height: 8),
+                        style: TextStyle(color: Colors.grey, fontSize: 11, fontWeight: FontWeight.bold)),
+                    SizedBox(height: 8),
                     Text(_fmt(tarifaMinima),
-                        style: const TextStyle(color: Colors.orange, fontSize: 22, fontWeight: FontWeight.bold)),
+                        style: TextStyle(color: Colors.orange, fontSize: 22, fontWeight: FontWeight.bold)),
                   ],
                 ),
               ),
               Container(
-                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                padding: EdgeInsets.symmetric(horizontal: 12, vertical: 8),
                 decoration: BoxDecoration(
                   color: tarifa >= tarifaMinima
-                      ? Colors.greenAccent.withValues(alpha: 0.1)
+                      ? context.palette.successText.withValues(alpha: 0.1)
                       : Colors.redAccent.withValues(alpha: 0.1),
                   borderRadius: BorderRadius.circular(8),
                   border: Border.all(
                     color: tarifa >= tarifaMinima
-                        ? Colors.greenAccent.withValues(alpha: 0.3)
+                        ? context.palette.successText.withValues(alpha: 0.3)
                         : Colors.redAccent.withValues(alpha: 0.3),
                   ),
                 ),
                 child: Text(
                   tarifa >= tarifaMinima ? 'Tarifa rentable ✓' : 'Bajo el mínimo ✗',
                   style: TextStyle(
-                    color: tarifa >= tarifaMinima ? Colors.greenAccent : Colors.redAccent,
+                    color: tarifa >= tarifaMinima ? context.palette.successText : Colors.redAccent,
                     fontSize: 12,
                     fontWeight: FontWeight.bold,
                   ),
@@ -611,19 +612,19 @@ class _CotizadorScreenState extends ConsumerState<CotizadorScreen> {
     final resultadoOperacional = tarifaPropuesta - (r['costoTotalReal'] ?? 0);
 
     return Container(
-      padding: const EdgeInsets.all(24),
+      padding: EdgeInsets.all(24),
       decoration: BoxDecoration(
-        color: const Color(0xFF1A1A1A),
+        color: context.palette.bgSurface,
         borderRadius: BorderRadius.circular(20),
-        border: Border.all(color: Colors.white.withValues(alpha: 0.05)),
+        border: Border.all(color: context.palette.borderSubtle.withValues(alpha: 0.45)),
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Row(children: [
-            const Icon(Icons.analytics_outlined, color: Colors.orange, size: 20),
-            const SizedBox(width: 12),
-            const Text('DESGLOSE QUIRÚRGICO', style: TextStyle(color: Colors.white70, fontSize: 11, fontWeight: FontWeight.bold, letterSpacing: 1.2)),
+            Icon(Icons.analytics_outlined, color: Colors.orange, size: 20),
+            SizedBox(width: 12),
+            Text('DESGLOSE QUIRÚRGICO', style: TextStyle(color: context.palette.textSecondary, fontSize: 11, fontWeight: FontWeight.bold, letterSpacing: 1.2)),
           ]),
           const SizedBox(height: 20),
 
@@ -635,44 +636,48 @@ class _CotizadorScreenState extends ConsumerState<CotizadorScreen> {
           _desgloseRow('(–) Viático', -viatico, isNegative: true),
           _desgloseRow('(–) Mantenimiento (provisión)', -(r['mantenimiento'] ?? 0), isNegative: true),
           _desgloseRow('(–) Costo fijo chofer (${ref.read(cotizadorFormProvider).diasViaje}d)', -(r['costoFijoChofer'] ?? 0), isNegative: true),
-          const Divider(color: Colors.white10, height: 24),
+          Divider(color: context.palette.borderSubtle, height: 24),
           _desgloseRow('= Resultado Operacional', resultadoOperacional, isBold: true),
-          const SizedBox(height: 8),
+          SizedBox(height: 8),
           _desgloseRow('(+) Crédito IVA combustible', r['creditoIvaCombustible'] ?? 0, isHighlight: true),
           _desgloseRow('(+) Recuperación Ley 19.764', r['recuperacionLey19764'] ?? 0, isHighlight: true),
           _desgloseRow('(–) IVA Débito', -(r['ivaDebito'] ?? 0), isNegative: true),
-          const Divider(color: Colors.orange, height: 24, thickness: 0.5),
+          Divider(color: Colors.orange, height: 24, thickness: 0.5),
           _desgloseRow('= Margen Neto Real (al bolsillo)', r['margenNetoReal'] ?? 0, isBold: true,
-              customColor: (r['margenNetoReal'] ?? 0) >= 0 ? Colors.greenAccent : Colors.redAccent),
+              customColor: (r['margenNetoReal'] ?? 0) >= 0 ? context.palette.successText : Colors.redAccent),
         ],
       ),
     );
   }
 
   Widget _desgloseRow(String label, double value, {bool isNegative = false, bool isPositive = false, bool isHighlight = false, bool isBold = false, Color? customColor}) {
-    Color textColor = Colors.white;
-    if (isNegative) textColor = Colors.redAccent;
-    if (isPositive) textColor = Colors.white;
-    if (isHighlight) textColor = Colors.orange;
-    if (customColor != null) textColor = customColor;
+    return Builder(
+      builder: (context) {
+        Color textColor = context.palette.textPrimary;
+        if (isNegative) textColor = context.palette.dangerText;
+        if (isPositive) textColor = context.palette.successText;
+        if (isHighlight) textColor = context.palette.accentText;
+        if (customColor != null) textColor = customColor;
 
-    return Padding(
-      padding: const EdgeInsets.symmetric(vertical: 3),
-      child: Row(
-        mainAxisAlignment: MainAxisAlignment.spaceBetween,
-        children: [
-          Text(label, style: TextStyle(
-            color: isHighlight ? Colors.orange : Colors.grey,
-            fontSize: 12,
-            fontWeight: isBold ? FontWeight.bold : FontWeight.normal,
-          )),
-          Text(_fmt(value), style: TextStyle(
-            color: textColor,
-            fontSize: 13,
-            fontWeight: isBold ? FontWeight.bold : FontWeight.normal,
-          )),
-        ],
-      ),
+        return Padding(
+          padding: const EdgeInsets.symmetric(vertical: 3),
+          child: Row(
+            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+            children: [
+              Text(label, style: TextStyle(
+                color: isHighlight ? context.palette.accentText : context.palette.textSecondary,
+                fontSize: 12,
+                fontWeight: isBold ? FontWeight.bold : FontWeight.normal,
+              )),
+              Text(_fmt(value), style: TextStyle(
+                color: textColor,
+                fontSize: 13,
+                fontWeight: isBold ? FontWeight.bold : FontWeight.normal,
+              )),
+            ],
+          ),
+        );
+      },
     );
   }
 
@@ -681,59 +686,61 @@ class _CotizadorScreenState extends ConsumerState<CotizadorScreen> {
     final total = tarifaPropuesta + iva;
 
     return Container(
-      padding: const EdgeInsets.all(24),
+      padding: EdgeInsets.all(24),
       decoration: BoxDecoration(
-        color: const Color(0xFF1A1A1A),
+        color: context.palette.bgSurface,
         borderRadius: BorderRadius.circular(20),
-        border: Border.all(color: Colors.white.withValues(alpha: 0.05)),
+        border: Border.all(color: context.palette.borderSubtle.withValues(alpha: 0.45)),
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Row(children: [
-            const Icon(Icons.receipt_long_outlined, color: Colors.orange, size: 20),
-            const SizedBox(width: 12),
-            const Text('RESUMEN COMERCIAL (lo que ve el cliente)', style: TextStyle(color: Colors.white70, fontSize: 11, fontWeight: FontWeight.bold, letterSpacing: 1.2)),
+            Icon(Icons.receipt_long_outlined, color: Colors.orange, size: 20),
+            SizedBox(width: 12),
+            Text('RESUMEN COMERCIAL (lo que ve el cliente)', style: TextStyle(color: context.palette.textSecondary, fontSize: 11, fontWeight: FontWeight.bold, letterSpacing: 1.2)),
           ]),
-          const SizedBox(height: 20),
+          SizedBox(height: 20),
           
           _resumenComercialRow('Tarifa Neta', tarifaPropuesta),
           _resumenComercialRow('IVA (19%)', iva),
-          const Divider(color: Colors.white10, height: 24),
-          _resumenComercialRow('TOTAL AL CLIENTE', total, isBold: true, customColor: Colors.orange),
+          Divider(color: context.palette.borderSubtle, height: 24),
+          _resumenComercialRow('TOTAL AL CLIENTE', total, isBold: true, customColor: context.palette.accentText),
         ],
       ),
     );
   }
 
   Widget _resumenComercialRow(String label, double value, {bool isBold = false, Color? customColor}) {
-    return Padding(
-      padding: const EdgeInsets.symmetric(vertical: 4),
-      child: Row(
-        mainAxisAlignment: MainAxisAlignment.spaceBetween,
-        children: [
-          Text(label, style: TextStyle(
-            color: Colors.grey,
-            fontSize: isBold ? 14 : 13,
-            fontWeight: isBold ? FontWeight.bold : FontWeight.normal,
-          )),
-          Text(_fmt(value), style: TextStyle(
-            color: customColor ?? Colors.white,
-            fontSize: isBold ? 16 : 14,
-            fontWeight: isBold ? FontWeight.bold : FontWeight.normal,
-          )),
-        ],
+    return Builder(
+      builder: (context) => Padding(
+        padding: const EdgeInsets.symmetric(vertical: 4),
+        child: Row(
+          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+          children: [
+            Text(label, style: TextStyle(
+              color: context.palette.textSecondary,
+              fontSize: isBold ? 14 : 13,
+              fontWeight: isBold ? FontWeight.bold : FontWeight.normal,
+            )),
+            Text(_fmt(value), style: TextStyle(
+              color: customColor ?? context.palette.textPrimary,
+              fontSize: isBold ? 16 : 14,
+              fontWeight: isBold ? FontWeight.bold : FontWeight.normal,
+            )),
+          ],
+        ),
       ),
     );
   }
 
   Widget _buildIndicadoresSecundarios(Map<String, double> r) {
     return Container(
-      padding: const EdgeInsets.all(16),
+      padding: EdgeInsets.all(16),
       decoration: BoxDecoration(
-        color: const Color(0xFF1A1A1A),
+        color: context.palette.bgSurface,
         borderRadius: BorderRadius.circular(12),
-        border: Border.all(color: Colors.white.withValues(alpha: 0.05)),
+        border: Border.all(color: context.palette.borderSubtle.withValues(alpha: 0.45)),
       ),
       child: Row(
         children: [
@@ -751,16 +758,16 @@ class _CotizadorScreenState extends ConsumerState<CotizadorScreen> {
     return Expanded(
       child: Column(
         children: [
-          Text(label, style: const TextStyle(color: Colors.grey, fontSize: 10, fontWeight: FontWeight.bold)),
-          const SizedBox(height: 4),
-          Text(value, style: const TextStyle(color: Colors.white, fontSize: 14, fontWeight: FontWeight.bold)),
+          Text(label, style: TextStyle(color: Colors.grey, fontSize: 10, fontWeight: FontWeight.bold)),
+          SizedBox(height: 4),
+          Text(value, style: TextStyle(color: context.palette.textPrimary, fontSize: 14, fontWeight: FontWeight.bold)),
         ],
       ),
     );
   }
 
   Widget _indicadorDivider() {
-    return Container(width: 1, height: 30, color: Colors.white10);
+    return Container(width: 1, height: 30, color: context.palette.borderSubtle);
   }
 
   // ─── HISTORIAL ──────────────────────────────────────────────────────────────
@@ -772,14 +779,14 @@ class _CotizadorScreenState extends ConsumerState<CotizadorScreen> {
       data: (cotizaciones) {
         if (cotizaciones.isEmpty) {
           return Container(
-            padding: const EdgeInsets.all(24),
-            decoration: BoxDecoration(color: const Color(0xFF1A1A1A), borderRadius: BorderRadius.circular(12)),
+            padding: EdgeInsets.all(24),
+            decoration: BoxDecoration(color: context.palette.bgSurface, borderRadius: BorderRadius.circular(12)),
             child: const Center(child: Text('No hay cotizaciones guardadas.', style: TextStyle(color: Colors.grey, fontSize: 13))),
           );
         }
         return Column(
           children: cotizaciones.take(20).map((c) {
-            final margenColor = c.margenPorcentaje >= 25 ? Colors.greenAccent
+            final margenColor = c.margenPorcentaje >= 25 ? context.palette.successText
                 : c.margenPorcentaje >= 10 ? Colors.orangeAccent
                 : Colors.redAccent;
                 
@@ -788,9 +795,9 @@ class _CotizadorScreenState extends ConsumerState<CotizadorScreen> {
             return Opacity(
               opacity: anulada ? 0.5 : 1.0,
               child: Container(
-                margin: const EdgeInsets.only(bottom: 8),
-                padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
-                decoration: BoxDecoration(color: const Color(0xFF1A1A1A), borderRadius: BorderRadius.circular(10)),
+                margin: EdgeInsets.only(bottom: 8),
+                padding: EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+                decoration: BoxDecoration(color: context.palette.bgSurface, borderRadius: BorderRadius.circular(10)),
                 child: Row(
                   children: [
                     Container(width: 8, height: 8, decoration: BoxDecoration(color: anulada ? Colors.grey : margenColor, shape: BoxShape.circle)),
@@ -816,13 +823,13 @@ class _CotizadorScreenState extends ConsumerState<CotizadorScreen> {
                             ),
                           ),
                         Text('${DateFormat('dd/MM/yyyy').format(c.createdAt)} · ${c.vehiclePatente} · ${c.nombreChofer}',
-                            style: const TextStyle(color: Colors.grey, fontSize: 11)),
+                            style: TextStyle(color: Colors.grey, fontSize: 11)),
                       ],
                     )),
                     Column(
                       crossAxisAlignment: CrossAxisAlignment.end,
                       children: [
-                        Text(_fmt(c.tarifaPropuesta), style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 13)),
+                        Text(_fmt(c.tarifaPropuesta), style: TextStyle(color: context.palette.textPrimary, fontWeight: FontWeight.bold, fontSize: 13)),
                         Text('${c.margenPorcentaje.toStringAsFixed(1)}%', style: TextStyle(color: anulada ? Colors.grey : margenColor, fontSize: 11, fontWeight: FontWeight.bold)),
                       ],
                     ),
@@ -890,7 +897,7 @@ class _CotizadorScreenState extends ConsumerState<CotizadorScreen> {
   Widget _estadoBadgeInteractable(CotizacionModel c) {
     Color color;
     switch (c.estado) {
-      case 'aceptada': color = Colors.greenAccent; break;
+      case 'aceptada': color = context.palette.successText; break;
       case 'rechazada': color = Colors.redAccent; break;
       case 'enviada': color = Colors.blue; break;
       default: color = Colors.grey;
@@ -943,18 +950,18 @@ class _CotizadorScreenState extends ConsumerState<CotizadorScreen> {
     final confirmar = await showDialog<bool>(
       context: context,
       builder: (context) => AlertDialog(
-        backgroundColor: const Color(0xFF1E1E1E),
-        title: const Text('¿Anular cotización?', style: TextStyle(color: Colors.white)),
-        content: Text('La cotización ${c.numeroCotizacion} quedará anulada pero conservada en el historial.', style: const TextStyle(color: Colors.white70)),
+        backgroundColor: context.palette.bgSurfaceElevated,
+        title: Text('¿Anular cotización?', style: TextStyle(color: context.palette.textPrimary)),
+        content: Text('La cotización ${c.numeroCotizacion} quedará anulada pero conservada en el historial.', style: TextStyle(color: context.palette.textSecondary)),
         actions: [
           TextButton(
             onPressed: () => Navigator.of(context).pop(false),
-            child: const Text('Cancelar', style: TextStyle(color: Colors.grey)),
+            child: Text('Cancelar', style: TextStyle(color: Colors.grey)),
           ),
           ElevatedButton(
             style: ElevatedButton.styleFrom(backgroundColor: Colors.redAccent),
             onPressed: () => Navigator.of(context).pop(true),
-            child: const Text('Sí, anular', style: TextStyle(color: Colors.white)),
+            child: Text('Sí, anular', style: TextStyle(color: context.palette.textPrimary)),
           ),
         ],
       ),
@@ -984,13 +991,13 @@ class _CotizadorScreenState extends ConsumerState<CotizadorScreen> {
     return TextField(
       controller: ctrl,
       onChanged: (_) => _syncFormToProvider(),
-      style: const TextStyle(color: Colors.white, fontSize: 14),
+      style: TextStyle(color: context.palette.textPrimary, fontSize: 14),
       decoration: InputDecoration(
         labelText: label,
-        labelStyle: const TextStyle(color: Colors.grey, fontSize: 13),
+        labelStyle: TextStyle(color: Colors.grey, fontSize: 13),
         prefixIcon: Icon(icon, color: Colors.grey, size: 18),
-        enabledBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(12), borderSide: const BorderSide(color: Colors.white24)),
-        focusedBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(12), borderSide: const BorderSide(color: Colors.white, width: 2)),
+        enabledBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(12), borderSide: BorderSide(color: context.palette.textMuted)),
+        focusedBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(12), borderSide: BorderSide(color: context.palette.textPrimary, width: 2)),
         contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 16),
       ),
     );
@@ -1002,12 +1009,12 @@ class _CotizadorScreenState extends ConsumerState<CotizadorScreen> {
       keyboardType: const TextInputType.numberWithOptions(decimal: true),
       inputFormatters: [DecimalTextInputFormatter()],
       onChanged: (_) => _syncFormToProvider(),
-      style: const TextStyle(color: Colors.white, fontSize: 14),
+      style: TextStyle(color: context.palette.textPrimary, fontSize: 14),
       decoration: InputDecoration(
         labelText: label,
-        labelStyle: const TextStyle(color: Colors.grey, fontSize: 13),
-        enabledBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(12), borderSide: const BorderSide(color: Colors.white24)),
-        focusedBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(12), borderSide: const BorderSide(color: Colors.white, width: 2)),
+        labelStyle: TextStyle(color: Colors.grey, fontSize: 13),
+        enabledBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(12), borderSide: BorderSide(color: context.palette.textMuted)),
+        focusedBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(12), borderSide: BorderSide(color: context.palette.textPrimary, width: 2)),
         contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 16),
       ),
     );
@@ -1042,14 +1049,14 @@ class _CotizadorScreenState extends ConsumerState<CotizadorScreen> {
     return DropdownButtonFormField<T>(
       key: ValueKey(value),
       initialValue: items.contains(value) ? value : null,
-      dropdownColor: const Color(0xFF1E1E1E),
-      style: const TextStyle(color: Colors.white, fontSize: 14),
+      dropdownColor: context.palette.bgSurfaceElevated,
+      style: TextStyle(color: context.palette.textPrimary, fontSize: 14),
       decoration: InputDecoration(
         labelText: label,
-        labelStyle: const TextStyle(color: Colors.grey, fontSize: 13),
+        labelStyle: TextStyle(color: Colors.grey, fontSize: 13),
         prefixIcon: Icon(icon, color: Colors.grey, size: 18),
-        enabledBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(12), borderSide: const BorderSide(color: Colors.white24)),
-        focusedBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(12), borderSide: const BorderSide(color: Colors.white, width: 2)),
+        enabledBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(12), borderSide: BorderSide(color: context.palette.textMuted)),
+        focusedBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(12), borderSide: BorderSide(color: context.palette.textPrimary, width: 2)),
         contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 16),
       ),
       items: items.map((item) => DropdownMenuItem<T>(value: item, child: Text(displayFn(item)))).toList(),

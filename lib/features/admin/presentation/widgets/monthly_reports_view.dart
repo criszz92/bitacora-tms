@@ -14,6 +14,7 @@ import '../../../../core/utils/chilean_financial_calculator.dart';
 import '../../../../core/utils/tms_backbone.dart';
 import 'monthly_report_exporter.dart';
 import 'create_incidencia_dialog.dart';
+import 'package:bitacora/core/theme/app_theme.dart';
 
 class MonthlyReportsView extends ConsumerStatefulWidget {
   const MonthlyReportsView({super.key});
@@ -123,9 +124,9 @@ class _MonthlyReportsViewState extends ConsumerState<MonthlyReportsView> with Si
     final monthName = DateFormat('MMMM yyyy', 'es_CL').format(selectedMonth).toUpperCase();
 
     return Scaffold(
-      backgroundColor: const Color(0xFF121212),
+      backgroundColor: context.palette.bgSurfaceElevated,
       body: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 32, vertical: 24),
+        padding: EdgeInsets.symmetric(horizontal: 32, vertical: 24),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
@@ -136,52 +137,52 @@ class _MonthlyReportsViewState extends ConsumerState<MonthlyReportsView> with Si
                 Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    const Text('Informes & Auditoría Mensual',
-                        style: TextStyle(color: Colors.white, fontSize: 24, fontWeight: FontWeight.bold)),
-                    const SizedBox(height: 4),
+                    Text('Informes & Auditoría Mensual',
+                        style: TextStyle(color: context.palette.textPrimary, fontSize: 24, fontWeight: FontWeight.bold)),
+                    SizedBox(height: 4),
                     Text('Periodo: $monthName | Fuente de Verdad SII y Conciliación Bancaria',
-                        style: const TextStyle(color: Colors.grey, fontSize: 13)),
+                        style: TextStyle(color: Colors.grey, fontSize: 13)),
                   ],
                 ),
                 Row(
                   children: [
                     // Selector de Vehículo
                     Container(
-                      padding: const EdgeInsets.symmetric(horizontal: 12),
+                      padding: EdgeInsets.symmetric(horizontal: 12),
                       decoration: BoxDecoration(
-                        color: Colors.white.withValues(alpha: 0.05),
+                        color: context.palette.borderSubtle.withValues(alpha: 0.45),
                         borderRadius: BorderRadius.circular(10),
-                        border: Border.all(color: Colors.white12),
+                        border: Border.all(color: context.palette.borderSubtle),
                       ),
                       child: DropdownButtonHideUnderline(
                         child: DropdownButton<String?>(
                           value: filterVehicleId,
-                          dropdownColor: const Color(0xFF1E1E1E),
-                          icon: const Icon(Icons.local_shipping, color: Colors.orange, size: 18),
+                          dropdownColor: context.palette.bgSurfaceElevated,
+                          icon: Icon(Icons.local_shipping, color: Colors.orange, size: 18),
                           items: [
-                            const DropdownMenuItem(value: null, child: Text('Toda la Flota', style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold))),
-                            ...vehicles.map((v) => DropdownMenuItem(value: v.id, child: Text(v.patente, style: const TextStyle(color: Colors.white)))),
+                            DropdownMenuItem(value: null, child: Text('Toda la Flota', style: TextStyle(color: context.palette.textPrimary, fontWeight: FontWeight.bold))),
+                            ...vehicles.map((v) => DropdownMenuItem(value: v.id, child: Text(v.patente, style: TextStyle(color: context.palette.textPrimary)))),
                           ],
                           onChanged: (val) => ref.read(selectedVehicleProvider.notifier).setVehicle(val),
                         ),
                       ),
                     ),
-                    const SizedBox(width: 12),
+                    SizedBox(width: 12),
 
                     // Selector de Mes
                     _buildMonthSelector(ref, selectedMonth),
-                    const SizedBox(width: 16),
+                    SizedBox(width: 16),
 
                     // Botón Exportar PDF
                     ElevatedButton.icon(
                       style: ElevatedButton.styleFrom(
                         backgroundColor: Colors.redAccent,
                         foregroundColor: Colors.white,
-                        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
+                        padding: EdgeInsets.symmetric(horizontal: 16, vertical: 14),
                         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
                       ),
-                      icon: const Icon(Icons.picture_as_pdf, size: 18),
-                      label: const Text('Exportar PDF', style: TextStyle(fontWeight: FontWeight.bold)),
+                      icon: Icon(Icons.picture_as_pdf, size: 18),
+                      label: Text('Exportar PDF', style: TextStyle(fontWeight: FontWeight.bold)),
                       onPressed: () => MonthlyReportExporter.exportMonthlyReportPdf(
                         selectedMonth: selectedMonth,
                         config: config,
@@ -196,18 +197,18 @@ class _MonthlyReportsViewState extends ConsumerState<MonthlyReportsView> with Si
                         history3Months: history3Months,
                       ),
                     ),
-                    const SizedBox(width: 10),
+                    SizedBox(width: 10),
 
                     // Botón Exportar Excel
                     ElevatedButton.icon(
                       style: ElevatedButton.styleFrom(
                         backgroundColor: Colors.green,
                         foregroundColor: Colors.white,
-                        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
+                        padding: EdgeInsets.symmetric(horizontal: 16, vertical: 14),
                         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
                       ),
-                      icon: const Icon(Icons.table_view, size: 18),
-                      label: const Text('Exportar Excel', style: TextStyle(fontWeight: FontWeight.bold)),
+                      icon: Icon(Icons.table_view, size: 18),
+                      label: Text('Exportar Excel', style: TextStyle(fontWeight: FontWeight.bold)),
                       onPressed: () => MonthlyReportExporter.exportMonthlyReportExcel(
                         selectedMonth: selectedMonth,
                         config: config,
@@ -226,12 +227,12 @@ class _MonthlyReportsViewState extends ConsumerState<MonthlyReportsView> with Si
               ],
             ),
 
-            const SizedBox(height: 20),
+            SizedBox(height: 20),
 
             // ─── PESTAÑAS ───
             Container(
-              decoration: const BoxDecoration(
-                border: Border(bottom: BorderSide(color: Colors.white12)),
+              decoration: BoxDecoration(
+                border: Border(bottom: BorderSide(color: context.palette.borderSubtle)),
               ),
               child: TabBar(
                 controller: _tabController,
@@ -299,8 +300,8 @@ class _MonthlyReportsViewState extends ConsumerState<MonthlyReportsView> with Si
                 Icons.trending_down,
                 subtitle: 'Personal: ${_fmt(summary['costosPersonal'])}',
               ),
-              const SizedBox(width: 14),
-              _metricCard('EBITDA Operacional', _fmt(summary['resultadoOperacional']), Colors.greenAccent, Icons.check_circle_outline,
+              SizedBox(width: 14),
+              _metricCard('EBITDA Operacional', _fmt(summary['resultadoOperacional']), context.palette.successText, Icons.check_circle_outline,
                   subtitle: 'Margen: ${(summary['margenOperacional'] ?? 0).toStringAsFixed(1)}%'),
               const SizedBox(width: 14),
               _metricCard(
@@ -314,11 +315,11 @@ class _MonthlyReportsViewState extends ConsumerState<MonthlyReportsView> with Si
                         ? 'Remanente mes sig: ${_fmt(summary['nuevoRemanenteFavor'])}'
                         : null),
               ),
-              const SizedBox(width: 14),
+              SizedBox(width: 14),
               _metricCard(
                 isVehicleFiltered ? 'Flujo Unidad (Sin F29)' : 'Caja Libre (Con IVA)',
                 _fmt(isVehicleFiltered ? summary['flujoCajaSinIva'] : summary['flujoCajaReal']),
-                Colors.cyanAccent,
+                context.palette.infoText,
                 Icons.savings_outlined,
                 subtitle: isVehicleFiltered
                     ? 'Contribución neta post-PPM'
@@ -327,15 +328,15 @@ class _MonthlyReportsViewState extends ConsumerState<MonthlyReportsView> with Si
             ],
           ),
 
-          const SizedBox(height: 24),
+          SizedBox(height: 24),
 
           // Gráfico / Tabla Comparativa de 3 Meses
           Container(
-            padding: const EdgeInsets.all(20),
+            padding: EdgeInsets.all(20),
             decoration: BoxDecoration(
-              color: const Color(0xFF1A1A1A),
+              color: context.palette.bgSurface,
               borderRadius: BorderRadius.circular(16),
-              border: Border.all(color: Colors.white.withValues(alpha: 0.05)),
+              border: Border.all(color: context.palette.borderSubtle.withValues(alpha: 0.45)),
             ),
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
@@ -343,8 +344,8 @@ class _MonthlyReportsViewState extends ConsumerState<MonthlyReportsView> with Si
                 Row(
                   mainAxisAlignment: MainAxisAlignment.spaceBetween,
                   children: [
-                    const Text('Comparativa Trimestral de Rendimiento (Hasta 3 Meses)',
-                        style: TextStyle(color: Colors.white, fontSize: 16, fontWeight: FontWeight.bold)),
+                    Text('Comparativa Trimestral de Rendimiento (Hasta 3 Meses)',
+                        style: TextStyle(color: context.palette.textPrimary, fontSize: 16, fontWeight: FontWeight.bold)),
                     Container(
                       padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
                       decoration: BoxDecoration(color: Colors.orange.withValues(alpha: 0.1), borderRadius: BorderRadius.circular(8)),
@@ -360,12 +361,12 @@ class _MonthlyReportsViewState extends ConsumerState<MonthlyReportsView> with Si
                     final isCurrent = h['isCurrent'] == true;
                     return Expanded(
                       child: Container(
-                        margin: const EdgeInsets.symmetric(horizontal: 8),
-                        padding: const EdgeInsets.all(16),
+                        margin: EdgeInsets.symmetric(horizontal: 8),
+                        padding: EdgeInsets.all(16),
                         decoration: BoxDecoration(
                           color: isCurrent ? Colors.orange.withValues(alpha: 0.08) : Colors.black26,
                           borderRadius: BorderRadius.circular(12),
-                          border: Border.all(color: isCurrent ? Colors.orange : Colors.white12),
+                          border: Border.all(color: isCurrent ? Colors.orange : context.palette.borderSubtle),
                         ),
                         child: Column(
                           crossAxisAlignment: CrossAxisAlignment.start,
@@ -373,22 +374,22 @@ class _MonthlyReportsViewState extends ConsumerState<MonthlyReportsView> with Si
                             Row(
                               mainAxisAlignment: MainAxisAlignment.spaceBetween,
                               children: [
-                                Text(h['mesLabel'], style: TextStyle(color: isCurrent ? Colors.orange : Colors.white, fontWeight: FontWeight.bold, fontSize: 14)),
-                                Text('${h['viajes']} viajes', style: const TextStyle(color: Colors.grey, fontSize: 11)),
+                                Text(h['mesLabel'], style: TextStyle(color: isCurrent ? context.palette.accentText : context.palette.textPrimary, fontWeight: FontWeight.bold, fontSize: 14)),
+                                Text('${h['viajes']} viajes', style: TextStyle(color: Colors.grey, fontSize: 11)),
                               ],
                             ),
-                            const Divider(color: Colors.white12, height: 16),
+                            Divider(color: context.palette.borderSubtle, height: 16),
                             _dataRow('Facturación Neta:', _fmt(h['ingresosNetos'])),
                             _dataRow('Gastos Oper. Netos:', _fmt(h['gastosNetos'])),
                             _dataRow('Costos de Personal:', _fmt(h['costosPersonal'])),
-                            _dataRow('Margen EBITDA:', _fmt(h['resultadoOperacional']), isBold: true, color: Colors.greenAccent),
-                            const Divider(color: Colors.white10, height: 12),
+                            _dataRow('Margen EBITDA:', _fmt(h['resultadoOperacional']), isBold: true, color: context.palette.successText),
+                            Divider(color: context.palette.borderSubtle, height: 12),
                             _dataRow('F29 Empresa:', _fmt(h['f29Empresa']), color: Colors.purpleAccent),
                             _dataRow(
                               isVehicleFiltered ? 'Flujo Unidad (Sin F29):' : 'Caja Libre Empresa:',
                               _fmt(isVehicleFiltered ? h['flujoCajaSinIva'] : h['flujoCajaReal']),
                               isBold: true,
-                              color: Colors.cyanAccent,
+                              color: context.palette.infoText,
                             ),
                           ],
                         ),
@@ -418,11 +419,11 @@ class _MonthlyReportsViewState extends ConsumerState<MonthlyReportsView> with Si
         final bool fondoPositivo = (v['saldoMantenimiento'] as double) >= 0;
 
         return Container(
-          padding: const EdgeInsets.all(20),
+          padding: EdgeInsets.all(20),
           decoration: BoxDecoration(
-            color: const Color(0xFF1A1A1A),
+            color: context.palette.bgSurface,
             borderRadius: BorderRadius.circular(16),
-            border: Border.all(color: Colors.white.withValues(alpha: 0.05)),
+            border: Border.all(color: context.palette.borderSubtle.withValues(alpha: 0.45)),
           ),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
@@ -438,7 +439,7 @@ class _MonthlyReportsViewState extends ConsumerState<MonthlyReportsView> with Si
                         child: Text(v['patente'], style: const TextStyle(color: Colors.orange, fontWeight: FontWeight.bold, fontSize: 16)),
                       ),
                       const SizedBox(width: 12),
-                      Text('${v['marca']} ${v['modelo']} (${v['anio']})', style: const TextStyle(color: Colors.white, fontSize: 14, fontWeight: FontWeight.bold)),
+                      Text('${v['marca']} ${v['modelo']} (${v['anio']})', style: TextStyle(color: context.palette.textPrimary, fontSize: 14, fontWeight: FontWeight.bold)),
                     ],
                   ),
                   Container(
@@ -450,7 +451,7 @@ class _MonthlyReportsViewState extends ConsumerState<MonthlyReportsView> with Si
                     child: Text(
                       'Disponibilidad: ${(v['tasaDisponibilidad'] as double).toStringAsFixed(1)}%',
                       style: TextStyle(
-                        color: (v['tasaDisponibilidad'] as double) >= 90 ? Colors.greenAccent : Colors.redAccent,
+                        color: (v['tasaDisponibilidad'] as double) >= 90 ? context.palette.successText : Colors.redAccent,
                         fontWeight: FontWeight.bold,
                         fontSize: 12,
                       ),
@@ -473,7 +474,7 @@ class _MonthlyReportsViewState extends ConsumerState<MonthlyReportsView> with Si
                   _subMetric(
                     fondoPositivo ? 'Reserva a Favor' : 'Sobregasto Taller',
                     _fmt((v['saldoMantenimiento'] as double).abs()),
-                    color: fondoPositivo ? Colors.greenAccent : Colors.redAccent,
+                    color: fondoPositivo ? context.palette.successText : Colors.redAccent,
                   ),
                 ],
               ),
@@ -492,17 +493,17 @@ class _MonthlyReportsViewState extends ConsumerState<MonthlyReportsView> with Si
 
     return SingleChildScrollView(
       child: Container(
-        padding: const EdgeInsets.all(20),
+        padding: EdgeInsets.all(20),
         decoration: BoxDecoration(
-          color: const Color(0xFF1A1A1A),
+          color: context.palette.bgSurface,
           borderRadius: BorderRadius.circular(16),
-          border: Border.all(color: Colors.white.withValues(alpha: 0.05)),
+          border: Border.all(color: context.palette.borderSubtle.withValues(alpha: 0.45)),
         ),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            const Text('Rentabilidad Desglosada por Trayecto y Frecuencia',
-                style: TextStyle(color: Colors.white, fontSize: 16, fontWeight: FontWeight.bold)),
+            Text('Rentabilidad Desglosada por Trayecto y Frecuencia',
+                style: TextStyle(color: context.palette.textPrimary, fontSize: 16, fontWeight: FontWeight.bold)),
             const SizedBox(height: 16),
             Table(
               columnWidths: const {
@@ -515,7 +516,7 @@ class _MonthlyReportsViewState extends ConsumerState<MonthlyReportsView> with Si
               },
               children: [
                 TableRow(
-                  decoration: const BoxDecoration(border: Border(bottom: BorderSide(color: Colors.white24))),
+                  decoration: BoxDecoration(border: Border(bottom: BorderSide(color: context.palette.textMuted))),
                   children: [
                     _th('Ruta (Origen -> Destino)'),
                     _th('Vueltas'),
@@ -526,15 +527,15 @@ class _MonthlyReportsViewState extends ConsumerState<MonthlyReportsView> with Si
                   ],
                 ),
                 ...routeStats.map((r) => TableRow(
-                  decoration: const BoxDecoration(border: Border(bottom: BorderSide(color: Colors.white10))),
+                  decoration: BoxDecoration(border: Border(bottom: BorderSide(color: context.palette.borderSubtle))),
                   children: [
                     _td(r['ruta'], isBold: true),
                     _td('${r['frecuencia']}'),
                     _td(_fmt(r['ingreso'])),
                     _td(_fmt(r['costo'])),
-                    _td(_fmt(r['margen']), color: (r['margen'] as double) >= 0 ? Colors.greenAccent : Colors.redAccent),
+                    _td(_fmt(r['margen']), color: (r['margen'] as double) >= 0 ? context.palette.successText : Colors.redAccent),
                     _td('${(r['rentabilidad'] as double).toStringAsFixed(1)}%',
-                        color: (r['rentabilidad'] as double) >= 25 ? Colors.greenAccent : Colors.orangeAccent),
+                        color: (r['rentabilidad'] as double) >= 25 ? context.palette.successText : Colors.orangeAccent),
                   ],
                 )),
               ],
@@ -559,7 +560,7 @@ class _MonthlyReportsViewState extends ConsumerState<MonthlyReportsView> with Si
           mainAxisAlignment: MainAxisAlignment.spaceBetween,
           children: [
             Text('Registro de Incidencias y Días Detenido (${monthIncidencias.length})',
-                style: const TextStyle(color: Colors.white, fontSize: 16, fontWeight: FontWeight.bold)),
+                style: TextStyle(color: context.palette.textPrimary, fontSize: 16, fontWeight: FontWeight.bold)),
             ElevatedButton.icon(
               style: ElevatedButton.styleFrom(backgroundColor: Colors.orange, foregroundColor: Colors.black),
               icon: const Icon(Icons.add, size: 16),
@@ -581,48 +582,48 @@ class _MonthlyReportsViewState extends ConsumerState<MonthlyReportsView> with Si
                 final dias = ChileanHolidays.getDiasDetenidosHabiles(inc.fechaIngresoTaller ?? inc.fecha, inc.fechaResolucion);
 
                 return Container(
-                  padding: const EdgeInsets.all(16),
+                  padding: EdgeInsets.all(16),
                   decoration: BoxDecoration(
-                    color: const Color(0xFF1A1A1A),
+                    color: context.palette.bgSurface,
                     borderRadius: BorderRadius.circular(12),
-                    border: Border.all(color: Colors.white.withValues(alpha: 0.05)),
+                    border: Border.all(color: context.palette.borderSubtle.withValues(alpha: 0.45)),
                   ),
                   child: Row(
                     children: [
                       Container(
-                        padding: const EdgeInsets.all(10),
+                        padding: EdgeInsets.all(10),
                         decoration: BoxDecoration(
                           color: inc.estado == 'Solucionado' ? Colors.green.withValues(alpha: 0.1) : Colors.red.withValues(alpha: 0.1),
                           borderRadius: BorderRadius.circular(8),
                         ),
                         child: Icon(
                           inc.estado == 'Solucionado' ? Icons.check_circle_outline : Icons.build_circle_outlined,
-                          color: inc.estado == 'Solucionado' ? Colors.greenAccent : Colors.redAccent,
+                          color: inc.estado == 'Solucionado' ? context.palette.successText : Colors.redAccent,
                         ),
                       ),
-                      const SizedBox(width: 16),
+                      SizedBox(width: 16),
                       Expanded(
                         child: Column(
                           crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
                             Row(
                               children: [
-                                Text(inc.vehiclePatente, style: const TextStyle(color: Colors.orange, fontWeight: FontWeight.bold, fontSize: 14)),
-                                const SizedBox(width: 8),
+                                Text(inc.vehiclePatente, style: TextStyle(color: Colors.orange, fontWeight: FontWeight.bold, fontSize: 14)),
+                                SizedBox(width: 8),
                                 Container(
-                                  padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-                                  decoration: BoxDecoration(color: Colors.white12, borderRadius: BorderRadius.circular(4)),
-                                  child: Text(inc.tipo, style: const TextStyle(color: Colors.white70, fontSize: 10)),
+                                  padding: EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                                  decoration: BoxDecoration(color: context.palette.borderSubtle, borderRadius: BorderRadius.circular(4)),
+                                  child: Text(inc.tipo, style: TextStyle(color: context.palette.textSecondary, fontSize: 10)),
                                 ),
                                 const SizedBox(width: 8),
-                                Text('• ${DateFormat('dd/MM/yyyy').format(inc.fecha)}', style: const TextStyle(color: Colors.grey, fontSize: 11)),
+                                Text('• ${DateFormat('dd/MM/yyyy').format(inc.fecha)}', style: TextStyle(color: Colors.grey, fontSize: 11)),
                               ],
                             ),
-                            const SizedBox(height: 4),
-                            Text(inc.descripcion, style: const TextStyle(color: Colors.white, fontSize: 13)),
+                            SizedBox(height: 4),
+                            Text(inc.descripcion, style: TextStyle(color: context.palette.textPrimary, fontSize: 13)),
                             if (inc.tallerProveedor != null) ...[
                               const SizedBox(height: 2),
-                              Text('Taller: ${inc.tallerProveedor} | Factura: ${inc.numeroFactura ?? "S/F"}', style: const TextStyle(color: Colors.grey, fontSize: 11)),
+                              Text('Taller: ${inc.tallerProveedor} | Factura: ${inc.numeroFactura ?? "S/F"}', style: TextStyle(color: Colors.grey, fontSize: 11)),
                             ],
                           ],
                         ),
@@ -631,13 +632,13 @@ class _MonthlyReportsViewState extends ConsumerState<MonthlyReportsView> with Si
                         crossAxisAlignment: CrossAxisAlignment.end,
                         children: [
                           Container(
-                            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                            padding: EdgeInsets.symmetric(horizontal: 8, vertical: 4),
                             decoration: BoxDecoration(color: Colors.orange.withValues(alpha: 0.1), borderRadius: BorderRadius.circular(6)),
-                            child: Text('$dias días hábiles detenido', style: const TextStyle(color: Colors.orangeAccent, fontSize: 11, fontWeight: FontWeight.bold)),
+                            child: Text('$dias días hábiles detenido', style: TextStyle(color: Colors.orangeAccent, fontSize: 11, fontWeight: FontWeight.bold)),
                           ),
-                          const SizedBox(height: 4),
+                          SizedBox(height: 4),
                           Text(inc.costoReparacion != null ? _fmt(inc.costoReparacion) : 'Sin costo',
-                              style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 13)),
+                              style: TextStyle(color: context.palette.textPrimary, fontWeight: FontWeight.bold, fontSize: 13)),
                         ],
                       ),
                     ],
@@ -861,16 +862,16 @@ class _MonthlyReportsViewState extends ConsumerState<MonthlyReportsView> with Si
     final isCurrent = selected.year == now.year && selected.month == now.month;
 
     return Container(
-      decoration: BoxDecoration(color: const Color(0xFF1E1E1E), borderRadius: BorderRadius.circular(10), border: Border.all(color: Colors.white12)),
+      decoration: BoxDecoration(color: context.palette.bgSurfaceElevated, borderRadius: BorderRadius.circular(10), border: Border.all(color: context.palette.borderSubtle)),
       child: Row(
         children: [
           IconButton(
             icon: const Icon(Icons.chevron_left, color: Colors.grey, size: 18),
             onPressed: () => ref.read(selectedMonthProvider.notifier).setMonth(DateTime(selected.year, selected.month - 1, 1)),
           ),
-          Text('${months[selected.month]} ${selected.year}', style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 13)),
+          Text('${months[selected.month]} ${selected.year}', style: TextStyle(color: context.palette.textPrimary, fontWeight: FontWeight.bold, fontSize: 13)),
           IconButton(
-            icon: Icon(Icons.chevron_right, color: isCurrent ? Colors.white24 : Colors.grey, size: 18),
+            icon: Icon(Icons.chevron_right, color: isCurrent ? context.palette.textMuted : Colors.grey, size: 18),
             onPressed: isCurrent ? null : () => ref.read(selectedMonthProvider.notifier).setMonth(DateTime(selected.year, selected.month + 1, 1)),
           ),
         ],
@@ -879,11 +880,13 @@ class _MonthlyReportsViewState extends ConsumerState<MonthlyReportsView> with Si
   }
 
   Widget _metricCard(String title, String val, Color color, IconData icon, {String? subtitle}) {
+    return Builder(builder: (context) {
+
     return Expanded(
       child: Container(
-        padding: const EdgeInsets.all(16),
+        padding: EdgeInsets.all(16),
         decoration: BoxDecoration(
-          color: const Color(0xFF1A1A1A),
+          color: context.palette.bgSurface,
           borderRadius: BorderRadius.circular(14),
           border: Border.all(color: color.withValues(alpha: 0.15)),
         ),
@@ -893,12 +896,12 @@ class _MonthlyReportsViewState extends ConsumerState<MonthlyReportsView> with Si
             Row(
               children: [
                 Icon(icon, color: color, size: 16),
-                const SizedBox(width: 8),
-                Text(title, style: const TextStyle(color: Colors.grey, fontSize: 11)),
+                SizedBox(width: 8),
+                Text(title, style: TextStyle(color: Colors.grey, fontSize: 11)),
               ],
             ),
-            const SizedBox(height: 8),
-            Text(val, style: const TextStyle(color: Colors.white, fontSize: 18, fontWeight: FontWeight.bold)),
+            SizedBox(height: 8),
+            Text(val, style: TextStyle(color: context.palette.textPrimary, fontSize: 18, fontWeight: FontWeight.bold)),
             if (subtitle != null) ...[
               const SizedBox(height: 4),
               Text(subtitle, style: TextStyle(color: color, fontSize: 10, fontWeight: FontWeight.bold)),
@@ -907,6 +910,8 @@ class _MonthlyReportsViewState extends ConsumerState<MonthlyReportsView> with Si
         ),
       ),
     );
+  
+    });
   }
 
   Widget _subMetric(String label, String value, {Color? color}) {
@@ -914,25 +919,29 @@ class _MonthlyReportsViewState extends ConsumerState<MonthlyReportsView> with Si
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Text(label, style: const TextStyle(color: Colors.grey, fontSize: 10)),
-          const SizedBox(height: 2),
-          Text(value, style: TextStyle(color: color ?? Colors.white, fontWeight: FontWeight.bold, fontSize: 12)),
+          Text(label, style: TextStyle(color: Colors.grey, fontSize: 10)),
+          SizedBox(height: 2),
+          Text(value, style: TextStyle(color: color ?? context.palette.textPrimary, fontWeight: FontWeight.bold, fontSize: 12)),
         ],
       ),
     );
   }
 
   Widget _dataRow(String label, String val, {bool isBold = false, Color? color}) {
+    return Builder(builder: (context) {
+
     return Padding(
-      padding: const EdgeInsets.symmetric(vertical: 3),
+      padding: EdgeInsets.symmetric(vertical: 3),
       child: Row(
         mainAxisAlignment: MainAxisAlignment.spaceBetween,
         children: [
-          Text(label, style: const TextStyle(color: Colors.white70, fontSize: 11)),
-          Text(val, style: TextStyle(color: color ?? Colors.white, fontWeight: isBold ? FontWeight.bold : FontWeight.normal, fontSize: 11)),
+          Text(label, style: TextStyle(color: context.palette.textSecondary, fontSize: 11)),
+          Text(val, style: TextStyle(color: color ?? context.palette.textPrimary, fontWeight: isBold ? FontWeight.bold : FontWeight.normal, fontSize: 11)),
         ],
       ),
     );
+  
+    });
   }
 
   Widget _th(String text) {
@@ -943,9 +952,13 @@ class _MonthlyReportsViewState extends ConsumerState<MonthlyReportsView> with Si
   }
 
   Widget _td(String text, {bool isBold = false, Color? color}) {
+    return Builder(builder: (context) {
+
     return Padding(
-      padding: const EdgeInsets.symmetric(vertical: 10, horizontal: 8),
-      child: Text(text, style: TextStyle(color: color ?? Colors.white, fontWeight: isBold ? FontWeight.bold : FontWeight.normal, fontSize: 12)),
+      padding: EdgeInsets.symmetric(vertical: 10, horizontal: 8),
+      child: Text(text, style: TextStyle(color: color ?? context.palette.textPrimary, fontWeight: isBold ? FontWeight.bold : FontWeight.normal, fontSize: 12)),
     );
+  
+    });
   }
 }

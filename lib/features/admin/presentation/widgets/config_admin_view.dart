@@ -11,6 +11,7 @@ import '../../../auth/presentation/providers/auth_provider.dart';
 import '../../../trips/domain/models/vehicle_model.dart';
 import 'csv_importer_dialog.dart';
 import '../../../../core/services/app_update_service.dart';
+import 'package:bitacora/core/theme/app_theme.dart';
 
 class ConfigAdminView extends ConsumerStatefulWidget {
   const ConfigAdminView({super.key});
@@ -244,8 +245,8 @@ class _ConfigAdminViewState extends ConsumerState<ConfigAdminView> {
     showDialog(
       context: context,
       builder: (ctx) => AlertDialog(
-        backgroundColor: const Color(0xFF1E1E1E),
-        title: const Text('Nueva Regla de Mantenimiento', style: TextStyle(color: Colors.white)),
+        backgroundColor: context.palette.bgSurfaceElevated,
+        title: Text('Nueva Regla de Mantenimiento', style: TextStyle(color: context.palette.textPrimary)),
         content: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
@@ -297,27 +298,27 @@ class _ConfigAdminViewState extends ConsumerState<ConfigAdminView> {
       context: context,
       builder: (ctx) => StatefulBuilder(
         builder: (context, setDialogState) => AlertDialog(
-          backgroundColor: const Color(0xFF1E1E1E),
-          title: const Text('Nuevo Gasto Fijo Mensual', style: TextStyle(color: Colors.white)),
+          backgroundColor: context.palette.bgSurfaceElevated,
+          title: Text('Nuevo Gasto Fijo Mensual', style: TextStyle(color: context.palette.textPrimary)),
           content: Column(
             mainAxisSize: MainAxisSize.min,
             children: [
               _buildTextField(nameCtrl, 'Nombre descriptivo', 'Ej: GPS ModoGPS, Seguro Carga'),
-              const SizedBox(height: 12),
+              SizedBox(height: 12),
               Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  const Text('Tipo de Gasto', style: TextStyle(color: Colors.grey, fontSize: 12)),
-                  const SizedBox(height: 8),
+                  Text('Tipo de Gasto', style: TextStyle(color: Colors.grey, fontSize: 12)),
+                  SizedBox(height: 8),
                   Container(
-                    padding: const EdgeInsets.symmetric(horizontal: 16),
+                    padding: EdgeInsets.symmetric(horizontal: 16),
                     decoration: BoxDecoration(color: Colors.black26, borderRadius: BorderRadius.circular(8)),
                     child: DropdownButtonHideUnderline(
                       child: DropdownButton<String>(
                         value: tipo,
                         isExpanded: true,
                         dropdownColor: const Color(0xFF2A2A2A),
-                        style: const TextStyle(color: Colors.white, fontSize: 14),
+                        style: TextStyle(color: context.palette.textPrimary, fontSize: 14),
                         items: ['Seguro', 'GPS', 'Arriendo', 'Leasing', 'Combustible', 'Peaje', 'Mantención', 'Sueldo', 'Otros']
                             .map((t) => DropdownMenuItem(value: t, child: Text(t)))
                             .toList(),
@@ -327,26 +328,26 @@ class _ConfigAdminViewState extends ConsumerState<ConfigAdminView> {
                   ),
                 ],
               ),
-              const SizedBox(height: 12),
+              SizedBox(height: 12),
               _buildTextField(montoCtrl, 'Monto Mensual (\$)', 'Ej: 150000'),
-              const SizedBox(height: 12),
+              SizedBox(height: 12),
               Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  const Text('Vehículo (opcional)', style: TextStyle(color: Colors.grey, fontSize: 12)),
-                  const SizedBox(height: 8),
+                  Text('Vehículo (opcional)', style: TextStyle(color: Colors.grey, fontSize: 12)),
+                  SizedBox(height: 8),
                   Container(
-                    padding: const EdgeInsets.symmetric(horizontal: 16),
+                    padding: EdgeInsets.symmetric(horizontal: 16),
                     decoration: BoxDecoration(color: Colors.black26, borderRadius: BorderRadius.circular(8)),
                     child: DropdownButtonHideUnderline(
                       child: DropdownButton<String?>(
                         value: selectedVehicle,
                         isExpanded: true,
                         dropdownColor: const Color(0xFF2A2A2A),
-                        style: const TextStyle(color: Colors.white, fontSize: 14),
-                        hint: const Text('General (toda la empresa)', style: TextStyle(color: Colors.white54)),
+                        style: TextStyle(color: context.palette.textPrimary, fontSize: 14),
+                        hint: Text('General (toda la empresa)', style: TextStyle(color: context.palette.textMuted)),
                         items: [
-                          const DropdownMenuItem(value: null, child: Text('General (toda la empresa)', style: TextStyle(color: Colors.white70))),
+                          DropdownMenuItem(value: null, child: Text('General (toda la empresa)', style: TextStyle(color: context.palette.textSecondary))),
                           ...vehicles.map((v) => DropdownMenuItem(value: v.id, child: Text(v.patente))),
                         ],
                         onChanged: (val) => setDialogState(() => selectedVehicle = val),
@@ -397,7 +398,7 @@ class _ConfigAdminViewState extends ConsumerState<ConfigAdminView> {
     final vehicles = vehiclesAsync.value ?? [];
 
     return configAsync.when(
-      loading: () => const Center(child: CircularProgressIndicator(color: Colors.white)),
+      loading: () => Center(child: CircularProgressIndicator(color: context.palette.textPrimary)),
       error: (e, s) => Center(child: Text('Error: $e')),
       data: (config) {
         if (config != null && _loadedConfigId != config.idEmpresa) {
@@ -406,15 +407,15 @@ class _ConfigAdminViewState extends ConsumerState<ConfigAdminView> {
           });
         }
         return SingleChildScrollView(
-          padding: const EdgeInsets.all(40),
+          padding: EdgeInsets.all(40),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              const Text('Configuración de Empresa',
-                  style: TextStyle(fontSize: 28, fontWeight: FontWeight.bold, color: Colors.white)),
-              const Text('Define las reglas de negocio y parámetros financieros globales.',
+              Text('Configuración de Empresa',
+                  style: TextStyle(fontSize: 28, fontWeight: FontWeight.bold, color: context.palette.textPrimary)),
+              Text('Define las reglas de negocio y parámetros financieros globales.',
                   style: TextStyle(color: Colors.grey, fontSize: 14)),
-              const SizedBox(height: 40),
+              SizedBox(height: 40),
               
               Row(
                 crossAxisAlignment: CrossAxisAlignment.start,
@@ -426,9 +427,9 @@ class _ConfigAdminViewState extends ConsumerState<ConfigAdminView> {
                       title: 'Política de Viáticos',
                       icon: Icons.payments_outlined,
                       children: [
-                        const Text('¿Cómo se deben calcular los viáticos de los conductores?',
-                            style: TextStyle(color: Colors.white70, fontSize: 13)),
-                        const SizedBox(height: 20),
+                        Text('¿Cómo se deben calcular los viáticos de los conductores?',
+                            style: TextStyle(color: context.palette.textSecondary, fontSize: 13)),
+                        SizedBox(height: 20),
                         RadioGroup<String>(
                           groupValue: _tipoViatico,
                           onChanged: (val) => setState(() => _tipoViatico = val!),
@@ -439,7 +440,7 @@ class _ConfigAdminViewState extends ConsumerState<ConfigAdminView> {
                                 subtitle: 'Se paga un viático por cada viaje que supere el umbral de KM.',
                                 value: 'POR_VIAJE',
                               ),
-                              const SizedBox(height: 12),
+                              SizedBox(height: 12),
                               _buildRadioOption(
                                 title: 'Por Jornada Diaria',
                                 subtitle: 'Se paga un solo viático por día trabajado (si algún viaje supera el umbral).',
@@ -448,12 +449,12 @@ class _ConfigAdminViewState extends ConsumerState<ConfigAdminView> {
                             ],
                           ),
                         ),
-                        const SizedBox(height: 24),
+                        SizedBox(height: 24),
                         _buildTextField(_umbralKmCtrl, 'Umbral de Kilómetros para Viático Largo', 'Ej: 100'),
                       ],
                     ),
                   ),
-                  const SizedBox(width: 24),
+                  SizedBox(width: 24),
                   // --- SECCIÓN PARÁMETROS FINANCIEROS Y TRIBUTARIOS ---
                   Expanded(
                     flex: 1,
@@ -464,65 +465,65 @@ class _ConfigAdminViewState extends ConsumerState<ConfigAdminView> {
                           icon: Icons.account_balance_outlined,
                           children: [
                             _buildTextField(_sueldoMinimoCtrl, 'Sueldo Mínimo Nacional (CLP)', 'Ej: 539000'),
-                            const SizedBox(height: 16),
+                            SizedBox(height: 16),
                             _buildTextField(_comisionCtrl, 'Comisión por Facturación (%)', 'Ej: 10.0'),
-                            const SizedBox(height: 16),
+                            SizedBox(height: 16),
                             Row(
                               children: [
                                 Expanded(child: _buildTextField(_tasaSISCtrl, 'Tasa SIS (%)', 'Ej: 1.49')),
-                                const SizedBox(width: 16),
+                                SizedBox(width: 16),
                                 Expanded(child: _buildTextField(_tasaMutualCtrl, 'Tasa Mutual (%)', 'Ej: 0.90')),
                               ],
                             ),
-                            const SizedBox(height: 16),
+                            SizedBox(height: 16),
                             Row(
                               children: [
                                 Expanded(child: _buildTextField(_diasLaboralesCtrl, 'Días Laborales/Mes', 'Ej: 22')),
-                                const SizedBox(width: 16),
+                                SizedBox(width: 16),
                                 Expanded(child: _buildTextField(_margenObjetivoCtrl, 'Margen Cotizador (%)', 'Ej: 25.0')),
                               ],
                             ),
                           ],
                         ),
-                        const SizedBox(height: 24),
+                        SizedBox(height: 24),
                         _buildSectionCard(
                           title: 'Parámetros Tributarios (F29)',
                           icon: Icons.request_quote_outlined,
                           children: [
-                            const Text('Valores para cálculo de recuperación Ley 19.764',
-                                style: TextStyle(color: Colors.white70, fontSize: 13)),
-                            const SizedBox(height: 20),
+                            Text('Valores para cálculo de recuperación Ley 19.764',
+                                style: TextStyle(color: context.palette.textSecondary, fontSize: 13)),
+                            SizedBox(height: 20),
                             Row(
                               children: [
                                 Expanded(child: _buildTextField(_utmCtrl, 'Valor UTM del Mes', 'Ej: 65000')),
-                                const SizedBox(width: 16),
+                                SizedBox(width: 16),
                                 Expanded(child: _buildTextField(_dieselNetoCtrl, 'Diésel Neto (Referencia)', 'Ej: 800')),
                               ],
                             ),
-                            const SizedBox(height: 16),
+                            SizedBox(height: 16),
                             Row(
                               children: [
                                 Expanded(child: _buildTextField(_remanenteCtrl, '⭐ Remanente IVA Crédito Acumulado', 'Ej: 3991596 (Compra camión)')),
-                                const SizedBox(width: 16),
+                                SizedBox(width: 16),
                                 Expanded(child: _buildTextField(_periodoInicioRemanenteCtrl, 'Mes-Ancla Remanente (YYYY-MM)', 'Ej: 2026-10')),
-                                const SizedBox(width: 16),
+                                SizedBox(width: 16),
                                 Expanded(child: _buildTextField(_ppmCtrl, 'Tasa PPM Mensual (%)', 'Ej: 1.5')),
                               ],
                             ),
-                            const SizedBox(height: 16),
+                            SizedBox(height: 16),
                             DropdownButtonFormField<double>(
                               initialValue: [80.0, 50.0, 31.0].contains(double.tryParse(_recuperacionIepdCtrl.text))
                                   ? double.tryParse(_recuperacionIepdCtrl.text)
                                   : 80.0,
-                              dropdownColor: const Color(0xFF1E1E1E),
-                              style: const TextStyle(color: Colors.white, fontSize: 13),
+                              dropdownColor: context.palette.bgSurfaceElevated,
+                              style: TextStyle(color: context.palette.textPrimary, fontSize: 13),
                               decoration: InputDecoration(
                                 labelText: 'Tramo Recuperación Diésel (Ley 19.764)',
-                                labelStyle: const TextStyle(color: Colors.grey, fontSize: 13),
+                                labelStyle: TextStyle(color: Colors.grey, fontSize: 13),
                                 helperText: '80% (Ventas ≤ 2.400 UF), 50% (≤ 6.000 UF), 31% (> 6.000 UF)',
-                                helperStyle: const TextStyle(color: Colors.white54, fontSize: 11),
+                                helperStyle: TextStyle(color: context.palette.textMuted, fontSize: 11),
                                 filled: true,
-                                fillColor: const Color(0xFF161A22),
+                                fillColor: context.palette.bgSurface,
                                 border: OutlineInputBorder(borderRadius: BorderRadius.circular(12), borderSide: BorderSide.none),
                               ),
                               items: const [
@@ -538,8 +539,8 @@ class _ConfigAdminViewState extends ConsumerState<ConfigAdminView> {
                                 }
                               },
                             ),
-                            const SizedBox(height: 6),
-                            const Text(
+                            SizedBox(height: 6),
+                            Text(
                               'El Remanente Acumulado se descuenta automáticamente del IVA débito mes a mes hasta agotarse.',
                               style: TextStyle(color: Colors.grey, fontSize: 11),
                             ),
@@ -550,59 +551,59 @@ class _ConfigAdminViewState extends ConsumerState<ConfigAdminView> {
                   ),
                 ],
               ),
-              const SizedBox(height: 24),
+              SizedBox(height: 24),
               // --- SECCIÓN CONTROL DE ACTUALIZACIÓN EN LÍNEA (OTA) ---
               _buildSectionCard(
                 title: 'Control de Versiones y Actualización en Línea (OTA)',
                 icon: Icons.system_update_alt,
                 children: [
-                  const Text(
+                  Text(
                     'Permite activar y forzar actualizaciones automáticas e inalámbricas en los celulares de todos los choferes.',
-                    style: TextStyle(color: Colors.white70, fontSize: 13),
+                    style: TextStyle(color: context.palette.textSecondary, fontSize: 13),
                   ),
-                  const SizedBox(height: 16),
+                  SizedBox(height: 16),
                   Container(
                     width: double.infinity,
-                    padding: const EdgeInsets.all(16),
+                    padding: EdgeInsets.all(16),
                     decoration: BoxDecoration(
-                      color: Colors.white.withValues(alpha: 0.04),
+                      color: context.palette.borderSubtle.withValues(alpha: 0.45),
                       borderRadius: BorderRadius.circular(12),
-                      border: Border.all(color: Colors.white12),
+                      border: Border.all(color: context.palette.borderSubtle),
                     ),
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
-                        const Row(
+                        Row(
                           children: [
-                            Icon(Icons.verified_outlined, color: Colors.greenAccent, size: 20),
+                            Icon(Icons.verified_outlined, color: context.palette.successText, size: 20),
                             SizedBox(width: 8),
                             Text(
                               'Nueva Versión Lista: v1.1.3 (Build 14)',
-                              style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 15),
+                              style: TextStyle(color: context.palette.textPrimary, fontWeight: FontWeight.bold, fontSize: 15),
                             ),
                           ],
                         ),
-                        const SizedBox(height: 8),
-                        const Text(
+                        SizedBox(height: 8),
+                        Text(
                           'Incluye: Matriz de tarifas por moda ponderada, resolución oficial de patentes en resumen y rediseño espacioso y legible de la Ficha del Conductor.',
-                          style: TextStyle(color: Colors.white60, fontSize: 12),
+                          style: TextStyle(color: context.palette.textSecondary, fontSize: 12),
                         ),
-                        const SizedBox(height: 12),
+                        SizedBox(height: 12),
                         Container(
-                          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                          padding: EdgeInsets.symmetric(horizontal: 12, vertical: 8),
                           decoration: BoxDecoration(
                             color: Colors.black26,
                             borderRadius: BorderRadius.circular(8),
-                            border: Border.all(color: Colors.white10),
+                            border: Border.all(color: context.palette.borderSubtle),
                           ),
-                          child: const Row(
+                          child: Row(
                             children: [
                               Icon(Icons.link, color: Colors.amber, size: 16),
                               SizedBox(width: 8),
                               Expanded(
                                 child: Text(
                                   'Canal Oficial: GitHub Releases (Direct CDN v1.1.3)',
-                                  style: TextStyle(color: Colors.white70, fontSize: 12, fontFamily: 'monospace'),
+                                  style: TextStyle(color: context.palette.textSecondary, fontSize: 12, fontFamily: 'monospace'),
                                   overflow: TextOverflow.ellipsis,
                                 ),
                               ),
@@ -668,7 +669,7 @@ class _ConfigAdminViewState extends ConsumerState<ConfigAdminView> {
                   ),
                 ],
               ),
-              const SizedBox(height: 24),
+              SizedBox(height: 24),
               // --- SECCIÓN PARÁMETROS DE MANTENIMIENTO DE FLOTA ---
               _buildSectionCard(
                 title: 'Parámetros de Mantenimiento de Flota',
@@ -677,21 +678,21 @@ class _ConfigAdminViewState extends ConsumerState<ConfigAdminView> {
                   Row(
                     mainAxisAlignment: MainAxisAlignment.spaceBetween,
                     children: [
-                      const Text('Define reglas dinámicas para el cálculo del costo de desgaste por kilómetro.', style: TextStyle(color: Colors.white70, fontSize: 13)),
+                      Text('Define reglas dinámicas para el cálculo del costo de desgaste por kilómetro.', style: TextStyle(color: context.palette.textSecondary, fontSize: 13)),
                       ElevatedButton.icon(
                         onPressed: _addMaintenanceRule,
-                        icon: const Icon(Icons.add, size: 16),
-                        label: const Text('Agregar Regla'),
-                        style: ElevatedButton.styleFrom(backgroundColor: Colors.white10, foregroundColor: Colors.white),
+                        icon: Icon(Icons.add, size: 16),
+                        label: Text('Agregar Regla'),
+                        style: ElevatedButton.styleFrom(backgroundColor: context.palette.borderSubtle, foregroundColor: Colors.white),
                       )
                     ],
                   ),
-                  const SizedBox(height: 20),
+                  SizedBox(height: 20),
                   if (_maintenanceRules.isEmpty)
                     Container(
-                      padding: const EdgeInsets.all(16),
-                      decoration: BoxDecoration(color: Colors.white.withValues(alpha: 0.05), borderRadius: BorderRadius.circular(8)),
-                      child: const Center(child: Text('No hay reglas definidas. Agrega Neumáticos, Aceites, etc.', style: TextStyle(color: Colors.white54, fontSize: 13))),
+                      padding: EdgeInsets.all(16),
+                      decoration: BoxDecoration(color: context.palette.borderSubtle.withValues(alpha: 0.45), borderRadius: BorderRadius.circular(8)),
+                      child: Center(child: Text('No hay reglas definidas. Agrega Neumáticos, Aceites, etc.', style: TextStyle(color: context.palette.textMuted, fontSize: 13))),
                     )
                   else
                     Column(
@@ -700,9 +701,9 @@ class _ConfigAdminViewState extends ConsumerState<ConfigAdminView> {
                         final rule = entry.value;
                         final costPerKm = (rule['cost'] as double) / (rule['km'] as double);
                         return Container(
-                          margin: const EdgeInsets.only(bottom: 8),
-                          padding: const EdgeInsets.all(16),
-                          decoration: BoxDecoration(color: Colors.black26, borderRadius: BorderRadius.circular(8), border: Border.all(color: Colors.white12)),
+                          margin: EdgeInsets.only(bottom: 8),
+                          padding: EdgeInsets.all(16),
+                          decoration: BoxDecoration(color: Colors.black26, borderRadius: BorderRadius.circular(8), border: Border.all(color: context.palette.borderSubtle)),
                           child: Row(
                             mainAxisAlignment: MainAxisAlignment.spaceBetween,
                             children: [
@@ -711,12 +712,12 @@ class _ConfigAdminViewState extends ConsumerState<ConfigAdminView> {
                                 children: [
                                   Text(rule['name'], style: const TextStyle(color: Colors.orange, fontWeight: FontWeight.bold)),
                                   const SizedBox(height: 4),
-                                  Text('Costo Total: \$${(rule['cost'] as double).toStringAsFixed(0)} | Duración: ${(rule['km'] as double).toStringAsFixed(0)} km', style: const TextStyle(color: Colors.white70, fontSize: 12)),
+                                  Text('Costo Total: \$${(rule['cost'] as double).toStringAsFixed(0)} | Duración: ${(rule['km'] as double).toStringAsFixed(0)} km', style: TextStyle(color: context.palette.textSecondary, fontSize: 12)),
                                 ],
                               ),
                               Row(
                                 children: [
-                                  Text('\$${costPerKm.toStringAsFixed(2)} / km', style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 16)),
+                                  Text('\$${costPerKm.toStringAsFixed(2)} / km', style: TextStyle(color: context.palette.textPrimary, fontWeight: FontWeight.bold, fontSize: 16)),
                                   const SizedBox(width: 16),
                                   IconButton(
                                     icon: const Icon(Icons.delete_outline, color: Colors.redAccent),
@@ -737,14 +738,14 @@ class _ConfigAdminViewState extends ConsumerState<ConfigAdminView> {
                       mainAxisAlignment: MainAxisAlignment.spaceBetween,
                       children: [
                         const Text('Costo Total Estimado de Mantenimiento', style: TextStyle(color: Colors.orange, fontWeight: FontWeight.bold)),
-                        Text('\$${_maintenanceRules.fold(0.0, (total, rule) => total + ((rule['cost'] as double) / (rule['km'] as double))).toStringAsFixed(2)} / km', style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 18)),
+                        Text('\$${_maintenanceRules.fold(0.0, (total, rule) => total + ((rule['cost'] as double) / (rule['km'] as double))).toStringAsFixed(2)} / km', style: TextStyle(color: context.palette.textPrimary, fontWeight: FontWeight.bold, fontSize: 18)),
                       ],
                     ),
                   )
                 ],
               ),
               
-              const SizedBox(height: 24),
+              SizedBox(height: 24),
               // ─── SECCIÓN GASTOS FIJOS MENSUALES ────────────────────
               _buildSectionCard(
                 title: 'Gastos Fijos Mensuales',
@@ -753,24 +754,24 @@ class _ConfigAdminViewState extends ConsumerState<ConfigAdminView> {
                   Row(
                     mainAxisAlignment: MainAxisAlignment.spaceBetween,
                     children: [
-                      const Expanded(
-                        child: Text('Define gastos recurrentes que se aplican cada mes (GPS, Seguros, Arriendos, etc.). Estos se pueden aplicar al mes con un solo click desde el Dashboard.', style: TextStyle(color: Colors.white70, fontSize: 13)),
+                      Expanded(
+                        child: Text('Define gastos recurrentes que se aplican cada mes (GPS, Seguros, Arriendos, etc.). Estos se pueden aplicar al mes con un solo click desde el Dashboard.', style: TextStyle(color: context.palette.textSecondary, fontSize: 13)),
                       ),
-                      const SizedBox(width: 16),
+                      SizedBox(width: 16),
                       ElevatedButton.icon(
                         onPressed: () => _addRecurringExpense(vehicles),
-                        icon: const Icon(Icons.add, size: 16),
-                        label: const Text('Agregar Gasto Fijo'),
+                        icon: Icon(Icons.add, size: 16),
+                        label: Text('Agregar Gasto Fijo'),
                         style: ElevatedButton.styleFrom(backgroundColor: Colors.orange, foregroundColor: Colors.black),
                       )
                     ],
                   ),
-                  const SizedBox(height: 20),
+                  SizedBox(height: 20),
                   if (_recurringExpenses.isEmpty)
                     Container(
-                      padding: const EdgeInsets.all(20),
-                      decoration: BoxDecoration(color: Colors.white.withValues(alpha: 0.05), borderRadius: BorderRadius.circular(8)),
-                      child: const Center(child: Text('No hay gastos fijos definidos. Agrega GPS, Seguros, Arriendos, etc.', style: TextStyle(color: Colors.white54, fontSize: 13))),
+                      padding: EdgeInsets.all(20),
+                      decoration: BoxDecoration(color: context.palette.borderSubtle.withValues(alpha: 0.45), borderRadius: BorderRadius.circular(8)),
+                      child: Center(child: Text('No hay gastos fijos definidos. Agrega GPS, Seguros, Arriendos, etc.', style: TextStyle(color: context.palette.textMuted, fontSize: 13))),
                     )
                   else
                     Column(
@@ -781,12 +782,12 @@ class _ConfigAdminViewState extends ConsumerState<ConfigAdminView> {
                             ? vehicles.where((v) => v.id == gasto.vehicleId).firstOrNull?.patente ?? 'Vehículo'
                             : 'General';
                         return Container(
-                          margin: const EdgeInsets.only(bottom: 8),
-                          padding: const EdgeInsets.all(16),
+                          margin: EdgeInsets.only(bottom: 8),
+                          padding: EdgeInsets.all(16),
                           decoration: BoxDecoration(
                             color: gasto.activo ? Colors.black26 : Colors.black12,
                             borderRadius: BorderRadius.circular(8),
-                            border: Border.all(color: gasto.activo ? Colors.orange.withValues(alpha: 0.3) : Colors.white12),
+                            border: Border.all(color: gasto.activo ? Colors.orange.withValues(alpha: 0.3) : context.palette.borderSubtle),
                           ),
                           child: Row(
                             children: [
@@ -798,17 +799,17 @@ class _ConfigAdminViewState extends ConsumerState<ConfigAdminView> {
                                 child: Container(
                                   width: 36, height: 36,
                                   decoration: BoxDecoration(
-                                    color: gasto.activo ? Colors.orange.withValues(alpha: 0.2) : Colors.white.withValues(alpha: 0.05),
+                                    color: gasto.activo ? Colors.orange.withValues(alpha: 0.2) : context.palette.borderSubtle.withValues(alpha: 0.45),
                                     borderRadius: BorderRadius.circular(8),
                                   ),
                                   child: Icon(
                                     gasto.activo ? Icons.check_circle : Icons.pause_circle_outline,
-                                    color: gasto.activo ? Colors.orange : Colors.white38,
+                                    color: gasto.activo ? Colors.orange : context.palette.textMuted,
                                     size: 20,
                                   ),
                                 ),
                               ),
-                              const SizedBox(width: 16),
+                              SizedBox(width: 16),
                               Expanded(
                                 child: Column(
                                   crossAxisAlignment: CrossAxisAlignment.start,
@@ -816,23 +817,23 @@ class _ConfigAdminViewState extends ConsumerState<ConfigAdminView> {
                                     Text(
                                       gasto.nombre,
                                       style: TextStyle(
-                                        color: gasto.activo ? Colors.white : Colors.white38,
+                                        color: gasto.activo ? context.palette.textPrimary : context.palette.textMuted,
                                         fontWeight: FontWeight.bold,
                                         decoration: gasto.activo ? null : TextDecoration.lineThrough,
                                       ),
                                     ),
-                                    const SizedBox(height: 4),
+                                    SizedBox(height: 4),
                                     Row(
                                       children: [
                                         Container(
-                                          padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                                          padding: EdgeInsets.symmetric(horizontal: 6, vertical: 2),
                                           decoration: BoxDecoration(color: Colors.orange.withValues(alpha: 0.15), borderRadius: BorderRadius.circular(4)),
-                                          child: Text(gasto.tipo, style: const TextStyle(color: Colors.orange, fontSize: 10, fontWeight: FontWeight.bold)),
+                                          child: Text(gasto.tipo, style: TextStyle(color: Colors.orange, fontSize: 10, fontWeight: FontWeight.bold)),
                                         ),
-                                        const SizedBox(width: 8),
-                                        Icon(gasto.vehicleId != null ? Icons.local_shipping : Icons.business, size: 12, color: Colors.white38),
-                                        const SizedBox(width: 4),
-                                        Text(vehicleName, style: const TextStyle(color: Colors.white54, fontSize: 11)),
+                                        SizedBox(width: 8),
+                                        Icon(gasto.vehicleId != null ? Icons.local_shipping : Icons.business, size: 12, color: context.palette.textMuted),
+                                        SizedBox(width: 4),
+                                        Text(vehicleName, style: TextStyle(color: context.palette.textMuted, fontSize: 11)),
                                       ],
                                     ),
                                   ],
@@ -841,7 +842,7 @@ class _ConfigAdminViewState extends ConsumerState<ConfigAdminView> {
                               Text(
                                 '\$${gasto.monto.toStringAsFixed(0)}',
                                 style: TextStyle(
-                                  color: gasto.activo ? Colors.white : Colors.white38,
+                                  color: gasto.activo ? context.palette.textPrimary : context.palette.textMuted,
                                   fontWeight: FontWeight.bold,
                                   fontSize: 16,
                                 ),
@@ -868,12 +869,12 @@ class _ConfigAdminViewState extends ConsumerState<ConfigAdminView> {
                             crossAxisAlignment: CrossAxisAlignment.start,
                             children: [
                               const Text('Total Gastos Fijos Mensuales', style: TextStyle(color: Colors.orange, fontWeight: FontWeight.bold)),
-                              Text('${_recurringExpenses.where((g) => g.activo).length} gastos activos de ${_recurringExpenses.length} definidos', style: const TextStyle(color: Colors.white38, fontSize: 11)),
+                              Text('${_recurringExpenses.where((g) => g.activo).length} gastos activos de ${_recurringExpenses.length} definidos', style: TextStyle(color: context.palette.textMuted, fontSize: 11)),
                             ],
                           ),
                           Text(
                             '\$${_recurringExpenses.where((g) => g.activo).fold<double>(0, (total, g) => total + g.monto).toStringAsFixed(0)} / mes',
-                            style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 18),
+                            style: TextStyle(color: context.palette.textPrimary, fontWeight: FontWeight.bold, fontSize: 18),
                           ),
                         ],
                       ),
@@ -882,7 +883,7 @@ class _ConfigAdminViewState extends ConsumerState<ConfigAdminView> {
                 ],
               ),
               
-              const SizedBox(height: 24),
+              SizedBox(height: 24),
               // ─── SECCIÓN CENTRO DE IMPORTACIÓN MASIVA (CSV) ─────────
               _buildSectionCard(
                 title: 'Centro de Importación Masiva (CSV)',
@@ -891,18 +892,18 @@ class _ConfigAdminViewState extends ConsumerState<ConfigAdminView> {
                   Row(
                     mainAxisAlignment: MainAxisAlignment.spaceBetween,
                     children: [
-                      const Expanded(
+                      Expanded(
                         child: Column(
                           crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
                             Text(
                               'Importa catálogos completos de Peajes (con tarifas por ejes) y Clientes con sus geocercas.',
-                              style: TextStyle(color: Colors.white70, fontSize: 13),
+                              style: TextStyle(color: context.palette.textSecondary, fontSize: 13),
                             ),
                             SizedBox(height: 4),
                             Text(
                               'El sistema valida duplicados automáticamente para evitar sobreescrituras innecesarias.',
-                              style: TextStyle(color: Colors.white38, fontSize: 11),
+                              style: TextStyle(color: context.palette.textMuted, fontSize: 11),
                             ),
                           ],
                         ),
@@ -918,48 +919,48 @@ class _ConfigAdminViewState extends ConsumerState<ConfigAdminView> {
                         style: ElevatedButton.styleFrom(
                           backgroundColor: Colors.blueAccent,
                           foregroundColor: Colors.white,
-                          padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 14),
+                          padding: EdgeInsets.symmetric(horizontal: 20, vertical: 14),
                           shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
                         ),
-                        icon: const Icon(Icons.file_upload, size: 18),
-                        label: const Text('Abrir Importador CSV', style: TextStyle(fontWeight: FontWeight.bold)),
+                        icon: Icon(Icons.file_upload, size: 18),
+                        label: Text('Abrir Importador CSV', style: TextStyle(fontWeight: FontWeight.bold)),
                       ),
                     ],
                   ),
                 ],
               ),
 
-              const SizedBox(height: 24),
+              SizedBox(height: 24),
               // ─── SECCIÓN DATOS DEL EMISOR (para cotizaciones PDF) ───
               _buildSectionCard(
                 title: 'Datos del Emisor (Proformas / Cotizaciones)',
                 icon: Icons.business_outlined,
                 children: [
-                  const Text(
+                  Text(
                     'Esta información aparece en el encabezado del PDF de cotizaciones.',
-                    style: TextStyle(color: Colors.white70, fontSize: 13),
+                    style: TextStyle(color: context.palette.textSecondary, fontSize: 13),
                   ),
-                  const SizedBox(height: 20),
+                  SizedBox(height: 20),
                   Row(
                     children: [
                       Expanded(child: _buildTextField(_razonSocialCtrl, 'Razón Social', 'Ej: Transportes Inostroza SpA')),
-                      const SizedBox(width: 16),
+                      SizedBox(width: 16),
                       Expanded(child: _buildTextField(_rutCtrl, 'RUT Empresa', 'Ej: 76.123.456-7')),
                     ],
                   ),
-                  const SizedBox(height: 16),
+                  SizedBox(height: 16),
                   _buildTextField(_giroCtrl, 'Giro Comercial', 'Ej: Transporte de Carga por Carretera'),
-                  const SizedBox(height: 16),
+                  SizedBox(height: 16),
                   _buildTextField(_direccionCtrl, 'Dirección', 'Ej: Av. Principal 1234, Santiago'),
-                  const SizedBox(height: 16),
+                  SizedBox(height: 16),
                   Row(
                     children: [
                       Expanded(child: _buildTextField(_telefonoCtrl, 'Teléfono', 'Ej: +56 9 1234 5678')),
-                      const SizedBox(width: 16),
+                      SizedBox(width: 16),
                       Expanded(child: _buildTextField(_emailCtrl, 'Email de Contacto', 'Ej: contacto@empresa.cl')),
                     ],
                   ),
-                  const SizedBox(height: 24),
+                  SizedBox(height: 24),
                   // Logo
                   Row(
                     crossAxisAlignment: CrossAxisAlignment.start,
@@ -969,29 +970,29 @@ class _ConfigAdminViewState extends ConsumerState<ConfigAdminView> {
                         width: 120,
                         height: 80,
                         decoration: BoxDecoration(
-                          color: Colors.white.withValues(alpha: 0.05),
+                          color: context.palette.borderSubtle.withValues(alpha: 0.45),
                           borderRadius: BorderRadius.circular(8),
-                          border: Border.all(color: Colors.white12),
+                          border: Border.all(color: context.palette.borderSubtle),
                         ),
                         child: _logoPreviewBytes != null
                             ? ClipRRect(
                                 borderRadius: BorderRadius.circular(8),
                                 child: Image.memory(_logoPreviewBytes!, fit: BoxFit.contain),
                               )
-                            : const Center(
-                                child: Icon(Icons.image_outlined, color: Colors.white24, size: 32),
+                            : Center(
+                                child: Icon(Icons.image_outlined, color: context.palette.textMuted, size: 32),
                               ),
                       ),
-                      const SizedBox(width: 16),
+                      SizedBox(width: 16),
                       Expanded(
                         child: Column(
                           crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
-                            const Text('Logo de Empresa', style: TextStyle(color: Colors.grey, fontSize: 12)),
-                            const SizedBox(height: 8),
-                            const Text(
+                            Text('Logo de Empresa', style: TextStyle(color: Colors.grey, fontSize: 12)),
+                            SizedBox(height: 8),
+                            Text(
                               'Máx. 200 KB · PNG o JPEG · Recomendado: 300px de ancho',
-                              style: TextStyle(color: Colors.white38, fontSize: 11),
+                              style: TextStyle(color: context.palette.textMuted, fontSize: 11),
                             ),
                             const SizedBox(height: 12),
                             Row(
@@ -1015,8 +1016,8 @@ class _ConfigAdminViewState extends ConsumerState<ConfigAdminView> {
                                         _logoBase64 = '';
                                         _logoPreviewBytes = null;
                                       }),
-                                      icon: const Icon(Icons.delete_outline, size: 16, color: Colors.redAccent),
-                                      label: const Text('Eliminar', style: TextStyle(color: Colors.redAccent)),
+                                      icon: Icon(Icons.delete_outline, size: 16, color: Colors.redAccent),
+                                      label: Text('Eliminar', style: TextStyle(color: Colors.redAccent)),
                                     ),
                                   ],
                               ],
@@ -1029,8 +1030,8 @@ class _ConfigAdminViewState extends ConsumerState<ConfigAdminView> {
                 ],
               ),
 
-              const SizedBox(height: 40),
-              const Divider(color: Colors.white10),
+              SizedBox(height: 40),
+              Divider(color: context.palette.borderSubtle),
               const SizedBox(height: 20),
               
               SizedBox(
@@ -1058,11 +1059,11 @@ class _ConfigAdminViewState extends ConsumerState<ConfigAdminView> {
 
   Widget _buildSectionCard({required String title, required IconData icon, required List<Widget> children}) {
     return Container(
-      padding: const EdgeInsets.all(24),
+      padding: EdgeInsets.all(24),
       decoration: BoxDecoration(
-        color: const Color(0xFF1A1A1A),
+        color: context.palette.bgSurface,
         borderRadius: BorderRadius.circular(16),
-        border: Border.all(color: Colors.white.withValues(alpha: 0.05)),
+        border: Border.all(color: context.palette.borderSubtle.withValues(alpha: 0.45)),
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -1070,8 +1071,8 @@ class _ConfigAdminViewState extends ConsumerState<ConfigAdminView> {
           Row(
             children: [
               Icon(icon, color: Colors.orange, size: 20),
-              const SizedBox(width: 12),
-              Text(title, style: const TextStyle(color: Colors.white, fontSize: 16, fontWeight: FontWeight.bold)),
+              SizedBox(width: 12),
+              Text(title, style: TextStyle(color: context.palette.textPrimary, fontSize: 16, fontWeight: FontWeight.bold)),
             ],
           ),
           const SizedBox(height: 24),
@@ -1086,11 +1087,11 @@ class _ConfigAdminViewState extends ConsumerState<ConfigAdminView> {
     return InkWell(
       onTap: () => setState(() => _tipoViatico = value),
       child: Container(
-        padding: const EdgeInsets.all(16),
+        padding: EdgeInsets.all(16),
         decoration: BoxDecoration(
           color: isSelected ? Colors.orange.withValues(alpha: 0.05) : Colors.transparent,
           borderRadius: BorderRadius.circular(12),
-          border: Border.all(color: isSelected ? Colors.orange : Colors.white12),
+          border: Border.all(color: isSelected ? Colors.orange : context.palette.borderSubtle),
         ),
         child: Row(
           children: [
@@ -1098,12 +1099,12 @@ class _ConfigAdminViewState extends ConsumerState<ConfigAdminView> {
               value: value,
               activeColor: Colors.orange,
             ),
-            const SizedBox(width: 12),
+            SizedBox(width: 12),
             Expanded(
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  Text(title, style: TextStyle(color: isSelected ? Colors.orange : Colors.white, fontWeight: FontWeight.bold, fontSize: 14)),
+                  Text(title, style: TextStyle(color: isSelected ? context.palette.accentText : context.palette.textPrimary, fontWeight: FontWeight.bold, fontSize: 14)),
                   Text(subtitle, style: const TextStyle(color: Colors.grey, fontSize: 11)),
                 ],
               ),
@@ -1118,14 +1119,14 @@ class _ConfigAdminViewState extends ConsumerState<ConfigAdminView> {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        Text(label, style: const TextStyle(color: Colors.grey, fontSize: 12)),
-        const SizedBox(height: 8),
+        Text(label, style: TextStyle(color: Colors.grey, fontSize: 12)),
+        SizedBox(height: 8),
         TextField(
           controller: ctrl,
-          style: const TextStyle(color: Colors.white, fontSize: 14),
+          style: TextStyle(color: context.palette.textPrimary, fontSize: 14),
           decoration: InputDecoration(
             hintText: hint,
-            hintStyle: const TextStyle(color: Colors.white24),
+            hintStyle: TextStyle(color: context.palette.textMuted),
             filled: true,
             fillColor: Colors.black26,
             border: OutlineInputBorder(borderRadius: BorderRadius.circular(8), borderSide: BorderSide.none),

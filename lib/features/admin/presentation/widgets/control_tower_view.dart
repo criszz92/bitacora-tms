@@ -14,6 +14,7 @@ import '../../data/repositories/infraestructura_repository.dart';
 import '../../../trips/domain/services/route_mission_service.dart';
 import 'route_elevation_profile_widget.dart';
 import 'route_comparator_widget.dart';
+import 'package:bitacora/core/theme/app_theme.dart';
 
 export '../../domain/services/modogps_service.dart' show GpsUnit, modoGpsServiceProvider, singleVehicleGpsProvider, GpsGeofence;
 
@@ -276,7 +277,7 @@ class _ControlTowerViewState extends ConsumerState<ControlTowerView> with Single
             totalDuration: trip.endTime.difference(trip.startTime),
             estimatedLiters: _estimateLitersForPlate(trip.totalDistanceKm, _selectedPlate),
             topography: detailedAnalysis,
-            color: Colors.cyanAccent,
+            color: context.palette.infoText,
           );
         });
       }
@@ -303,36 +304,36 @@ class _ControlTowerViewState extends ConsumerState<ControlTowerView> with Single
         return StatefulBuilder(
           builder: (context, setDialogState) {
             return AlertDialog(
-              backgroundColor: const Color(0xFF161B22),
+              backgroundColor: context.palette.bgSurface,
               shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(18)),
-              contentPadding: const EdgeInsets.fromLTRB(24, 0, 24, 24),
-              titlePadding: const EdgeInsets.fromLTRB(24, 24, 24, 16),
+              contentPadding: EdgeInsets.fromLTRB(24, 0, 24, 24),
+              titlePadding: EdgeInsets.fromLTRB(24, 24, 24, 16),
               title: Row(
                 children: [
                   Container(
-                    padding: const EdgeInsets.all(9),
+                    padding: EdgeInsets.all(9),
                     decoration: BoxDecoration(
-                      gradient: const LinearGradient(
+                      gradient: LinearGradient(
                         colors: [Color(0xFF1565C0), Color(0xFF42A5F5)],
                         begin: Alignment.topLeft,
                         end: Alignment.bottomRight,
                       ),
                       borderRadius: BorderRadius.circular(10),
                     ),
-                    child: const Icon(Icons.satellite_alt, color: Colors.white, size: 20),
+                    child: Icon(Icons.satellite_alt, color: context.palette.textPrimary, size: 20),
                   ),
-                  const SizedBox(width: 12),
-                  const Expanded(
+                  SizedBox(width: 12),
+                  Expanded(
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
                         Text(
                           'Vincular Proveedor GPS',
-                          style: TextStyle(color: Colors.white, fontSize: 16, fontWeight: FontWeight.bold),
+                          style: TextStyle(color: context.palette.textPrimary, fontSize: 16, fontWeight: FontWeight.bold),
                         ),
                         Text(
                           'Conecta tu flota en tiempo real',
-                          style: TextStyle(color: Colors.white38, fontSize: 11),
+                          style: TextStyle(color: context.palette.textMuted, fontSize: 11),
                         ),
                       ],
                     ),
@@ -347,11 +348,11 @@ class _ControlTowerViewState extends ConsumerState<ControlTowerView> with Single
                   children: [
                     // ── Selector de Proveedor ──────────────────────────────
                     Container(
-                      padding: const EdgeInsets.all(4),
+                      padding: EdgeInsets.all(4),
                       decoration: BoxDecoration(
-                        color: Colors.white.withValues(alpha: 0.05),
+                        color: context.palette.borderSubtle.withValues(alpha: 0.45),
                         borderRadius: BorderRadius.circular(10),
-                        border: Border.all(color: Colors.white12),
+                        border: Border.all(color: context.palette.borderSubtle),
                       ),
                       child: Row(
                         children: [
@@ -360,7 +361,7 @@ class _ControlTowerViewState extends ConsumerState<ControlTowerView> with Single
                               onTap: () => setDialogState(() => selectedProvider = 0),
                               child: AnimatedContainer(
                                 duration: const Duration(milliseconds: 200),
-                                padding: const EdgeInsets.symmetric(vertical: 9),
+                                padding: EdgeInsets.symmetric(vertical: 9),
                                 decoration: BoxDecoration(
                                   color: selectedProvider == 0 ? Colors.blueAccent : Colors.transparent,
                                   borderRadius: BorderRadius.circular(8),
@@ -368,14 +369,14 @@ class _ControlTowerViewState extends ConsumerState<ControlTowerView> with Single
                                 child: Row(
                                   mainAxisAlignment: MainAxisAlignment.center,
                                   children: [
-                                    Icon(Icons.verified_rounded, size: 13, color: selectedProvider == 0 ? Colors.white : Colors.white38),
-                                    const SizedBox(width: 5),
+                                    Icon(Icons.verified_rounded, size: 13, color: selectedProvider == 0 ? Colors.white : context.palette.textMuted),
+                                    SizedBox(width: 5),
                                     Text(
                                       'ModoGPS / Wialon',
                                       style: TextStyle(
                                         fontSize: 11,
                                         fontWeight: FontWeight.bold,
-                                        color: selectedProvider == 0 ? Colors.white : Colors.white38,
+                                        color: selectedProvider == 0 ? Colors.white : context.palette.textMuted,
                                       ),
                                     ),
                                   ],
@@ -388,7 +389,7 @@ class _ControlTowerViewState extends ConsumerState<ControlTowerView> with Single
                               onTap: () => setDialogState(() => selectedProvider = 1),
                               child: AnimatedContainer(
                                 duration: const Duration(milliseconds: 200),
-                                padding: const EdgeInsets.symmetric(vertical: 9),
+                                padding: EdgeInsets.symmetric(vertical: 9),
                                 decoration: BoxDecoration(
                                   color: selectedProvider == 1 ? Colors.purpleAccent.shade100.withValues(alpha: 0.8) : Colors.transparent,
                                   borderRadius: BorderRadius.circular(8),
@@ -397,14 +398,14 @@ class _ControlTowerViewState extends ConsumerState<ControlTowerView> with Single
                                   mainAxisAlignment: MainAxisAlignment.center,
                                   children: [
                                     Icon(Icons.settings_input_antenna, size: 13,
-                                        color: selectedProvider == 1 ? Colors.white : Colors.white38),
-                                    const SizedBox(width: 5),
+                                        color: selectedProvider == 1 ? Colors.white : context.palette.textMuted),
+                                    SizedBox(width: 5),
                                     Text(
                                       'Proveedor Genérico',
                                       style: TextStyle(
                                         fontSize: 11,
                                         fontWeight: FontWeight.bold,
-                                        color: selectedProvider == 1 ? Colors.white : Colors.white38,
+                                        color: selectedProvider == 1 ? Colors.white : context.palette.textMuted,
                                       ),
                                     ),
                                   ],
@@ -436,44 +437,44 @@ class _ControlTowerViewState extends ConsumerState<ControlTowerView> with Single
                             style: ElevatedButton.styleFrom(
                               backgroundColor: const Color(0xFF1565C0),
                               foregroundColor: Colors.white,
-                              padding: const EdgeInsets.symmetric(vertical: 11),
+                              padding: EdgeInsets.symmetric(vertical: 11),
                               shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
                             ),
-                            icon: const Icon(Icons.open_in_new, size: 15),
-                            label: const Text('Abrir ModoGPS › Autorizar', style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold)),
+                            icon: Icon(Icons.open_in_new, size: 15),
+                            label: Text('Abrir ModoGPS › Autorizar', style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold)),
                           ),
                         ),
                       ),
-                      const SizedBox(height: 12),
+                      SizedBox(height: 12),
                       _buildStep(
                         number: '2',
                         title: 'Copia y pega el enlace de retorno',
                         description: 'Tras autorizar, el navegador te redirigirá a una URL. Copia esa URL completa (o solo el token) y pégala aquí:',
                         child: TextField(
                           controller: textController,
-                          style: const TextStyle(color: Colors.white, fontSize: 12),
+                          style: TextStyle(color: context.palette.textPrimary, fontSize: 12),
                           maxLines: 2,
                           decoration: InputDecoration(
                             hintText: 'https://monitoreo.modogps.cl/login.html?access_token=... (o solo el token)',
-                            hintStyle: const TextStyle(color: Colors.white24, fontSize: 10),
+                            hintStyle: TextStyle(color: context.palette.textMuted, fontSize: 10),
                             filled: true,
                             fillColor: Colors.black38,
-                            contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-                            border: OutlineInputBorder(borderRadius: BorderRadius.circular(8), borderSide: const BorderSide(color: Colors.white12)),
-                            focusedBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(8), borderSide: const BorderSide(color: Colors.blueAccent)),
+                            contentPadding: EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+                            border: OutlineInputBorder(borderRadius: BorderRadius.circular(8), borderSide: BorderSide(color: context.palette.borderSubtle)),
+                            focusedBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(8), borderSide: BorderSide(color: Colors.blueAccent)),
                           ),
                         ),
                       ),
                     ] else ...[
                       // ── Proveedor Genérico ──
                       Container(
-                        padding: const EdgeInsets.all(12),
+                        padding: EdgeInsets.all(12),
                         decoration: BoxDecoration(
                           color: Colors.purple.withValues(alpha: 0.08),
                           borderRadius: BorderRadius.circular(10),
                           border: Border.all(color: Colors.purple.withValues(alpha: 0.25)),
                         ),
-                        child: const Row(
+                        child: Row(
                           crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
                             Icon(Icons.info_outline, color: Colors.purpleAccent, size: 16),
@@ -481,35 +482,35 @@ class _ControlTowerViewState extends ConsumerState<ControlTowerView> with Single
                             Expanded(
                               child: Text(
                                 'Compatible con cualquier plataforma basada en Wialon SDK u OAuth token. Ejemplos: Gurtam, NimBus, Flespi, TrackerMate y otros.',
-                                style: TextStyle(color: Colors.white60, fontSize: 11),
+                                style: TextStyle(color: context.palette.textSecondary, fontSize: 11),
                               ),
                             ),
                           ],
                         ),
                       ),
-                      const SizedBox(height: 12),
+                      SizedBox(height: 12),
                       _buildStep(
                         number: '1',
                         title: 'Obtén tu Token de API',
                         description: 'Accede al portal de tu proveedor GPS → Perfil / Configuración → Tokens de API o Llaves de acceso. Genera un nuevo token con permisos de lectura de unidades.',
                       ),
-                      const SizedBox(height: 12),
+                      SizedBox(height: 12),
                       _buildStep(
                         number: '2',
                         title: 'Pega el token aquí',
                         description: 'Copia el token generado y pégalo en el campo. Si tu proveedor es compatible con Wialon SDK, también puedes pegar la URL de autorización completa.',
                         child: TextField(
                           controller: textController,
-                          style: const TextStyle(color: Colors.white, fontSize: 12),
+                          style: TextStyle(color: context.palette.textPrimary, fontSize: 12),
                           maxLines: 2,
                           decoration: InputDecoration(
                             hintText: 'Token de API o URL de autorización de tu proveedor GPS',
-                            hintStyle: const TextStyle(color: Colors.white24, fontSize: 10),
+                            hintStyle: TextStyle(color: context.palette.textMuted, fontSize: 10),
                             filled: true,
                             fillColor: Colors.black38,
-                            contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-                            border: OutlineInputBorder(borderRadius: BorderRadius.circular(8), borderSide: const BorderSide(color: Colors.white12)),
-                            focusedBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(8), borderSide: const BorderSide(color: Colors.purpleAccent)),
+                            contentPadding: EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+                            border: OutlineInputBorder(borderRadius: BorderRadius.circular(8), borderSide: BorderSide(color: context.palette.borderSubtle)),
+                            focusedBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(8), borderSide: BorderSide(color: Colors.purpleAccent)),
                           ),
                         ),
                       ),
@@ -520,7 +521,7 @@ class _ControlTowerViewState extends ConsumerState<ControlTowerView> with Single
               actions: [
                 TextButton(
                   onPressed: isSaving ? null : () => nav.pop(),
-                  child: const Text('Cancelar', style: TextStyle(color: Colors.white38)),
+                  child: Text('Cancelar', style: TextStyle(color: context.palette.textMuted)),
                 ),
                 ElevatedButton(
                   onPressed: isSaving ? null : () async {
@@ -556,11 +557,11 @@ class _ControlTowerViewState extends ConsumerState<ControlTowerView> with Single
                   style: ElevatedButton.styleFrom(
                     backgroundColor: selectedProvider == 0 ? Colors.blueAccent : Colors.purpleAccent,
                     foregroundColor: Colors.white,
-                    padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 10),
+                    padding: EdgeInsets.symmetric(horizontal: 20, vertical: 10),
                     shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
                   ),
                   child: isSaving
-                      ? const SizedBox(width: 16, height: 16, child: CircularProgressIndicator(color: Colors.white, strokeWidth: 2))
+                      ? SizedBox(width: 16, height: 16, child: CircularProgressIndicator(color: context.palette.textPrimary, strokeWidth: 2))
                       : const Text('Guardar y Conectar', style: TextStyle(fontWeight: FontWeight.bold)),
                 ),
               ],
@@ -581,20 +582,20 @@ class _ControlTowerViewState extends ConsumerState<ControlTowerView> with Single
           width: 22,
           height: 22,
           alignment: Alignment.center,
-          decoration: const BoxDecoration(
+          decoration: BoxDecoration(
             color: Color(0xFF1565C0),
             shape: BoxShape.circle,
           ),
-          child: Text(number, style: const TextStyle(color: Colors.white, fontSize: 11, fontWeight: FontWeight.bold)),
+          child: Text(number, style: TextStyle(color: context.palette.textPrimary, fontSize: 11, fontWeight: FontWeight.bold)),
         ),
-        const SizedBox(width: 10),
+        SizedBox(width: 10),
         Expanded(
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              Text(title, style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 12)),
-              const SizedBox(height: 3),
-              Text(description, style: const TextStyle(color: Colors.white54, fontSize: 11)),
+              Text(title, style: TextStyle(color: context.palette.textPrimary, fontWeight: FontWeight.bold, fontSize: 12)),
+              SizedBox(height: 3),
+              Text(description, style: TextStyle(color: context.palette.textMuted, fontSize: 11)),
               if (child != null) ...[
                 const SizedBox(height: 10),
                 child,
@@ -701,13 +702,13 @@ class _ControlTowerViewState extends ConsumerState<ControlTowerView> with Single
             child: fleetAsync.when(
               data: (units) {
                 if (units.isEmpty) {
-                  return const Center(
+                  return Center(
                     child: Column(
                       mainAxisSize: MainAxisSize.min,
                       children: [
                         Icon(Icons.satellite_alt, color: Colors.blueAccent, size: 48),
                         SizedBox(height: 16),
-                        Text('Conectando con ModoGPS...', style: TextStyle(color: Colors.white, fontSize: 18, fontWeight: FontWeight.bold)),
+                        Text('Conectando con ModoGPS...', style: TextStyle(color: context.palette.textPrimary, fontSize: 18, fontWeight: FontWeight.bold)),
                         SizedBox(height: 8),
                         Text('Sincronizando telemetría de unidades activas.', style: TextStyle(color: Colors.grey, fontSize: 13)),
                       ],
@@ -757,8 +758,8 @@ class _ControlTowerViewState extends ConsumerState<ControlTowerView> with Single
                               final isBase = g.name.toUpperCase().contains('BASE') || g.name.toUpperCase().contains('CASA');
                               final isPuerto = g.name.toUpperCase().contains('PUERTO') || g.name.toUpperCase().contains('SVTI');
                               final color = isBase 
-                                  ? Colors.greenAccent 
-                                  : (isPuerto ? Colors.cyanAccent : Colors.amberAccent);
+                                  ? context.palette.successText 
+                                  : (isPuerto ? context.palette.infoText : context.palette.accentText);
 
                               // Convertir bounding box en polígono cuadrangular
                               final polyPoints = [
@@ -786,18 +787,18 @@ class _ControlTowerViewState extends ConsumerState<ControlTowerView> with Single
                                 width: 120,
                                 height: 26,
                                 child: Container(
-                                  padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                                  padding: EdgeInsets.symmetric(horizontal: 6, vertical: 2),
                                   decoration: BoxDecoration(
                                     color: Colors.black.withValues(alpha: 0.75),
                                     borderRadius: BorderRadius.circular(4),
-                                    border: Border.all(color: Colors.white24, width: 0.8),
+                                    border: Border.all(color: context.palette.textMuted, width: 0.8),
                                   ),
                                   child: Center(
                                     child: Text(
                                       g.name,
                                       maxLines: 1,
                                       overflow: TextOverflow.ellipsis,
-                                      style: const TextStyle(color: Colors.white, fontSize: 9, fontWeight: FontWeight.bold),
+                                      style: TextStyle(color: context.palette.textPrimary, fontSize: 9, fontWeight: FontWeight.bold),
                                     ),
                                   ),
                                 ),
@@ -830,7 +831,7 @@ class _ControlTowerViewState extends ConsumerState<ControlTowerView> with Single
                                     : [
                                         Polyline(
                                           points: _historicalTrip!.points.map((p) => p.position).toList(),
-                                          color: const Color(0xFF00E5FF),
+                                          color: context.palette.infoText,
                                           strokeWidth: 5.5,
                                           borderColor: Colors.black,
                                           borderStrokeWidth: 1.5,
@@ -850,10 +851,10 @@ class _ControlTowerViewState extends ConsumerState<ControlTowerView> with Single
                                   decoration: BoxDecoration(
                                     color: Colors.green,
                                     shape: BoxShape.circle,
-                                    border: Border.all(color: Colors.white, width: 2),
+                                    border: Border.all(color: context.palette.textPrimary, width: 2),
                                     boxShadow: const [BoxShadow(color: Colors.black54, blurRadius: 6)],
                                   ),
-                                  child: const Icon(Icons.play_arrow, color: Colors.white, size: 20),
+                                  child: Icon(Icons.play_arrow, color: context.palette.textPrimary, size: 20),
                                 ),
                               ),
 
@@ -866,10 +867,10 @@ class _ControlTowerViewState extends ConsumerState<ControlTowerView> with Single
                                   decoration: BoxDecoration(
                                     color: Colors.redAccent,
                                     shape: BoxShape.circle,
-                                    border: Border.all(color: Colors.white, width: 2),
+                                    border: Border.all(color: context.palette.textPrimary, width: 2),
                                     boxShadow: const [BoxShadow(color: Colors.black54, blurRadius: 6)],
                                   ),
-                                  child: const Icon(Icons.flag, color: Colors.white, size: 18),
+                                  child: Icon(Icons.flag, color: context.palette.textPrimary, size: 18),
                                 ),
                               ),
 
@@ -941,29 +942,29 @@ class _ControlTowerViewState extends ConsumerState<ControlTowerView> with Single
                                       mainAxisSize: MainAxisSize.min,
                                       children: [
                                         Container(
-                                          padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 2),
+                                          padding: EdgeInsets.symmetric(horizontal: 5, vertical: 2),
                                           decoration: BoxDecoration(
                                             color: Colors.black.withValues(alpha: 0.85),
                                             borderRadius: BorderRadius.circular(4),
-                                            border: Border.all(color: Colors.amberAccent, width: 1),
+                                            border: Border.all(color: context.palette.accentText, width: 1),
                                           ),
                                           child: Text(
                                             dur,
-                                            style: const TextStyle(color: Colors.amberAccent, fontSize: 9, fontWeight: FontWeight.bold),
+                                            style: TextStyle(color: context.palette.accentText, fontSize: 9, fontWeight: FontWeight.bold),
                                           ),
                                         ),
-                                        const SizedBox(height: 2),
+                                        SizedBox(height: 2),
                                         Container(
-                                          padding: const EdgeInsets.all(4),
+                                          padding: EdgeInsets.all(4),
                                           decoration: BoxDecoration(
                                             color: Colors.amber[800],
                                             shape: BoxShape.circle,
-                                            border: Border.all(color: Colors.white, width: 1.5),
+                                            border: Border.all(color: context.palette.textPrimary, width: 1.5),
                                             boxShadow: const [BoxShadow(color: Colors.black54, blurRadius: 4)],
                                           ),
                                           child: Icon(
                                             isGasStation ? Icons.local_gas_station : Icons.pause_circle_filled,
-                                            color: Colors.white,
+                                            color: context.palette.textPrimary,
                                             size: 14,
                                           ),
                                         ),
@@ -1010,7 +1011,7 @@ class _ControlTowerViewState extends ConsumerState<ControlTowerView> with Single
                                   height: 44,
                                   child: Container(
                                     decoration: BoxDecoration(
-                                      color: Colors.white,
+                                      color: context.palette.textPrimary,
                                       shape: BoxShape.circle,
                                       border: Border.all(color: Colors.black, width: 2),
                                       boxShadow: const [BoxShadow(color: Colors.black54, blurRadius: 8)],
@@ -1060,7 +1061,7 @@ class _ControlTowerViewState extends ConsumerState<ControlTowerView> with Single
                                 final isSelected = unit.plate == _selectedPlate;
                                 final isMoving = unit.speed > 0;
                                 final color = isMoving 
-                                    ? Colors.greenAccent 
+                                    ? context.palette.successText 
                                     : (unit.status == 'offline' ? Colors.redAccent : Colors.orangeAccent);
 
                                 final headingRadians = (currentHeading % 360) * (math.pi / 180.0);
@@ -1110,7 +1111,7 @@ class _ControlTowerViewState extends ConsumerState<ControlTowerView> with Single
                                                 const SizedBox(width: 4),
                                                 Text(
                                                   '${unit.speed.toStringAsFixed(0)}k',
-                                                  style: const TextStyle(color: Colors.white, fontSize: 8, fontWeight: FontWeight.w600),
+                                                  style: TextStyle(color: context.palette.textPrimary, fontSize: 8, fontWeight: FontWeight.w600),
                                                 ),
                                               ],
                                             ],
@@ -1164,13 +1165,13 @@ class _ControlTowerViewState extends ConsumerState<ControlTowerView> with Single
                       top: 16,
                       right: 16,
                       child: Container(
-                        padding: const EdgeInsets.all(4),
+                        padding: EdgeInsets.all(4),
                         decoration: BoxDecoration(
-                          color: const Color(0xFF1E1E1E),
+                          color: context.palette.bgSurfaceElevated,
                           borderRadius: BorderRadius.circular(10),
-                          border: Border.all(color: Colors.white24),
+                          border: Border.all(color: context.palette.textMuted),
                           boxShadow: [
-                            BoxShadow(color: Colors.black.withValues(alpha: 0.5), blurRadius: 6),
+                            BoxShadow(color: context.palette.bgSurfaceElevated, blurRadius: 6),
                           ],
                         ),
                         child: Row(
@@ -1180,7 +1181,7 @@ class _ControlTowerViewState extends ConsumerState<ControlTowerView> with Single
                               onTap: () => setState(() => _useSatellite = false),
                               borderRadius: BorderRadius.circular(6),
                               child: Container(
-                                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                                padding: EdgeInsets.symmetric(horizontal: 10, vertical: 6),
                                 decoration: BoxDecoration(
                                   color: !_useSatellite ? Colors.blueAccent : Colors.transparent,
                                   borderRadius: BorderRadius.circular(6),
@@ -1188,19 +1189,19 @@ class _ControlTowerViewState extends ConsumerState<ControlTowerView> with Single
                                 child: Row(
                                   mainAxisSize: MainAxisSize.min,
                                   children: [
-                                    Icon(Icons.map, size: 14, color: !_useSatellite ? Colors.white : Colors.white60),
-                                    const SizedBox(width: 4),
-                                    Text('Calles', style: TextStyle(fontSize: 11, fontWeight: FontWeight.bold, color: !_useSatellite ? Colors.white : Colors.white60)),
+                                    Icon(Icons.map, size: 14, color: !_useSatellite ? Colors.white : context.palette.textSecondary),
+                                    SizedBox(width: 4),
+                                    Text('Calles', style: TextStyle(fontSize: 11, fontWeight: FontWeight.bold, color: !_useSatellite ? Colors.white : context.palette.textSecondary)),
                                   ],
                                 ),
                               ),
                             ),
-                            const SizedBox(width: 4),
+                            SizedBox(width: 4),
                             InkWell(
                               onTap: () => setState(() => _useSatellite = true),
                               borderRadius: BorderRadius.circular(6),
                               child: Container(
-                                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                                padding: EdgeInsets.symmetric(horizontal: 10, vertical: 6),
                                 decoration: BoxDecoration(
                                   color: _useSatellite ? Colors.blueAccent : Colors.transparent,
                                   borderRadius: BorderRadius.circular(6),
@@ -1208,20 +1209,20 @@ class _ControlTowerViewState extends ConsumerState<ControlTowerView> with Single
                                 child: Row(
                                   mainAxisSize: MainAxisSize.min,
                                   children: [
-                                    Icon(Icons.satellite_alt, size: 14, color: _useSatellite ? Colors.white : Colors.white60),
-                                    const SizedBox(width: 4),
-                                    Text('Satélite', style: TextStyle(fontSize: 11, fontWeight: FontWeight.bold, color: _useSatellite ? Colors.white : Colors.white60)),
+                                    Icon(Icons.satellite_alt, size: 14, color: _useSatellite ? Colors.white : context.palette.textSecondary),
+                                    SizedBox(width: 4),
+                                    Text('Satélite', style: TextStyle(fontSize: 11, fontWeight: FontWeight.bold, color: _useSatellite ? Colors.white : context.palette.textSecondary)),
                                   ],
                                 ),
                               ),
                             ),
-                            const SizedBox(width: 4),
+                            SizedBox(width: 4),
                             // Botón Mostrar/Ocultar Geocercas
                             InkWell(
                               onTap: () => setState(() => _showGeofences = !_showGeofences),
                               borderRadius: BorderRadius.circular(6),
                               child: Container(
-                                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                                padding: EdgeInsets.symmetric(horizontal: 10, vertical: 6),
                                 decoration: BoxDecoration(
                                   color: _showGeofences ? Colors.amber.withValues(alpha: 0.25) : Colors.transparent,
                                   borderRadius: BorderRadius.circular(6),
@@ -1233,39 +1234,39 @@ class _ControlTowerViewState extends ConsumerState<ControlTowerView> with Single
                                 child: Row(
                                   mainAxisSize: MainAxisSize.min,
                                   children: [
-                                    Icon(Icons.polyline, size: 14, color: _showGeofences ? Colors.amber : Colors.white60),
+                                    Icon(Icons.polyline, size: 14, color: _showGeofences ? Colors.amber : context.palette.textSecondary),
                                     const SizedBox(width: 4),
                                     Text(
                                       'Geocercas (${_cachedGeofencesList.length})',
-                                      style: TextStyle(fontSize: 11, fontWeight: FontWeight.bold, color: _showGeofences ? Colors.amber : Colors.white60),
+                                      style: TextStyle(fontSize: 11, fontWeight: FontWeight.bold, color: _showGeofences ? Colors.amber : context.palette.textSecondary),
                                     ),
                                   ],
                                 ),
                               ),
                             ),
-                            const SizedBox(width: 4),
+                            SizedBox(width: 4),
                             // Botón Mostrar/Ocultar Infraestructura (Peajes, Romanas)
                             InkWell(
                               onTap: () => setState(() => _showInfraestructura = !_showInfraestructura),
                               borderRadius: BorderRadius.circular(6),
                               child: Container(
-                                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                                padding: EdgeInsets.symmetric(horizontal: 10, vertical: 6),
                                 decoration: BoxDecoration(
-                                  color: _showInfraestructura ? const Color(0xFF00E676).withValues(alpha: 0.25) : Colors.transparent,
+                                  color: _showInfraestructura ? context.palette.successText.withValues(alpha: 0.25) : Colors.transparent,
                                   borderRadius: BorderRadius.circular(6),
                                   border: Border.all(
-                                    color: _showInfraestructura ? const Color(0xFF00E676) : Colors.transparent,
+                                    color: _showInfraestructura ? context.palette.successText : Colors.transparent,
                                     width: 1,
                                   ),
                                 ),
                                 child: Row(
                                   mainAxisSize: MainAxisSize.min,
                                   children: [
-                                    Icon(Icons.toll, size: 14, color: _showInfraestructura ? const Color(0xFF00E676) : Colors.white60),
+                                    Icon(Icons.toll, size: 14, color: _showInfraestructura ? context.palette.successText : context.palette.textSecondary),
                                     const SizedBox(width: 4),
                                     Text(
                                       'Puntos Viales (${puntosInfra.length})',
-                                      style: TextStyle(fontSize: 11, fontWeight: FontWeight.bold, color: _showInfraestructura ? const Color(0xFF00E676) : Colors.white60),
+                                      style: TextStyle(fontSize: 11, fontWeight: FontWeight.bold, color: _showInfraestructura ? context.palette.successText : context.palette.textSecondary),
                                     ),
                                   ],
                                 ),
@@ -1273,14 +1274,14 @@ class _ControlTowerViewState extends ConsumerState<ControlTowerView> with Single
                             ),
                             // Botón Agregar Punto Vial (Solo SuperAdmin)
                             if (isSuperAdmin) ...[
-                              const SizedBox(width: 4),
+                              SizedBox(width: 4),
                               InkWell(
                                 onTap: () => _showCrearEditarPuntoDialog(context, initialPos: _mapController.camera.center),
                                 borderRadius: BorderRadius.circular(6),
                                 child: Container(
-                                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                                  padding: EdgeInsets.symmetric(horizontal: 10, vertical: 6),
                                   decoration: BoxDecoration(
-                                    color: const Color(0xFF00E676),
+                                    color: context.palette.successText,
                                     borderRadius: BorderRadius.circular(6),
                                   ),
                                   child: const Row(
@@ -1304,13 +1305,13 @@ class _ControlTowerViewState extends ConsumerState<ControlTowerView> with Single
                   ],
                 );
               },
-              loading: () => const Center(
+              loading: () => Center(
                 child: Column(
                   mainAxisSize: MainAxisSize.min,
                   children: [
                     CircularProgressIndicator(color: Colors.blueAccent),
                     SizedBox(height: 16),
-                    Text('Iniciando enlace con ModoGPS...', style: TextStyle(color: Colors.white, fontSize: 14)),
+                    Text('Iniciando enlace con ModoGPS...', style: TextStyle(color: context.palette.textPrimary, fontSize: 14)),
                   ],
                 ),
               ),
@@ -1318,33 +1319,33 @@ class _ControlTowerViewState extends ConsumerState<ControlTowerView> with Single
                 child: Column(
                   mainAxisSize: MainAxisSize.min,
                   children: [
-                    const Icon(Icons.error_outline, color: Colors.redAccent, size: 48),
-                    const SizedBox(height: 16),
-                    const Text('Error de Conexión ModoGPS', style: TextStyle(color: Colors.white, fontSize: 18, fontWeight: FontWeight.bold)),
-                    const SizedBox(height: 8),
+                    Icon(Icons.error_outline, color: Colors.redAccent, size: 48),
+                    SizedBox(height: 16),
+                    Text('Error de Conexión ModoGPS', style: TextStyle(color: context.palette.textPrimary, fontSize: 18, fontWeight: FontWeight.bold)),
+                    SizedBox(height: 8),
                     Padding(
-                      padding: const EdgeInsets.symmetric(horizontal: 40),
-                      child: Text('$e', textAlign: TextAlign.center, style: const TextStyle(color: Colors.grey, fontSize: 12)),
+                      padding: EdgeInsets.symmetric(horizontal: 40),
+                      child: Text('$e', textAlign: TextAlign.center, style: TextStyle(color: Colors.grey, fontSize: 12)),
                     ),
-                    const SizedBox(height: 16),
+                    SizedBox(height: 16),
                     ElevatedButton.icon(
                       onPressed: () => ref.read(refreshTriggerProvider.notifier).trigger(),
                       style: ElevatedButton.styleFrom(
                         backgroundColor: Colors.blueAccent,
                         foregroundColor: Colors.white,
                       ),
-                      icon: const Icon(Icons.refresh, size: 16),
-                      label: const Text('Reintentar conexión'),
+                      icon: Icon(Icons.refresh, size: 16),
+                      label: Text('Reintentar conexión'),
                     ),
-                    const SizedBox(height: 12),
+                    SizedBox(height: 12),
                     OutlinedButton.icon(
                       onPressed: () => _showGpsConfigDialog(context),
                       style: OutlinedButton.styleFrom(
-                        foregroundColor: Colors.white70,
-                        side: const BorderSide(color: Colors.white24),
+                        foregroundColor: context.palette.textSecondary,
+                        side: BorderSide(color: context.palette.textMuted),
                       ),
-                      icon: const Icon(Icons.key, size: 16),
-                      label: const Text('Vincular o Cambiar Cuenta ModoGPS'),
+                      icon: Icon(Icons.key, size: 16),
+                      label: Text('Vincular o Cambiar Cuenta ModoGPS'),
                     ),
                   ],
                 ),
@@ -1356,36 +1357,36 @@ class _ControlTowerViewState extends ConsumerState<ControlTowerView> with Single
           Container(
             width: 360,
             decoration: BoxDecoration(
-              color: const Color(0xFF0F0F0F),
-              border: Border(left: BorderSide(color: Colors.white.withValues(alpha: 0.05))),
+              color: context.palette.bgSurface,
+              border: Border(left: BorderSide(color: context.palette.borderSubtle.withValues(alpha: 0.45))),
             ),
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 Padding(
-                  padding: const EdgeInsets.all(20),
+                  padding: EdgeInsets.all(20),
                   child: Row(
                     children: [
                       Container(
-                        padding: const EdgeInsets.all(8),
+                        padding: EdgeInsets.all(8),
                         decoration: BoxDecoration(
                           color: Colors.blueAccent.withValues(alpha: 0.1),
                           borderRadius: BorderRadius.circular(8),
                         ),
-                        child: const Icon(Icons.satellite_alt, color: Colors.blueAccent, size: 20),
+                        child: Icon(Icons.satellite_alt, color: Colors.blueAccent, size: 20),
                       ),
-                      const SizedBox(width: 12),
-                      const Expanded(
+                      SizedBox(width: 12),
+                      Expanded(
                         child: Column(
                           crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
                             Text(
                               'Torre de Control',
-                              style: TextStyle(color: Colors.white, fontSize: 18, fontWeight: FontWeight.bold),
+                              style: TextStyle(color: context.palette.textPrimary, fontSize: 18, fontWeight: FontWeight.bold),
                             ),
                             Text(
                               'Telemetría ModoGPS en vivo',
-                              style: TextStyle(color: Colors.white38, fontSize: 11),
+                              style: TextStyle(color: context.palette.textMuted, fontSize: 11),
                             ),
                           ],
                         ),
@@ -1393,7 +1394,7 @@ class _ControlTowerViewState extends ConsumerState<ControlTowerView> with Single
 
                       IconButton(
                         tooltip: 'Actualizar ahora',
-                        icon: const Icon(Icons.refresh, color: Colors.white70, size: 20),
+                        icon: Icon(Icons.refresh, color: context.palette.textSecondary, size: 20),
                         onPressed: () {
                           ref.read(refreshTriggerProvider.notifier).trigger();
                         },
@@ -1403,7 +1404,7 @@ class _ControlTowerViewState extends ConsumerState<ControlTowerView> with Single
                 ),
 
                 Padding(
-                  padding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
+                  padding: EdgeInsets.fromLTRB(16, 0, 16, 12),
                   child: SizedBox(
                     width: double.infinity,
                     child: ElevatedButton.icon(
@@ -1411,24 +1412,24 @@ class _ControlTowerViewState extends ConsumerState<ControlTowerView> with Single
                       style: ElevatedButton.styleFrom(
                         backgroundColor: Colors.blueAccent,
                         foregroundColor: Colors.white,
-                        padding: const EdgeInsets.symmetric(vertical: 12),
+                        padding: EdgeInsets.symmetric(vertical: 12),
                         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
                         elevation: 2,
                       ),
-                      icon: const Icon(Icons.key_rounded, size: 16),
-                      label: const Text('Vincular Cuenta ModoGPS', style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold)),
+                      icon: Icon(Icons.key_rounded, size: 16),
+                      label: Text('Vincular Cuenta ModoGPS', style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold)),
                     ),
                   ),
                 ),
 
                 // ── SELECTOR DE MODO: EN VIVO vs HISTORIAL ──────────────
                 Padding(
-                  padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+                  padding: EdgeInsets.symmetric(horizontal: 16, vertical: 8),
                   child: Container(
                     decoration: BoxDecoration(
-                      color: const Color(0xFF161B22),
+                      color: context.palette.bgSurface,
                       borderRadius: BorderRadius.circular(8),
-                      border: Border.all(color: Colors.white12),
+                      border: Border.all(color: context.palette.borderSubtle),
                     ),
                     child: Row(
                       children: [
@@ -1437,7 +1438,7 @@ class _ControlTowerViewState extends ConsumerState<ControlTowerView> with Single
                             onTap: () => setState(() => _viewMode = 0),
                             borderRadius: BorderRadius.circular(8),
                             child: Container(
-                              padding: const EdgeInsets.symmetric(vertical: 8),
+                              padding: EdgeInsets.symmetric(vertical: 8),
                               decoration: BoxDecoration(
                                 color: _viewMode == 0 ? Colors.blueAccent : Colors.transparent,
                                 borderRadius: BorderRadius.circular(7),
@@ -1445,12 +1446,12 @@ class _ControlTowerViewState extends ConsumerState<ControlTowerView> with Single
                               child: Row(
                                 mainAxisAlignment: MainAxisAlignment.center,
                                 children: [
-                                  Icon(Icons.sensors, size: 14, color: _viewMode == 0 ? Colors.white : Colors.white60),
-                                  const SizedBox(width: 6),
+                                  Icon(Icons.sensors, size: 14, color: _viewMode == 0 ? Colors.white : context.palette.textSecondary),
+                                  SizedBox(width: 6),
                                   Text(
                                     'En Vivo',
                                     style: TextStyle(
-                                      color: _viewMode == 0 ? Colors.white : Colors.white60,
+                                      color: _viewMode == 0 ? Colors.white : context.palette.textSecondary,
                                       fontWeight: FontWeight.bold,
                                       fontSize: 12,
                                     ),
@@ -1465,7 +1466,7 @@ class _ControlTowerViewState extends ConsumerState<ControlTowerView> with Single
                             onTap: () => setState(() => _viewMode = 1),
                             borderRadius: BorderRadius.circular(8),
                             child: Container(
-                              padding: const EdgeInsets.symmetric(vertical: 8),
+                              padding: EdgeInsets.symmetric(vertical: 8),
                               decoration: BoxDecoration(
                                 color: _viewMode == 1 ? Colors.blueAccent : Colors.transparent,
                                 borderRadius: BorderRadius.circular(7),
@@ -1473,12 +1474,12 @@ class _ControlTowerViewState extends ConsumerState<ControlTowerView> with Single
                               child: Row(
                                 mainAxisAlignment: MainAxisAlignment.center,
                                 children: [
-                                  Icon(Icons.history, size: 14, color: _viewMode == 1 ? Colors.white : Colors.white60),
-                                  const SizedBox(width: 6),
+                                  Icon(Icons.history, size: 14, color: _viewMode == 1 ? Colors.white : context.palette.textSecondary),
+                                  SizedBox(width: 6),
                                   Text(
                                     'Historial',
                                     style: TextStyle(
-                                      color: _viewMode == 1 ? Colors.white : Colors.white60,
+                                      color: _viewMode == 1 ? Colors.white : context.palette.textSecondary,
                                       fontWeight: FontWeight.bold,
                                       fontSize: 12,
                                     ),
@@ -1493,7 +1494,7 @@ class _ControlTowerViewState extends ConsumerState<ControlTowerView> with Single
                             onTap: () => setState(() => _viewMode = 2),
                             borderRadius: BorderRadius.circular(8),
                             child: Container(
-                              padding: const EdgeInsets.symmetric(vertical: 8),
+                              padding: EdgeInsets.symmetric(vertical: 8),
                               decoration: BoxDecoration(
                                 color: _viewMode == 2 ? const Color(0xFF6366F1) : Colors.transparent,
                                 borderRadius: BorderRadius.circular(7),
@@ -1501,12 +1502,12 @@ class _ControlTowerViewState extends ConsumerState<ControlTowerView> with Single
                               child: Row(
                                 mainAxisAlignment: MainAxisAlignment.center,
                                 children: [
-                                  Icon(Icons.compare_arrows, size: 14, color: _viewMode == 2 ? Colors.white : Colors.white60),
-                                  const SizedBox(width: 6),
+                                  Icon(Icons.compare_arrows, size: 14, color: _viewMode == 2 ? Colors.white : context.palette.textSecondary),
+                                  SizedBox(width: 6),
                                   Text(
                                     'Comparador',
                                     style: TextStyle(
-                                      color: _viewMode == 2 ? Colors.white : Colors.white60,
+                                      color: _viewMode == 2 ? Colors.white : context.palette.textSecondary,
                                       fontWeight: FontWeight.bold,
                                       fontSize: 11.5,
                                     ),
@@ -1521,7 +1522,7 @@ class _ControlTowerViewState extends ConsumerState<ControlTowerView> with Single
                   ),
                 ),
 
-                const Divider(color: Colors.white10, height: 1),
+                Divider(color: context.palette.borderSubtle, height: 1),
 
                 // ── CONTENIDO SEGÚN MODO SELECCIONADO ─────────────
                 Expanded(
@@ -1530,8 +1531,8 @@ class _ControlTowerViewState extends ConsumerState<ControlTowerView> with Single
                       ? fleetAsync.when(
                           data: (units) {
                             if (units.isEmpty) {
-                              return const Center(
-                                child: Text('Sin unidades conectadas', style: TextStyle(color: Colors.white38, fontSize: 13)),
+                              return Center(
+                                child: Text('Sin unidades conectadas', style: TextStyle(color: context.palette.textMuted, fontSize: 13)),
                               );
                             }
                             return ListView.builder(
@@ -1563,7 +1564,7 @@ class _ControlTowerViewState extends ConsumerState<ControlTowerView> with Single
     final isSelected = unit.plate == _selectedPlate;
     final isMoving = unit.speed > 0;
     final color = isMoving 
-        ? Colors.greenAccent 
+        ? context.palette.successText 
         : (unit.status == 'offline' ? Colors.redAccent : Colors.orangeAccent);
 
     final statusText = isMoving
@@ -1571,13 +1572,13 @@ class _ControlTowerViewState extends ConsumerState<ControlTowerView> with Single
         : (unit.status == 'offline' ? 'Desconectado' : 'Detenido (0 km/h)');
 
     return Container(
-      margin: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
-      padding: const EdgeInsets.all(16),
+      margin: EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+      padding: EdgeInsets.all(16),
       decoration: BoxDecoration(
-        color: isSelected ? Colors.blueAccent.withValues(alpha: 0.12) : Colors.white.withValues(alpha: 0.03),
+        color: isSelected ? Colors.blueAccent.withValues(alpha: 0.12) : context.palette.borderSubtle.withValues(alpha: 0.45),
         borderRadius: BorderRadius.circular(12),
         border: Border.all(
-          color: isSelected ? Colors.blueAccent : Colors.white.withValues(alpha: 0.05),
+          color: isSelected ? Colors.blueAccent : context.palette.borderSubtle.withValues(alpha: 0.45),
           width: isSelected ? 1.8 : 1.0,
         ),
       ),
@@ -1596,7 +1597,7 @@ class _ControlTowerViewState extends ConsumerState<ControlTowerView> with Single
             Row(
               children: [
                 Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                  padding: EdgeInsets.symmetric(horizontal: 8, vertical: 4),
                   decoration: BoxDecoration(
                     color: isSelected ? Colors.blueAccent : color.withValues(alpha: 0.1),
                     borderRadius: BorderRadius.circular(6),
@@ -1607,15 +1608,15 @@ class _ControlTowerViewState extends ConsumerState<ControlTowerView> with Single
                   ),
                 ),
                 if (isSelected) ...[
-                  const SizedBox(width: 8),
+                  SizedBox(width: 8),
                   Container(
-                    padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                    padding: EdgeInsets.symmetric(horizontal: 6, vertical: 2),
                     decoration: BoxDecoration(
                       color: Colors.blueAccent.withValues(alpha: 0.25),
                       borderRadius: BorderRadius.circular(4),
                       border: Border.all(color: Colors.blueAccent.withValues(alpha: 0.5)),
                     ),
-                    child: const Text(
+                    child: Text(
                       'EN SEGUIMIENTO',
                       style: TextStyle(color: Colors.blueAccent, fontSize: 8, fontWeight: FontWeight.bold),
                     ),
@@ -1628,18 +1629,18 @@ class _ControlTowerViewState extends ConsumerState<ControlTowerView> with Single
                 ),
               ],
             ),
-            const SizedBox(height: 12),
+            SizedBox(height: 12),
             Row(
               children: [
-                const Icon(Icons.location_on_outlined, color: Colors.white38, size: 14),
+                Icon(Icons.location_on_outlined, color: context.palette.textMuted, size: 14),
                 const SizedBox(width: 4),
                 Text(
                   '${unit.position.latitude.toStringAsFixed(4)}, ${unit.position.longitude.toStringAsFixed(4)}',
-                  style: const TextStyle(color: Colors.white70, fontSize: 11, fontFamily: 'monospace'),
+                  style: TextStyle(color: context.palette.textSecondary, fontSize: 11, fontFamily: 'monospace'),
                 ),
               ],
             ),
-            const SizedBox(height: 6),
+            SizedBox(height: 6),
             Row(
               children: [
                 Icon(
@@ -1647,28 +1648,28 @@ class _ControlTowerViewState extends ConsumerState<ControlTowerView> with Single
                       ? Icons.pause_circle_outline
                       : (unit.isIgnitionOn == true ? Icons.power : Icons.power_off),
                   color: unit.isRalenti
-                      ? Colors.amberAccent
-                      : (unit.isIgnitionOn == true ? Colors.greenAccent : Colors.white24),
+                      ? context.palette.accentText
+                      : (unit.isIgnitionOn == true ? context.palette.successText : context.palette.textMuted),
                   size: 13,
                 ),
-                const SizedBox(width: 4),
+                SizedBox(width: 4),
                 Text(
                   unit.isRalenti
                       ? 'Motor en Ralentí'
                       : (unit.isIgnitionOn == true ? 'Motor Encendido' : 'Motor Apagado'),
                   style: TextStyle(
                     color: unit.isRalenti
-                        ? Colors.amberAccent
-                        : (unit.isIgnitionOn == true ? Colors.greenAccent : Colors.white38),
+                        ? context.palette.accentText
+                        : (unit.isIgnitionOn == true ? context.palette.successText : context.palette.textMuted),
                     fontSize: 11,
                   ),
                 ),
                 const Spacer(),
-                const Icon(Icons.access_time, color: Colors.white24, size: 12),
+                Icon(Icons.access_time, color: context.palette.textMuted, size: 12),
                 const SizedBox(width: 4),
                 Text(
                   'Hace ${DateTime.now().difference(unit.lastUpdate).inMinutes} min',
-                  style: const TextStyle(color: Colors.white24, fontSize: 11),
+                  style: TextStyle(color: context.palette.textMuted, fontSize: 11),
                 ),
               ],
             ),
@@ -1686,26 +1687,26 @@ class _ControlTowerViewState extends ConsumerState<ControlTowerView> with Single
     }
 
     return SingleChildScrollView(
-      padding: const EdgeInsets.all(16),
+      padding: EdgeInsets.all(16),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           // Selector de Camión
-          const Text('UNIDAD / CAMIÓN', style: TextStyle(color: Colors.white54, fontSize: 10, fontWeight: FontWeight.bold, letterSpacing: 0.5)),
-          const SizedBox(height: 6),
+          Text('UNIDAD / CAMIÓN', style: TextStyle(color: context.palette.textMuted, fontSize: 10, fontWeight: FontWeight.bold, letterSpacing: 0.5)),
+          SizedBox(height: 6),
           Container(
-            padding: const EdgeInsets.symmetric(horizontal: 12),
+            padding: EdgeInsets.symmetric(horizontal: 12),
             decoration: BoxDecoration(
-              color: const Color(0xFF161B22),
+              color: context.palette.bgSurface,
               borderRadius: BorderRadius.circular(8),
-              border: Border.all(color: Colors.white12),
+              border: Border.all(color: context.palette.borderSubtle),
             ),
             child: DropdownButtonHideUnderline(
               child: DropdownButton<String>(
                 value: _selectedPlate,
                 isExpanded: true,
-                dropdownColor: const Color(0xFF161B22),
-                style: const TextStyle(color: Colors.white, fontSize: 13, fontWeight: FontWeight.bold),
+                dropdownColor: context.palette.bgSurface,
+                style: TextStyle(color: context.palette.textPrimary, fontSize: 13, fontWeight: FontWeight.bold),
                 items: availablePlates.map((plate) {
                   return DropdownMenuItem(
                     value: plate,
@@ -1730,10 +1731,10 @@ class _ControlTowerViewState extends ConsumerState<ControlTowerView> with Single
             ),
           ),
 
-          const SizedBox(height: 16),
+          SizedBox(height: 16),
 
           // Selector de Fecha
-          const Text('FECHA DE RECORRIDO', style: TextStyle(color: Colors.white54, fontSize: 10, fontWeight: FontWeight.bold, letterSpacing: 0.5)),
+          Text('FECHA DE RECORRIDO', style: TextStyle(color: context.palette.textMuted, fontSize: 10, fontWeight: FontWeight.bold, letterSpacing: 0.5)),
           const SizedBox(height: 6),
           InkWell(
             onTap: () async {
@@ -1760,11 +1761,11 @@ class _ControlTowerViewState extends ConsumerState<ControlTowerView> with Single
             },
             borderRadius: BorderRadius.circular(8),
             child: Container(
-              padding: const EdgeInsets.all(12),
+              padding: EdgeInsets.all(12),
               decoration: BoxDecoration(
-                color: const Color(0xFF161B22),
+                color: context.palette.bgSurface,
                 borderRadius: BorderRadius.circular(8),
-                border: Border.all(color: Colors.white12),
+                border: Border.all(color: context.palette.borderSubtle),
               ),
               child: Row(
                 children: [
@@ -1772,16 +1773,16 @@ class _ControlTowerViewState extends ConsumerState<ControlTowerView> with Single
                   const SizedBox(width: 10),
                   Text(
                     '${_selectedDate.day.toString().padLeft(2, '0')}/${_selectedDate.month.toString().padLeft(2, '0')}/${_selectedDate.year}',
-                    style: const TextStyle(color: Colors.white, fontSize: 13, fontWeight: FontWeight.bold),
+                    style: TextStyle(color: context.palette.textPrimary, fontSize: 13, fontWeight: FontWeight.bold),
                   ),
                   const Spacer(),
-                  const Icon(Icons.arrow_drop_down, color: Colors.white54, size: 18),
+                  Icon(Icons.arrow_drop_down, color: context.palette.textMuted, size: 18),
                 ],
               ),
             ),
           ),
 
-          const SizedBox(height: 16),
+          SizedBox(height: 16),
 
           // Selector de Horas (Desde - Hasta)
           Row(
@@ -1790,7 +1791,7 @@ class _ControlTowerViewState extends ConsumerState<ControlTowerView> with Single
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    const Text('DESDE', style: TextStyle(color: Colors.white54, fontSize: 10, fontWeight: FontWeight.bold)),
+                    Text('DESDE', style: TextStyle(color: context.palette.textMuted, fontSize: 10, fontWeight: FontWeight.bold)),
                     const SizedBox(height: 6),
                     InkWell(
                       onTap: () async {
@@ -1806,20 +1807,20 @@ class _ControlTowerViewState extends ConsumerState<ControlTowerView> with Single
                         }
                       },
                       child: Container(
-                        padding: const EdgeInsets.all(10),
+                        padding: EdgeInsets.all(10),
                         decoration: BoxDecoration(
-                          color: const Color(0xFF161B22),
+                          color: context.palette.bgSurface,
                           borderRadius: BorderRadius.circular(8),
-                          border: Border.all(color: Colors.white12),
+                          border: Border.all(color: context.palette.borderSubtle),
                         ),
                         child: Row(
                           mainAxisAlignment: MainAxisAlignment.center,
                           children: [
-                            const Icon(Icons.access_time, color: Colors.white54, size: 14),
+                            Icon(Icons.access_time, color: context.palette.textMuted, size: 14),
                             const SizedBox(width: 6),
                             Text(
                               '${_startTime.hour.toString().padLeft(2, '0')}:${_startTime.minute.toString().padLeft(2, '0')}',
-                              style: const TextStyle(color: Colors.white, fontSize: 12, fontWeight: FontWeight.bold),
+                              style: TextStyle(color: context.palette.textPrimary, fontSize: 12, fontWeight: FontWeight.bold),
                             ),
                           ],
                         ),
@@ -1828,12 +1829,12 @@ class _ControlTowerViewState extends ConsumerState<ControlTowerView> with Single
                   ],
                 ),
               ),
-              const SizedBox(width: 10),
+              SizedBox(width: 10),
               Expanded(
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    const Text('HASTA', style: TextStyle(color: Colors.white54, fontSize: 10, fontWeight: FontWeight.bold)),
+                    Text('HASTA', style: TextStyle(color: context.palette.textMuted, fontSize: 10, fontWeight: FontWeight.bold)),
                     const SizedBox(height: 6),
                     InkWell(
                       onTap: () async {
@@ -1849,20 +1850,20 @@ class _ControlTowerViewState extends ConsumerState<ControlTowerView> with Single
                         }
                       },
                       child: Container(
-                        padding: const EdgeInsets.all(10),
+                        padding: EdgeInsets.all(10),
                         decoration: BoxDecoration(
-                          color: const Color(0xFF161B22),
+                          color: context.palette.bgSurface,
                           borderRadius: BorderRadius.circular(8),
-                          border: Border.all(color: Colors.white12),
+                          border: Border.all(color: context.palette.borderSubtle),
                         ),
                         child: Row(
                           mainAxisAlignment: MainAxisAlignment.center,
                           children: [
-                            const Icon(Icons.access_time, color: Colors.white54, size: 14),
+                            Icon(Icons.access_time, color: context.palette.textMuted, size: 14),
                             const SizedBox(width: 6),
                             Text(
                               '${_endTime.hour.toString().padLeft(2, '0')}:${_endTime.minute.toString().padLeft(2, '0')}',
-                              style: const TextStyle(color: Colors.white, fontSize: 12, fontWeight: FontWeight.bold),
+                              style: TextStyle(color: context.palette.textPrimary, fontSize: 12, fontWeight: FontWeight.bold),
                             ),
                           ],
                         ),
@@ -1874,7 +1875,7 @@ class _ControlTowerViewState extends ConsumerState<ControlTowerView> with Single
             ],
           ),
 
-          const SizedBox(height: 20),
+          SizedBox(height: 20),
 
           // Botón Cargar Recorrido
           SizedBox(
@@ -1884,100 +1885,100 @@ class _ControlTowerViewState extends ConsumerState<ControlTowerView> with Single
                   ? null
                   : () => _fetchHistoricalRoute(_selectedPlate!),
               style: ElevatedButton.styleFrom(
-                backgroundColor: const Color(0xFF00E676),
+                backgroundColor: context.palette.successText,
                 foregroundColor: Colors.black,
-                padding: const EdgeInsets.symmetric(vertical: 14),
+                padding: EdgeInsets.symmetric(vertical: 14),
                 shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
               ),
               icon: _isLoadingHistory
-                  ? const SizedBox(width: 16, height: 16, child: CircularProgressIndicator(color: Colors.black, strokeWidth: 2))
-                  : const Icon(Icons.route, size: 18),
+                  ? SizedBox(width: 16, height: 16, child: CircularProgressIndicator(color: Colors.black, strokeWidth: 2))
+                  : Icon(Icons.route, size: 18),
               label: Text(
                 _isLoadingHistory ? 'Descargando Telemetría...' : 'Trazar Recorrido en Mapa',
-                style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 13),
+                style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13),
               ),
             ),
           ),
 
           // ── RESUMEN TELEMÁTICO DEL RECORRIDO CARGADO ──────────────
           if (_historicalTrip != null) ...[
-            const SizedBox(height: 24),
-            const Divider(color: Colors.white10),
-            const SizedBox(height: 12),
+            SizedBox(height: 24),
+            Divider(color: context.palette.borderSubtle),
+            SizedBox(height: 12),
 
             // ── TARJETAS: INICIO Y TÉRMINO INTELIGENTE DE JORNADA ────
             if (_historicalTrip!.journeyStart != null) ...[
               _buildJourneyStartCard(_historicalTrip!.journeyStart!),
-              const SizedBox(height: 10),
+              SizedBox(height: 10),
             ],
             if (_historicalTrip!.journeyEnd != null) ...[
               _buildJourneyEndCard(_historicalTrip!.journeyEnd!),
-              const SizedBox(height: 14),
+              SizedBox(height: 14),
             ],
             if (_historicalTrip!.journeyStart != null || _historicalTrip!.journeyEnd != null) ...[
-              const Divider(color: Colors.white10),
-              const SizedBox(height: 12),
+              Divider(color: context.palette.borderSubtle),
+              SizedBox(height: 12),
             ],
 
             Row(
               children: [
-                const Icon(Icons.analytics_outlined, color: Colors.blueAccent, size: 16),
-                const SizedBox(width: 8),
-                const Text(
+                Icon(Icons.analytics_outlined, color: Colors.blueAccent, size: 16),
+                SizedBox(width: 8),
+                Text(
                   'RESUMEN DEL RECORRIDO',
-                  style: TextStyle(color: Colors.white, fontSize: 12, fontWeight: FontWeight.bold, letterSpacing: 0.5),
+                  style: TextStyle(color: context.palette.textPrimary, fontSize: 12, fontWeight: FontWeight.bold, letterSpacing: 0.5),
                 ),
                 const Spacer(),
                 Text(
                   '${_historicalTrip!.points.length} puntos',
-                  style: const TextStyle(color: Colors.white38, fontSize: 10),
+                  style: TextStyle(color: context.palette.textMuted, fontSize: 10),
                 ),
               ],
             ),
 
-            const SizedBox(height: 14),
+            SizedBox(height: 14),
 
             // Métricas: Km y Diésel
             Row(
               children: [
                 Expanded(
                   child: Container(
-                    padding: const EdgeInsets.all(12),
+                    padding: EdgeInsets.all(12),
                     decoration: BoxDecoration(
-                      color: const Color(0xFF161B22),
+                      color: context.palette.bgSurface,
                       borderRadius: BorderRadius.circular(8),
                       border: Border.all(color: Colors.blueAccent.withValues(alpha: 0.3)),
                     ),
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
-                        const Text('Distancia Real', style: TextStyle(color: Colors.white54, fontSize: 10)),
+                        Text('Distancia Real', style: TextStyle(color: context.palette.textMuted, fontSize: 10)),
                         const SizedBox(height: 4),
                         Text(
                           '${_historicalTrip!.totalDistanceKm.toStringAsFixed(1)} km',
-                          style: const TextStyle(color: Colors.blueAccent, fontSize: 16, fontWeight: FontWeight.bold),
+                          style: TextStyle(color: Colors.blueAccent, fontSize: 16, fontWeight: FontWeight.bold),
                         ),
                       ],
                     ),
                   ),
                 ),
-                const SizedBox(width: 10),
+                SizedBox(width: 10),
                 Expanded(
                   child: Container(
-                    padding: const EdgeInsets.all(12),
+                    padding: EdgeInsets.all(12),
                     decoration: BoxDecoration(
-                      color: const Color(0xFF161B22),
+                      color: context.palette.bgSurface,
                       borderRadius: BorderRadius.circular(8),
                       border: Border.all(color: Colors.orangeAccent.withValues(alpha: 0.3)),
                     ),
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
-                        const Text('Combustible Est.', style: TextStyle(color: Colors.white54, fontSize: 10)),
+                        Text('Combustible Est.', style: TextStyle(color: context.palette.textMuted, fontSize: 10)),
                         const SizedBox(height: 4),
                         Text(
                           '${_estimateLitersForPlate(_historicalTrip!.totalDistanceKm, _selectedPlate).toStringAsFixed(1)} Lts',
-                          style: const TextStyle(color: Colors.orangeAccent, fontSize: 16, fontWeight: FontWeight.bold),
+                          style: TextStyle(color: Colors.orangeAccent, fontSize: 16, fontWeight: FontWeight.bold),
                         ),
                       ],
                     ),
@@ -1986,29 +1987,29 @@ class _ControlTowerViewState extends ConsumerState<ControlTowerView> with Single
               ],
             ),
 
-            const SizedBox(height: 10),
+            SizedBox(height: 10),
 
-            const SizedBox(height: 10),
+            SizedBox(height: 10),
 
             // Velocidades
             Container(
-              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+              padding: EdgeInsets.symmetric(horizontal: 12, vertical: 8),
               decoration: BoxDecoration(
-                color: const Color(0xFF161B22),
+                color: context.palette.bgSurface,
                 borderRadius: BorderRadius.circular(8),
-                border: Border.all(color: Colors.white10),
+                border: Border.all(color: context.palette.borderSubtle),
               ),
               child: Row(
                 mainAxisAlignment: MainAxisAlignment.spaceBetween,
                 children: [
                   Row(
                     children: [
-                      const Icon(Icons.speed, size: 14, color: Colors.white54),
+                      Icon(Icons.speed, size: 14, color: context.palette.textMuted),
                       const SizedBox(width: 6),
-                      Text('Vel. Máx: ${_historicalTrip!.maxSpeed.toStringAsFixed(0)} km/h', style: const TextStyle(color: Colors.white70, fontSize: 11)),
+                      Text('Vel. Máx: ${_historicalTrip!.maxSpeed.toStringAsFixed(0)} km/h', style: TextStyle(color: context.palette.textSecondary, fontSize: 11)),
                     ],
                   ),
-                  Text('Prom: ${_historicalTrip!.avgSpeed.toStringAsFixed(0)} km/h', style: const TextStyle(color: Colors.white54, fontSize: 11)),
+                  Text('Prom: ${_historicalTrip!.avgSpeed.toStringAsFixed(0)} km/h', style: TextStyle(color: context.palette.textMuted, fontSize: 11)),
                 ],
               ),
             ),
@@ -2063,11 +2064,11 @@ class _ControlTowerViewState extends ConsumerState<ControlTowerView> with Single
                 return Column(
                   children: [
                     Container(
-                      padding: const EdgeInsets.all(12),
+                      padding: EdgeInsets.all(12),
                       decoration: BoxDecoration(
-                        color: const Color(0xFF161B22),
+                        color: context.palette.bgSurface,
                         borderRadius: BorderRadius.circular(10),
-                        border: Border.all(color: Colors.cyanAccent.withValues(alpha: 0.35)),
+                        border: Border.all(color: context.palette.infoText.withValues(alpha: 0.35)),
                       ),
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.start,
@@ -2075,85 +2076,85 @@ class _ControlTowerViewState extends ConsumerState<ControlTowerView> with Single
                           Row(
                             mainAxisAlignment: MainAxisAlignment.spaceBetween,
                             children: [
-                              const Row(
+                              Row(
                                 children: [
-                                  Icon(Icons.terrain, size: 16, color: Colors.cyanAccent),
+                                  Icon(Icons.terrain, size: 16, color: context.palette.infoText),
                                   SizedBox(width: 6),
                                   Text(
                                     'TOPOGRAFÍA & ELEVACIÓN',
-                                    style: TextStyle(color: Colors.cyanAccent, fontSize: 10.5, fontWeight: FontWeight.bold, letterSpacing: 0.5),
+                                    style: TextStyle(color: context.palette.infoText, fontSize: 10.5, fontWeight: FontWeight.bold, letterSpacing: 0.5),
                                   ),
                                 ],
                               ),
                               if (detectedCorridor != null)
                                 Container(
-                                  padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                                  padding: EdgeInsets.symmetric(horizontal: 6, vertical: 2),
                                   decoration: BoxDecoration(
-                                    color: Colors.cyanAccent.withValues(alpha: 0.15),
+                                    color: context.palette.infoText.withValues(alpha: 0.15),
                                     borderRadius: BorderRadius.circular(4),
                                   ),
                                   child: Text(
                                     detectedCorridor,
-                                    style: const TextStyle(color: Colors.cyanAccent, fontSize: 9.5, fontWeight: FontWeight.bold),
+                                    style: TextStyle(color: context.palette.infoText, fontSize: 9.5, fontWeight: FontWeight.bold),
                                   ),
                                 ),
                             ],
                           ),
-                          const SizedBox(height: 8),
+                          SizedBox(height: 8),
                           Row(
                             mainAxisAlignment: MainAxisAlignment.spaceBetween,
                             children: [
                               Column(
                                 crossAxisAlignment: CrossAxisAlignment.start,
                                 children: [
-                                  const Text('Desnivel Subida', style: TextStyle(color: Colors.white54, fontSize: 10)),
+                                  Text('Desnivel Subida', style: TextStyle(color: context.palette.textMuted, fontSize: 10)),
                                   const SizedBox(height: 2),
                                   Text(
                                     '+${ascent.toStringAsFixed(0)} m',
-                                    style: const TextStyle(color: Colors.greenAccent, fontSize: 15, fontWeight: FontWeight.bold),
+                                    style: TextStyle(color: context.palette.successText, fontSize: 15, fontWeight: FontWeight.bold),
                                   ),
                                 ],
                               ),
                               Column(
                                 crossAxisAlignment: CrossAxisAlignment.start,
                                 children: [
-                                  const Text('Desnivel Bajada', style: TextStyle(color: Colors.white54, fontSize: 10)),
+                                  Text('Desnivel Bajada', style: TextStyle(color: context.palette.textMuted, fontSize: 10)),
                                   const SizedBox(height: 2),
                                   Text(
                                     '-${descent.toStringAsFixed(0)} m',
-                                    style: const TextStyle(color: Colors.orangeAccent, fontSize: 15, fontWeight: FontWeight.bold),
+                                    style: TextStyle(color: Colors.orangeAccent, fontSize: 15, fontWeight: FontWeight.bold),
                                   ),
                                 ],
                               ),
                               Column(
                                 crossAxisAlignment: CrossAxisAlignment.end,
                                 children: [
-                                  const Text('Rango m.s.n.m.', style: TextStyle(color: Colors.white54, fontSize: 10)),
+                                  Text('Rango m.s.n.m.', style: TextStyle(color: context.palette.textMuted, fontSize: 10)),
                                   const SizedBox(height: 2),
                                   Text(
                                     '${minAlt.toStringAsFixed(0)}m - ${maxAlt.toStringAsFixed(0)}m',
-                                    style: const TextStyle(color: Colors.white, fontSize: 13, fontWeight: FontWeight.bold),
+                                    style: TextStyle(color: context.palette.textPrimary, fontSize: 13, fontWeight: FontWeight.bold),
                                   ),
                                 ],
                               ),
                             ],
                           ),
-                          const SizedBox(height: 6),
+                          SizedBox(height: 6),
                           Row(
                             children: [
                               if (_isLoadingElevation) ...[
-                                const SizedBox(
+                                SizedBox(
                                   width: 10,
                                   height: 10,
-                                  child: CircularProgressIndicator(strokeWidth: 1.5, color: Colors.cyanAccent),
+                                  child: CircularProgressIndicator(strokeWidth: 1.5, color: context.palette.infoText),
                                 ),
-                                const SizedBox(width: 6),
+                                SizedBox(width: 6),
                               ],
                               Expanded(
                                 child: Text(
                                   sourceLabel,
                                   style: TextStyle(
-                                    color: _isLoadingElevation ? Colors.cyanAccent : Colors.white38,
+                                    color: _isLoadingElevation ? context.palette.infoText : context.palette.textMuted,
                                     fontSize: 9.5,
                                   ),
                                 ),
@@ -2183,7 +2184,7 @@ class _ControlTowerViewState extends ConsumerState<ControlTowerView> with Single
                                     totalDuration: _historicalTrip!.endTime.difference(_historicalTrip!.startTime),
                                     estimatedLiters: _estimateLitersForPlate(_historicalTrip!.totalDistanceKm, _selectedPlate),
                                     topography: _currentDetailedAnalysis!,
-                                    color: Colors.cyanAccent,
+                                    color: context.palette.infoText,
                                   );
                                 });
                                 ScaffoldMessenger.of(context).showSnackBar(
@@ -2195,8 +2196,9 @@ class _ControlTowerViewState extends ConsumerState<ControlTowerView> with Single
                               }
                             },
                             style: OutlinedButton.styleFrom(
-                              foregroundColor: Colors.cyanAccent,
-                              side: const BorderSide(color: Colors.cyanAccent),
+                              backgroundColor: context.palette.infoSoft,
+                              foregroundColor: context.palette.infoText,
+                              side: BorderSide(color: context.palette.infoText.withValues(alpha: 0.4)),
                               padding: const EdgeInsets.symmetric(vertical: 8),
                               shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(6)),
                             ),
@@ -2234,8 +2236,9 @@ class _ControlTowerViewState extends ConsumerState<ControlTowerView> with Single
                               }
                             },
                             style: OutlinedButton.styleFrom(
-                              foregroundColor: Colors.orangeAccent,
-                              side: const BorderSide(color: Colors.orangeAccent),
+                              backgroundColor: context.palette.accentSoft,
+                              foregroundColor: context.palette.accentText,
+                              side: BorderSide(color: context.palette.accentText.withValues(alpha: 0.4)),
                               padding: const EdgeInsets.symmetric(vertical: 8),
                               shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(6)),
                             ),
@@ -2252,7 +2255,7 @@ class _ControlTowerViewState extends ConsumerState<ControlTowerView> with Single
                       RouteElevationProfileWidget(
                         analysis: _currentDetailedAnalysis!,
                         routeTitle: 'PERFIL PUNTO A PUNTO: ${_selectedPlate ?? ""}',
-                        primaryColor: Colors.cyanAccent,
+                        primaryColor: context.palette.infoText,
                         onPointHover: (ElevationProfilePoint? pt) {
                           setState(() {
                             _hoveredMapMarker = pt?.position;
@@ -2265,13 +2268,13 @@ class _ControlTowerViewState extends ConsumerState<ControlTowerView> with Single
               },
             ),
 
-            const SizedBox(height: 16),
+            SizedBox(height: 16),
 
             // ── TRAMOS DEL RECORRIDO (IDA Y RETORNO) ──────────
             if (_historicalTrip!.legs.isNotEmpty) ...[
               Row(
                 children: [
-                  const Text('TRAMOS / RECORRIDOS', style: TextStyle(color: Colors.white54, fontSize: 10, fontWeight: FontWeight.bold)),
+                  Text('TRAMOS / RECORRIDOS', style: TextStyle(color: context.palette.textMuted, fontSize: 10, fontWeight: FontWeight.bold)),
                   const Spacer(),
                   if (_selectedLegIndex != null)
                     InkWell(
@@ -2287,9 +2290,9 @@ class _ControlTowerViewState extends ConsumerState<ControlTowerView> with Single
                 final endStr = '${leg.endTime.hour.toString().padLeft(2, '0')}:${leg.endTime.minute.toString().padLeft(2, '0')}';
 
                 return Container(
-                  margin: const EdgeInsets.only(bottom: 6),
+                  margin: EdgeInsets.only(bottom: 6),
                   decoration: BoxDecoration(
-                    color: isSelected ? leg.color.withValues(alpha: 0.15) : const Color(0xFF161B22),
+                    color: isSelected ? leg.color.withValues(alpha: 0.15) : context.palette.bgSurface,
                     borderRadius: BorderRadius.circular(8),
                     border: Border.all(
                       color: isSelected ? leg.color : leg.color.withValues(alpha: 0.3),
@@ -2322,15 +2325,15 @@ class _ControlTowerViewState extends ConsumerState<ControlTowerView> with Single
                     ),
                     title: Text(
                       leg.name,
-                      style: TextStyle(color: Colors.white, fontSize: 12, fontWeight: FontWeight.bold),
+                      style: TextStyle(color: context.palette.textPrimary, fontSize: 12, fontWeight: FontWeight.bold),
                     ),
                     subtitle: Text(
                       '$startStr - $endStr  •  ${leg.distanceKm.toStringAsFixed(1)} km  •  ${leg.maxSpeed.toStringAsFixed(0)} km/h máx',
-                      style: const TextStyle(color: Colors.white54, fontSize: 10),
+                      style: TextStyle(color: context.palette.textMuted, fontSize: 10),
                     ),
                     trailing: Icon(
                       isSelected ? Icons.check_circle : Icons.visibility_outlined,
-                      color: isSelected ? leg.color : Colors.white24,
+                      color: isSelected ? leg.color : context.palette.textMuted,
                       size: 18,
                     ),
                   ),
@@ -2341,7 +2344,7 @@ class _ControlTowerViewState extends ConsumerState<ControlTowerView> with Single
             // ── PARADAS / DETENCIONES DETECTADAS ───────────────
             if (_historicalTrip!.stops.isNotEmpty) ...[
               const SizedBox(height: 12),
-              Text('PARADAS DETECTADAS (${_historicalTrip!.stops.length})', style: const TextStyle(color: Colors.white54, fontSize: 10, fontWeight: FontWeight.bold)),
+              Text('PARADAS DETECTADAS (${_historicalTrip!.stops.length})', style: TextStyle(color: context.palette.textMuted, fontSize: 10, fontWeight: FontWeight.bold)),
               const SizedBox(height: 6),
               ..._historicalTrip!.stops.map((stop) {
                 final dur = stop.durationMinutes >= 60
@@ -2353,33 +2356,33 @@ class _ControlTowerViewState extends ConsumerState<ControlTowerView> with Single
                   onTap: () => _mapController.move(stop.position, 16),
                   borderRadius: BorderRadius.circular(6),
                   child: Container(
-                    margin: const EdgeInsets.only(bottom: 4),
-                    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                    margin: EdgeInsets.only(bottom: 4),
+                    padding: EdgeInsets.symmetric(horizontal: 10, vertical: 6),
                     decoration: BoxDecoration(
-                      color: const Color(0xFF161B22),
+                      color: context.palette.bgSurface,
                       borderRadius: BorderRadius.circular(6),
                       border: Border.all(color: Colors.amber.withValues(alpha: 0.2)),
                     ),
                     child: Row(
                       children: [
-                        const Icon(Icons.pause_circle_filled, color: Colors.amberAccent, size: 14),
-                        const SizedBox(width: 8),
+                        Icon(Icons.pause_circle_filled, color: context.palette.accentText, size: 14),
+                        SizedBox(width: 8),
                         Expanded(
                           child: Text(
                             stop.geofenceName ?? 'Detención en Ruta ($hora)',
-                            style: const TextStyle(color: Colors.white, fontSize: 11),
+                            style: TextStyle(color: context.palette.textPrimary, fontSize: 11),
                             overflow: TextOverflow.ellipsis,
                           ),
                         ),
                         Container(
-                          padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1),
+                          padding: EdgeInsets.symmetric(horizontal: 6, vertical: 1),
                           decoration: BoxDecoration(
                             color: Colors.amber.withValues(alpha: 0.15),
                             borderRadius: BorderRadius.circular(4),
                           ),
                           child: Text(
                             dur,
-                            style: const TextStyle(color: Colors.amberAccent, fontSize: 10, fontWeight: FontWeight.bold),
+                            style: TextStyle(color: context.palette.accentText, fontSize: 10, fontWeight: FontWeight.bold),
                           ),
                         ),
                       ],
@@ -2391,7 +2394,7 @@ class _ControlTowerViewState extends ConsumerState<ControlTowerView> with Single
 
             // Geocercas Visitadas y Tiempos de Espera
             if (_historicalTrip!.stays.isNotEmpty) ...[
-              const Text('GEOCERCAS Y TIEMPOS DE ESTADÍA', style: TextStyle(color: Colors.white54, fontSize: 10, fontWeight: FontWeight.bold)),
+              Text('GEOCERCAS Y TIEMPOS DE ESTADÍA', style: TextStyle(color: context.palette.textMuted, fontSize: 10, fontWeight: FontWeight.bold)),
               const SizedBox(height: 8),
               ...List.generate(_historicalTrip!.stays.length, (idx) {
                 final s = _historicalTrip!.stays[idx];
@@ -2399,37 +2402,37 @@ class _ControlTowerViewState extends ConsumerState<ControlTowerView> with Single
                 final durStr = durMin >= 60 ? '${durMin ~/ 60}h ${durMin % 60}m' : '${durMin}m';
 
                 return Container(
-                  margin: const EdgeInsets.only(bottom: 6),
-                  padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                  margin: EdgeInsets.only(bottom: 6),
+                  padding: EdgeInsets.symmetric(horizontal: 12, vertical: 8),
                   decoration: BoxDecoration(
-                    color: const Color(0xFF161B22),
+                    color: context.palette.bgSurface,
                     borderRadius: BorderRadius.circular(6),
-                    border: Border.all(color: Colors.white.withValues(alpha: 0.05)),
+                    border: Border.all(color: context.palette.borderSubtle.withValues(alpha: 0.45)),
                   ),
                   child: Row(
                     children: [
                       Container(
                         width: 8,
                         height: 8,
-                        decoration: const BoxDecoration(color: Colors.cyanAccent, shape: BoxShape.circle),
+                        decoration: BoxDecoration(color: context.palette.infoText, shape: BoxShape.circle),
                       ),
-                      const SizedBox(width: 8),
+                      SizedBox(width: 8),
                       Expanded(
                         child: Text(
                           s.geofenceName,
-                          style: const TextStyle(color: Colors.white, fontSize: 11, fontWeight: FontWeight.w600),
+                          style: TextStyle(color: context.palette.textPrimary, fontSize: 11, fontWeight: FontWeight.w600),
                           overflow: TextOverflow.ellipsis,
                         ),
                       ),
                       Container(
-                        padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                        padding: EdgeInsets.symmetric(horizontal: 6, vertical: 2),
                         decoration: BoxDecoration(
-                          color: Colors.cyanAccent.withValues(alpha: 0.15),
+                          color: context.palette.infoText.withValues(alpha: 0.15),
                           borderRadius: BorderRadius.circular(4),
                         ),
                         child: Text(
                           durStr,
-                          style: const TextStyle(color: Colors.cyanAccent, fontSize: 10, fontWeight: FontWeight.bold),
+                          style: TextStyle(color: context.palette.infoText, fontSize: 10, fontWeight: FontWeight.bold),
                         ),
                       ),
                     ],
@@ -2466,22 +2469,22 @@ class _ControlTowerViewState extends ConsumerState<ControlTowerView> with Single
     final Color confidenceColor;
     if (start.firstMotionTime != null && start.engineOnAtStart) {
       confidence = 'ALTA';
-      confidenceColor = Colors.greenAccent;
+      confidenceColor = context.palette.successText;
     } else if (start.firstMotionTime != null) {
       confidence = 'MEDIA';
-      confidenceColor = Colors.amberAccent;
+      confidenceColor = context.palette.accentText;
     } else {
       confidence = 'BAJA';
       confidenceColor = Colors.redAccent;
     }
 
     return Container(
-      padding: const EdgeInsets.all(12),
+      padding: EdgeInsets.all(12),
       decoration: BoxDecoration(
         gradient: LinearGradient(
           colors: [
-            const Color(0xFF0D2137),
-            const Color(0xFF091929),
+            context.palette.bgSurfaceElevated,
+            context.palette.bgSurface,
           ],
           begin: Alignment.topLeft,
           end: Alignment.bottomRight,
@@ -2503,22 +2506,22 @@ class _ControlTowerViewState extends ConsumerState<ControlTowerView> with Single
           Row(
             children: [
               Container(
-                padding: const EdgeInsets.all(6),
+                padding: EdgeInsets.all(6),
                 decoration: BoxDecoration(
                   color: Colors.blueAccent.withValues(alpha: 0.2),
                   borderRadius: BorderRadius.circular(6),
                 ),
-                child: const Icon(Icons.play_circle_filled, color: Colors.blueAccent, size: 16),
+                child: Icon(Icons.play_circle_filled, color: Colors.blueAccent, size: 16),
               ),
-              const SizedBox(width: 8),
-              const Expanded(
+              SizedBox(width: 8),
+              Expanded(
                 child: Text(
                   'INICIO DE JORNADA',
-                  style: TextStyle(color: Colors.white, fontSize: 11, fontWeight: FontWeight.bold, letterSpacing: 0.8),
+                  style: TextStyle(color: context.palette.textPrimary, fontSize: 11, fontWeight: FontWeight.bold, letterSpacing: 0.8),
                 ),
               ),
               Container(
-                padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                padding: EdgeInsets.symmetric(horizontal: 6, vertical: 2),
                 decoration: BoxDecoration(
                   color: confidenceColor.withValues(alpha: 0.15),
                   borderRadius: BorderRadius.circular(4),
@@ -2531,7 +2534,7 @@ class _ControlTowerViewState extends ConsumerState<ControlTowerView> with Single
               ),
             ],
           ),
-          const SizedBox(height: 12),
+          SizedBox(height: 12),
 
           // Hora principal determinada
           Row(
@@ -2539,28 +2542,28 @@ class _ControlTowerViewState extends ConsumerState<ControlTowerView> with Single
             children: [
               Text(
                 timeStr,
-                style: const TextStyle(
-                  color: Colors.white,
+                style: TextStyle(
+                  color: context.palette.textPrimary,
                   fontSize: 32,
                   fontWeight: FontWeight.bold,
                   fontFamily: 'monospace',
                   height: 1.0,
                 ),
               ),
-              const SizedBox(width: 8),
+              SizedBox(width: 8),
               Padding(
-                padding: const EdgeInsets.only(bottom: 4),
+                padding: EdgeInsets.only(bottom: 4),
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     Text(
                       start.firstMotionTime != null ? 'Primer movimiento' : 'Primer dato GPS',
-                      style: const TextStyle(color: Colors.white60, fontSize: 10),
+                      style: TextStyle(color: context.palette.textSecondary, fontSize: 10),
                     ),
                     if (start.startGeofenceName != null)
                       Text(
                         start.startGeofenceName!,
-                        style: const TextStyle(color: Colors.blueAccent, fontSize: 10, fontWeight: FontWeight.bold),
+                        style: TextStyle(color: Colors.blueAccent, fontSize: 10, fontWeight: FontWeight.bold),
                         overflow: TextOverflow.ellipsis,
                       ),
                   ],
@@ -2569,9 +2572,9 @@ class _ControlTowerViewState extends ConsumerState<ControlTowerView> with Single
             ],
           ),
 
-          const SizedBox(height: 10),
-          const Divider(color: Colors.white10, height: 1),
-          const SizedBox(height: 10),
+          SizedBox(height: 10),
+          Divider(color: context.palette.borderSubtle, height: 1),
+          SizedBox(height: 10),
 
           // Desglose de señales cruzadas
           _buildStartSignalRow(
@@ -2579,41 +2582,41 @@ class _ControlTowerViewState extends ConsumerState<ControlTowerView> with Single
             label: 'Primer GPS del día',
             value: gpsTimeStr,
             active: true,
-            color: Colors.cyanAccent,
+            color: context.palette.infoText,
           ),
-          const SizedBox(height: 6),
+          SizedBox(height: 6),
           _buildStartSignalRow(
             icon: Icons.directions_car,
             label: 'Primer movimiento (>3 km/h)',
             value: motionTimeStr ?? 'No detectado',
             active: motionTimeStr != null,
-            color: Colors.greenAccent,
+            color: context.palette.successText,
           ),
-          const SizedBox(height: 6),
+          SizedBox(height: 6),
           _buildStartSignalRow(
             icon: Icons.power,
             label: 'Motor al inicio',
             value: start.engineOnAtStart ? 'Encendido ✓' : 'Sin datos / Apagado',
             active: start.engineOnAtStart,
-            color: Colors.amberAccent,
+            color: context.palette.accentText,
           ),
 
           // Nota de demora si aplica
           if (delayStr != null) ...[
-            const SizedBox(height: 8),
+            SizedBox(height: 8),
             Container(
-              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+              padding: EdgeInsets.symmetric(horizontal: 8, vertical: 4),
               decoration: BoxDecoration(
-                color: Colors.white.withValues(alpha: 0.04),
+                color: context.palette.borderSubtle.withValues(alpha: 0.45),
                 borderRadius: BorderRadius.circular(4),
               ),
               child: Row(
                 children: [
-                  const Icon(Icons.info_outline, color: Colors.white38, size: 11),
-                  const SizedBox(width: 4),
+                  Icon(Icons.info_outline, color: context.palette.textMuted, size: 11),
+                  SizedBox(width: 4),
                   Text(
                     delayStr,
-                    style: const TextStyle(color: Colors.white38, fontSize: 10),
+                    style: TextStyle(color: context.palette.textMuted, fontSize: 10),
                   ),
                 ],
               ),
@@ -2627,22 +2630,22 @@ class _ControlTowerViewState extends ConsumerState<ControlTowerView> with Single
   Widget _buildComparatorPanel(List<GpsUnit> units) {
     if (_comparedRouteA == null) {
       return Padding(
-        padding: const EdgeInsets.all(24),
+        padding: EdgeInsets.all(24),
         child: Center(
           child: Column(
             mainAxisSize: MainAxisSize.min,
             children: [
-              const Icon(Icons.alt_route, size: 48, color: Colors.white24),
-              const SizedBox(height: 16),
-              const Text(
+              Icon(Icons.alt_route, size: 48, color: context.palette.textMuted),
+              SizedBox(height: 16),
+              Text(
                 'Aún no hay rutas fijadas para comparar',
-                style: TextStyle(color: Colors.white, fontSize: 14, fontWeight: FontWeight.bold),
+                style: TextStyle(color: context.palette.textPrimary, fontSize: 14, fontWeight: FontWeight.bold),
               ),
-              const SizedBox(height: 8),
-              const Text(
+              SizedBox(height: 8),
+              Text(
                 'Ve a la pestaña "Historial", selecciona la fecha y camión del primer viaje, presiona "Trazar Recorrido" y luego "Fijar como Ruta 1".',
                 textAlign: TextAlign.center,
-                style: TextStyle(color: Colors.white54, fontSize: 12),
+                style: TextStyle(color: context.palette.textMuted, fontSize: 12),
               ),
               const SizedBox(height: 16),
               ElevatedButton.icon(
@@ -2693,15 +2696,15 @@ class _ControlTowerViewState extends ConsumerState<ControlTowerView> with Single
   }) {
     return Row(
       children: [
-        Icon(icon, size: 12, color: active ? color : Colors.white24),
-        const SizedBox(width: 6),
+        Icon(icon, size: 12, color: active ? color : context.palette.textMuted),
+        SizedBox(width: 6),
         Expanded(
-          child: Text(label, style: const TextStyle(color: Colors.white54, fontSize: 10)),
+          child: Text(label, style: TextStyle(color: context.palette.textMuted, fontSize: 10)),
         ),
         Text(
           value,
           style: TextStyle(
-            color: active ? color : Colors.white24,
+            color: active ? color : context.palette.textMuted,
             fontSize: 10,
             fontWeight: FontWeight.bold,
             fontFamily: 'monospace',
@@ -2718,12 +2721,12 @@ class _ControlTowerViewState extends ConsumerState<ControlTowerView> with Single
     final durStr = '${dur.inHours}h ${dur.inMinutes % 60}m';
 
     return Container(
-      padding: const EdgeInsets.all(12),
+      padding: EdgeInsets.all(12),
       decoration: BoxDecoration(
-        gradient: const LinearGradient(
+        gradient: LinearGradient(
           colors: [
-            Color(0xFF26122F),
-            Color(0xFF190C1F),
+            context.palette.bgSurfaceElevated,
+            context.palette.bgSurface,
           ],
           begin: Alignment.topLeft,
           end: Alignment.bottomRight,
@@ -2745,22 +2748,22 @@ class _ControlTowerViewState extends ConsumerState<ControlTowerView> with Single
           Row(
             children: [
               Container(
-                padding: const EdgeInsets.all(6),
+                padding: EdgeInsets.all(6),
                 decoration: BoxDecoration(
                   color: Colors.purpleAccent.withValues(alpha: 0.2),
                   borderRadius: BorderRadius.circular(6),
                 ),
-                child: const Icon(Icons.stop_circle, color: Colors.purpleAccent, size: 16),
+                child: Icon(Icons.stop_circle, color: Colors.purpleAccent, size: 16),
               ),
-              const SizedBox(width: 8),
-              const Expanded(
+              SizedBox(width: 8),
+              Expanded(
                 child: Text(
                   'TÉRMINO DE JORNADA',
-                  style: TextStyle(color: Colors.white, fontSize: 11, fontWeight: FontWeight.bold, letterSpacing: 0.8),
+                  style: TextStyle(color: context.palette.textPrimary, fontSize: 11, fontWeight: FontWeight.bold, letterSpacing: 0.8),
                 ),
               ),
               Container(
-                padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                padding: EdgeInsets.symmetric(horizontal: 6, vertical: 2),
                 decoration: BoxDecoration(
                   color: Colors.purpleAccent.withValues(alpha: 0.15),
                   borderRadius: BorderRadius.circular(4),
@@ -2768,12 +2771,12 @@ class _ControlTowerViewState extends ConsumerState<ControlTowerView> with Single
                 ),
                 child: Text(
                   'JORNADA $durStr',
-                  style: const TextStyle(color: Colors.purpleAccent, fontSize: 8, fontWeight: FontWeight.bold),
+                  style: TextStyle(color: Colors.purpleAccent, fontSize: 8, fontWeight: FontWeight.bold),
                 ),
               ),
             ],
           ),
-          const SizedBox(height: 12),
+          SizedBox(height: 12),
 
           // Hora principal determinada
           Row(
@@ -2781,28 +2784,28 @@ class _ControlTowerViewState extends ConsumerState<ControlTowerView> with Single
             children: [
               Text(
                 timeStr,
-                style: const TextStyle(
-                  color: Colors.white,
+                style: TextStyle(
+                  color: context.palette.textPrimary,
                   fontSize: 32,
                   fontWeight: FontWeight.bold,
                   fontFamily: 'monospace',
                   height: 1.0,
                 ),
               ),
-              const SizedBox(width: 8),
+              SizedBox(width: 8),
               Padding(
-                padding: const EdgeInsets.only(bottom: 4),
+                padding: EdgeInsets.only(bottom: 4),
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     Text(
                       end.isStopped ? 'Vehículo detenido' : 'En movimiento',
-                      style: const TextStyle(color: Colors.white60, fontSize: 10),
+                      style: TextStyle(color: context.palette.textSecondary, fontSize: 10),
                     ),
                     if (end.endGeofenceName != null)
                       Text(
                         end.endGeofenceName!,
-                        style: const TextStyle(color: Colors.purpleAccent, fontSize: 10, fontWeight: FontWeight.bold),
+                        style: TextStyle(color: Colors.purpleAccent, fontSize: 10, fontWeight: FontWeight.bold),
                         overflow: TextOverflow.ellipsis,
                       ),
                   ],
@@ -2811,8 +2814,8 @@ class _ControlTowerViewState extends ConsumerState<ControlTowerView> with Single
             ],
           ),
 
-          const SizedBox(height: 10),
-          const Divider(color: Colors.white10, height: 1),
+          SizedBox(height: 10),
+          Divider(color: context.palette.borderSubtle, height: 1),
           const SizedBox(height: 10),
 
           // Desglose de señales
@@ -2829,15 +2832,15 @@ class _ControlTowerViewState extends ConsumerState<ControlTowerView> with Single
             label: 'Estado al finalizar',
             value: end.isStopped ? 'Detenido (0 km/h)' : '${end.lastSpeed.toStringAsFixed(0)} km/h',
             active: end.isStopped,
-            color: Colors.greenAccent,
+            color: context.palette.successText,
           ),
-          const SizedBox(height: 6),
+          SizedBox(height: 6),
           _buildStartSignalRow(
             icon: Icons.timelapse,
             label: 'Duración total de jornada',
             value: durStr,
             active: true,
-            color: Colors.amberAccent,
+            color: context.palette.accentText,
           ),
         ],
       ),
@@ -2847,19 +2850,19 @@ class _ControlTowerViewState extends ConsumerState<ControlTowerView> with Single
   // ─── INFRAESTRUCTURA VIAL UNIVERSAL (PEAJES, ROMANAS, RESTRICCIONES) ─────
 
   Marker _buildInfraestructuraMarker(PuntoInfraestructuraModel p, bool isSuperAdmin) {
-    Color color = Colors.amberAccent;
+    Color color = context.palette.accentText;
     IconData icon = Icons.toll;
     String badgeText = 'Punto';
 
     switch (p.tipo) {
       case TipoPuntoInfraestructura.peaje:
-        color = Colors.amberAccent;
+        color = context.palette.accentText;
         icon = Icons.toll;
         final tarifa = p.tarifaCamionPesado ?? p.tarifaCamionSimple;
         badgeText = tarifa != null ? '\$${tarifa.toStringAsFixed(0)}' : 'Peaje';
         break;
       case TipoPuntoInfraestructura.romana:
-        color = Colors.cyanAccent;
+        color = context.palette.infoText;
         icon = Icons.scale;
         badgeText = 'Romana';
         break;
@@ -2869,7 +2872,7 @@ class _ControlTowerViewState extends ConsumerState<ControlTowerView> with Single
         badgeText = p.alturaMaximaMetros != null ? '${p.alturaMaximaMetros}m' : 'Restricción';
         break;
       case TipoPuntoInfraestructura.descanso:
-        color = Colors.greenAccent;
+        color = context.palette.successText;
         icon = Icons.local_gas_station;
         badgeText = 'Descanso';
         break;
@@ -2934,12 +2937,12 @@ class _ControlTowerViewState extends ConsumerState<ControlTowerView> with Single
     showDialog(
       context: context,
       builder: (ctx) => AlertDialog(
-        backgroundColor: const Color(0xFF161B22),
+        backgroundColor: context.palette.bgSurface,
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
         title: Row(
           children: [
             Container(
-              padding: const EdgeInsets.all(6),
+              padding: EdgeInsets.all(6),
               decoration: BoxDecoration(
                 color: Colors.blueAccent.withValues(alpha: 0.15),
                 borderRadius: BorderRadius.circular(8),
@@ -2954,18 +2957,18 @@ class _ControlTowerViewState extends ConsumerState<ControlTowerView> with Single
                 size: 20,
               ),
             ),
-            const SizedBox(width: 10),
+            SizedBox(width: 10),
             Expanded(
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   Text(
                     p.nombre,
-                    style: const TextStyle(color: Colors.white, fontSize: 16, fontWeight: FontWeight.bold),
+                    style: TextStyle(color: context.palette.textPrimary, fontSize: 16, fontWeight: FontWeight.bold),
                   ),
                   Text(
                     '${p.tipo.label} • ${p.subtipo}',
-                    style: const TextStyle(color: Colors.white54, fontSize: 11),
+                    style: TextStyle(color: context.palette.textMuted, fontSize: 11),
                   ),
                 ],
               ),
@@ -2982,7 +2985,7 @@ class _ControlTowerViewState extends ConsumerState<ControlTowerView> with Single
                 _buildInfraDetailRow('Ruta / Autopista:', p.km != null ? '${p.ruta} (Km ${p.km})' : p.ruta),
               _buildInfraDetailRow('Sentido:', p.sentido),
               _buildInfraDetailRow('Coordenadas:', '${p.lat.toStringAsFixed(5)}, ${p.lng.toStringAsFixed(5)}'),
-              const Divider(color: Colors.white10, height: 16),
+              Divider(color: context.palette.borderSubtle, height: 16),
               if (p.tipo == TipoPuntoInfraestructura.peaje) ...[
                 if (p.tarifaCamionSimple != null)
                   _buildInfraDetailRow('Tarifa Camión 2 Ejes:', '\$${p.tarifaCamionSimple!.toStringAsFixed(0)}'),
@@ -3021,7 +3024,7 @@ class _ControlTowerViewState extends ConsumerState<ControlTowerView> with Single
                 final confirm = await showDialog<bool>(
                   context: context,
                   builder: (c) => AlertDialog(
-                    backgroundColor: const Color(0xFF1E1E1E),
+                    backgroundColor: context.palette.bgSurfaceElevated,
                     title: const Text('Eliminar Punto', style: TextStyle(color: Colors.redAccent)),
                     content: Text('¿Seguro que deseas eliminar "${p.nombre}" del catálogo universal?'),
                     actions: [
@@ -3050,13 +3053,13 @@ class _ControlTowerViewState extends ConsumerState<ControlTowerView> with Single
                 Navigator.pop(ctx);
                 _showCrearEditarPuntoDialog(context, punto: p);
               },
-              icon: const Icon(Icons.edit, size: 14),
-              label: const Text('Editar'),
+              icon: Icon(Icons.edit, size: 14),
+              label: Text('Editar'),
             ),
           ],
           TextButton(
             onPressed: () => Navigator.pop(ctx),
-            child: const Text('Cerrar', style: TextStyle(color: Colors.white60)),
+            child: Text('Cerrar', style: TextStyle(color: context.palette.textSecondary)),
           ),
         ],
       ),
@@ -3065,18 +3068,18 @@ class _ControlTowerViewState extends ConsumerState<ControlTowerView> with Single
 
   Widget _buildInfraDetailRow(String label, String value) {
     return Padding(
-      padding: const EdgeInsets.only(bottom: 6),
+      padding: EdgeInsets.only(bottom: 6),
       child: Row(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           SizedBox(
             width: 140,
-            child: Text(label, style: const TextStyle(color: Colors.white54, fontSize: 11)),
+            child: Text(label, style: TextStyle(color: context.palette.textMuted, fontSize: 11)),
           ),
           Expanded(
             child: Text(
               value,
-              style: const TextStyle(color: Colors.white, fontSize: 11, fontWeight: FontWeight.bold),
+              style: TextStyle(color: context.palette.textPrimary, fontSize: 11, fontWeight: FontWeight.bold),
             ),
           ),
         ],
@@ -3110,12 +3113,12 @@ class _ControlTowerViewState extends ConsumerState<ControlTowerView> with Single
       context: context,
       builder: (ctx) => StatefulBuilder(
         builder: (context, setDialogState) => Dialog(
-          backgroundColor: const Color(0xFF161B22),
+          backgroundColor: context.palette.bgSurface,
           shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
           child: Container(
             width: 520,
             constraints: const BoxConstraints(maxHeight: 720),
-            padding: const EdgeInsets.all(24),
+            padding: EdgeInsets.all(24),
             child: Column(
               mainAxisSize: MainAxisSize.min,
               crossAxisAlignment: CrossAxisAlignment.start,
@@ -3123,32 +3126,32 @@ class _ControlTowerViewState extends ConsumerState<ControlTowerView> with Single
                 Row(
                   children: [
                     Container(
-                      padding: const EdgeInsets.all(8),
+                      padding: EdgeInsets.all(8),
                       decoration: BoxDecoration(
-                        color: const Color(0xFF00E676).withValues(alpha: 0.15),
+                        color: context.palette.successText.withValues(alpha: 0.15),
                         borderRadius: BorderRadius.circular(10),
                       ),
-                      child: const Icon(Icons.add_location_alt, color: Color(0xFF00E676), size: 20),
+                      child: Icon(Icons.add_location_alt, color: context.palette.successText, size: 20),
                     ),
-                    const SizedBox(width: 12),
+                    SizedBox(width: 12),
                     Expanded(
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
                           Text(
                             isEditing ? 'Editar Punto Vial' : 'Registrar Nuevo Punto Vial',
-                            style: const TextStyle(color: Colors.white, fontSize: 18, fontWeight: FontWeight.bold),
+                            style: TextStyle(color: context.palette.textPrimary, fontSize: 18, fontWeight: FontWeight.bold),
                           ),
-                          const Text(
+                          Text(
                             'Catálogo Universal de Infraestructura (TMS)',
-                            style: TextStyle(color: Colors.white38, fontSize: 11),
+                            style: TextStyle(color: context.palette.textMuted, fontSize: 11),
                           ),
                         ],
                       ),
                     ),
                   ],
                 ),
-                const SizedBox(height: 16),
+                SizedBox(height: 16),
                 Flexible(
                   child: SingleChildScrollView(
                     child: Column(
@@ -3156,8 +3159,8 @@ class _ControlTowerViewState extends ConsumerState<ControlTowerView> with Single
                         // Tipo de Punto
                         DropdownButtonFormField<TipoPuntoInfraestructura>(
                           initialValue: tipo,
-                          dropdownColor: const Color(0xFF161B22),
-                          style: const TextStyle(color: Colors.white),
+                          dropdownColor: context.palette.bgSurface,
+                          style: TextStyle(color: context.palette.textPrimary),
                           decoration: const InputDecoration(labelText: 'Tipo de Infraestructura', labelStyle: TextStyle(color: Colors.grey)),
                           items: TipoPuntoInfraestructura.values.map((t) => DropdownMenuItem(value: t, child: Text(t.label))).toList(),
                           onChanged: (val) {
@@ -3172,74 +3175,74 @@ class _ControlTowerViewState extends ConsumerState<ControlTowerView> with Single
                             }
                           },
                         ),
-                        const SizedBox(height: 12),
+                        SizedBox(height: 12),
                         TextField(
                           controller: nombreCtrl,
-                          style: const TextStyle(color: Colors.white, fontSize: 13),
-                          decoration: const InputDecoration(labelText: 'Nombre del Punto (ej: Peaje Agua Amarilla)', labelStyle: TextStyle(color: Colors.grey)),
+                          style: TextStyle(color: context.palette.textPrimary, fontSize: 13),
+                          decoration: InputDecoration(labelText: 'Nombre del Punto (ej: Peaje Agua Amarilla)', labelStyle: TextStyle(color: Colors.grey)),
                         ),
-                        const SizedBox(height: 12),
+                        SizedBox(height: 12),
                         Row(
                           children: [
                             Expanded(
                               flex: 3,
                               child: TextField(
                                 controller: rutaCtrl,
-                                style: const TextStyle(color: Colors.white, fontSize: 13),
-                                decoration: const InputDecoration(labelText: 'Ruta / Autopista (ej: Ruta 148)', labelStyle: TextStyle(color: Colors.grey)),
+                                style: TextStyle(color: context.palette.textPrimary, fontSize: 13),
+                                decoration: InputDecoration(labelText: 'Ruta / Autopista (ej: Ruta 148)', labelStyle: TextStyle(color: Colors.grey)),
                               ),
                             ),
-                            const SizedBox(width: 8),
+                            SizedBox(width: 8),
                             Expanded(
                               flex: 2,
                               child: TextField(
                                 controller: kmCtrl,
                                 keyboardType: const TextInputType.numberWithOptions(decimal: true),
-                                style: const TextStyle(color: Colors.white, fontSize: 13),
-                                decoration: const InputDecoration(labelText: 'Km (ej: 52.4)', labelStyle: TextStyle(color: Colors.grey)),
+                                style: TextStyle(color: context.palette.textPrimary, fontSize: 13),
+                                decoration: InputDecoration(labelText: 'Km (ej: 52.4)', labelStyle: TextStyle(color: Colors.grey)),
                               ),
                             ),
                           ],
                         ),
-                        const SizedBox(height: 12),
+                        SizedBox(height: 12),
                         Row(
                           children: [
                             Expanded(
                               child: TextField(
                                 controller: latCtrl,
                                 keyboardType: const TextInputType.numberWithOptions(decimal: true),
-                                style: const TextStyle(color: Colors.white, fontSize: 13),
-                                decoration: const InputDecoration(labelText: 'Latitud GPS', labelStyle: TextStyle(color: Colors.grey)),
+                                style: TextStyle(color: context.palette.textPrimary, fontSize: 13),
+                                decoration: InputDecoration(labelText: 'Latitud GPS', labelStyle: TextStyle(color: Colors.grey)),
                               ),
                             ),
-                            const SizedBox(width: 8),
+                            SizedBox(width: 8),
                             Expanded(
                               child: TextField(
                                 controller: lngCtrl,
                                 keyboardType: const TextInputType.numberWithOptions(decimal: true),
-                                style: const TextStyle(color: Colors.white, fontSize: 13),
-                                decoration: const InputDecoration(labelText: 'Longitud GPS', labelStyle: TextStyle(color: Colors.grey)),
+                                style: TextStyle(color: context.palette.textPrimary, fontSize: 13),
+                                decoration: InputDecoration(labelText: 'Longitud GPS', labelStyle: TextStyle(color: Colors.grey)),
                               ),
                             ),
                           ],
                         ),
-                        const SizedBox(height: 12),
+                        SizedBox(height: 12),
                         DropdownButtonFormField<String>(
                           initialValue: sentido,
-                          dropdownColor: const Color(0xFF161B22),
-                          style: const TextStyle(color: Colors.white),
-                          decoration: const InputDecoration(labelText: 'Sentido de Calzada', labelStyle: TextStyle(color: Colors.grey)),
+                          dropdownColor: context.palette.bgSurface,
+                          style: TextStyle(color: context.palette.textPrimary),
+                          decoration: InputDecoration(labelText: 'Sentido de Calzada', labelStyle: TextStyle(color: Colors.grey)),
                           items: ['Bidireccional', 'Norte-Sur', 'Sur-Norte', 'Oriente-Poniente', 'Poniente-Oriente']
                               .map((s) => DropdownMenuItem(value: s, child: Text(s)))
                               .toList(),
                           onChanged: (val) => setDialogState(() => sentido = val ?? 'Bidireccional'),
                         ),
-                        const SizedBox(height: 14),
+                        SizedBox(height: 14),
 
                         // ── Campos según Tipo ──
                         if (tipo == TipoPuntoInfraestructura.peaje) ...[
                           Container(
-                            padding: const EdgeInsets.all(12),
+                            padding: EdgeInsets.all(12),
                             decoration: BoxDecoration(
                               color: Colors.amber.withValues(alpha: 0.08),
                               borderRadius: BorderRadius.circular(10),
@@ -3248,52 +3251,52 @@ class _ControlTowerViewState extends ConsumerState<ControlTowerView> with Single
                             child: Column(
                               crossAxisAlignment: CrossAxisAlignment.start,
                               children: [
-                                const Text('Tarifas de Peaje (CLP)', style: TextStyle(color: Colors.amberAccent, fontSize: 11, fontWeight: FontWeight.bold)),
-                                const SizedBox(height: 8),
+                                Text('Tarifas de Peaje (CLP)', style: TextStyle(color: context.palette.accentText, fontSize: 11, fontWeight: FontWeight.bold)),
+                                SizedBox(height: 8),
                                 Row(
                                   children: [
                                     Expanded(
                                       child: TextField(
                                         controller: tarifaSimpleCtrl,
                                         keyboardType: TextInputType.number,
-                                        style: const TextStyle(color: Colors.white, fontSize: 13),
-                                        decoration: const InputDecoration(labelText: 'Camión 2 Ejes (\$)', labelStyle: TextStyle(color: Colors.grey)),
+                                        style: TextStyle(color: context.palette.textPrimary, fontSize: 13),
+                                        decoration: InputDecoration(labelText: 'Camión 2 Ejes (\$)', labelStyle: TextStyle(color: Colors.grey)),
                                       ),
                                     ),
-                                    const SizedBox(width: 8),
+                                    SizedBox(width: 8),
                                     Expanded(
                                       child: TextField(
                                         controller: tarifaPesadoCtrl,
                                         keyboardType: TextInputType.number,
-                                        style: const TextStyle(color: Colors.white, fontSize: 13),
-                                        decoration: const InputDecoration(labelText: 'Camión >2 Ejes (\$)', labelStyle: TextStyle(color: Colors.grey)),
+                                        style: TextStyle(color: context.palette.textPrimary, fontSize: 13),
+                                        decoration: InputDecoration(labelText: 'Camión >2 Ejes (\$)', labelStyle: TextStyle(color: Colors.grey)),
                                       ),
                                     ),
                                   ],
                                 ),
-                                const SizedBox(height: 8),
+                                SizedBox(height: 8),
                                 Row(
                                   mainAxisAlignment: MainAxisAlignment.spaceBetween,
                                   children: [
-                                    const Text('Admite TAG / Free Flow:', style: TextStyle(color: Colors.white70, fontSize: 12)),
+                                    Text('Admite TAG / Free Flow:', style: TextStyle(color: context.palette.textSecondary, fontSize: 12)),
                                     Switch(
                                       value: admiteTag,
-                                      activeThumbColor: Colors.amberAccent,
+                                      activeThumbColor: context.palette.accentText,
                                       onChanged: (val) => setDialogState(() => admiteTag = val),
                                     ),
                                   ],
                                 ),
                                 TextField(
                                   controller: concesionariaCtrl,
-                                  style: const TextStyle(color: Colors.white, fontSize: 13),
-                                  decoration: const InputDecoration(labelText: 'Concesionaria (ej: Autopista del Itata)', labelStyle: TextStyle(color: Colors.grey)),
+                                  style: TextStyle(color: context.palette.textPrimary, fontSize: 13),
+                                  decoration: InputDecoration(labelText: 'Concesionaria (ej: Autopista del Itata)', labelStyle: TextStyle(color: Colors.grey)),
                                 ),
                               ],
                             ),
                           ),
                         ] else if (tipo == TipoPuntoInfraestructura.romana) ...[
                           Container(
-                            padding: const EdgeInsets.all(12),
+                            padding: EdgeInsets.all(12),
                             decoration: BoxDecoration(
                               color: Colors.cyan.withValues(alpha: 0.08),
                               borderRadius: BorderRadius.circular(10),
@@ -3303,15 +3306,15 @@ class _ControlTowerViewState extends ConsumerState<ControlTowerView> with Single
                               children: [
                                 TextField(
                                   controller: entidadCtrl,
-                                  style: const TextStyle(color: Colors.white, fontSize: 13),
-                                  decoration: const InputDecoration(labelText: 'Entidad (ej: MOP / Vialidad)', labelStyle: TextStyle(color: Colors.grey)),
+                                  style: TextStyle(color: context.palette.textPrimary, fontSize: 13),
+                                  decoration: InputDecoration(labelText: 'Entidad (ej: MOP / Vialidad)', labelStyle: TextStyle(color: Colors.grey)),
                                 ),
                               ],
                             ),
                           ),
                         ] else if (tipo == TipoPuntoInfraestructura.restriccion) ...[
                           Container(
-                            padding: const EdgeInsets.all(12),
+                            padding: EdgeInsets.all(12),
                             decoration: BoxDecoration(
                               color: Colors.red.withValues(alpha: 0.08),
                               borderRadius: BorderRadius.circular(10),
@@ -3320,39 +3323,39 @@ class _ControlTowerViewState extends ConsumerState<ControlTowerView> with Single
                             child: Column(
                               crossAxisAlignment: CrossAxisAlignment.start,
                               children: [
-                                const Text('Límites y Restricciones', style: TextStyle(color: Colors.redAccent, fontSize: 11, fontWeight: FontWeight.bold)),
-                                const SizedBox(height: 8),
+                                Text('Límites y Restricciones', style: TextStyle(color: Colors.redAccent, fontSize: 11, fontWeight: FontWeight.bold)),
+                                SizedBox(height: 8),
                                 Row(
                                   children: [
                                     Expanded(
                                       child: TextField(
                                         controller: alturaCtrl,
                                         keyboardType: const TextInputType.numberWithOptions(decimal: true),
-                                        style: const TextStyle(color: Colors.white, fontSize: 13),
-                                        decoration: const InputDecoration(labelText: 'Altura Máx (m)', labelStyle: TextStyle(color: Colors.grey)),
+                                        style: TextStyle(color: context.palette.textPrimary, fontSize: 13),
+                                        decoration: InputDecoration(labelText: 'Altura Máx (m)', labelStyle: TextStyle(color: Colors.grey)),
                                       ),
                                     ),
-                                    const SizedBox(width: 8),
+                                    SizedBox(width: 8),
                                     Expanded(
                                       child: TextField(
                                         controller: pesoCtrl,
                                         keyboardType: const TextInputType.numberWithOptions(decimal: true),
-                                        style: const TextStyle(color: Colors.white, fontSize: 13),
-                                        decoration: const InputDecoration(labelText: 'Peso Máx (ton)', labelStyle: TextStyle(color: Colors.grey)),
+                                        style: TextStyle(color: context.palette.textPrimary, fontSize: 13),
+                                        decoration: InputDecoration(labelText: 'Peso Máx (ton)', labelStyle: TextStyle(color: Colors.grey)),
                                       ),
                                     ),
                                   ],
                                 ),
-                                const SizedBox(height: 8),
+                                SizedBox(height: 8),
                                 TextField(
                                   controller: horarioCtrl,
-                                  style: const TextStyle(color: Colors.white, fontSize: 13),
-                                  decoration: const InputDecoration(labelText: 'Horario Restringido (ej: 07:00 a 09:00 hrs)', labelStyle: TextStyle(color: Colors.grey)),
+                                  style: TextStyle(color: context.palette.textPrimary, fontSize: 13),
+                                  decoration: InputDecoration(labelText: 'Horario Restringido (ej: 07:00 a 09:00 hrs)', labelStyle: TextStyle(color: Colors.grey)),
                                 ),
                                 Row(
                                   mainAxisAlignment: MainAxisAlignment.spaceBetween,
                                   children: [
-                                    const Text('Permite Cargas Peligrosas (HAZMAT):', style: TextStyle(color: Colors.white70, fontSize: 12)),
+                                    Text('Permite Cargas Peligrosas (HAZMAT):', style: TextStyle(color: context.palette.textSecondary, fontSize: 12)),
                                     Switch(
                                       value: permiteHazmat,
                                       activeThumbColor: Colors.redAccent,
@@ -3368,18 +3371,18 @@ class _ControlTowerViewState extends ConsumerState<ControlTowerView> with Single
                     ),
                   ),
                 ),
-                const SizedBox(height: 20),
+                SizedBox(height: 20),
                 Row(
                   mainAxisAlignment: MainAxisAlignment.end,
                   children: [
                     TextButton(
                       onPressed: isSaving ? null : () => Navigator.pop(ctx),
-                      child: const Text('Cancelar', style: TextStyle(color: Colors.white38)),
+                      child: Text('Cancelar', style: TextStyle(color: context.palette.textMuted)),
                     ),
-                    const SizedBox(width: 10),
+                    SizedBox(width: 10),
                     ElevatedButton.icon(
                       style: ElevatedButton.styleFrom(
-                        backgroundColor: const Color(0xFF00E676),
+                        backgroundColor: context.palette.successText,
                         foregroundColor: Colors.black,
                         padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 12),
                         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),

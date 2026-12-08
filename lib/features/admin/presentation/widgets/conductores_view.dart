@@ -6,6 +6,7 @@ import '../providers/admin_provider.dart';
 import '../../../auth/domain/models/user_model.dart';
 import '../../domain/models/company_config_model.dart';
 import '../../../auth/presentation/providers/auth_provider.dart';
+import 'package:bitacora/core/theme/app_theme.dart';
 
 class ConductoresView extends ConsumerStatefulWidget {
   const ConductoresView({super.key});
@@ -40,12 +41,12 @@ class _ConductoresViewState extends ConsumerState<ConductoresView> {
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     _buildHeader(isMobile),
-                    const SizedBox(height: 32),
+                    SizedBox(height: 32),
                     _buildToggleAndConfig(configAsync, isMobile),
-                    const SizedBox(height: 24),
+                    SizedBox(height: 24),
                     Expanded(
                       child: choferesAsync.when(
-                        loading: () => const Center(child: CircularProgressIndicator(color: Colors.white)),
+                        loading: () => Center(child: CircularProgressIndicator(color: context.palette.textPrimary)),
                         error: (e, s) => Text('Error: $e'),
                         data: (choferes) => _isListView 
                           ? _buildListView(choferes) 
@@ -78,12 +79,12 @@ class _ConductoresViewState extends ConsumerState<ConductoresView> {
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         _buildHeader(true),
-        const SizedBox(height: 24),
+        SizedBox(height: 24),
         _buildToggleAndConfig(configAsync, true),
-        const SizedBox(height: 16),
+        SizedBox(height: 16),
         Expanded(
           child: choferesAsync.when(
-            loading: () => const Center(child: CircularProgressIndicator(color: Colors.white)),
+            loading: () => Center(child: CircularProgressIndicator(color: context.palette.textPrimary)),
             error: (e, s) => Text('Error: $e'),
             data: (choferes) => _isListView 
               ? _buildListView(choferes) 
@@ -99,7 +100,7 @@ class _ConductoresViewState extends ConsumerState<ConductoresView> {
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         Text(isMobile ? 'Conductores' : 'Gestión de Conductores',
-            style: TextStyle(fontSize: isMobile ? 22 : 28, fontWeight: FontWeight.bold, color: Colors.white)),
+            style: TextStyle(fontSize: isMobile ? 22 : 28, fontWeight: FontWeight.bold, color: context.palette.textPrimary)),
         const SizedBox(height: 4),
         const Text('Administra perfiles, licencias y pagos.',
             style: TextStyle(color: Colors.grey, fontSize: 13)),
@@ -110,8 +111,8 @@ class _ConductoresViewState extends ConsumerState<ConductoresView> {
 
   Widget _buildCodeBanner() {
     return Container(
-      margin: const EdgeInsets.only(top: 20),
-      padding: const EdgeInsets.all(16),
+      margin: EdgeInsets.only(top: 20),
+      padding: EdgeInsets.all(16),
       decoration: BoxDecoration(
         color: Colors.green.withValues(alpha: 0.1),
         borderRadius: BorderRadius.circular(12),
@@ -119,10 +120,10 @@ class _ConductoresViewState extends ConsumerState<ConductoresView> {
       ),
       child: Row(
         children: [
-          const Icon(Icons.qr_code, color: Colors.green),
-          const SizedBox(width: 12),
+          Icon(Icons.qr_code, color: Colors.green),
+          SizedBox(width: 12),
           Text('Código de invitación: $_lastGeneratedCode', 
-              style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold)),
+              style: TextStyle(color: context.palette.textPrimary, fontWeight: FontWeight.bold)),
           const Spacer(),
           IconButton(
             icon: const Icon(Icons.close, size: 16, color: Colors.grey),
@@ -142,7 +143,7 @@ class _ConductoresViewState extends ConsumerState<ConductoresView> {
         // Toggle Vista
         Container(
           decoration: BoxDecoration(
-            color: const Color(0xFF1A1A1A),
+            color: context.palette.bgSurface,
             borderRadius: BorderRadius.circular(10),
           ),
           child: Row(
@@ -158,10 +159,10 @@ class _ConductoresViewState extends ConsumerState<ConductoresView> {
         TextButton.icon(
           onPressed: _isGeneratingCode ? null : _generarCodigo,
           icon: _isGeneratingCode 
-            ? const SizedBox(width: 14, height: 14, child: CircularProgressIndicator(strokeWidth: 2))
-            : const Icon(Icons.person_add_alt_1_outlined, size: 18),
-          label: const Text('Invitar'),
-          style: TextButton.styleFrom(foregroundColor: Colors.white70),
+            ? SizedBox(width: 14, height: 14, child: CircularProgressIndicator(strokeWidth: 2))
+            : Icon(Icons.person_add_alt_1_outlined, size: 18),
+          label: Text('Invitar'),
+          style: TextButton.styleFrom(foregroundColor: context.palette.textSecondary),
         ),
       ],
     );
@@ -171,9 +172,9 @@ class _ConductoresViewState extends ConsumerState<ConductoresView> {
     return GestureDetector(
       onTap: onTap,
       child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+        padding: EdgeInsets.symmetric(horizontal: 12, vertical: 8),
         decoration: BoxDecoration(
-          color: active ? Colors.white10 : Colors.transparent,
+          color: active ? context.palette.borderSubtle : Colors.transparent,
           borderRadius: BorderRadius.circular(10),
         ),
         child: Icon(icon, color: active ? Colors.white : Colors.grey, size: 18),
@@ -214,12 +215,12 @@ class _ConductoresViewState extends ConsumerState<ConductoresView> {
   Widget _buildListView(List<UserModel> choferes) {
     return Container(
       decoration: BoxDecoration(
-        color: const Color(0xFF1A1A1A),
+        color: context.palette.bgSurface,
         borderRadius: BorderRadius.circular(16),
       ),
       child: ListView.separated(
         itemCount: choferes.length,
-        separatorBuilder: (_, index) => const Divider(color: Colors.white10, height: 1),
+        separatorBuilder: (_, index) => Divider(color: context.palette.borderSubtle, height: 1),
         itemBuilder: (context, index) => _choferListTile(choferes[index]),
       ),
     );
@@ -233,18 +234,18 @@ class _ConductoresViewState extends ConsumerState<ConductoresView> {
       child: Container(
         padding: EdgeInsets.all(isMobile ? 12 : 16),
         decoration: BoxDecoration(
-          color: const Color(0xFF1A1A1A),
+          color: context.palette.bgSurface,
           borderRadius: BorderRadius.circular(16),
-          border: Border.all(color: isSelected ? Colors.white : Colors.white10, width: isSelected ? 2 : 1),
+          border: Border.all(color: isSelected ? Colors.white : context.palette.borderSubtle, width: isSelected ? 2 : 1),
         ),
         child: Row(
           children: [
             CircleAvatar(
               radius: isMobile ? 18 : 22,
-              backgroundColor: Colors.white.withValues(alpha: 0.05),
-              child: Icon(Icons.person, color: Colors.white, size: isMobile ? 18 : 22),
+              backgroundColor: context.palette.borderSubtle.withValues(alpha: 0.45),
+              child: Icon(Icons.person, color: context.palette.textPrimary, size: isMobile ? 18 : 22),
             ),
-            const SizedBox(width: 12),
+            SizedBox(width: 12),
             Expanded(
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
@@ -253,7 +254,7 @@ class _ConductoresViewState extends ConsumerState<ConductoresView> {
                   Text(c.nombre, 
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
-                    style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: isMobile ? 13 : 14)),
+                    style: TextStyle(color: context.palette.textPrimary, fontWeight: FontWeight.bold, fontSize: isMobile ? 13 : 14)),
                   Text(c.rut ?? 'Sin RUT', style: const TextStyle(color: Colors.grey, fontSize: 11)),
                   const SizedBox(height: 2),
                   Wrap(
@@ -272,7 +273,7 @@ class _ConductoresViewState extends ConsumerState<ConductoresView> {
               tooltip: 'Ver Resumen Mensual',
               onPressed: () => context.push('/monthly-summary?userId=${c.uid}'),
             ),
-            const Icon(Icons.chevron_right, color: Colors.white24, size: 16),
+            Icon(Icons.chevron_right, color: context.palette.textMuted, size: 16),
           ],
         ),
       ),
@@ -284,9 +285,9 @@ class _ConductoresViewState extends ConsumerState<ConductoresView> {
     return ListTile(
       onTap: () => setState(() => _selectedChofer = c),
       selected: isSelected,
-      selectedTileColor: Colors.white.withValues(alpha: 0.05),
-      leading: const Icon(Icons.person_outline, color: Colors.grey),
-      title: Text(c.nombre, style: const TextStyle(color: Colors.white)),
+      selectedTileColor: context.palette.borderSubtle.withValues(alpha: 0.45),
+      leading: Icon(Icons.person_outline, color: Colors.grey),
+      title: Text(c.nombre, style: TextStyle(color: context.palette.textPrimary)),
       subtitle: Text(c.rut ?? 'Sin RUT', style: const TextStyle(fontSize: 12)),
       trailing: Row(
         mainAxisSize: MainAxisSize.min,
@@ -299,7 +300,7 @@ class _ConductoresViewState extends ConsumerState<ConductoresView> {
             icon: const Icon(Icons.analytics_outlined, color: Colors.blueAccent, size: 18),
             onPressed: () => context.push('/monthly-summary?userId=${c.uid}'),
           ),
-          const Icon(Icons.chevron_right, size: 16, color: Colors.white24),
+          Icon(Icons.chevron_right, size: 16, color: context.palette.textMuted),
         ],
       ),
     );
@@ -335,9 +336,9 @@ class _ConductoresViewState extends ConsumerState<ConductoresView> {
 
   Widget _licenseBadge(String label) {
     return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-      decoration: BoxDecoration(color: Colors.white10, borderRadius: BorderRadius.circular(4)),
-      child: Text(label, style: const TextStyle(color: Colors.white, fontSize: 9, fontWeight: FontWeight.bold)),
+      padding: EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+      decoration: BoxDecoration(color: context.palette.borderSubtle, borderRadius: BorderRadius.circular(4)),
+      child: Text(label, style: TextStyle(color: context.palette.textPrimary, fontSize: 9, fontWeight: FontWeight.bold)),
     );
   }
 
@@ -346,26 +347,26 @@ class _ConductoresViewState extends ConsumerState<ConductoresView> {
   Widget _buildEditPanel(UserModel chofer, CompanyConfigModel? config) {
     return Container(
       decoration: BoxDecoration(
-        color: const Color(0xFF1A1A1A),
+        color: context.palette.bgSurface,
         borderRadius: BorderRadius.circular(16),
-        border: Border.all(color: Colors.white10),
+        border: Border.all(color: context.palette.borderSubtle),
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Padding(
-            padding: const EdgeInsets.all(24),
+            padding: EdgeInsets.all(24),
             child: Row(
               children: [
-                const Icon(Icons.edit_note, color: Colors.white),
-                const SizedBox(width: 12),
-                const Text('Editar Perfil', style: TextStyle(color: Colors.white, fontSize: 18, fontWeight: FontWeight.bold)),
+                Icon(Icons.edit_note, color: context.palette.textPrimary),
+                SizedBox(width: 12),
+                Text('Editar Perfil', style: TextStyle(color: context.palette.textPrimary, fontSize: 18, fontWeight: FontWeight.bold)),
                 const Spacer(),
-                IconButton(icon: const Icon(Icons.close, color: Colors.grey), onPressed: () => setState(() => _selectedChofer = null)),
+                IconButton(icon: Icon(Icons.close, color: Colors.grey), onPressed: () => setState(() => _selectedChofer = null)),
               ],
             ),
           ),
-          const Divider(color: Colors.white10, height: 1),
+          Divider(color: context.palette.borderSubtle, height: 1),
           Expanded(
             child: _DriverEditForm(
               key: ValueKey(chofer.uid),
@@ -506,7 +507,7 @@ class _DriverEditFormState extends State<_DriverEditForm> {
                   });
                 },
                 selectedColor: Colors.white,
-                backgroundColor: Colors.white10,
+                backgroundColor: context.palette.borderSubtle,
                 checkmarkColor: Colors.black,
               );
             }).toList(),
@@ -530,11 +531,11 @@ class _DriverEditFormState extends State<_DriverEditForm> {
                       firstDate: DateTime(2020),
                       lastDate: DateTime(2040),
                       builder: (ctx, child) => Theme(
-                        data: ThemeData.dark().copyWith(
-                          colorScheme: const ColorScheme.dark(
-                            primary: Color(0xFFF59E0B),
-                            surface: Color(0xFF161A22),
-                          ),
+                        data: Theme.of(ctx).copyWith(
+                          colorScheme: Theme.of(ctx).colorScheme.copyWith(
+                                primary: ctx.palette.accent,
+                                surface: ctx.palette.bgSurface,
+                              ),
                         ),
                         child: child!,
                       ),
@@ -555,11 +556,11 @@ class _DriverEditFormState extends State<_DriverEditForm> {
                       firstDate: DateTime(2020),
                       lastDate: DateTime(2040),
                       builder: (ctx, child) => Theme(
-                        data: ThemeData.dark().copyWith(
-                          colorScheme: const ColorScheme.dark(
-                            primary: Color(0xFFF59E0B),
-                            surface: Color(0xFF161A22),
-                          ),
+                        data: Theme.of(ctx).copyWith(
+                          colorScheme: Theme.of(ctx).colorScheme.copyWith(
+                                primary: ctx.palette.accent,
+                                surface: ctx.palette.bgSurface,
+                              ),
                         ),
                         child: child!,
                       ),
@@ -573,56 +574,56 @@ class _DriverEditFormState extends State<_DriverEditForm> {
 
           _section('CONFIGURACIÓN DE VIÁTICOS'),
           _input(r'Monto Local ($)', _viaticoLocalController, Icons.location_on_outlined),
-          const SizedBox(height: 16),
+          SizedBox(height: 16),
           _input(r'Monto Largo ($)', _viaticoLargoController, Icons.map_outlined),
           
-          const SizedBox(height: 32),
+          SizedBox(height: 32),
           _section('REMUNERACIONES Y DESCUENTOS'),
           _input(r'Sueldo Base ($)', _sueldoController, Icons.money),
-          const SizedBox(height: 16),
+          SizedBox(height: 16),
           DropdownButtonFormField<String>(
             initialValue: _tipoContrato,
-            dropdownColor: const Color(0xFF1A1A1A),
-            style: const TextStyle(color: Colors.white),
+            dropdownColor: context.palette.bgSurface,
+            style: TextStyle(color: context.palette.textPrimary),
             decoration: _fieldDeco('Tipo de Contrato', Icons.description_outlined),
             items: ['Indefinido', 'Plazo Fijo'].map((t) => DropdownMenuItem(value: t, child: Text(t))).toList(),
             onChanged: (val) => setState(() => _tipoContrato = val!),
           ),
-          const SizedBox(height: 16),
+          SizedBox(height: 16),
           DropdownButtonFormField<String>(
             initialValue: _baseImponible,
-            dropdownColor: const Color(0xFF1A1A1A),
-            style: const TextStyle(color: Colors.white),
+            dropdownColor: context.palette.bgSurface,
+            style: TextStyle(color: context.palette.textPrimary),
             decoration: _fieldDeco('Imponer Sobre', Icons.calculate_outlined),
             items: ['Total', 'Sueldo Base'].map((t) => DropdownMenuItem(value: t, child: Text(t))).toList(),
             onChanged: (val) => setState(() => _baseImponible = val!),
           ),
-          const SizedBox(height: 16),
+          SizedBox(height: 16),
           Row(
             children: [
               Expanded(child: _input('Tasa AFP (%)', _tasaAFPController, Icons.account_balance_outlined)),
-              const SizedBox(width: 16),
+              SizedBox(width: 16),
               Expanded(child: _input('Tasa Salud (%)', _tasaSaludController, Icons.medical_services_outlined)),
             ],
           ),
-          const SizedBox(height: 16),
+          SizedBox(height: 16),
           SwitchListTile(
-            title: const Text('Empresa asume Descuentos Legales', style: TextStyle(color: Colors.white, fontSize: 13, fontWeight: FontWeight.bold)),
-            subtitle: const Text('Sueldo Líquido Pactado (El Costo Empresa sumará AFP/Salud).', style: TextStyle(color: Colors.grey, fontSize: 11)),
+            title: Text('Empresa asume Descuentos Legales', style: TextStyle(color: context.palette.textPrimary, fontSize: 13, fontWeight: FontWeight.bold)),
+            subtitle: Text('Sueldo Líquido Pactado (El Costo Empresa sumará AFP/Salud).', style: TextStyle(color: Colors.grey, fontSize: 11)),
             value: _empresaAsumeLeyes,
             onChanged: (val) => setState(() => _empresaAsumeLeyes = val),
             activeThumbColor: Colors.black,
             activeTrackColor: Colors.white,
             inactiveThumbColor: Colors.grey,
-            inactiveTrackColor: Colors.white10,
+            inactiveTrackColor: context.palette.borderSubtle,
             contentPadding: EdgeInsets.zero,
           ),
           
-          const SizedBox(height: 24),
-          const Text('Items de Pago Aplicables', style: TextStyle(color: Colors.grey, fontSize: 12)),
-          const SizedBox(height: 8),
+          SizedBox(height: 24),
+          Text('Items de Pago Aplicables', style: TextStyle(color: Colors.grey, fontSize: 12)),
+          SizedBox(height: 8),
           ..._toggles.entries.map((e) => CheckboxListTile(
-            title: Text(e.key, style: const TextStyle(color: Colors.white, fontSize: 13)),
+            title: Text(e.key, style: TextStyle(color: context.palette.textPrimary, fontSize: 13)),
             value: e.value,
             onChanged: (val) => setState(() => _toggles[e.key] = val!),
             dense: true,
@@ -682,11 +683,11 @@ class _DriverEditFormState extends State<_DriverEditForm> {
       onTap: onPick,
       borderRadius: BorderRadius.circular(10),
       child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+        padding: EdgeInsets.symmetric(horizontal: 12, vertical: 10),
         decoration: BoxDecoration(
-          color: Colors.white.withValues(alpha: 0.05),
+          color: context.palette.borderSubtle.withValues(alpha: 0.45),
           borderRadius: BorderRadius.circular(10),
-          border: Border.all(color: isExpired ? Colors.redAccent.withValues(alpha: 0.5) : Colors.white12),
+          border: Border.all(color: isExpired ? Colors.redAccent.withValues(alpha: 0.5) : context.palette.borderSubtle),
         ),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
@@ -717,15 +718,15 @@ class _DriverEditFormState extends State<_DriverEditForm> {
 
   Widget _section(String title) {
     return Padding(
-      padding: const EdgeInsets.only(bottom: 16),
-      child: Text(title, style: const TextStyle(color: Colors.white54, fontSize: 10, fontWeight: FontWeight.bold, letterSpacing: 1.2)),
+      padding: EdgeInsets.only(bottom: 16),
+      child: Text(title, style: TextStyle(color: context.palette.textMuted, fontSize: 10, fontWeight: FontWeight.bold, letterSpacing: 1.2)),
     );
   }
 
   Widget _input(String label, TextEditingController controller, IconData icon, {TextInputType keyboardType = TextInputType.number}) {
     return TextFormField(
       controller: controller,
-      style: const TextStyle(color: Colors.white, fontSize: 14),
+      style: TextStyle(color: context.palette.textPrimary, fontSize: 14),
       decoration: _fieldDeco(label, icon),
       keyboardType: keyboardType,
     );
@@ -734,10 +735,10 @@ class _DriverEditFormState extends State<_DriverEditForm> {
   InputDecoration _fieldDeco(String label, IconData icon) {
     return InputDecoration(
       labelText: label,
-      labelStyle: const TextStyle(color: Colors.grey),
-      prefixIcon: Icon(icon, color: Colors.white24, size: 20),
-      enabledBorder: const UnderlineInputBorder(borderSide: BorderSide(color: Colors.white10)),
-      focusedBorder: const UnderlineInputBorder(borderSide: BorderSide(color: Colors.white)),
+      labelStyle: TextStyle(color: Colors.grey),
+      prefixIcon: Icon(icon, color: context.palette.textMuted, size: 20),
+      enabledBorder: UnderlineInputBorder(borderSide: BorderSide(color: context.palette.borderSubtle)),
+      focusedBorder: UnderlineInputBorder(borderSide: BorderSide(color: context.palette.textPrimary)),
     );
   }
 }

@@ -3,6 +3,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../providers/admin_provider.dart';
 import '../../domain/models/liquidacion_model.dart';
 import 'package:intl/intl.dart';
+import 'package:bitacora/core/theme/app_theme.dart';
 
 class LiquidacionesAdminView extends ConsumerStatefulWidget {
   const LiquidacionesAdminView({super.key});
@@ -25,23 +26,23 @@ class _LiquidacionesAdminViewState extends ConsumerState<LiquidacionesAdminView>
     final nroFactura = await showDialog<String>(
       context: context,
       builder: (ctx) => AlertDialog(
-        backgroundColor: const Color(0xFF1E1E1E),
-        title: const Text('Vincular Factura', style: TextStyle(color: Colors.white)),
+        backgroundColor: context.palette.bgSurfaceElevated,
+        title: Text('Vincular Factura', style: TextStyle(color: context.palette.textPrimary)),
         content: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
-            const Text('Ingresa el número de factura SII para esta liquidación.', 
+            Text('Ingresa el número de factura SII para esta liquidación.', 
                 style: TextStyle(color: Colors.grey, fontSize: 13)),
-            const SizedBox(height: 16),
+            SizedBox(height: 16),
             TextField(
               controller: _facturaController,
               keyboardType: TextInputType.number,
-              style: const TextStyle(color: Colors.white),
+              style: TextStyle(color: context.palette.textPrimary),
               decoration: InputDecoration(
                 labelText: 'Nº Factura',
-                labelStyle: const TextStyle(color: Colors.grey),
+                labelStyle: TextStyle(color: Colors.grey),
                 filled: true,
-                fillColor: const Color(0xFF121212),
+                fillColor: context.palette.bgSurfaceElevated,
                 border: OutlineInputBorder(borderRadius: BorderRadius.circular(8)),
               ),
             ),
@@ -72,8 +73,8 @@ class _LiquidacionesAdminViewState extends ConsumerState<LiquidacionesAdminView>
     final confirmar = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
-        backgroundColor: const Color(0xFF1E1E1E),
-        title: const Text('Confirmar Pago', style: TextStyle(color: Colors.white)),
+        backgroundColor: context.palette.bgSurfaceElevated,
+        title: Text('Confirmar Pago', style: TextStyle(color: context.palette.textPrimary)),
         content: const Text(
           'Al confirmar el pago, la liquidación y todos sus viajes asociados se marcarán como Pagados. Esta acción no se puede deshacer.',
           style: TextStyle(color: Colors.grey),
@@ -103,18 +104,18 @@ class _LiquidacionesAdminViewState extends ConsumerState<LiquidacionesAdminView>
     final confirmar = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
-        backgroundColor: const Color(0xFF1E1E1E),
-        title: const Text('¿Eliminar Liquidación?', style: TextStyle(color: Colors.white)),
-        content: const Text(
+        backgroundColor: context.palette.bgSurfaceElevated,
+        title: Text('¿Eliminar Liquidación?', style: TextStyle(color: context.palette.textPrimary)),
+        content: Text(
           'Se eliminará el registro y los viajes volverán a estar disponibles para conciliar. Esta acción es útil si te equivocaste de mes o de OS.',
           style: TextStyle(color: Colors.grey),
         ),
         actions: [
-          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancelar', style: TextStyle(color: Colors.grey))),
+          TextButton(onPressed: () => Navigator.pop(ctx, false), child: Text('Cancelar', style: TextStyle(color: Colors.grey))),
           ElevatedButton(
             style: ElevatedButton.styleFrom(backgroundColor: Colors.redAccent),
             onPressed: () => Navigator.pop(ctx, true),
-            child: const Text('Sí, eliminar', style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold)),
+            child: Text('Sí, eliminar', style: TextStyle(color: context.palette.textPrimary, fontWeight: FontWeight.bold)),
           ),
         ],
       ),
@@ -133,7 +134,7 @@ class _LiquidacionesAdminViewState extends ConsumerState<LiquidacionesAdminView>
   @override
   Widget build(BuildContext context) {
     return Padding(
-      padding: const EdgeInsets.all(40),
+      padding: EdgeInsets.all(40),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
@@ -144,8 +145,8 @@ class _LiquidacionesAdminViewState extends ConsumerState<LiquidacionesAdminView>
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    const Text('Liquidaciones Ziyu',
-                        style: TextStyle(fontSize: 28, fontWeight: FontWeight.bold, color: Colors.white)),
+                    Text('Liquidaciones Ziyu',
+                        style: TextStyle(fontSize: 28, fontWeight: FontWeight.bold, color: context.palette.textPrimary)),
                     const SizedBox(height: 6),
                     const Text('Gestiona la facturación y cobranza de los viajes conciliados.',
                         style: TextStyle(color: Colors.grey, fontSize: 13)),
@@ -153,7 +154,7 @@ class _LiquidacionesAdminViewState extends ConsumerState<LiquidacionesAdminView>
                     Consumer(builder: (context, ref, _) {
                        final liqs = ref.watch(liquidacionesProvider).value ?? [];
                        return Text('Liquidaciones detectadas: ${liqs.length}', 
-                           style: const TextStyle(color: Colors.white24, fontSize: 10));
+                           style: TextStyle(color: context.palette.textMuted, fontSize: 10));
                     }),
                   ],
                 ),
@@ -202,16 +203,16 @@ class _LiquidacionesAdminViewState extends ConsumerState<LiquidacionesAdminView>
   Widget _buildMonthSelector(WidgetRef ref) {
     final currentMonth = ref.watch(selectedMonthProvider);
     return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 12),
+      padding: EdgeInsets.symmetric(horizontal: 12),
       decoration: BoxDecoration(
-        color: const Color(0xFF1A1A1A),
+        color: context.palette.bgSurface,
         borderRadius: BorderRadius.circular(10),
-        border: Border.all(color: Colors.white10),
+        border: Border.all(color: context.palette.borderSubtle),
       ),
       child: DropdownButtonHideUnderline(
           child: DropdownButton<DateTime>(
           value: DateTime(currentMonth.year, currentMonth.month),
-          dropdownColor: const Color(0xFF1E1E1E),
+          dropdownColor: context.palette.bgSurfaceElevated,
           icon: const Icon(Icons.calendar_month, color: Colors.grey, size: 18),
           items: List.generate(6, (i) {
             final date = DateTime(DateTime.now().year, DateTime.now().month - i, 1);
@@ -219,7 +220,7 @@ class _LiquidacionesAdminViewState extends ConsumerState<LiquidacionesAdminView>
             final dateStr = '${date.month}/${date.year}'; 
             return DropdownMenuItem(
               value: date,
-              child: Text(dateStr, style: const TextStyle(color: Colors.white, fontSize: 13)),
+              child: Text(dateStr, style: TextStyle(color: context.palette.textPrimary, fontSize: 13)),
             );
           }),
           onChanged: (val) {
@@ -236,7 +237,7 @@ class _LiquidacionesAdminViewState extends ConsumerState<LiquidacionesAdminView>
     final vehicles = vehiclesAsync.value ?? [];
 
     return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 16),
+      padding: EdgeInsets.symmetric(horizontal: 16),
       decoration: BoxDecoration(
         color: Colors.orange.withValues(alpha: 0.1),
         borderRadius: BorderRadius.circular(10),
@@ -245,14 +246,14 @@ class _LiquidacionesAdminViewState extends ConsumerState<LiquidacionesAdminView>
       child: DropdownButtonHideUnderline(
         child: DropdownButton<String?>(
           value: selectedVehicleId,
-          dropdownColor: const Color(0xFF1E1E1E),
-          icon: const Icon(Icons.local_shipping, color: Colors.orange, size: 20),
-          hint: const Text('Toda la Flota', style: TextStyle(color: Colors.white, fontSize: 13)),
+          dropdownColor: context.palette.bgSurfaceElevated,
+          icon: Icon(Icons.local_shipping, color: Colors.orange, size: 20),
+          hint: Text('Toda la Flota', style: TextStyle(color: context.palette.textPrimary, fontSize: 13)),
           items: [
-            const DropdownMenuItem(value: null, child: Text('Toda la Flota', style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold))),
+            DropdownMenuItem(value: null, child: Text('Toda la Flota', style: TextStyle(color: context.palette.textPrimary, fontWeight: FontWeight.bold))),
             ...vehicles.map((v) => DropdownMenuItem(
               value: v.id,
-              child: Text(v.patente, style: const TextStyle(color: Colors.white)),
+              child: Text(v.patente, style: TextStyle(color: context.palette.textPrimary)),
             )),
           ],
           onChanged: (val) => ref.read(selectedVehicleProvider.notifier).setVehicle(val),
@@ -267,13 +268,13 @@ class _LiquidacionesAdminViewState extends ConsumerState<LiquidacionesAdminView>
     showDialog(
       context: context,
       builder: (ctx) => AlertDialog(
-        backgroundColor: const Color(0xFF1E1E1E),
+        backgroundColor: context.palette.bgSurfaceElevated,
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
         title: Row(
           mainAxisAlignment: MainAxisAlignment.spaceBetween,
           children: [
-            Text('Auditoría Liq. #${liq.id.length >= 6 ? liq.id.substring(0, 6) : liq.id}', style: const TextStyle(color: Colors.white)),
-            IconButton(onPressed: () => Navigator.pop(ctx), icon: const Icon(Icons.close, color: Colors.grey)),
+            Text('Auditoría Liq. #${liq.id.length >= 6 ? liq.id.substring(0, 6) : liq.id}', style: TextStyle(color: context.palette.textPrimary)),
+            IconButton(onPressed: () => Navigator.pop(ctx), icon: Icon(Icons.close, color: Colors.grey)),
           ],
         ),
         content: SizedBox(
@@ -283,13 +284,13 @@ class _LiquidacionesAdminViewState extends ConsumerState<LiquidacionesAdminView>
             children: [
               // Encabezados de la pantalla dividida
               Container(
-                padding: const EdgeInsets.symmetric(vertical: 12, horizontal: 16),
-                decoration: BoxDecoration(color: Colors.white.withValues(alpha: 0.05), borderRadius: BorderRadius.circular(8)),
-                child: const Row(
+                padding: EdgeInsets.symmetric(vertical: 12, horizontal: 16),
+                decoration: BoxDecoration(color: context.palette.borderSubtle.withValues(alpha: 0.45), borderRadius: BorderRadius.circular(8)),
+                child: Row(
                   children: [
                     Expanded(flex: 2, child: Text('IDENTIFICACIÓN (OS/CNTR)', style: TextStyle(color: Colors.grey, fontWeight: FontWeight.bold, fontSize: 11))),
                     Expanded(flex: 2, child: Text('VALOR ZIYU (EXCEL)', style: TextStyle(color: Colors.orange, fontWeight: FontWeight.bold, fontSize: 11))),
-                    Expanded(flex: 2, child: Text('VALOR BITÁCORA', style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 11))),
+                    Expanded(flex: 2, child: Text('VALOR BITÁCORA', style: TextStyle(color: context.palette.textPrimary, fontWeight: FontWeight.bold, fontSize: 11))),
                     Expanded(flex: 1, child: Text('DIFERENCIA', style: TextStyle(color: Colors.grey, fontWeight: FontWeight.bold, fontSize: 11))),
                   ],
                 ),
@@ -311,9 +312,9 @@ class _LiquidacionesAdminViewState extends ConsumerState<LiquidacionesAdminView>
                       final diff = (item['diferencia'] as num?)?.toDouble() ?? 0.0;
                       
                       return Container(
-                        padding: const EdgeInsets.symmetric(vertical: 12, horizontal: 16),
+                        padding: EdgeInsets.symmetric(vertical: 12, horizontal: 16),
                         decoration: BoxDecoration(
-                          border: Border(bottom: BorderSide(color: Colors.white.withValues(alpha: 0.05))),
+                          border: Border(bottom: BorderSide(color: context.palette.borderSubtle.withValues(alpha: 0.45))),
                         ),
                         child: Row(
                           children: [
@@ -322,14 +323,14 @@ class _LiquidacionesAdminViewState extends ConsumerState<LiquidacionesAdminView>
                               child: Column(
                                 crossAxisAlignment: CrossAxisAlignment.start,
                                 children: [
-                                  Text(item['os'] ?? 'Sin OS', style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 13)),
+                                  Text(item['os'] ?? 'Sin OS', style: TextStyle(color: context.palette.textPrimary, fontWeight: FontWeight.bold, fontSize: 13)),
                                   if (item['contenedor'] != null)
-                                    Text(item['contenedor'], style: const TextStyle(color: Colors.grey, fontSize: 10)),
+                                    Text(item['contenedor'], style: TextStyle(color: Colors.grey, fontSize: 10)),
                                 ],
                               ),
                             ),
-                            Expanded(flex: 2, child: Text(currency.format(item['ziyuValue'] ?? 0), style: const TextStyle(color: Colors.orange, fontWeight: FontWeight.bold))),
-                            Expanded(flex: 2, child: Text(currency.format(item['bitacoraValue'] ?? 0), style: const TextStyle(color: Colors.white))),
+                            Expanded(flex: 2, child: Text(currency.format(item['ziyuValue'] ?? 0), style: TextStyle(color: Colors.orange, fontWeight: FontWeight.bold))),
+                            Expanded(flex: 2, child: Text(currency.format(item['bitacoraValue'] ?? 0), style: TextStyle(color: context.palette.textPrimary))),
                             Expanded(
                               flex: 1, 
                               child: Text(
@@ -360,11 +361,11 @@ class _LiquidacionesAdminViewState extends ConsumerState<LiquidacionesAdminView>
 
     switch (liq.estado) {
       case 'facturada':
-        statusColor = const Color(0xFFE0E0E0); // Azul
+        statusColor = context.palette.infoText; // Azul
         statusIcon = Icons.receipt_long;
         break;
       case 'pagada':
-        statusColor = const Color(0xFFFFFFFF); // Verde
+        statusColor = context.palette.successText; // Verde
         statusIcon = Icons.check_circle;
         break;
       case 'pendiente':
@@ -377,10 +378,10 @@ class _LiquidacionesAdminViewState extends ConsumerState<LiquidacionesAdminView>
     final currency = NumberFormat.currency(locale: 'es_CL', symbol: '\$', decimalDigits: 0);
 
     return Container(
-      margin: const EdgeInsets.only(bottom: 16),
-      padding: const EdgeInsets.all(24),
+      margin: EdgeInsets.only(bottom: 16),
+      padding: EdgeInsets.all(24),
       decoration: BoxDecoration(
-        color: const Color(0xFF1A1A1A),
+        color: context.palette.bgSurface,
         borderRadius: BorderRadius.circular(16),
         border: Border.all(color: statusColor.withValues(alpha: 0.3)),
       ),
@@ -405,7 +406,7 @@ class _LiquidacionesAdminViewState extends ConsumerState<LiquidacionesAdminView>
                 Row(
                   children: [
                     Text(liq.referencia ?? 'Liq. #${liq.id.substring(0, 6).toUpperCase()}', 
-                        style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 18, color: Colors.white)),
+                        style: TextStyle(fontWeight: FontWeight.bold, fontSize: 18, color: context.palette.textPrimary)),
                     const SizedBox(width: 12),
                     Container(
                       padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
@@ -427,7 +428,7 @@ class _LiquidacionesAdminViewState extends ConsumerState<LiquidacionesAdminView>
                 if (liq.nroFactura != null) ...[
                   const SizedBox(height: 4),
                   Text('Factura SII: N° ${liq.nroFactura}', 
-                      style: const TextStyle(color: Colors.white, fontSize: 13, fontWeight: FontWeight.bold)),
+                      style: TextStyle(color: context.palette.textPrimary, fontSize: 13, fontWeight: FontWeight.bold)),
                 ]
               ],
             ),
@@ -437,9 +438,9 @@ class _LiquidacionesAdminViewState extends ConsumerState<LiquidacionesAdminView>
           Column(
             crossAxisAlignment: CrossAxisAlignment.end,
             children: [
-              const Text('Monto Total', style: TextStyle(color: Colors.grey, fontSize: 12)),
+              Text('Monto Total', style: TextStyle(color: Colors.grey, fontSize: 12)),
               Text(currency.format(liq.montoTotal), 
-                  style: const TextStyle(fontSize: 24, fontWeight: FontWeight.bold, color: Colors.white)),
+                  style: TextStyle(fontSize: 24, fontWeight: FontWeight.bold, color: context.palette.textPrimary)),
             ],
           ),
           const SizedBox(width: 32),
@@ -448,8 +449,9 @@ class _LiquidacionesAdminViewState extends ConsumerState<LiquidacionesAdminView>
           if (liq.estado == 'pendiente')
             ElevatedButton.icon(
               style: ElevatedButton.styleFrom(
-                backgroundColor: const Color(0xFFE0E0E0).withValues(alpha: 0.1),
-                foregroundColor: const Color(0xFFE0E0E0),
+                backgroundColor: context.palette.infoSoft,
+                foregroundColor: context.palette.infoText,
+                side: BorderSide(color: context.palette.infoText.withValues(alpha: 0.45)),
                 elevation: 0,
               ),
               onPressed: () => _vincularFactura(liq),
@@ -459,8 +461,10 @@ class _LiquidacionesAdminViewState extends ConsumerState<LiquidacionesAdminView>
           else if (liq.estado == 'facturada')
             ElevatedButton.icon(
               style: ElevatedButton.styleFrom(
-                backgroundColor: const Color(0xFFFFFFFF).withValues(alpha: 0.1),
-                foregroundColor: const Color(0xFFFFFFFF),
+                backgroundColor: context.palette.successSoft,
+                foregroundColor: context.palette.successText,
+                side: BorderSide(color: context.palette.successText.withValues(alpha: 0.45)),
+                textStyle: const TextStyle(fontWeight: FontWeight.bold),
                 elevation: 0,
               ),
               onPressed: () => _marcarPagada(liq),

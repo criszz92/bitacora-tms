@@ -5,6 +5,7 @@ import '../providers/admin_provider.dart';
 import '../../../trips/domain/models/vehicle_model.dart';
 import '../../domain/models/incidencia_model.dart';
 import 'package:intl/intl.dart';
+import 'package:bitacora/core/theme/app_theme.dart';
 
 class MantenimientoAdminView extends ConsumerWidget {
   const MantenimientoAdminView({super.key});
@@ -18,13 +19,13 @@ class MantenimientoAdminView extends ConsumerWidget {
         appBar: PreferredSize(
           preferredSize: const Size.fromHeight(120),
           child: Padding(
-            padding: const EdgeInsets.fromLTRB(40, 40, 40, 0),
+            padding: EdgeInsets.fromLTRB(40, 40, 40, 0),
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                const Text(
+                Text(
                   'Gestión de Flota y Mantenimiento',
-                  style: TextStyle(fontSize: 24, fontWeight: FontWeight.bold, color: Colors.white),
+                  style: TextStyle(fontSize: 24, fontWeight: FontWeight.bold, color: context.palette.textPrimary),
                 ),
                 const SizedBox(height: 16),
                 TabBar(
@@ -78,7 +79,7 @@ class MantenimientoAdminView extends ConsumerWidget {
     if (count == 0) return const SizedBox.shrink();
     
     return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+      padding: EdgeInsets.symmetric(horizontal: 6, vertical: 2),
       decoration: BoxDecoration(
         color: Colors.redAccent,
         borderRadius: BorderRadius.circular(10),
@@ -99,9 +100,9 @@ class _FleetStatusTab extends ConsumerWidget {
     final vehiclesAsync = ref.watch(adminVehiclesProvider);
 
     return Padding(
-      padding: const EdgeInsets.symmetric(horizontal: 40, vertical: 20),
+      padding: EdgeInsets.symmetric(horizontal: 40, vertical: 20),
       child: vehiclesAsync.when(
-        loading: () => const Center(child: CircularProgressIndicator(color: Colors.white)),
+        loading: () => Center(child: CircularProgressIndicator(color: context.palette.textPrimary)),
         error: (e, s) => Center(child: Text('Error: $e', style: const TextStyle(color: Colors.red))),
         data: (vehicles) => _buildFleetList(context, ref, vehicles),
       ),
@@ -136,11 +137,11 @@ class _FleetStatusTab extends ConsumerWidget {
       statusLabel = 'Sin configurar';
       statusIcon = Icons.help_outline;
     } else if (remaining > 2000) {
-      statusColor = Colors.greenAccent;
+      statusColor = context.palette.successText;
       statusLabel = 'Óptimo';
       statusIcon = Icons.check_circle_outline;
     } else if (remaining > 1000) {
-      statusColor = Colors.cyanAccent;
+      statusColor = context.palette.infoText;
       statusLabel = 'Planificar';
       statusIcon = Icons.schedule;
     } else if (remaining > 500) {
@@ -169,23 +170,23 @@ class _FleetStatusTab extends ConsumerWidget {
 
     final Color progressColor;
     if (progressValue < 0.70) {
-      progressColor = Colors.greenAccent;
+      progressColor = context.palette.successText;
     } else if (progressValue <= 0.90) {
-      progressColor = Colors.amberAccent;
+      progressColor = context.palette.accentText;
     } else {
       progressColor = Colors.redAccent;
     }
 
     return AnimatedContainer(
       duration: const Duration(milliseconds: 300),
-      padding: const EdgeInsets.all(20),
+      padding: EdgeInsets.all(20),
       decoration: BoxDecoration(
-        color: const Color(0xFF1A1A1A),
+        color: context.palette.bgSurface,
         borderRadius: BorderRadius.circular(15),
         border: Border.all(
           color: nextService > 0 && remaining <= 500
               ? statusColor.withValues(alpha: 0.4)
-              : Colors.white.withValues(alpha: 0.05),
+              : context.palette.borderSubtle.withValues(alpha: 0.45),
           width: nextService > 0 && remaining <= 500 ? 1.5 : 1,
         ),
       ),
@@ -196,21 +197,21 @@ class _FleetStatusTab extends ConsumerWidget {
           Row(
             children: [
               Container(
-                padding: const EdgeInsets.all(12),
+                padding: EdgeInsets.all(12),
                 decoration: BoxDecoration(
                   color: statusColor.withValues(alpha: 0.1),
                   borderRadius: BorderRadius.circular(10),
                 ),
                 child: Icon(Icons.local_shipping, color: statusColor, size: 24),
               ),
-              const SizedBox(width: 16),
+              SizedBox(width: 16),
               Expanded(
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     Text(
                       vehicle.patente,
-                      style: const TextStyle(fontSize: 16, fontWeight: FontWeight.bold, color: Colors.white),
+                      style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold, color: context.palette.textPrimary),
                     ),
                     Text(
                       '${vehicle.marca ?? ''} ${vehicle.modelo ?? ''}'.trim().isEmpty
@@ -227,7 +228,7 @@ class _FleetStatusTab extends ConsumerWidget {
                 children: [
                   Text(
                     '${NumberFormat('#,###').format(vehicle.currentOdometer)} km',
-                    style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 14),
+                    style: TextStyle(color: context.palette.textPrimary, fontWeight: FontWeight.bold, fontSize: 14),
                   ),
                   const Text('odómetro actual', style: TextStyle(color: Colors.grey, fontSize: 10)),
                 ],
@@ -290,19 +291,19 @@ class _FleetStatusTab extends ConsumerWidget {
               children: [
                 Text(
                   '${NumberFormat('#,###').format(baseKm.toInt())} km (último)',
-                  style: const TextStyle(fontSize: 10, color: Colors.white54),
+                  style: TextStyle(fontSize: 10, color: context.palette.textMuted),
                 ),
                 Text(
                   '${NumberFormat('#,###').format(nextService.toInt())} km (objetivo)',
-                  style: const TextStyle(fontSize: 10, color: Colors.white54),
+                  style: TextStyle(fontSize: 10, color: context.palette.textMuted),
                 ),
               ],
             ),
           ] else
             Container(
-              padding: const EdgeInsets.symmetric(vertical: 10, horizontal: 14),
+              padding: EdgeInsets.symmetric(vertical: 10, horizontal: 14),
               decoration: BoxDecoration(
-                color: Colors.white.withValues(alpha: 0.03),
+                color: context.palette.borderSubtle.withValues(alpha: 0.45),
                 borderRadius: BorderRadius.circular(8),
               ),
               child: Row(
@@ -332,7 +333,7 @@ class _FleetStatusTab extends ConsumerWidget {
             Container(
               height: 10,
               decoration: BoxDecoration(
-                color: Colors.white.withValues(alpha: 0.05),
+                color: context.palette.borderSubtle.withValues(alpha: 0.45),
                 borderRadius: BorderRadius.circular(5),
               ),
             ),
@@ -340,17 +341,17 @@ class _FleetStatusTab extends ConsumerWidget {
             Positioned(
               left: width * 0.5,
               top: 0,
-              child: Container(width: 1, height: 10, color: Colors.white.withValues(alpha: 0.08)),
+              child: Container(width: 1, height: 10, color: context.palette.borderSubtle.withValues(alpha: 0.45)),
             ),
             Positioned(
               left: width * 0.75,
               top: 0,
-              child: Container(width: 1, height: 10, color: Colors.white.withValues(alpha: 0.08)),
+              child: Container(width: 1, height: 10, color: context.palette.borderSubtle.withValues(alpha: 0.45)),
             ),
             Positioned(
               left: width * 0.9,
               top: 0,
-              child: Container(width: 1, height: 10, color: Colors.white.withValues(alpha: 0.08)),
+              child: Container(width: 1, height: 10, color: context.palette.borderSubtle.withValues(alpha: 0.45)),
             ),
             // Barra de progreso proporcional según zona (Verde <70%, Ámbar 70-90%, Rojo >90%)
             AnimatedContainer(
@@ -423,7 +424,7 @@ class _FleetStatusTab extends ConsumerWidget {
           final calculatedNextKm = lastService + interval;
 
           return AlertDialog(
-            backgroundColor: const Color(0xFF1A1A1A),
+            backgroundColor: context.palette.bgSurface,
             shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
             title: Row(
               children: [
@@ -432,7 +433,7 @@ class _FleetStatusTab extends ConsumerWidget {
                 Expanded(
                   child: Text(
                     'Mantenimiento: ${vehicle.patente}',
-                    style: const TextStyle(color: Colors.white, fontSize: 16),
+                    style: TextStyle(color: context.palette.textPrimary, fontSize: 16),
                   ),
                 ),
               ],
@@ -478,7 +479,7 @@ class _FleetStatusTab extends ConsumerWidget {
                               const SizedBox(height: 4),
                               Text(
                                 '${NumberFormat('#,###').format(calculatedNextKm.round())} km',
-                                style: const TextStyle(color: Colors.orange, fontWeight: FontWeight.bold, fontSize: 16),
+                                style: TextStyle(color: Colors.orange, fontWeight: FontWeight.bold, fontSize: 16),
                               ),
                             ],
                           ),
@@ -486,8 +487,8 @@ class _FleetStatusTab extends ConsumerWidget {
                       ],
                     ),
                   ),
-                  const SizedBox(height: 20),
-                  const Divider(color: Colors.white10),
+                  SizedBox(height: 20),
+                  Divider(color: context.palette.borderSubtle),
                   const SizedBox(height: 16),
                   // ── Sección documentación ──
                   const Text(
@@ -545,22 +546,24 @@ class _FleetStatusTab extends ConsumerWidget {
 
   Widget _buildField(String label, TextEditingController ctrl, IconData icon,
       {String? hint, void Function(String)? onChanged}) {
-    return TextField(
-      controller: ctrl,
-      keyboardType: TextInputType.number,
-      style: const TextStyle(color: Colors.white),
-      onChanged: onChanged,
-      decoration: InputDecoration(
-        labelText: label,
-        labelStyle: const TextStyle(color: Colors.grey, fontSize: 13),
-        hintText: hint,
-        hintStyle: const TextStyle(color: Colors.white24),
-        prefixIcon: Icon(icon, size: 18, color: Colors.grey),
-        filled: true,
-        fillColor: Colors.black,
-        border: OutlineInputBorder(borderRadius: BorderRadius.circular(10), borderSide: BorderSide.none),
-        enabledBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(10), borderSide: const BorderSide(color: Colors.white12)),
-        focusedBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(10), borderSide: const BorderSide(color: Colors.orange)),
+    return Builder(
+      builder: (context) => TextField(
+        controller: ctrl,
+        keyboardType: TextInputType.number,
+        style: TextStyle(color: context.palette.textPrimary),
+        onChanged: onChanged,
+        decoration: InputDecoration(
+          labelText: label,
+          labelStyle: TextStyle(color: context.palette.textSecondary, fontSize: 13),
+          hintText: hint,
+          hintStyle: TextStyle(color: context.palette.textMuted),
+          prefixIcon: Icon(icon, size: 18, color: context.palette.textSecondary),
+          filled: true,
+          fillColor: context.palette.bgSurfaceElevated,
+          border: OutlineInputBorder(borderRadius: BorderRadius.circular(10), borderSide: BorderSide.none),
+          enabledBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(10), borderSide: BorderSide(color: context.palette.borderSubtle)),
+          focusedBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(10), borderSide: BorderSide(color: context.palette.accent)),
+        ),
       ),
     );
   }
@@ -569,10 +572,10 @@ class _FleetStatusTab extends ConsumerWidget {
     return ListTile(
       contentPadding: EdgeInsets.zero,
       dense: true,
-      title: Text(label, style: const TextStyle(color: Colors.grey, fontSize: 13)),
+      title: Text(label, style: TextStyle(color: Colors.grey, fontSize: 13)),
       subtitle: Text(
         date != null ? DateFormat('dd/MM/yyyy').format(date) : 'No configurado',
-        style: TextStyle(color: date != null ? Colors.white : Colors.white38),
+        style: TextStyle(color: date != null ? context.palette.textPrimary : context.palette.textMuted),
       ),
       trailing: const Icon(Icons.calendar_month, color: Colors.grey, size: 18),
       onTap: () async {
@@ -597,32 +600,32 @@ class _IncidenciasTab extends ConsumerWidget {
     final vehicles = ref.watch(adminVehiclesProvider).value ?? [];
 
     return Padding(
-      padding: const EdgeInsets.symmetric(horizontal: 40, vertical: 20),
+      padding: EdgeInsets.symmetric(horizontal: 40, vertical: 20),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Row(
             mainAxisAlignment: MainAxisAlignment.spaceBetween,
             children: [
-              const Text('Control de Taller e Incidencias',
-                  style: TextStyle(color: Colors.white, fontSize: 18, fontWeight: FontWeight.bold)),
+              Text('Control de Taller e Incidencias',
+                  style: TextStyle(color: context.palette.textPrimary, fontSize: 18, fontWeight: FontWeight.bold)),
               ElevatedButton.icon(
                 style: ElevatedButton.styleFrom(
                   backgroundColor: Colors.orange,
                   foregroundColor: Colors.black,
-                  padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+                  padding: EdgeInsets.symmetric(horizontal: 16, vertical: 12),
                   shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
                 ),
-                icon: const Icon(Icons.add, size: 18),
-                label: const Text('Ingresar Mantención / Taller', style: TextStyle(fontWeight: FontWeight.bold)),
+                icon: Icon(Icons.add, size: 18),
+                label: Text('Ingresar Mantención / Taller', style: TextStyle(fontWeight: FontWeight.bold)),
                 onPressed: () => showCreateIncidenciaDialog(context, ref, vehicles),
               ),
             ],
           ),
-          const SizedBox(height: 16),
+          SizedBox(height: 16),
           Expanded(
             child: incidenciasAsync.when(
-        loading: () => const Center(child: CircularProgressIndicator(color: Colors.white)),
+        loading: () => Center(child: CircularProgressIndicator(color: context.palette.textPrimary)),
         error: (e, s) => Center(child: Text('Error: $e', style: const TextStyle(color: Colors.red))),
         data: (incidencias) => _buildIncidenciasList(context, ref, incidencias),
             ),
@@ -645,14 +648,14 @@ class _IncidenciasTab extends ConsumerWidget {
   }
 
   Widget _buildIncidenciaCard(BuildContext context, WidgetRef ref, IncidenciaModel incidencia) {
-    final color = incidencia.estado == 'Pendiente' ? Colors.redAccent : (incidencia.estado == 'En Taller' ? Colors.orangeAccent : Colors.greenAccent);
+    final color = incidencia.estado == 'Pendiente' ? Colors.redAccent : (incidencia.estado == 'En Taller' ? Colors.orangeAccent : context.palette.successText);
     
     return Container(
-      padding: const EdgeInsets.all(20),
+      padding: EdgeInsets.all(20),
       decoration: BoxDecoration(
-        color: const Color(0xFF1A1A1A),
+        color: context.palette.bgSurface,
         borderRadius: BorderRadius.circular(15),
-        border: Border.all(color: Colors.white.withValues(alpha: 0.05)),
+        border: Border.all(color: context.palette.borderSubtle.withValues(alpha: 0.45)),
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -663,19 +666,19 @@ class _IncidenciasTab extends ConsumerWidget {
               Row(
                 children: [
                   Container(
-                    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                    padding: EdgeInsets.symmetric(horizontal: 10, vertical: 4),
                     decoration: BoxDecoration(color: color.withValues(alpha: 0.1), borderRadius: BorderRadius.circular(8)),
                     child: Text(incidencia.tipo, style: TextStyle(color: color, fontWeight: FontWeight.bold, fontSize: 12)),
                   ),
-                  const SizedBox(width: 12),
-                  Text(incidencia.vehiclePatente, style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold)),
+                  SizedBox(width: 12),
+                  Text(incidencia.vehiclePatente, style: TextStyle(color: context.palette.textPrimary, fontWeight: FontWeight.bold)),
                 ],
               ),
-              Text(DateFormat('dd/MM HH:mm').format(incidencia.fecha), style: const TextStyle(color: Colors.grey, fontSize: 12)),
+              Text(DateFormat('dd/MM HH:mm').format(incidencia.fecha), style: TextStyle(color: Colors.grey, fontSize: 12)),
             ],
           ),
-          const SizedBox(height: 12),
-          Text(incidencia.descripcion, style: const TextStyle(color: Colors.white70)),
+          SizedBox(height: 12),
+          Text(incidencia.descripcion, style: TextStyle(color: context.palette.textSecondary)),
           const SizedBox(height: 16),
           Row(
             children: [
@@ -692,7 +695,7 @@ class _IncidenciasTab extends ConsumerWidget {
   }
 
   Widget _buildActionButtons(BuildContext context, WidgetRef ref, IncidenciaModel incidencia) {
-    if (incidencia.estado == 'Solucionado') return const Icon(Icons.check_circle, color: Colors.greenAccent, size: 20);
+    if (incidencia.estado == 'Solucionado') return Icon(Icons.check_circle, color: context.palette.successText, size: 20);
 
     return Row(
       children: [
@@ -719,25 +722,25 @@ class _IncidenciasTab extends ConsumerWidget {
     showDialog(
       context: context,
       builder: (ctx) => AlertDialog(
-        backgroundColor: const Color(0xFF1A1A1A),
-        title: const Text('Convertir Reporte a Gasto', style: TextStyle(color: Colors.white)),
+        backgroundColor: context.palette.bgSurface,
+        title: Text('Convertir Reporte a Gasto', style: TextStyle(color: context.palette.textPrimary)),
         content: Column(
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Text('Reporte: ${incidencia.descripcion}', style: const TextStyle(color: Colors.grey, fontSize: 13)),
-            const SizedBox(height: 16),
-            const Text('Ingresa el monto gastado en esta reparación:', style: TextStyle(color: Colors.white)),
-            const SizedBox(height: 12),
+            Text('Reporte: ${incidencia.descripcion}', style: TextStyle(color: Colors.grey, fontSize: 13)),
+            SizedBox(height: 16),
+            Text('Ingresa el monto gastado en esta reparación:', style: TextStyle(color: context.palette.textPrimary)),
+            SizedBox(height: 12),
             TextField(
               controller: amountCtrl,
               keyboardType: TextInputType.number,
-              style: const TextStyle(color: Colors.white),
-              decoration: const InputDecoration(
+              style: TextStyle(color: context.palette.textPrimary),
+              decoration: InputDecoration(
                 labelText: 'Monto Total (\$)',
-                labelStyle: TextStyle(color: Colors.grey),
+                labelStyle: const TextStyle(color: Colors.grey),
                 filled: true,
-                fillColor: Colors.black26,
+                fillColor: context.palette.bgSurfaceElevated,
               ),
             ),
           ],
