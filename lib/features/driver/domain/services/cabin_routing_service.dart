@@ -1,8 +1,24 @@
 import 'dart:convert';
+import 'dart:math' as math;
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:http/http.dart' as http;
 import 'package:latlong2/latlong.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import '../../../admin/domain/services/modogps_service.dart';
+
+class ResolvedStopGeofence {
+  final String name;
+  final LatLng center;
+  final GpsGeofence geofence;
+  final String source; // 'modogps' | 'firebase_csv' | 'online_search'
+
+  const ResolvedStopGeofence({
+    required this.name,
+    required this.center,
+    required this.geofence,
+    required this.source,
+  });
+}
 
 class RouteIncidentMarker {
   final String type;
@@ -241,7 +257,7 @@ class CabinRoutingService {
   }
 
   static String _normalizeForMatch(String raw) {
-    return normalizePlaceQuery(raw.replaceAll('_', ' '))
+    return normalizePlaceQuery(raw.replaceAll('_', ' ').replaceAll('-', ' '))
         .toUpperCase()
         .replaceAll('Á', 'A')
         .replaceAll('É', 'E')
@@ -313,7 +329,7 @@ class CabinRoutingService {
   Future<LatLng?> _readGeocodeCache(String normalizedKey) async {
     try {
       final prefs = await SharedPreferences.getInstance();
-      final raw = prefs.getString('cabin_geo_$normalizedKey');
+      final raw = prefs.getString('cabin_geo_v2_$normalizedKey');
       if (raw == null || raw.isEmpty) return null;
       final map = jsonDecode(raw) as Map<String, dynamic>;
       final lat = (map['lat'] as num?)?.toDouble();
@@ -331,10 +347,254 @@ class CabinRoutingService {
     try {
       final prefs = await SharedPreferences.getInstance();
       await prefs.setString(
-        'cabin_geo_$normalizedKey',
+        'cabin_geo_v2_$normalizedKey',
         jsonEncode({'lat': pos.latitude, 'lng': pos.longitude}),
       );
     } catch (_) {}
+  }
+
+  Future<List<GpsGeofence>> loadAvailableGeofences({String idEmpresa = ''}) async {
+    try {
+      return await ModoGpsService()
+          .fetchGeofences(idEmpresa: idEmpresa.isEmpty ? null : idEmpresa)
+          .timeout(const Duration(seconds: 5), onTimeout: () => <GpsGeofence>[]);
+    } catch (_) {
+      return <GpsGeofence>[];
+    }
+  }
+
+  static GpsGeofence _buildCircularGeofence({
+    required String name,
+    required LatLng center,
+    double radiusMeters = 200.0,
+    String description = '',
+  }) {
+    final latDelta = radiusMeters / 111000.0;
+    final cosLat = math.cos(center.latitude * math.pi / 180.0).abs().clamp(0.01, 1.0);
+    final lngDelta = radiusMeters / (111000.0 * cosLat);
+    return GpsGeofence(
+      id: name.hashCode,
+      name: name,
+      description: description,
+      type: 3,
+      radiusMeters: radiusMeters,
+      center: center,
+      minLat: center.latitude - latDelta,
+      maxLat: center.latitude + latDelta,
+      minLng: center.longitude - lngDelta,
+      maxLng: center.longitude + lngDelta,
+    );
+  }
+
+  static const List<String> _knownComunas = [
+    'CHILLAN',
+    'CORONEL',
+    'TALCAHUANO',
+    'SAN VICENTE',
+    'CONCEPCION',
+    'SAN PEDRO',
+    'LOTA',
+    'LOS ANGELES',
+    'CABRERO',
+    'ARAUCO',
+    'CURANILAHUE',
+    'TOMÉ',
+    'TOME',
+    'PENCO',
+    'LIRQUEN',
+    'HUALPEN',
+    'NACIMIENTO',
+    'YUMBEL',
+    'BULNES',
+    'SAN CARLOS',
+    'SANTIAGO',
+    'VALPARAISO',
+    'SAN ANTONIO',
+  ];
+
+  static bool _hasConflictingComuna(String queryNorm, String candidateNorm) {
+    final queryComunas = _knownComunas.where((c) => queryNorm.contains(c)).toSet();
+    if (queryComunas.isEmpty) return false;
+    final candidateComunas = _knownComunas.where((c) => candidateNorm.contains(c)).toSet();
+    if (candidateComunas.isEmpty) return false;
+    return queryComunas.intersection(candidateComunas).isEmpty;
+  }
+
+  Future<ResolvedStopGeofence?> resolveStopGeofence(
+    String query, {
+    String idEmpresa = '',
+    List<GpsGeofence> preloadedGeofences = const [],
+    LatLng? currentPosition,
+  }) async {
+    final nombreLimpio = normalizePlaceQuery(query);
+    if (nombreLimpio.isEmpty) return null;
+    final qMatch = _normalizeForMatch(nombreLimpio);
+    final qWords = qMatch.split(' ').where((w) => w.length >= 3).toList();
+
+    if (isBaseOrHomeQuery(nombreLimpio)) {
+      if (currentPosition != null &&
+          currentPosition.latitude != 0 &&
+          currentPosition.longitude != 0) {
+        return ResolvedStopGeofence(
+          name: nombreLimpio,
+          center: currentPosition,
+          geofence: _buildCircularGeofence(
+            name: nombreLimpio,
+            center: currentPosition,
+            radiusMeters: 250.0,
+          ),
+          source: 'modogps',
+        );
+      }
+      return null;
+    }
+
+    // 1) Fuente 1: Lista en memoria (preloadedGeofences de ModoGPS API + CSV local)
+    if (preloadedGeofences.isNotEmpty) {
+      GpsGeofence? exactHit;
+      GpsGeofence? allWordsHit;
+      GpsGeofence? partialHit;
+
+      for (final g in preloadedGeofences) {
+        final gNameNorm = _normalizeForMatch(g.name);
+        if (gNameNorm.isEmpty) continue;
+        final gDescNorm = _normalizeForMatch(g.description);
+        final combined = '$gNameNorm $gDescNorm';
+
+        if (gNameNorm == qMatch) {
+          exactHit = g;
+          break;
+        }
+        if (allWordsHit == null &&
+            qWords.isNotEmpty &&
+            qWords.every((w) => combined.contains(w))) {
+          allWordsHit = g;
+        }
+        if (partialHit == null &&
+            !_hasConflictingComuna(qMatch, gNameNorm) &&
+            (gNameNorm.contains(qMatch) || qMatch.contains(gNameNorm))) {
+          partialHit = g;
+        }
+      }
+
+      final chosen = exactHit ?? allWordsHit ?? partialHit;
+      if (chosen != null) {
+        return ResolvedStopGeofence(
+          name: chosen.name,
+          center: chosen.center,
+          geofence: chosen,
+          source: 'modogps',
+        );
+      }
+    }
+
+    // 2) Fuente 2: Puntos cargados por CSV en Firebase (infraestructura_vial y geocercas)
+    ResolvedStopGeofence? fbAllWordsHit;
+    ResolvedStopGeofence? fbPartialHit;
+    for (final collectionName in ['infraestructura_vial', 'geocercas']) {
+      try {
+        final snap = await _firestore.collection(collectionName).limit(500).get();
+        for (final doc in snap.docs) {
+          final d = doc.data();
+          final candidate = (d['nombre'] ??
+                  d['name'] ??
+                  d['cliente'] ??
+                  d['titulo'] ??
+                  d['razonSocial'] ??
+                  '')
+              .toString();
+          final cNameNorm = _normalizeForMatch(candidate);
+          if (cNameNorm.isEmpty) continue;
+          final pos = _extractLatLngFromDoc(d);
+          if (pos == null) continue;
+
+          final descNorm = _normalizeForMatch((d['subtipo'] ?? d['descripcion'] ?? '').toString());
+          final combined = '$cNameNorm $descNorm';
+          final radius = (d['radioMetros'] as num?)?.toDouble() ?? 200.0;
+
+          if (cNameNorm == qMatch) {
+            return ResolvedStopGeofence(
+              name: candidate,
+              center: pos,
+              geofence: _buildCircularGeofence(name: candidate, center: pos, radiusMeters: radius),
+              source: 'firebase_csv',
+            );
+          }
+          if (fbAllWordsHit == null &&
+              qWords.isNotEmpty &&
+              qWords.every((w) => combined.contains(w))) {
+            fbAllWordsHit = ResolvedStopGeofence(
+              name: candidate,
+              center: pos,
+              geofence: _buildCircularGeofence(name: candidate, center: pos, radiusMeters: radius),
+              source: 'firebase_csv',
+            );
+          }
+          if (fbPartialHit == null &&
+              !_hasConflictingComuna(qMatch, cNameNorm) &&
+              (cNameNorm.contains(qMatch) || qMatch.contains(cNameNorm))) {
+            fbPartialHit = ResolvedStopGeofence(
+              name: candidate,
+              center: pos,
+              geofence: _buildCircularGeofence(name: candidate, center: pos, radiusMeters: radius),
+              source: 'firebase_csv',
+            );
+          }
+        }
+      } catch (_) {}
+    }
+    if (fbAllWordsHit != null) return fbAllWordsHit;
+    if (fbPartialHit != null) return fbPartialHit;
+
+    // 3) Fuente 3: Búsqueda en línea (ESTRICTO ÚLTIMO RECURSO) + caché cabin_geo_v2_
+    final memCached = _geocodeMemoryCache[qMatch];
+    if (memCached != null) {
+      return ResolvedStopGeofence(
+        name: nombreLimpio,
+        center: memCached,
+        geofence: _buildCircularGeofence(name: nombreLimpio, center: memCached, radiusMeters: 250.0),
+        source: 'online_search',
+      );
+    }
+
+    final cached = await _readGeocodeCache(qMatch);
+    if (cached != null) {
+      _geocodeMemoryCache[qMatch] = cached;
+      return ResolvedStopGeofence(
+        name: nombreLimpio,
+        center: cached,
+        geofence: _buildCircularGeofence(name: nombreLimpio, center: cached, radiusMeters: 250.0),
+        source: 'online_search',
+      );
+    }
+
+    for (final searchText in ['$nombreLimpio, Chile', '$nombreLimpio, Biobio, Chile']) {
+      final url = Uri.parse(
+        'https://nominatim.openstreetmap.org/search?q=${Uri.encodeComponent(searchText)}&format=json&limit=1',
+      );
+      try {
+        final res = await http
+            .get(url, headers: {'User-Agent': 'BitacoraTMS/1.0 (contacto@bitacora.cl)'})
+            .timeout(const Duration(seconds: 6));
+        if (res.statusCode != 200) continue;
+        final list = jsonDecode(res.body) as List?;
+        if (list == null || list.isEmpty) continue;
+        final item = list.first as Map<String, dynamic>;
+        final lat = double.tryParse(item['lat']?.toString() ?? '');
+        final lon = double.tryParse(item['lon']?.toString() ?? '');
+        if (lat != null && lon != null && lat != 0 && lon != 0) {
+          final pos = LatLng(lat, lon);
+          await _saveGeocodeCache(qMatch, pos);
+          return ResolvedStopGeofence(
+            name: nombreLimpio,
+            center: pos,
+            geofence: _buildCircularGeofence(name: nombreLimpio, center: pos, radiusMeters: 250.0),
+            source: 'online_search',
+          );
+        }
+      } catch (_) {}
+    }
+    return null;
   }
 
   Future<List<Map<String, dynamic>>> listOfficialRoutes({required String idEmpresa}) async {
@@ -417,187 +677,19 @@ class CabinRoutingService {
     return RegExp(r'\b(BASE|CASA)\b').hasMatch(m);
   }
 
-  /// Resuelve coordenadas de un lugar/cliente/puerto en orden de prioridad:
-  /// 0) Si el texto corresponde a BASE / CASA (ej. "BASE//CASA"), NO consulta Nominatim OSM:
-  ///    retorna GPS actual o geocerca de base en `geocercas` / `infraestructura_vial`.
-  /// 1) Caché en memoria (`_geocodeMemoryCache`)
-  /// 2) Caché persistente local (`SharedPreferences`)
-  /// 3) Colecciones Firestore `geocercas` e `infraestructura_vial` (coincidencia exacta o parcial sin tildes)
-  /// 4) Fallback en Firestore `rutas_oficiales` y `clientes`
-  /// 5) Último recurso Nominatim OSM (`$nombreLimpio, Biobio, Chile`).
   Future<LatLng?> geocodePlace(
     String query, {
     String idEmpresa = '',
     LatLng? currentPosition,
+    List<GpsGeofence> preloadedGeofences = const [],
   }) async {
-    final nombreLimpio = normalizePlaceQuery(query);
-    if (nombreLimpio.isEmpty) return null;
-    final qMatch = _normalizeForMatch(nombreLimpio);
-
-    final isBaseQuery = isBaseOrHomeQuery(nombreLimpio);
-    if (isBaseQuery) {
-      if (currentPosition != null &&
-          currentPosition.latitude != 0 &&
-          currentPosition.longitude != 0) {
-        return currentPosition;
-      }
-      for (final col in ['geocercas', 'infraestructura_vial']) {
-        try {
-          final snap = await _firestore.collection(col).limit(300).get();
-          for (final doc in snap.docs) {
-            final d = doc.data();
-            final nombre = _normalizeForMatch(
-              (d['nombre'] ?? d['name'] ?? d['cliente'] ?? d['titulo'] ?? '').toString(),
-            );
-            if (nombre.isEmpty) continue;
-            if (nombre == qMatch || nombre.contains('BASE') || qMatch.contains(nombre)) {
-              final pos = _extractLatLngFromDoc(d);
-              if (pos != null) return pos;
-            }
-          }
-        } catch (_) {}
-      }
-      return currentPosition;
-    }
-
-    // 1) Caché en memoria
-    final memCached = _geocodeMemoryCache[qMatch];
-    if (memCached != null) return memCached;
-
-    // 2) Caché persistente local (SharedPreferences)
-    final cached = await _readGeocodeCache(qMatch);
-    if (cached != null) {
-      _geocodeMemoryCache[qMatch] = cached;
-      return cached;
-    }
-
-    bool isExactMatch(String candidate) {
-      final c = _normalizeForMatch(candidate);
-      return c.isNotEmpty && c == qMatch;
-    }
-
-    bool isPartialMatch(String candidate) {
-      final c = _normalizeForMatch(candidate);
-      if (c.isEmpty) return false;
-      return c == qMatch || c.contains(qMatch) || qMatch.contains(c);
-    }
-
-    // 3) Colecciones prioritarias de Firestore: geocercas e infraestructura_vial
-    LatLng? partialGeofenceHit;
-    for (final collectionName in ['geocercas', 'infraestructura_vial']) {
-      try {
-        final snap = await _firestore.collection(collectionName).limit(500).get();
-        for (final doc in snap.docs) {
-          final d = doc.data();
-          final candidate = (d['nombre'] ??
-                  d['name'] ??
-                  d['cliente'] ??
-                  d['titulo'] ??
-                  d['razonSocial'] ??
-                  '')
-              .toString();
-          if (candidate.trim().isEmpty) continue;
-          final pos = _extractLatLngFromDoc(d);
-          if (pos == null) continue;
-
-          if (isExactMatch(candidate)) {
-            await _saveGeocodeCache(qMatch, pos);
-            return pos;
-          }
-          partialGeofenceHit ??= isPartialMatch(candidate) ? pos : null;
-        }
-      } catch (_) {}
-    }
-    if (partialGeofenceHit != null) {
-      await _saveGeocodeCache(qMatch, partialGeofenceHit);
-      return partialGeofenceHit;
-    }
-
-    // 4) Fallback adicional en Firestore: rutas_oficiales y clientes
-    try {
-      final routeDocs = <QueryDocumentSnapshot<Map<String, dynamic>>>[];
-      if (idEmpresa.isNotEmpty) {
-        final s1 = await _firestore
-            .collection('rutas_oficiales')
-            .where('idEmpresa', isEqualTo: idEmpresa)
-            .limit(40)
-            .get();
-        routeDocs.addAll(s1.docs);
-      } else {
-        final sAll = await _firestore.collection('rutas_oficiales').limit(40).get();
-        routeDocs.addAll(sAll.docs);
-      }
-
-      for (final doc in routeDocs) {
-        final d = doc.data();
-        final pts = ((d['points'] as List?) ?? [])
-            .whereType<Map>()
-            .map((p) {
-              final lat = (p['lat'] as num?)?.toDouble();
-              final lng = (p['lng'] as num?)?.toDouble();
-              return (lat != null && lng != null && lat != 0 && lng != 0) ? LatLng(lat, lng) : null;
-            })
-            .whereType<LatLng>()
-            .toList();
-
-        if (pts.isNotEmpty && isPartialMatch((d['originName'] ?? '').toString())) {
-          await _saveGeocodeCache(qMatch, pts.first);
-          return pts.first;
-        }
-        if (pts.isNotEmpty && isPartialMatch((d['destinationName'] ?? '').toString())) {
-          await _saveGeocodeCache(qMatch, pts.last);
-          return pts.last;
-        }
-        if (isPartialMatch((d['clientName'] ?? '').toString())) {
-          final pos = _extractLatLngFromDoc(d);
-          if (pos != null) {
-            await _saveGeocodeCache(qMatch, pos);
-            return pos;
-          }
-        }
-      }
-    } catch (_) {}
-
-    try {
-      final clientQuery = idEmpresa.isNotEmpty
-          ? _firestore.collection('clientes').where('idEmpresa', isEqualTo: idEmpresa).limit(150)
-          : _firestore.collection('clientes').limit(150);
-      final clientSnap = await clientQuery.get();
-      for (final doc in clientSnap.docs) {
-        final d = doc.data();
-        final nameCandidate = (d['nombre'] ?? d['razonSocial'] ?? d['name'] ?? d['cliente'] ?? '').toString();
-        if (!isPartialMatch(nameCandidate)) continue;
-        final pos = _extractLatLngFromDoc(d);
-        if (pos != null) {
-          await _saveGeocodeCache(qMatch, pos);
-          return pos;
-        }
-      }
-    } catch (_) {}
-
-    // 5) Solo si no existe en Firestore, consulta Nominatim OSM
-    for (final searchText in ['$nombreLimpio, Biobio, Chile', '$nombreLimpio, Chile']) {
-      final url = Uri.parse(
-        'https://nominatim.openstreetmap.org/search?q=${Uri.encodeComponent(searchText)}&format=json&limit=1',
-      );
-      try {
-        final res = await http
-            .get(url, headers: {'User-Agent': 'BitacoraTMS/1.0 (contacto@bitacora.cl)'})
-            .timeout(const Duration(seconds: 6));
-        if (res.statusCode != 200) continue;
-        final list = jsonDecode(res.body) as List?;
-        if (list == null || list.isEmpty) continue;
-        final item = list.first as Map<String, dynamic>;
-        final lat = double.tryParse(item['lat']?.toString() ?? '');
-        final lon = double.tryParse(item['lon']?.toString() ?? '');
-        if (lat != null && lon != null && lat != 0 && lon != 0) {
-          final pos = LatLng(lat, lon);
-          await _saveGeocodeCache(qMatch, pos);
-          return pos;
-        }
-      } catch (_) {}
-    }
-    return null;
+    final resolved = await resolveStopGeofence(
+      query,
+      idEmpresa: idEmpresa,
+      preloadedGeofences: preloadedGeofences,
+      currentPosition: currentPosition,
+    );
+    return resolved?.center;
   }
 
   Future<void> saveOfficialRoute({

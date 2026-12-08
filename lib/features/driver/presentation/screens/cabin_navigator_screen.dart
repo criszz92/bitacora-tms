@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:geolocator/geolocator.dart';
 import 'package:latlong2/latlong.dart' as ll;
 import 'package:maplibre_gl/maplibre_gl.dart';
 import 'package:url_launcher/url_launcher.dart';
@@ -82,6 +83,8 @@ class _CabinNavigatorScreenState extends ConsumerState<CabinNavigatorScreen> {
 
   ll.LatLng _truckPosition = const ll.LatLng(-36.82699, -73.04977);
   double _truckHeading = 0.0;
+  double _truckAccuracy = 10.0;
+  bool _hasInitialGpsFix = false;
   bool _followTruck = true;
   bool _is3DMode = true;
   bool _isMuted = false;
@@ -95,12 +98,20 @@ class _CabinNavigatorScreenState extends ConsumerState<CabinNavigatorScreen> {
   late List<CabinWaypoint> _waypoints;
   List<CabinWaypoint> _clientStops = [];
   CabinWaypoint? _destinationStop;
+  List<ResolvedStopGeofence> _clientGeofences = [];
+  ResolvedStopGeofence? _destinationGeofence;
   List<ll.LatLng> _activeRoutePoints = [];
   List<ll.LatLng> _futureRoutePoints = [];
   List<List<ll.LatLng>> _futureRouteSegments = [];
   final Map<String, List<ll.LatLng>> _futureLegRouteCache = {};
   int _routeRequestId = 0;
   List<RouteIncidentMarker> _activeIncidents = [];
+
+  bool _isInsideClientGeofence = false;
+  DateTime? _clientEntryCandidateAt;
+  DateTime? _clientExitCandidateAt;
+  DateTime? _destEntryCandidateAt;
+  bool _isAdvancingMilestone = false;
 
   String _maneuverText = 'Calculando ruta...';
   String _routeSummaryText = '';
@@ -127,6 +138,9 @@ class _CabinNavigatorScreenState extends ConsumerState<CabinNavigatorScreen> {
       _futureRouteSegments = [List<ll.LatLng>.from(_futureRoutePoints)];
     }
     _lastSyncedHito = widget.initialStatusLabel;
+    if (_isHitoInFaena(widget.initialStatusLabel)) {
+      _isInsideClientGeofence = true;
+    }
     LocationService.setCabinForeground(true);
     _initLocationAndRoute();
   }
@@ -146,7 +160,7 @@ class _CabinNavigatorScreenState extends ConsumerState<CabinNavigatorScreen> {
   Future<void> _initLocationAndRoute() async {
     await _startGpsStream();
     _loadActiveIncidents();
-    if (_activeRoutePoints.isEmpty) {
+    if (_hasInitialGpsFix && _activeRoutePoints.isEmpty) {
       await _autoBuildTripRoute();
     }
   }
@@ -161,23 +175,37 @@ class _CabinNavigatorScreenState extends ConsumerState<CabinNavigatorScreen> {
   Future<void> _startGpsStream() async {
     try {
       final quickPos = await LocationService.getQuickPosition();
-      if (quickPos != null && mounted) {
-        setState(() => _truckPosition = quickPos);
+      if (quickPos != null && _isValidCoord(quickPos) && mounted) {
+        setState(() {
+          _truckPosition = quickPos;
+          _hasInitialGpsFix = true;
+        });
         if (_followTruck) _moveCameraToTruck();
       }
       _posSub?.cancel();
       _posSub = LocationService.watchUnifiedPositions().listen((pos) {
         if (!mounted) return;
-        _onPositionUpdate(
-          ll.LatLng(pos.latitude, pos.longitude),
-          pos.heading,
-          pos.speed,
-        );
+        final newPos = ll.LatLng(pos.latitude, pos.longitude);
+        if (!_hasInitialGpsFix && _isValidCoord(newPos)) {
+          _hasInitialGpsFix = true;
+          _onPositionUpdate(newPos, pos.heading, pos.speed);
+          if (_activeRoutePoints.isEmpty) {
+            unawaited(_autoBuildTripRoute());
+          }
+          return;
+        }
+        _onPositionUpdate(newPos, pos.heading, pos.speed);
       });
     } catch (_) {}
   }
 
   void _onPositionUpdate(ll.LatLng newPos, double heading, double speed) {
+    Geolocator.getLastKnownPosition().then((p) {
+      if (p != null && p.accuracy > 0 && mounted) {
+        _truckAccuracy = p.accuracy;
+      }
+    }).catchError((_) {});
+
     setState(() {
       _truckPosition = newPos;
       if (speed > 1.5 && !heading.isNaN && heading >= 0) {
@@ -186,6 +214,114 @@ class _CabinNavigatorScreenState extends ConsumerState<CabinNavigatorScreen> {
     });
     if (_followTruck) _moveCameraToTruck();
     _evaluateOffRouteDeviation(newPos);
+    _evaluateAutoMilestoneTransition(newPos);
+  }
+
+  bool _isHitoInFaena(String hito) {
+    final h = hito.toLowerCase().trim();
+    return h.contains('en faena') ||
+        h.contains('faena') ||
+        h.contains('cargando') ||
+        h.contains('descargando') ||
+        h.contains('en cliente');
+  }
+
+  Future<void> _triggerAutoMilestoneAdvance() async {
+    if (_isAdvancingMilestone || !mounted) return;
+    _isAdvancingMilestone = true;
+    try {
+      await widget.onAdvanceMilestone?.call();
+      if (!mounted) return;
+      final updatedHito = ref.read(activeTripProvider(widget.tripId))?.hitoActual;
+      if (updatedHito != null) {
+        _lastSyncedHito = updatedHito;
+      }
+      await _autoBuildTripRoute(hitoOverride: updatedHito);
+    } finally {
+      _isAdvancingMilestone = false;
+    }
+  }
+
+  void _evaluateAutoMilestoneTransition(ll.LatLng newPos) {
+    if (!(_truckAccuracy > 0 && _truckAccuracy < 35.0) || _isAdvancingMilestone) {
+      return;
+    }
+
+    final currentHito = ref.read(activeTripProvider(widget.tripId))?.hitoActual ??
+        _lastSyncedHito ??
+        widget.initialStatusLabel;
+    final isT2 = _hasClientStop && _isHitoInTramoT2(currentHito);
+    final now = DateTime.now();
+
+    if (!isT2 && _clientGeofences.isNotEmpty) {
+      final activeIdx = _activeStopIndex.clamp(0, _clientGeofences.length - 1);
+      final activeClientGeo = _clientGeofences[activeIdx];
+      final insideClient = activeClientGeo.geofence.contains(newPos);
+
+      // Regla A: Entrada al Cliente (10s continuos dentro de geocerca -> En Faena)
+      if (!_isInsideClientGeofence) {
+        if (insideClient) {
+          _clientEntryCandidateAt ??= now;
+          if (now.difference(_clientEntryCandidateAt!) >= const Duration(seconds: 10)) {
+            _isInsideClientGeofence = true;
+            _clientEntryCandidateAt = null;
+            if (!_isHitoInFaena(currentHito)) {
+              unawaited(_triggerAutoMilestoneAdvance());
+            }
+          }
+        } else {
+          _clientEntryCandidateAt = null;
+        }
+        return;
+      }
+
+      // Regla B: Salida del Cliente (> 500m fuera durante 8s continuos -> Siguiente Cliente o T2)
+      if (_isInsideClientGeofence || _isHitoInFaena(currentHito)) {
+        final distToClientCenter = Geolocator.distanceBetween(
+          newPos.latitude,
+          newPos.longitude,
+          activeClientGeo.center.latitude,
+          activeClientGeo.center.longitude,
+        );
+        if (!insideClient && distToClientCenter > 500.0) {
+          _clientExitCandidateAt ??= now;
+          if (now.difference(_clientExitCandidateAt!) >= const Duration(seconds: 8)) {
+            _isInsideClientGeofence = false;
+            _clientExitCandidateAt = null;
+            if (_activeStopIndex < _clientStops.length - 1) {
+              setState(() {
+                _clientStops[_activeStopIndex] =
+                    _clientStops[_activeStopIndex].copyWith(completed: true);
+                _activeStopIndex++;
+                _waypoints = [..._clientStops, ?_destinationStop];
+                _currentWaypointIndex = _activeStopIndex;
+              });
+              unawaited(_recalculateRouteToCurrentWaypoint());
+            } else {
+              unawaited(_triggerAutoMilestoneAdvance());
+            }
+          }
+        } else {
+          _clientExitCandidateAt = null;
+        }
+      }
+      return;
+    }
+
+    // Regla C: Llegada a Destino Final en T2 (10s continuos dentro de geocerca -> En Destino)
+    if (isT2 &&
+        !currentHito.toLowerCase().contains('en destino') &&
+        _destinationGeofence != null) {
+      if (_destinationGeofence!.geofence.contains(newPos)) {
+        _destEntryCandidateAt ??= now;
+        if (now.difference(_destEntryCandidateAt!) >= const Duration(seconds: 10)) {
+          _destEntryCandidateAt = null;
+          unawaited(_triggerAutoMilestoneAdvance());
+        }
+      } else {
+        _destEntryCandidateAt = null;
+      }
+    }
   }
 
   void _evaluateOffRouteDeviation(ll.LatLng truckPos) {
@@ -432,34 +568,72 @@ class _CabinNavigatorScreenState extends ConsumerState<CabinNavigatorScreen> {
     setState(() {
       _isLoadingRoute = true;
       _isGeocodingStops = true;
-      _geocodingStatus = 'Resolviendo coordenadas de paradas...';
+      _geocodingStatus = 'Cargando geocercas operativas...';
       _maneuverText = 'Preparando ruta...';
     });
+
+    final allGeofences = await _routingService.loadAvailableGeofences(
+      idEmpresa: _effectiveEmpresaId,
+    );
+    if (!mounted) return;
 
     final presetValidWaypoints = widget.waypoints.where((w) => _isValidCoord(w.position)).toList();
 
     final activeHito = hitoOverride ?? _lastSyncedHito ?? widget.initialStatusLabel;
     final clientNames = _buildOrderedClientNames();
     final isT2 = clientNames.isNotEmpty && _isHitoInTramoT2(activeHito);
+    if (_isHitoInFaena(activeHito)) {
+      _isInsideClientGeofence = true;
+    }
 
     final resolvedClients = <CabinWaypoint>[];
+    final resolvedClientGeos = <ResolvedStopGeofence>[];
     for (final clientText in clientNames) {
       if (!mounted) return;
-      setState(() => _geocodingStatus = 'Geocodificando parada: $clientText');
-      final cPos = await _resolveStopCoord(clientText, presetWaypoints: presetValidWaypoints);
-      if (cPos != null && _isValidCoord(cPos)) {
-        resolvedClients.add(CabinWaypoint(name: clientText, position: cPos, completed: isT2));
+      setState(() => _geocodingStatus = 'Resolviendo parada: $clientText');
+      final resolvedGeo = await _routingService.resolveStopGeofence(
+        clientText,
+        idEmpresa: _effectiveEmpresaId,
+        preloadedGeofences: allGeofences,
+        currentPosition: _isValidCoord(_truckPosition) ? _truckPosition : null,
+      );
+      if (resolvedGeo != null && _isValidCoord(resolvedGeo.center)) {
+        resolvedClients.add(
+          CabinWaypoint(name: clientText, position: resolvedGeo.center, completed: isT2),
+        );
+        resolvedClientGeos.add(resolvedGeo);
+      } else {
+        final fallbackPos = await _resolveStopCoord(
+          clientText,
+          presetWaypoints: presetValidWaypoints,
+        );
+        if (fallbackPos != null && _isValidCoord(fallbackPos)) {
+          resolvedClients.add(
+            CabinWaypoint(name: clientText, position: fallbackPos, completed: isT2),
+          );
+        }
       }
     }
 
     CabinWaypoint? resolvedDest;
+    ResolvedStopGeofence? resolvedDestGeo;
     final destText = widget.destinationName.trim();
     if (destText.isNotEmpty) {
       if (!mounted) return;
-      setState(() => _geocodingStatus = 'Geocodificando destino: $destText');
-      final dPos = await _resolveStopCoord(destText, presetWaypoints: presetValidWaypoints);
-      if (dPos != null && _isValidCoord(dPos)) {
-        resolvedDest = CabinWaypoint(name: destText, position: dPos);
+      setState(() => _geocodingStatus = 'Resolviendo destino: $destText');
+      resolvedDestGeo = await _routingService.resolveStopGeofence(
+        destText,
+        idEmpresa: _effectiveEmpresaId,
+        preloadedGeofences: allGeofences,
+        currentPosition: _isValidCoord(_truckPosition) ? _truckPosition : null,
+      );
+      if (resolvedDestGeo != null && _isValidCoord(resolvedDestGeo.center)) {
+        resolvedDest = CabinWaypoint(name: destText, position: resolvedDestGeo.center);
+      } else {
+        final dPos = await _resolveStopCoord(destText, presetWaypoints: presetValidWaypoints);
+        if (dPos != null && _isValidCoord(dPos)) {
+          resolvedDest = CabinWaypoint(name: destText, position: dPos);
+        }
       }
     }
 
@@ -496,7 +670,9 @@ class _CabinNavigatorScreenState extends ConsumerState<CabinNavigatorScreen> {
 
     setState(() {
       _clientStops = resolvedClients;
+      _clientGeofences = resolvedClientGeos;
       _destinationStop = resolvedDest;
+      _destinationGeofence = resolvedDestGeo;
       _activeStopIndex = stopIdx;
       _waypoints = resolvedWaypoints;
       _currentWaypointIndex = targetIdx;
@@ -910,6 +1086,9 @@ class _CabinNavigatorScreenState extends ConsumerState<CabinNavigatorScreen> {
       setState(() {
         _clientStops[_activeStopIndex] = _clientStops[_activeStopIndex].copyWith(completed: true);
         _activeStopIndex++;
+        _isInsideClientGeofence = false;
+        _clientEntryCandidateAt = null;
+        _clientExitCandidateAt = null;
         _waypoints = [
           ..._clientStops,
           ?_destinationStop,
@@ -920,13 +1099,10 @@ class _CabinNavigatorScreenState extends ConsumerState<CabinNavigatorScreen> {
       return;
     }
 
-    await widget.onAdvanceMilestone?.call();
-    if (!mounted) return;
-    final updatedHito = ref.read(activeTripProvider(widget.tripId))?.hitoActual;
-    if (updatedHito != null) {
-      _lastSyncedHito = updatedHito;
-    }
-    await _autoBuildTripRoute(hitoOverride: updatedHito);
+    _isInsideClientGeofence = false;
+    _clientEntryCandidateAt = null;
+    _clientExitCandidateAt = null;
+    await _triggerAutoMilestoneAdvance();
   }
 
   @override
