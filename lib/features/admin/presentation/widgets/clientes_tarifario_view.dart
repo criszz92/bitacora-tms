@@ -1,0 +1,889 @@
+import 'package:cloud_firestore/cloud_firestore.dart';
+import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:intl/intl.dart';
+import 'package:uuid/uuid.dart';
+import 'package:bitacora/core/theme/app_theme.dart';
+import '../../../auth/presentation/providers/auth_provider.dart';
+import '../../domain/models/client_tariff_model.dart';
+
+class ClientesTarifarioView extends ConsumerStatefulWidget {
+  const ClientesTarifarioView({super.key});
+
+  @override
+  ConsumerState<ClientesTarifarioView> createState() => _ClientesTarifarioViewState();
+}
+
+class _ClientesTarifarioViewState extends ConsumerState<ClientesTarifarioView> {
+  final _searchCtrl = TextEditingController();
+  final _razonSocialCtrl = TextEditingController();
+  final _rutCtrl = TextEditingController();
+  final _contactoNombreCtrl = TextEditingController();
+  final _contactoTelefonoCtrl = TextEditingController();
+  final _geocercasCtrl = TextEditingController();
+  final _horasLibresCtrl = TextEditingController(text: '2.0');
+  final _valorHoraCtrl = TextEditingController(text: '0');
+
+  String _searchQuery = '';
+  String? _selectedClientId;
+  bool _isCreatingNew = false;
+  bool _aplicaSobreestadia = false;
+  List<ContractedRouteTariff> _tramos = [];
+  bool _isSaving = false;
+
+  final _clp = NumberFormat('#,##0', 'es_CL');
+
+  @override
+  void dispose() {
+    _searchCtrl.dispose();
+    _razonSocialCtrl.dispose();
+    _rutCtrl.dispose();
+    _contactoNombreCtrl.dispose();
+    _contactoTelefonoCtrl.dispose();
+    _geocercasCtrl.dispose();
+    _horasLibresCtrl.dispose();
+    _valorHoraCtrl.dispose();
+    super.dispose();
+  }
+
+  void _selectClient(ClientTariffModel c) {
+    setState(() {
+      _selectedClientId = c.id;
+      _isCreatingNew = false;
+      _razonSocialCtrl.text = c.razonSocial;
+      _rutCtrl.text = c.rut;
+      _contactoNombreCtrl.text = c.contactoNombre;
+      _contactoTelefonoCtrl.text = c.contactoTelefono;
+      _geocercasCtrl.text = c.geocercasAsociadas.join(', ');
+      _aplicaSobreestadia = c.aplicaSobreestadia;
+      _horasLibresCtrl.text = c.horasLibresSobreestadia.toStringAsFixed(1);
+      _valorHoraCtrl.text = c.valorHoraSobreestadia.toStringAsFixed(0);
+      _tramos = List<ContractedRouteTariff>.from(c.tramosContratados);
+    });
+  }
+
+  void _startNewClient() {
+    setState(() {
+      _selectedClientId = null;
+      _isCreatingNew = true;
+      _razonSocialCtrl.clear();
+      _rutCtrl.clear();
+      _contactoNombreCtrl.clear();
+      _contactoTelefonoCtrl.clear();
+      _geocercasCtrl.clear();
+      _aplicaSobreestadia = false;
+      _horasLibresCtrl.text = '2.0';
+      _valorHoraCtrl.text = '0';
+      _tramos = [];
+    });
+  }
+
+  Future<void> _saveClient(String idEmpresa) async {
+    final razon = _razonSocialCtrl.text.trim();
+    if (razon.isEmpty) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Ingresa la Razón Social del cliente.'), backgroundColor: Colors.orange),
+      );
+      return;
+    }
+
+    setState(() => _isSaving = true);
+    try {
+      final docId = _selectedClientId ?? const Uuid().v4();
+      final geocercas = _geocercasCtrl.text
+          .split(',')
+          .map((e) => e.trim())
+          .where((e) => e.isNotEmpty)
+          .toList();
+      final model = ClientTariffModel(
+        id: docId,
+        idEmpresa: idEmpresa,
+        razonSocial: razon,
+        rut: _rutCtrl.text.trim(),
+        contactoNombre: _contactoNombreCtrl.text.trim(),
+        contactoTelefono: _contactoTelefonoCtrl.text.trim(),
+        geocercasAsociadas: geocercas,
+        aplicaSobreestadia: _aplicaSobreestadia,
+        horasLibresSobreestadia: double.tryParse(_horasLibresCtrl.text.replaceAll(',', '.')) ?? 2.0,
+        valorHoraSobreestadia: double.tryParse(_valorHoraCtrl.text.replaceAll('.', '').replaceAll(',', '.')) ?? 0.0,
+        tramosContratados: _tramos,
+      );
+
+      await FirebaseFirestore.instance
+          .collection('clientes')
+          .doc(docId)
+          .set(model.toMap(), SetOptions(merge: true));
+
+      if (mounted) {
+        setState(() {
+          _selectedClientId = docId;
+          _isCreatingNew = false;
+        });
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Cliente y tarifario guardados correctamente.'), backgroundColor: Colors.green),
+        );
+      }
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Error al guardar cliente: $e'), backgroundColor: Colors.red),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _isSaving = false);
+    }
+  }
+
+  Future<void> _deleteClient(String docId, String razonSocial) async {
+    final confirm = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        backgroundColor: ctx.palette.bgSurface,
+        title: Text('Eliminar Cliente', style: TextStyle(color: ctx.palette.textPrimary)),
+        content: Text(
+          '¿Seguro que deseas eliminar a "$razonSocial" y sus tramos contratados?',
+          style: TextStyle(color: ctx.palette.textSecondary),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: Text('Cancelar', style: TextStyle(color: ctx.palette.textSecondary)),
+          ),
+          ElevatedButton(
+            style: ElevatedButton.styleFrom(
+              backgroundColor: ctx.palette.dangerText,
+              foregroundColor: Colors.white,
+            ),
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const Text('Eliminar'),
+          ),
+        ],
+      ),
+    );
+
+    if (confirm != true) return;
+    await FirebaseFirestore.instance.collection('clientes').doc(docId).delete();
+    if (mounted) {
+      setState(() {
+        _selectedClientId = null;
+        _isCreatingNew = false;
+      });
+    }
+  }
+
+  Future<void> _showTramoDialog({ContractedRouteTariff? existing, int? index}) async {
+    final formKey = GlobalKey<FormState>();
+    final nombreCtrl = TextEditingController(text: existing?.nombreTramo ?? '');
+    final origenCtrl = TextEditingController(text: existing?.origen ?? '');
+    final plantaCtrl = TextEditingController(text: existing?.clientePlanta ?? '');
+    final destinoCtrl = TextEditingController(text: existing?.destino ?? '');
+    final tarifaCtrl = TextEditingController(text: existing != null ? existing.tarifaFlete.toStringAsFixed(0) : '');
+    final comisionCtrl =
+        TextEditingController(text: existing != null ? existing.comisionConductor.toStringAsFixed(0) : '');
+    final peajesCtrl = TextEditingController(text: existing != null ? existing.peajesEstimados.toStringAsFixed(0) : '');
+    String tipoOperacion = existing?.tipoOperacion ?? 'carga_general';
+
+    await showDialog(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setDialogState) => AlertDialog(
+          backgroundColor: ctx.palette.bgSurface,
+          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+          title: Text(
+            existing == null ? 'Nuevo Tramo Contratado' : 'Editar Tramo Contratado',
+            style: TextStyle(color: ctx.palette.textPrimary, fontWeight: FontWeight.bold),
+          ),
+          content: SizedBox(
+            width: 480,
+            child: Form(
+              key: formKey,
+              child: SingleChildScrollView(
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    _field(ctx, nombreCtrl, 'Nombre del Tramo *', required: true),
+                    const SizedBox(height: 12),
+                    DropdownButtonFormField<String>(
+                      initialValue: tipoOperacion,
+                      dropdownColor: ctx.palette.bgSurface,
+                      style: TextStyle(color: ctx.palette.textPrimary),
+                      decoration: _inputDeco(ctx, 'Tipo de Operación'),
+                      items: const [
+                        DropdownMenuItem(value: 'importacion', child: Text('Importación')),
+                        DropdownMenuItem(value: 'exportacion', child: Text('Exportación')),
+                        DropdownMenuItem(value: 'carga_general', child: Text('Carga General')),
+                      ],
+                      onChanged: (v) {
+                        if (v != null) setDialogState(() => tipoOperacion = v);
+                      },
+                    ),
+                    const SizedBox(height: 12),
+                    Row(
+                      children: [
+                        Expanded(child: _field(ctx, origenCtrl, 'Origen', required: false)),
+                        const SizedBox(width: 10),
+                        Expanded(child: _field(ctx, plantaCtrl, 'Cliente / Planta', required: false)),
+                      ],
+                    ),
+                    const SizedBox(height: 12),
+                    _field(ctx, destinoCtrl, 'Destino Final *', required: true),
+                    const SizedBox(height: 12),
+                    Row(
+                      children: [
+                        Expanded(
+                          child: _field(
+                            ctx,
+                            tarifaCtrl,
+                            'Tarifa Flete (\$)',
+                            required: true,
+                            isNumber: true,
+                          ),
+                        ),
+                        const SizedBox(width: 10),
+                        Expanded(
+                          child: _field(
+                            ctx,
+                            comisionCtrl,
+                            'Comisión Chofer (\$)',
+                            required: false,
+                            isNumber: true,
+                          ),
+                        ),
+                        const SizedBox(width: 10),
+                        Expanded(
+                          child: _field(
+                            ctx,
+                            peajesCtrl,
+                            'Peajes Est. (\$)',
+                            required: false,
+                            isNumber: true,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(ctx),
+              child: Text('Cancelar', style: TextStyle(color: ctx.palette.textSecondary)),
+            ),
+            ElevatedButton(
+              style: ElevatedButton.styleFrom(
+                backgroundColor: ctx.palette.accent,
+                foregroundColor: Theme.of(ctx).brightness == Brightness.dark
+                    ? const Color(0xFF090A0D)
+                    : Colors.white,
+              ),
+              onPressed: () {
+                if (!formKey.currentState!.validate()) return;
+                final tramo = ContractedRouteTariff(
+                  id: existing?.id ?? const Uuid().v4(),
+                  nombreTramo: nombreCtrl.text.trim(),
+                  origen: origenCtrl.text.trim(),
+                  clientePlanta: plantaCtrl.text.trim(),
+                  destino: destinoCtrl.text.trim(),
+                  tipoOperacion: tipoOperacion,
+                  tarifaFlete: double.tryParse(tarifaCtrl.text.replaceAll('.', '').replaceAll(',', '.')) ?? 0.0,
+                  comisionConductor:
+                      double.tryParse(comisionCtrl.text.replaceAll('.', '').replaceAll(',', '.')) ?? 0.0,
+                  peajesEstimados: double.tryParse(peajesCtrl.text.replaceAll('.', '').replaceAll(',', '.')) ?? 0.0,
+                );
+                setState(() {
+                  if (index != null) {
+                    _tramos[index] = tramo;
+                  } else {
+                    _tramos.add(tramo);
+                  }
+                });
+                Navigator.pop(ctx);
+              },
+              child: const Text('Aplicar Tramo'),
+            ),
+          ],
+        ),
+      ),
+    );
+
+    nombreCtrl.dispose();
+    origenCtrl.dispose();
+    plantaCtrl.dispose();
+    destinoCtrl.dispose();
+    tarifaCtrl.dispose();
+    comisionCtrl.dispose();
+    peajesCtrl.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final user = ref.watch(currentUserProfileProvider).value;
+    if (user == null || user.idEmpresa.isEmpty) {
+      return Center(child: CircularProgressIndicator(color: context.palette.accent));
+    }
+
+    final isCompact = MediaQuery.of(context).size.width < 980;
+    final stream = FirebaseFirestore.instance
+        .collection('clientes')
+        .where('idEmpresa', isEqualTo: user.idEmpresa)
+        .snapshots();
+
+    return Padding(
+      padding: EdgeInsets.all(isCompact ? 16 : 28),
+      child: StreamBuilder<QuerySnapshot<Map<String, dynamic>>>(
+        stream: stream,
+        builder: (context, snapshot) {
+          if (snapshot.connectionState == ConnectionState.waiting && !snapshot.hasData) {
+            return Center(child: CircularProgressIndicator(color: context.palette.accent));
+          }
+          if (snapshot.hasError) {
+            return Center(
+              child: Text(
+                'Error cargando clientes: ${snapshot.error}',
+                style: TextStyle(color: context.palette.dangerText),
+              ),
+            );
+          }
+
+          final allClients = (snapshot.data?.docs ?? const [])
+              .map((d) => ClientTariffModel.fromMap(d.data(), d.id))
+              .toList()
+            ..sort((a, b) => a.razonSocial.toLowerCase().compareTo(b.razonSocial.toLowerCase()));
+
+          final filtered = _searchQuery.isEmpty
+              ? allClients
+              : allClients.where((c) {
+                  final q = _searchQuery.toLowerCase();
+                  return c.razonSocial.toLowerCase().contains(q) ||
+                      c.rut.toLowerCase().contains(q) ||
+                      c.contactoNombre.toLowerCase().contains(q);
+                }).toList();
+
+          final leftPanel = _buildLeftList(context, filtered);
+          final rightPanel = _buildRightEditor(context, user.idEmpresa);
+
+          if (isCompact) {
+            return Column(
+              children: [
+                Expanded(flex: 4, child: leftPanel),
+                const SizedBox(height: 16),
+                Expanded(flex: 6, child: rightPanel),
+              ],
+            );
+          }
+
+          return Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              SizedBox(width: 340, child: leftPanel),
+              const SizedBox(width: 24),
+              Expanded(child: rightPanel),
+            ],
+          );
+        },
+      ),
+    );
+  }
+
+  Widget _buildLeftList(BuildContext context, List<ClientTariffModel> clients) {
+    return Container(
+      decoration: BoxDecoration(
+        color: context.palette.bgSurface,
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(color: context.palette.borderSubtle),
+      ),
+      child: Column(
+        children: [
+          Padding(
+            padding: const EdgeInsets.all(16),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                  children: [
+                    Text(
+                      'Clientes & Tarifario',
+                      style: TextStyle(
+                        color: context.palette.textPrimary,
+                        fontSize: 18,
+                        fontWeight: FontWeight.bold,
+                      ),
+                    ),
+                    ElevatedButton.icon(
+                      style: ElevatedButton.styleFrom(
+                        backgroundColor: context.palette.accent,
+                        foregroundColor: Theme.of(context).brightness == Brightness.dark
+                            ? const Color(0xFF090A0D)
+                            : Colors.white,
+                        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+                        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                      ),
+                      onPressed: _startNewClient,
+                      icon: const Icon(Icons.add, size: 16),
+                      label: const Text('Nuevo Cliente', style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold)),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 12),
+                TextField(
+                  controller: _searchCtrl,
+                  onChanged: (v) => setState(() => _searchQuery = v.trim()),
+                  style: TextStyle(color: context.palette.textPrimary, fontSize: 13),
+                  decoration: InputDecoration(
+                    hintText: 'Buscar cliente, RUT o contacto...',
+                    hintStyle: TextStyle(color: context.palette.textMuted, fontSize: 12),
+                    prefixIcon: Icon(Icons.search, size: 18, color: context.palette.textMuted),
+                    filled: true,
+                    fillColor: context.palette.bgSurfaceElevated,
+                    border: OutlineInputBorder(borderRadius: BorderRadius.circular(10), borderSide: BorderSide.none),
+                    isDense: true,
+                  ),
+                ),
+              ],
+            ),
+          ),
+          Divider(color: context.palette.borderSubtle, height: 1),
+          Expanded(
+            child: clients.isEmpty
+                ? Center(
+                    child: Padding(
+                      padding: const EdgeInsets.all(24),
+                      child: Text(
+                        'Sin clientes registrados en tu empresa.\nPulsa "+ Nuevo Cliente" para crear el primero.',
+                        textAlign: TextAlign.center,
+                        style: TextStyle(color: context.palette.textMuted, fontSize: 13),
+                      ),
+                    ),
+                  )
+                : ListView.separated(
+                    padding: const EdgeInsets.all(10),
+                    itemCount: clients.length,
+                    separatorBuilder: (_, _) => const SizedBox(height: 6),
+                    itemBuilder: (ctx, i) {
+                      final c = clients[i];
+                      final selected = c.id == _selectedClientId && !_isCreatingNew;
+                      return InkWell(
+                        borderRadius: BorderRadius.circular(12),
+                        onTap: () => _selectClient(c),
+                        child: Container(
+                          padding: const EdgeInsets.all(12),
+                          decoration: BoxDecoration(
+                            color: selected ? context.palette.accentSoft : context.palette.bgSurfaceElevated,
+                            borderRadius: BorderRadius.circular(12),
+                            border: Border.all(
+                              color: selected ? context.palette.accent : context.palette.borderSubtle,
+                            ),
+                          ),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                c.razonSocial,
+                                style: TextStyle(
+                                  color: context.palette.textPrimary,
+                                  fontWeight: FontWeight.bold,
+                                  fontSize: 14,
+                                ),
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                              ),
+                              if (c.rut.isNotEmpty) ...[
+                                const SizedBox(height: 2),
+                                Text(c.rut, style: TextStyle(color: context.palette.textSecondary, fontSize: 11.5)),
+                              ],
+                              const SizedBox(height: 6),
+                              Wrap(
+                                spacing: 6,
+                                runSpacing: 4,
+                                children: [
+                                  _miniBadge(
+                                    context,
+                                    '${c.tramosContratados.length} tramos',
+                                    context.palette.infoSoft,
+                                    context.palette.infoText,
+                                  ),
+                                  if (c.aplicaSobreestadia)
+                                    _miniBadge(
+                                      context,
+                                      'Demurrage',
+                                      context.palette.accentSoft,
+                                      context.palette.accentText,
+                                    ),
+                                ],
+                              ),
+                            ],
+                          ),
+                        ),
+                      );
+                    },
+                  ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildRightEditor(BuildContext context, String idEmpresa) {
+    if (!_isCreatingNew && _selectedClientId == null) {
+      return Container(
+        decoration: BoxDecoration(
+          color: context.palette.bgSurface,
+          borderRadius: BorderRadius.circular(16),
+          border: Border.all(color: context.palette.borderSubtle),
+        ),
+        child: Center(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(Icons.business_center_outlined, size: 52, color: context.palette.textMuted),
+              const SizedBox(height: 12),
+              Text(
+                'Selecciona un cliente o crea uno nuevo',
+                style: TextStyle(color: context.palette.textPrimary, fontSize: 16, fontWeight: FontWeight.w600),
+              ),
+              const SizedBox(height: 6),
+              Text(
+                'Administra datos comerciales, reglas de sobreestadía y tarifas por tramo.',
+                style: TextStyle(color: context.palette.textSecondary, fontSize: 13),
+              ),
+            ],
+          ),
+        ),
+      );
+    }
+
+    return Container(
+      decoration: BoxDecoration(
+        color: context.palette.bgSurface,
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(color: context.palette.borderSubtle),
+      ),
+      child: Column(
+        children: [
+          Padding(
+            padding: const EdgeInsets.fromLTRB(20, 16, 20, 14),
+            child: Row(
+              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+              children: [
+                Text(
+                  _isCreatingNew ? 'Nuevo Cliente & Tarifario' : 'Ficha de Cliente & Tarifario',
+                  style: TextStyle(
+                    color: context.palette.textPrimary,
+                    fontSize: 18,
+                    fontWeight: FontWeight.bold,
+                  ),
+                ),
+                Row(
+                  children: [
+                    if (!_isCreatingNew && _selectedClientId != null)
+                      TextButton.icon(
+                        onPressed: () => _deleteClient(_selectedClientId!, _razonSocialCtrl.text.trim()),
+                        icon: Icon(Icons.delete_outline, size: 17, color: context.palette.dangerText),
+                        label: Text('Eliminar', style: TextStyle(color: context.palette.dangerText)),
+                      ),
+                    const SizedBox(width: 8),
+                    ElevatedButton.icon(
+                      style: ElevatedButton.styleFrom(
+                        backgroundColor: context.palette.accent,
+                        foregroundColor: Theme.of(context).brightness == Brightness.dark
+                            ? const Color(0xFF090A0D)
+                            : Colors.white,
+                        padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 12),
+                        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                      ),
+                      onPressed: _isSaving ? null : () => _saveClient(idEmpresa),
+                      icon: _isSaving
+                          ? const SizedBox(width: 14, height: 14, child: CircularProgressIndicator(strokeWidth: 2))
+                          : const Icon(Icons.save_outlined, size: 17),
+                      label: const Text('Guardar Cliente', style: TextStyle(fontWeight: FontWeight.bold)),
+                    ),
+                  ],
+                ),
+              ],
+            ),
+          ),
+          Divider(color: context.palette.borderSubtle, height: 1),
+          Expanded(
+            child: ListView(
+              padding: const EdgeInsets.all(20),
+              children: [
+                Text(
+                  'DATOS GENERALES',
+                  style: TextStyle(
+                    color: context.palette.textMuted,
+                    fontSize: 11,
+                    fontWeight: FontWeight.bold,
+                    letterSpacing: 1.1,
+                  ),
+                ),
+                const SizedBox(height: 12),
+                Row(
+                  children: [
+                    Expanded(flex: 3, child: _field(context, _razonSocialCtrl, 'Razón Social *', required: true)),
+                    const SizedBox(width: 12),
+                    Expanded(flex: 2, child: _field(context, _rutCtrl, 'RUT', required: false)),
+                  ],
+                ),
+                const SizedBox(height: 12),
+                Row(
+                  children: [
+                    Expanded(child: _field(context, _contactoNombreCtrl, 'Nombre Contacto', required: false)),
+                    const SizedBox(width: 12),
+                    Expanded(child: _field(context, _contactoTelefonoCtrl, 'Teléfono Contacto', required: false)),
+                  ],
+                ),
+                const SizedBox(height: 12),
+                _field(
+                  context,
+                  _geocercasCtrl,
+                  'Geocercas Asociadas (separadas por coma)',
+                  required: false,
+                ),
+                const SizedBox(height: 22),
+                Container(
+                  padding: const EdgeInsets.all(14),
+                  decoration: BoxDecoration(
+                    color: context.palette.bgSurfaceElevated,
+                    borderRadius: BorderRadius.circular(12),
+                    border: Border.all(color: context.palette.borderSubtle),
+                  ),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      SwitchListTile(
+                        contentPadding: EdgeInsets.zero,
+                        title: Text(
+                          'Aplica Sobreestadía (Demurrage)',
+                          style: TextStyle(
+                            color: context.palette.textPrimary,
+                            fontWeight: FontWeight.bold,
+                            fontSize: 14,
+                          ),
+                        ),
+                        subtitle: Text(
+                          'Define horas libres de espera en planta/puerto y valor por hora adicional.',
+                          style: TextStyle(color: context.palette.textSecondary, fontSize: 12),
+                        ),
+                        value: _aplicaSobreestadia,
+                        activeThumbColor: context.palette.accent,
+                        onChanged: (v) => setState(() => _aplicaSobreestadia = v),
+                      ),
+                      if (_aplicaSobreestadia) ...[
+                        const SizedBox(height: 10),
+                        Row(
+                          children: [
+                            Expanded(
+                              child: _field(
+                                context,
+                                _horasLibresCtrl,
+                                'Horas Libres (h)',
+                                required: false,
+                                isNumber: true,
+                              ),
+                            ),
+                            const SizedBox(width: 12),
+                            Expanded(
+                              child: _field(
+                                context,
+                                _valorHoraCtrl,
+                                'Valor Hora Extra (\$)',
+                                required: false,
+                                isNumber: true,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ],
+                    ],
+                  ),
+                ),
+                const SizedBox(height: 24),
+                Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                  children: [
+                    Text(
+                      'TRAMOS CONTRATADOS (${_tramos.length})',
+                      style: TextStyle(
+                        color: context.palette.textMuted,
+                        fontSize: 11,
+                        fontWeight: FontWeight.bold,
+                        letterSpacing: 1.1,
+                      ),
+                    ),
+                    OutlinedButton.icon(
+                      style: OutlinedButton.styleFrom(
+                        foregroundColor: context.palette.accentText,
+                        side: BorderSide(color: context.palette.accent),
+                        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                      ),
+                      onPressed: () => _showTramoDialog(),
+                      icon: const Icon(Icons.add_road_outlined, size: 16),
+                      label: const Text('Agregar Tramo', style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold)),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 12),
+                if (_tramos.isEmpty)
+                  Container(
+                    padding: const EdgeInsets.all(20),
+                    decoration: BoxDecoration(
+                      color: context.palette.bgSurfaceElevated,
+                      borderRadius: BorderRadius.circular(12),
+                      border: Border.all(color: context.palette.borderSubtle),
+                    ),
+                    child: Center(
+                      child: Text(
+                        'Aún no hay tramos contratados para este cliente.',
+                        style: TextStyle(color: context.palette.textMuted, fontSize: 13),
+                      ),
+                    ),
+                  )
+                else
+                  ..._tramos.asMap().entries.map((entry) {
+                    final i = entry.key;
+                    final t = entry.value;
+                    final opLabel = switch (t.tipoOperacion) {
+                      'importacion' => 'Importación',
+                      'exportacion' => 'Exportación',
+                      _ => 'Carga General',
+                    };
+                    return Container(
+                      margin: const EdgeInsets.only(bottom: 10),
+                      padding: const EdgeInsets.all(14),
+                      decoration: BoxDecoration(
+                        color: context.palette.bgSurfaceElevated,
+                        borderRadius: BorderRadius.circular(12),
+                        border: Border.all(color: context.palette.borderSubtle),
+                      ),
+                      child: Row(
+                        children: [
+                          Expanded(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Wrap(
+                                  spacing: 8,
+                                  runSpacing: 4,
+                                  crossAxisAlignment: WrapCrossAlignment.center,
+                                  children: [
+                                    Text(
+                                      t.nombreTramo,
+                                      style: TextStyle(
+                                        color: context.palette.textPrimary,
+                                        fontWeight: FontWeight.bold,
+                                        fontSize: 14,
+                                      ),
+                                    ),
+                                    _miniBadge(context, opLabel, context.palette.infoSoft, context.palette.infoText),
+                                  ],
+                                ),
+                                const SizedBox(height: 4),
+                                Text(
+                                  [
+                                    if (t.origen.isNotEmpty) t.origen,
+                                    if (t.clientePlanta.isNotEmpty) t.clientePlanta,
+                                    t.destino,
+                                  ].join(' → '),
+                                  style: TextStyle(color: context.palette.textSecondary, fontSize: 12),
+                                ),
+                                const SizedBox(height: 8),
+                                Wrap(
+                                  spacing: 14,
+                                  runSpacing: 4,
+                                  children: [
+                                    Text(
+                                      'Tarifa: \$${_clp.format(t.tarifaFlete)}',
+                                      style: TextStyle(
+                                        color: context.palette.successText,
+                                        fontWeight: FontWeight.bold,
+                                        fontSize: 12.5,
+                                        fontFeatures: const [FontFeature.tabularFigures()],
+                                      ),
+                                    ),
+                                    Text(
+                                      'Comisión: \$${_clp.format(t.comisionConductor)}',
+                                      style: TextStyle(
+                                        color: context.palette.textPrimary,
+                                        fontSize: 12,
+                                        fontFeatures: const [FontFeature.tabularFigures()],
+                                      ),
+                                    ),
+                                    Text(
+                                      'Peajes est.: \$${_clp.format(t.peajesEstimados)}',
+                                      style: TextStyle(
+                                        color: context.palette.textSecondary,
+                                        fontSize: 12,
+                                        fontFeatures: const [FontFeature.tabularFigures()],
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ],
+                            ),
+                          ),
+                          IconButton(
+                            icon: Icon(Icons.edit_outlined, size: 18, color: context.palette.textSecondary),
+                            onPressed: () => _showTramoDialog(existing: t, index: i),
+                          ),
+                          IconButton(
+                            icon: Icon(Icons.delete_outline, size: 18, color: context.palette.dangerText),
+                            onPressed: () => setState(() => _tramos.removeAt(i)),
+                          ),
+                        ],
+                      ),
+                    );
+                  }),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _miniBadge(BuildContext context, String text, Color bg, Color fg) {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+      decoration: BoxDecoration(color: bg, borderRadius: BorderRadius.circular(6)),
+      child: Text(text, style: TextStyle(color: fg, fontSize: 10.5, fontWeight: FontWeight.bold)),
+    );
+  }
+
+  InputDecoration _inputDeco(BuildContext context, String label) {
+    return InputDecoration(
+      labelText: label,
+      labelStyle: TextStyle(color: context.palette.textSecondary, fontSize: 12.5),
+      filled: true,
+      fillColor: context.palette.bgSurfaceElevated,
+      border: OutlineInputBorder(
+        borderRadius: BorderRadius.circular(10),
+        borderSide: BorderSide(color: context.palette.borderSubtle),
+      ),
+      enabledBorder: OutlineInputBorder(
+        borderRadius: BorderRadius.circular(10),
+        borderSide: BorderSide(color: context.palette.borderSubtle),
+      ),
+      isDense: true,
+    );
+  }
+
+  Widget _field(
+    BuildContext context,
+    TextEditingController ctrl,
+    String label, {
+    required bool required,
+    bool isNumber = false,
+  }) {
+    return TextFormField(
+      controller: ctrl,
+      keyboardType: isNumber ? const TextInputType.numberWithOptions(decimal: true) : TextInputType.text,
+      style: TextStyle(color: context.palette.textPrimary, fontSize: 13.5),
+      decoration: _inputDeco(context, label),
+      validator: required ? (v) => v == null || v.trim().isEmpty ? 'Requerido' : null : null,
+    );
+  }
+}
+

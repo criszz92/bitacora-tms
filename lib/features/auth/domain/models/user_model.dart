@@ -31,6 +31,12 @@ class UserModel {
   final DateTime? fechaVencimientoCedula;
   final String? fotoPerfilUrl;
 
+  // Estado Laboral y Ausencias Programadas / Vigentes
+  final String estadoLaboral; // 'activo' | 'vacaciones' | 'licencia_medica' | 'permiso'
+  final DateTime? ausenciaDesde;
+  final DateTime? ausenciaHasta;
+  final String? motivoAusencia;
+
   /// Determina si el usuario tiene privilegios de Usuario Maestro / SuperAdmin
   bool get isSuperAdmin =>
       rol == 'SUPER_ADMIN' ||
@@ -61,6 +67,10 @@ class UserModel {
     this.fechaVencimientoLicencia,
     this.fechaVencimientoCedula,
     this.fotoPerfilUrl,
+    this.estadoLaboral = 'activo',
+    this.ausenciaDesde,
+    this.ausenciaHasta,
+    this.motivoAusencia,
   });
 
   factory UserModel.fromMap(Map<String, dynamic> map, String documentId) {
@@ -95,6 +105,12 @@ class UserModel {
       fechaVencimientoLicencia: parseDate(map['fechaVencimientoLicencia']),
       fechaVencimientoCedula: parseDate(map['fechaVencimientoCedula']),
       fotoPerfilUrl: map['fotoPerfilUrl'],
+      estadoLaboral: (map['estadoLaboral'] as String?)?.trim().isNotEmpty == true
+          ? (map['estadoLaboral'] as String).trim()
+          : 'activo',
+      ausenciaDesde: parseDate(map['ausenciaDesde']),
+      ausenciaHasta: parseDate(map['ausenciaHasta']),
+      motivoAusencia: map['motivoAusencia'] as String?,
     );
   }
 
@@ -115,13 +131,75 @@ class UserModel {
       if (baseImponible != null) 'baseImponible': baseImponible,
       if (empresaAsumeLeyes != null) 'empresaAsumeLeyes': empresaAsumeLeyes,
       if (configuracionPagos != null) 'configuracionPagos': configuracionPagos,
-      if (patenteAsignada != null) 'patenteAsignada': patenteAsignada,
+      'patenteAsignada': patenteAsignada,
       if (fcmToken != null) 'fcmToken': fcmToken,
       if (fechaVencimientoLicencia != null)
         'fechaVencimientoLicencia': Timestamp.fromDate(fechaVencimientoLicencia!),
       if (fechaVencimientoCedula != null)
         'fechaVencimientoCedula': Timestamp.fromDate(fechaVencimientoCedula!),
       if (fotoPerfilUrl != null) 'fotoPerfilUrl': fotoPerfilUrl,
+      'estadoLaboral': estadoLaboral,
+      'ausenciaDesde': ausenciaDesde != null ? Timestamp.fromDate(ausenciaDesde!) : null,
+      'ausenciaHasta': ausenciaHasta != null ? Timestamp.fromDate(ausenciaHasta!) : null,
+      'motivoAusencia': motivoAusencia,
     };
+  }
+
+  UserModel copyWith({
+    String? uid,
+    String? idEmpresa,
+    String? email,
+    String? nombre,
+    String? rol,
+    String? rut,
+    List<String>? licencias,
+    double? sueldoBase,
+    String? tipoContrato,
+    double? montoViaticoLocal,
+    double? montoViaticoLargo,
+    double? tasaAFP,
+    double? tasaSalud,
+    String? baseImponible,
+    bool? empresaAsumeLeyes,
+    Map<String, bool>? configuracionPagos,
+    String? patenteAsignada,
+    bool clearPatenteAsignada = false,
+    String? fcmToken,
+    DateTime? fechaVencimientoLicencia,
+    DateTime? fechaVencimientoCedula,
+    String? fotoPerfilUrl,
+    String? estadoLaboral,
+    DateTime? ausenciaDesde,
+    DateTime? ausenciaHasta,
+    String? motivoAusencia,
+    bool clearAusencia = false,
+  }) {
+    return UserModel(
+      uid: uid ?? this.uid,
+      idEmpresa: idEmpresa ?? this.idEmpresa,
+      email: email ?? this.email,
+      nombre: nombre ?? this.nombre,
+      rol: rol ?? this.rol,
+      rut: rut ?? this.rut,
+      licencias: licencias ?? this.licencias,
+      sueldoBase: sueldoBase ?? this.sueldoBase,
+      tipoContrato: tipoContrato ?? this.tipoContrato,
+      montoViaticoLocal: montoViaticoLocal ?? this.montoViaticoLocal,
+      montoViaticoLargo: montoViaticoLargo ?? this.montoViaticoLargo,
+      tasaAFP: tasaAFP ?? this.tasaAFP,
+      tasaSalud: tasaSalud ?? this.tasaSalud,
+      baseImponible: baseImponible ?? this.baseImponible,
+      empresaAsumeLeyes: empresaAsumeLeyes ?? this.empresaAsumeLeyes,
+      configuracionPagos: configuracionPagos ?? this.configuracionPagos,
+      patenteAsignada: clearPatenteAsignada ? null : (patenteAsignada ?? this.patenteAsignada),
+      fcmToken: fcmToken ?? this.fcmToken,
+      fechaVencimientoLicencia: fechaVencimientoLicencia ?? this.fechaVencimientoLicencia,
+      fechaVencimientoCedula: fechaVencimientoCedula ?? this.fechaVencimientoCedula,
+      fotoPerfilUrl: fotoPerfilUrl ?? this.fotoPerfilUrl,
+      estadoLaboral: estadoLaboral ?? this.estadoLaboral,
+      ausenciaDesde: clearAusencia ? null : (ausenciaDesde ?? this.ausenciaDesde),
+      ausenciaHasta: clearAusencia ? null : (ausenciaHasta ?? this.ausenciaHasta),
+      motivoAusencia: clearAusencia ? null : (motivoAusencia ?? this.motivoAusencia),
+    );
   }
 }

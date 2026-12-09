@@ -46,6 +46,15 @@ class VehicleModel {
   final double? ultimoComputadorAbordoL100km; // Última lectura de computador a bordo (L/100km)
   final double? factorCorreccionComputador;   // Factor de ajuste (Rendimiento Real / Rendimiento Computador)
 
+  // Clasificación operativa y vinculación Tractocamión / Semirremolque
+  final String tipoUnidad;              // 'tractocamion' | 'semirremolque'
+  final String? subtipoRampla;          // 'Portacontenedor' | 'Plana' | 'Furgón' | 'Frigorífico' | 'Tolva'
+  final String? tractoVinculadoPatente; // Patente del tractocamión habitual (null = pool libre)
+  final String estadoOperativo;         // 'disponible' | 'en_taller' | 'fuera_servicio'
+
+  bool get isSemirremolque => tipoUnidad == 'semirremolque';
+  bool get isTractocamion => !isSemirremolque;
+
   VehicleModel({
     required this.id,
     required this.idEmpresa,
@@ -79,6 +88,10 @@ class VehicleModel {
     this.ultimoRendimientoReal,
     this.ultimoComputadorAbordoL100km,
     this.factorCorreccionComputador,
+    this.tipoUnidad = 'tractocamion',
+    this.subtipoRampla,
+    this.tractoVinculadoPatente,
+    this.estadoOperativo = 'disponible',
   });
 
   Map<String, dynamic> toMap() {
@@ -114,6 +127,10 @@ class VehicleModel {
       'ultimoRendimientoReal': ultimoRendimientoReal,
       'ultimoComputadorAbordoL100km': ultimoComputadorAbordoL100km,
       'factorCorreccionComputador': factorCorreccionComputador,
+      'tipoUnidad': tipoUnidad,
+      'subtipoRampla': subtipoRampla,
+      'tractoVinculadoPatente': tractoVinculadoPatente,
+      'estadoOperativo': estadoOperativo,
     };
   }
 
@@ -151,6 +168,16 @@ class VehicleModel {
       ultimoRendimientoReal: (map['ultimoRendimientoReal'] as num?)?.toDouble(),
       ultimoComputadorAbordoL100km: (map['ultimoComputadorAbordoL100km'] as num?)?.toDouble(),
       factorCorreccionComputador: (map['factorCorreccionComputador'] as num?)?.toDouble(),
+      tipoUnidad: (map['tipoUnidad'] as String?)?.trim().isNotEmpty == true
+          ? (map['tipoUnidad'] as String).trim()
+          : 'tractocamion',
+      subtipoRampla: map['subtipoRampla'] as String?,
+      tractoVinculadoPatente: (map['tractoVinculadoPatente'] as String?)?.trim().isNotEmpty == true
+          ? (map['tractoVinculadoPatente'] as String).trim()
+          : null,
+      estadoOperativo: (map['estadoOperativo'] as String?)?.trim().isNotEmpty == true
+          ? (map['estadoOperativo'] as String).trim()
+          : 'disponible',
     );
   }
 
@@ -187,6 +214,11 @@ class VehicleModel {
     double? ultimoRendimientoReal,
     double? ultimoComputadorAbordoL100km,
     double? factorCorreccionComputador,
+    String? tipoUnidad,
+    String? subtipoRampla,
+    String? tractoVinculadoPatente,
+    bool clearTractoVinculado = false,
+    String? estadoOperativo,
   }) {
     return VehicleModel(
       id: id ?? this.id,
@@ -221,6 +253,12 @@ class VehicleModel {
       ultimoRendimientoReal: ultimoRendimientoReal ?? this.ultimoRendimientoReal,
       ultimoComputadorAbordoL100km: ultimoComputadorAbordoL100km ?? this.ultimoComputadorAbordoL100km,
       factorCorreccionComputador: factorCorreccionComputador ?? this.factorCorreccionComputador,
+      tipoUnidad: tipoUnidad ?? this.tipoUnidad,
+      subtipoRampla: subtipoRampla ?? this.subtipoRampla,
+      tractoVinculadoPatente: clearTractoVinculado
+          ? null
+          : (tractoVinculadoPatente ?? this.tractoVinculadoPatente),
+      estadoOperativo: estadoOperativo ?? this.estadoOperativo,
     );
   }
 

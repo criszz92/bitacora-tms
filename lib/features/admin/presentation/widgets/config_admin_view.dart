@@ -48,6 +48,7 @@ class _ConfigAdminViewState extends ConsumerState<ConfigAdminView> {
   bool _isUploadingLogo = false;
   
   String _tipoViatico = 'POR_VIAJE';
+  bool _exigirArt25BisEstricto = false;
 
   @override
   void dispose() {
@@ -110,6 +111,7 @@ class _ConfigAdminViewState extends ConsumerState<ConfigAdminView> {
     _telefonoCtrl.text = config.emisorTelefono;
     _emailCtrl.text = config.emisorEmail;
     _tipoViatico = config.tipoViatico;
+    _exigirArt25BisEstricto = config.extras['exigirArt25BisEstricto'] as bool? ?? false;
     _logoBase64 = config.emisorLogoBase64;
     _logoPreviewBytes = config.emisorLogoBase64.isNotEmpty
         ? base64Decode(config.emisorLogoBase64)
@@ -209,7 +211,10 @@ class _ConfigAdminViewState extends ConsumerState<ConfigAdminView> {
         mesesGastosFijosAplicados: currentConfig?.mesesGastosFijosAplicados ?? [],
         utmHistory: currentConfig?.utmHistory ?? {},
         dieselHistory: currentConfig?.dieselHistory ?? {},
-        extras: currentConfig?.extras ?? {},
+        extras: {
+          ...(currentConfig?.extras ?? {}),
+          'exigirArt25BisEstricto': _exigirArt25BisEstricto,
+        },
         emisorRazonSocial: _razonSocialCtrl.text.trim(),
         emisorRut: _rutCtrl.text.trim(),
         emisorGiro: _giroCtrl.text.trim(),
@@ -745,6 +750,33 @@ class _ConfigAdminViewState extends ConsumerState<ConfigAdminView> {
                 ],
               ),
               
+              SizedBox(height: 24),
+              // ─── SECCIÓN REGULACIÓN DE DESPACHO (ART. 25 BIS) ──────
+              _buildSectionCard(
+                title: 'Regulación de Despacho (Art. 25 bis)',
+                icon: Icons.gavel_outlined,
+                children: [
+                  SwitchListTile(
+                    contentPadding: EdgeInsets.zero,
+                    title: Text(
+                      'Exigir cumplimiento estricto Art. 25 bis',
+                      style: TextStyle(
+                        color: context.palette.textPrimary,
+                        fontWeight: FontWeight.bold,
+                        fontSize: 14,
+                      ),
+                    ),
+                    subtitle: Text(
+                      'Bloquear asignación en Despacho Central si el conductor supera límites de descanso o jornada Art. 25 bis (por defecto solo muestra alerta informativa).',
+                      style: TextStyle(color: context.palette.textSecondary, fontSize: 12.5),
+                    ),
+                    value: _exigirArt25BisEstricto,
+                    activeThumbColor: context.palette.accent,
+                    onChanged: (val) => setState(() => _exigirArt25BisEstricto = val),
+                  ),
+                ],
+              ),
+
               SizedBox(height: 24),
               // ─── SECCIÓN GASTOS FIJOS MENSUALES ────────────────────
               _buildSectionCard(

@@ -4,6 +4,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import '../providers/admin_provider.dart';
 import '../../../auth/domain/models/user_model.dart';
+import '../../../trips/domain/models/vehicle_model.dart';
 import '../../domain/models/company_config_model.dart';
 import '../../../auth/presentation/providers/auth_provider.dart';
 import 'package:bitacora/core/theme/app_theme.dart';
@@ -25,12 +26,16 @@ class _ConductoresViewState extends ConsumerState<ConductoresView> {
   Widget build(BuildContext context) {
     final choferesAsync = ref.watch(choferesProvider);
     final configAsync = ref.watch(companyConfigProvider);
+    final vehiclesAsync = ref.watch(adminVehiclesProvider);
+    final tractocamiones = (vehiclesAsync.value ?? const <VehicleModel>[])
+        .where((v) => v.isTractocamion)
+        .toList();
     final isMobile = MediaQuery.of(context).size.width < 900;
 
     return Padding(
       padding: EdgeInsets.all(isMobile ? 16 : 24),
       child: isMobile 
-        ? _buildMobileLayout(choferesAsync, configAsync)
+        ? _buildMobileLayout(choferesAsync, configAsync, tractocamiones)
         : Row(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
@@ -62,7 +67,7 @@ class _ConductoresViewState extends ConsumerState<ConductoresView> {
                 const SizedBox(width: 40),
                 Expanded(
                   flex: 3,
-                  child: _buildEditPanel(_selectedChofer!, configAsync.value),
+                  child: _buildEditPanel(_selectedChofer!, configAsync.value, tractocamiones),
                 ),
               ],
             ],
@@ -70,9 +75,13 @@ class _ConductoresViewState extends ConsumerState<ConductoresView> {
     );
   }
 
-  Widget _buildMobileLayout(AsyncValue<List<UserModel>> choferesAsync, AsyncValue<CompanyConfigModel?> configAsync) {
+  Widget _buildMobileLayout(
+    AsyncValue<List<UserModel>> choferesAsync,
+    AsyncValue<CompanyConfigModel?> configAsync,
+    List<VehicleModel> tractocamiones,
+  ) {
     if (_selectedChofer != null) {
-      return _buildEditPanel(_selectedChofer!, configAsync.value);
+      return _buildEditPanel(_selectedChofer!, configAsync.value, tractocamiones);
     }
 
     return Column(
@@ -259,7 +268,11 @@ class _ConductoresViewState extends ConsumerState<ConductoresView> {
                   const SizedBox(height: 2),
                   Wrap(
                     spacing: 4,
+                    runSpacing: 4,
                     children: [
+                      if (c.estadoLaboral != 'activo') _absenceBadge(c),
+                      if (c.patenteAsignada != null && c.patenteAsignada!.trim().isNotEmpty)
+                        _unitBadge(c.patenteAsignada!.trim()),
                       ...(c.licencias ?? []).take(2).map((l) => _licenseBadge(l)),
                       if (c.fechaVencimientoLicencia != null) _docExpiryIndicator(c.fechaVencimientoLicencia, 'Lic'),
                       if (c.fechaVencimientoCedula != null) _docExpiryIndicator(c.fechaVencimientoCedula, 'CI'),
@@ -292,6 +305,16 @@ class _ConductoresViewState extends ConsumerState<ConductoresView> {
       trailing: Row(
         mainAxisSize: MainAxisSize.min,
         children: [
+          if (c.estadoLaboral != 'activo')
+            Padding(
+              padding: const EdgeInsets.only(right: 6),
+              child: _absenceBadge(c),
+            ),
+          if (c.patenteAsignada != null && c.patenteAsignada!.trim().isNotEmpty)
+            Padding(
+              padding: const EdgeInsets.only(right: 6),
+              child: _unitBadge(c.patenteAsignada!.trim()),
+            ),
           ...(c.licencias ?? []).take(2).map((l) => Padding(
             padding: const EdgeInsets.only(right: 4),
             child: _licenseBadge(l),
@@ -342,9 +365,58 @@ class _ConductoresViewState extends ConsumerState<ConductoresView> {
     );
   }
 
+  Widget _unitBadge(String patente) {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+      decoration: BoxDecoration(
+        color: context.palette.infoSoft,
+        borderRadius: BorderRadius.circular(4),
+        border: Border.all(color: context.palette.infoText.withValues(alpha: 0.4), width: 0.5),
+      ),
+      child: Text(
+        patente,
+        style: TextStyle(color: context.palette.infoText, fontSize: 9, fontWeight: FontWeight.bold),
+      ),
+    );
+  }
+
+  Widget _absenceBadge(UserModel c) {
+    final label = switch (c.estadoLaboral) {
+      'vacaciones' => 'Vacaciones',
+      'licencia_medica' => 'Licencia Médica',
+      'permiso' => 'Permiso',
+      _ => c.estadoLaboral,
+    };
+    final color = c.estadoLaboral == 'licencia_medica'
+        ? context.palette.dangerText
+        : context.palette.accentText;
+    final bg = c.estadoLaboral == 'licencia_medica'
+        ? context.palette.dangerSoft
+        : context.palette.accentSoft;
+    final range = (c.ausenciaDesde != null && c.ausenciaHasta != null)
+        ? ' (${DateFormat('dd/MM').format(c.ausenciaDesde!)}-${DateFormat('dd/MM').format(c.ausenciaHasta!)})'
+        : '';
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+      decoration: BoxDecoration(
+        color: bg,
+        borderRadius: BorderRadius.circular(4),
+        border: Border.all(color: color.withValues(alpha: 0.45), width: 0.5),
+      ),
+      child: Text(
+        '$label$range',
+        style: TextStyle(color: color, fontSize: 9, fontWeight: FontWeight.bold),
+      ),
+    );
+  }
+
   // ── PANEL DE EDICIÓN ──────────────────────────────────────────────────────
 
-  Widget _buildEditPanel(UserModel chofer, CompanyConfigModel? config) {
+  Widget _buildEditPanel(
+    UserModel chofer,
+    CompanyConfigModel? config,
+    List<VehicleModel> tractocamiones,
+  ) {
     return Container(
       decoration: BoxDecoration(
         color: context.palette.bgSurface,
@@ -372,6 +444,7 @@ class _ConductoresViewState extends ConsumerState<ConductoresView> {
               key: ValueKey(chofer.uid),
               chofer: chofer,
               config: config,
+              tractocamiones: tractocamiones,
               onSaved: (updated) async {
                 try {
                   await ref.read(adminRepositoryProvider).updateChoferProfile(updated);
@@ -416,9 +489,16 @@ class _ConductoresViewState extends ConsumerState<ConductoresView> {
 class _DriverEditForm extends StatefulWidget {
   final UserModel chofer;
   final CompanyConfigModel? config;
+  final List<VehicleModel> tractocamiones;
   final Function(UserModel) onSaved;
 
-  const _DriverEditForm({required this.chofer, this.config, required this.onSaved, super.key});
+  const _DriverEditForm({
+    required this.chofer,
+    this.config,
+    required this.tractocamiones,
+    required this.onSaved,
+    super.key,
+  });
 
   @override
   State<_DriverEditForm> createState() => _DriverEditFormState();
@@ -439,6 +519,11 @@ class _DriverEditFormState extends State<_DriverEditForm> {
   late Map<String, bool> _toggles;
   DateTime? _fechaVencimientoLicencia;
   DateTime? _fechaVencimientoCedula;
+  String? _patenteAsignada;
+  late String _estadoLaboral;
+  DateTime? _ausenciaDesde;
+  DateTime? _ausenciaHasta;
+  late TextEditingController _motivoAusenciaController;
 
   @override
   void initState() {
@@ -447,6 +532,16 @@ class _DriverEditFormState extends State<_DriverEditForm> {
     _rutController = TextEditingController(text: c.rut);
     _fechaVencimientoLicencia = c.fechaVencimientoLicencia;
     _fechaVencimientoCedula = c.fechaVencimientoCedula;
+    _patenteAsignada = c.patenteAsignada?.trim().isNotEmpty == true ? c.patenteAsignada!.trim() : null;
+    if (_patenteAsignada != null && !widget.tractocamiones.any((v) => v.patente == _patenteAsignada)) {
+      _patenteAsignada = null;
+    }
+    _estadoLaboral = const ['activo', 'vacaciones', 'licencia_medica', 'permiso'].contains(c.estadoLaboral)
+        ? c.estadoLaboral
+        : 'activo';
+    _ausenciaDesde = c.ausenciaDesde;
+    _ausenciaHasta = c.ausenciaHasta;
+    _motivoAusenciaController = TextEditingController(text: c.motivoAusencia ?? '');
     _sueldoController = TextEditingController(text: (c.sueldoBase ?? widget.config?.sueldoMinimo ?? 539000).toInt().toString());
     _viaticoLocalController = TextEditingController(text: (c.montoViaticoLocal ?? 6500).toInt().toString());
     _viaticoLargoController = TextEditingController(text: (c.montoViaticoLargo ?? 10000).toInt().toString());
@@ -474,6 +569,7 @@ class _DriverEditFormState extends State<_DriverEditForm> {
     _viaticoLargoController.dispose();
     _tasaAFPController.dispose();
     _tasaSaludController.dispose();
+    _motivoAusenciaController.dispose();
     super.dispose();
   }
 
@@ -572,6 +668,102 @@ class _DriverEditFormState extends State<_DriverEditForm> {
             ],
           ),
 
+          const SizedBox(height: 24),
+          _section('UNIDAD HABITUAL ASIGNADA'),
+          DropdownButtonFormField<String?>(
+            initialValue: _patenteAsignada,
+            dropdownColor: context.palette.bgSurface,
+            style: TextStyle(color: context.palette.textPrimary),
+            decoration: _fieldDeco('Tractocamión Asignado', Icons.local_shipping_outlined),
+            items: [
+              const DropdownMenuItem<String?>(
+                value: null,
+                child: Text('Sin unidad fija asignada'),
+              ),
+              ...widget.tractocamiones.map((v) {
+                final details = [v.marca, v.modelo].whereType<String>().where((s) => s.trim().isNotEmpty).join(' ');
+                final label = details.isNotEmpty ? '$details · ${v.patente}' : v.patente;
+                return DropdownMenuItem<String?>(
+                  value: v.patente,
+                  child: Text(label, overflow: TextOverflow.ellipsis),
+                );
+              }),
+            ],
+            onChanged: (val) => setState(() => _patenteAsignada = val),
+          ),
+
+          const SizedBox(height: 24),
+          _section('ESTADO OPERATIVO Y AUSENCIAS'),
+          DropdownButtonFormField<String>(
+            initialValue: _estadoLaboral,
+            dropdownColor: context.palette.bgSurface,
+            style: TextStyle(color: context.palette.textPrimary),
+            decoration: _fieldDeco('Estado Laboral', Icons.event_available_outlined),
+            items: const [
+              DropdownMenuItem(value: 'activo', child: Text('Activo')),
+              DropdownMenuItem(value: 'vacaciones', child: Text('Vacaciones')),
+              DropdownMenuItem(value: 'licencia_medica', child: Text('Licencia Médica')),
+              DropdownMenuItem(value: 'permiso', child: Text('Permiso')),
+            ],
+            onChanged: (val) {
+              if (val == null) return;
+              setState(() {
+                _estadoLaboral = val;
+                if (val == 'activo') {
+                  _ausenciaDesde = null;
+                  _ausenciaHasta = null;
+                  _motivoAusenciaController.clear();
+                }
+              });
+            },
+          ),
+          if (_estadoLaboral != 'activo') ...[
+            const SizedBox(height: 12),
+            Row(
+              children: [
+                Expanded(
+                  child: _datePickerTile(
+                    title: 'Ausencia Desde *',
+                    date: _ausenciaDesde,
+                    onPick: () async {
+                      final picked = await showDatePicker(
+                        context: context,
+                        initialDate: _ausenciaDesde ?? DateTime.now(),
+                        firstDate: DateTime(2020),
+                        lastDate: DateTime(2040),
+                      );
+                      if (picked != null) setState(() => _ausenciaDesde = picked);
+                    },
+                  ),
+                ),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: _datePickerTile(
+                    title: 'Ausencia Hasta *',
+                    date: _ausenciaHasta,
+                    onPick: () async {
+                      final picked = await showDatePicker(
+                        context: context,
+                        initialDate: _ausenciaHasta ?? _ausenciaDesde ?? DateTime.now().add(const Duration(days: 7)),
+                        firstDate: DateTime(2020),
+                        lastDate: DateTime(2040),
+                      );
+                      if (picked != null) setState(() => _ausenciaHasta = picked);
+                    },
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 12),
+            _input(
+              'Observación / Motivo (opcional)',
+              _motivoAusenciaController,
+              Icons.notes_outlined,
+              keyboardType: TextInputType.text,
+            ),
+          ],
+
+          const SizedBox(height: 24),
           _section('CONFIGURACIÓN DE VIÁTICOS'),
           _input(r'Monto Local ($)', _viaticoLocalController, Icons.location_on_outlined),
           SizedBox(height: 16),
@@ -650,6 +842,27 @@ class _DriverEditFormState extends State<_DriverEditForm> {
 
   void _save() {
     if (_formKey.currentState!.validate()) {
+      if (_estadoLaboral != 'activo') {
+        if (_ausenciaDesde == null || _ausenciaHasta == null) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(
+              content: Text('Debes seleccionar fechas Desde y Hasta para registrar una ausencia.'),
+              backgroundColor: Colors.orange,
+            ),
+          );
+          return;
+        }
+        if (_ausenciaHasta!.isBefore(_ausenciaDesde!)) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(
+              content: Text('La fecha Hasta no puede ser anterior a la fecha Desde.'),
+              backgroundColor: Colors.orange,
+            ),
+          );
+          return;
+        }
+      }
+
       final updated = UserModel(
         uid: widget.chofer.uid,
         idEmpresa: widget.chofer.idEmpresa,
@@ -667,9 +880,17 @@ class _DriverEditFormState extends State<_DriverEditForm> {
         baseImponible: _baseImponible,
         empresaAsumeLeyes: _empresaAsumeLeyes,
         configuracionPagos: _toggles,
+        patenteAsignada: _patenteAsignada,
+        fcmToken: widget.chofer.fcmToken,
         fechaVencimientoLicencia: _fechaVencimientoLicencia,
         fechaVencimientoCedula: _fechaVencimientoCedula,
         fotoPerfilUrl: widget.chofer.fotoPerfilUrl,
+        estadoLaboral: _estadoLaboral,
+        ausenciaDesde: _estadoLaboral == 'activo' ? null : _ausenciaDesde,
+        ausenciaHasta: _estadoLaboral == 'activo' ? null : _ausenciaHasta,
+        motivoAusencia: _estadoLaboral == 'activo'
+            ? null
+            : (_motivoAusenciaController.text.trim().isEmpty ? null : _motivoAusenciaController.text.trim()),
       );
       widget.onSaved(updated);
     }

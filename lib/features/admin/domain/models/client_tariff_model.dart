@@ -1,0 +1,171 @@
+class ContractedRouteTariff {
+  final String id;
+  final String nombreTramo;
+  final String origen;
+  final String clientePlanta;
+  final String destino;
+  final String tipoOperacion; // 'importacion' | 'exportacion' | 'carga_general'
+  final double tarifaFlete;
+  final double comisionConductor;
+  final double peajesEstimados;
+
+  const ContractedRouteTariff({
+    required this.id,
+    required this.nombreTramo,
+    required this.origen,
+    required this.clientePlanta,
+    required this.destino,
+    this.tipoOperacion = 'carga_general',
+    this.tarifaFlete = 0.0,
+    this.comisionConductor = 0.0,
+    this.peajesEstimados = 0.0,
+  });
+
+  factory ContractedRouteTariff.fromMap(Map<String, dynamic> map) {
+    return ContractedRouteTariff(
+      id: (map['id'] ?? '').toString(),
+      nombreTramo: (map['nombreTramo'] ?? '').toString(),
+      origen: (map['origen'] ?? '').toString(),
+      clientePlanta: (map['clientePlanta'] ?? '').toString(),
+      destino: (map['destino'] ?? '').toString(),
+      tipoOperacion: (map['tipoOperacion'] as String?)?.trim().isNotEmpty == true
+          ? (map['tipoOperacion'] as String).trim()
+          : 'carga_general',
+      tarifaFlete: (map['tarifaFlete'] as num?)?.toDouble() ?? 0.0,
+      comisionConductor: (map['comisionConductor'] as num?)?.toDouble() ?? 0.0,
+      peajesEstimados: (map['peajesEstimados'] as num?)?.toDouble() ?? 0.0,
+    );
+  }
+
+  Map<String, dynamic> toMap() {
+    return {
+      'id': id,
+      'nombreTramo': nombreTramo,
+      'origen': origen,
+      'clientePlanta': clientePlanta,
+      'destino': destino,
+      'tipoOperacion': tipoOperacion,
+      'tarifaFlete': tarifaFlete,
+      'comisionConductor': comisionConductor,
+      'peajesEstimados': peajesEstimados,
+    };
+  }
+
+  ContractedRouteTariff copyWith({
+    String? id,
+    String? nombreTramo,
+    String? origen,
+    String? clientePlanta,
+    String? destino,
+    String? tipoOperacion,
+    double? tarifaFlete,
+    double? comisionConductor,
+    double? peajesEstimados,
+  }) {
+    return ContractedRouteTariff(
+      id: id ?? this.id,
+      nombreTramo: nombreTramo ?? this.nombreTramo,
+      origen: origen ?? this.origen,
+      clientePlanta: clientePlanta ?? this.clientePlanta,
+      destino: destino ?? this.destino,
+      tipoOperacion: tipoOperacion ?? this.tipoOperacion,
+      tarifaFlete: tarifaFlete ?? this.tarifaFlete,
+      comisionConductor: comisionConductor ?? this.comisionConductor,
+      peajesEstimados: peajesEstimados ?? this.peajesEstimados,
+    );
+  }
+}
+
+class ClientTariffModel {
+  final String id;
+  final String idEmpresa;
+  final String razonSocial;
+  final String rut;
+  final String contactoNombre;
+  final String contactoTelefono;
+  final List<String> geocercasAsociadas;
+  final bool aplicaSobreestadia;
+  final double horasLibresSobreestadia;
+  final double valorHoraSobreestadia;
+  final List<ContractedRouteTariff> tramosContratados;
+
+  const ClientTariffModel({
+    required this.id,
+    required this.idEmpresa,
+    required this.razonSocial,
+    this.rut = '',
+    this.contactoNombre = '',
+    this.contactoTelefono = '',
+    this.geocercasAsociadas = const [],
+    this.aplicaSobreestadia = false,
+    this.horasLibresSobreestadia = 2.0,
+    this.valorHoraSobreestadia = 0.0,
+    this.tramosContratados = const [],
+  });
+
+  factory ClientTariffModel.fromMap(Map<String, dynamic> map, String documentId) {
+    final rawGeos = (map['geocercasAsociadas'] as List?) ?? const [];
+    final rawTramos = (map['tramosContratados'] as List?) ?? const [];
+    return ClientTariffModel(
+      id: documentId,
+      idEmpresa: (map['idEmpresa'] ?? '').toString(),
+      razonSocial: (map['razonSocial'] ?? map['nombre'] ?? '').toString(),
+      rut: (map['rut'] ?? '').toString(),
+      contactoNombre: (map['contactoNombre'] ?? '').toString(),
+      contactoTelefono: (map['contactoTelefono'] ?? '').toString(),
+      geocercasAsociadas: rawGeos.map((e) => e.toString()).where((s) => s.trim().isNotEmpty).toList(),
+      aplicaSobreestadia: map['aplicaSobreestadia'] as bool? ?? false,
+      horasLibresSobreestadia: (map['horasLibresSobreestadia'] as num?)?.toDouble() ?? 2.0,
+      valorHoraSobreestadia: (map['valorHoraSobreestadia'] as num?)?.toDouble() ?? 0.0,
+      tramosContratados: rawTramos
+          .whereType<Map>()
+          .map((m) => ContractedRouteTariff.fromMap(Map<String, dynamic>.from(m)))
+          .toList(),
+    );
+  }
+
+  Map<String, dynamic> toMap() {
+    return {
+      'idEmpresa': idEmpresa,
+      'razonSocial': razonSocial,
+      'nombre': razonSocial,
+      'rut': rut,
+      'contactoNombre': contactoNombre,
+      'contactoTelefono': contactoTelefono,
+      'geocercasAsociadas': geocercasAsociadas,
+      'aplicaSobreestadia': aplicaSobreestadia,
+      'horasLibresSobreestadia': horasLibresSobreestadia,
+      'valorHoraSobreestadia': valorHoraSobreestadia,
+      'tramosContratados': tramosContratados.map((t) => t.toMap()).toList(),
+    };
+  }
+
+  ClientTariffModel copyWith({
+    String? id,
+    String? idEmpresa,
+    String? razonSocial,
+    String? rut,
+    String? contactoNombre,
+    String? contactoTelefono,
+    List<String>? geocercasAsociadas,
+    bool? aplicaSobreestadia,
+    double? horasLibresSobreestadia,
+    double? valorHoraSobreestadia,
+    List<ContractedRouteTariff>? tramosContratados,
+  }) {
+    return ClientTariffModel(
+      id: id ?? this.id,
+      idEmpresa: idEmpresa ?? this.idEmpresa,
+      razonSocial: razonSocial ?? this.razonSocial,
+      rut: rut ?? this.rut,
+      contactoNombre: contactoNombre ?? this.contactoNombre,
+      contactoTelefono: contactoTelefono ?? this.contactoTelefono,
+      geocercasAsociadas: geocercasAsociadas ?? this.geocercasAsociadas,
+      aplicaSobreestadia: aplicaSobreestadia ?? this.aplicaSobreestadia,
+      horasLibresSobreestadia: horasLibresSobreestadia ?? this.horasLibresSobreestadia,
+      valorHoraSobreestadia: valorHoraSobreestadia ?? this.valorHoraSobreestadia,
+      tramosContratados: tramosContratados ?? this.tramosContratados,
+    );
+  }
+}
+

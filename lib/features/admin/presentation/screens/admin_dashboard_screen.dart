@@ -20,6 +20,7 @@ import 'package:bitacora/features/admin/presentation/widgets/service_requests_in
 import 'package:bitacora/features/admin/presentation/widgets/mantenimiento_admin_view.dart';
 import 'package:bitacora/features/admin/presentation/widgets/fuel_performance_view.dart';
 import 'package:bitacora/features/admin/presentation/screens/cotizador_screen.dart';
+import 'package:bitacora/features/admin/presentation/widgets/clientes_tarifario_view.dart';
 import 'package:bitacora/features/admin/presentation/providers/admin_provider.dart';
 import 'package:bitacora/features/admin/domain/services/cierre_mensual_service.dart';
 import 'package:intl/intl.dart';
@@ -312,6 +313,7 @@ class _AdminDashboardScreenState extends ConsumerState<AdminDashboardScreen> {
       (Icons.local_gas_station, 'Rendimiento & Diésel', 0),
       (Icons.cloud_sync_outlined, 'Ziyu / Proformas', 0),
       (Icons.calculate_outlined, 'Cotizador', 0),
+      (Icons.business_center_outlined, 'Clientes & Tarifario', 0),
       (Icons.receipt_outlined, 'Liquidaciones', 0),
       (Icons.payments_outlined, 'Remuneraciones', 0),
       (Icons.receipt_long_outlined, 'Viáticos', pendientesCount),
@@ -418,7 +420,7 @@ class _AdminDashboardScreenState extends ConsumerState<AdminDashboardScreen> {
 
   Widget _buildMainContent() {
     return IndexedStack(
-      index: _selectedIndex.clamp(0, 16),
+      index: _selectedIndex.clamp(0, 17),
       children: const [
         KpiDashboardView(),
         MonthlyReportsView(),
@@ -428,6 +430,7 @@ class _AdminDashboardScreenState extends ConsumerState<AdminDashboardScreen> {
         FuelPerformanceView(),
         ZiyuConciliationView(),
         CotizadorScreen(),
+        ClientesTarifarioView(),
         LiquidacionesAdminView(),
         RemuneracionesView(),
         ViaticosAdminView(),
