@@ -421,32 +421,67 @@ class _AdminDashboardScreenState extends ConsumerState<AdminDashboardScreen> {
   }
 
   Widget _buildMainContent() {
-    return IndexedStack(
-      index: _selectedIndex.clamp(0, 18),
-      children: [
-        const KpiDashboardView(),
-        DispatchCentralView(
-          onOpenControlTower: () => setState(() => _selectedIndex = 2),
-        ),
-        const ControlTowerView(),
-        const ServiceRequestsInboxView(),
-        const FleetAnnouncementsAdminView(),
-        const ClientesTarifarioView(),
-        const CotizadorScreen(),
-        const ZiyuConciliationView(),
-        const ViaticosAdminView(),
-        const FlotaAdminView(),
-        const ConductoresView(),
-        const MantenimientoAdminView(),
-        const LiquidacionesAdminView(),
-        const RemuneracionesView(),
-        const FuelPerformanceView(),
-        const AnalyticsView(),
-        const DriverEfficiencyMatrixView(),
-        const MonthlyReportsView(),
-        const ConfigAdminView(),
-      ],
-    );
+    return _buildActiveView(_selectedIndex.clamp(0, 18));
+  }
+
+  Widget _buildActiveView(int index) {
+    switch (index) {
+      case 0:
+        return const KpiDashboardView();
+      case 1:
+        return DispatchCentralView(
+          onOpenControlTower: () {
+            final targetPlate = ref.read(selectedControlTowerPlateProvider);
+            setState(() => _selectedIndex = 2);
+            if (targetPlate != null && targetPlate.trim().isNotEmpty) {
+              WidgetsBinding.instance.addPostFrameCallback((_) {
+                if (!mounted) return;
+                ref.read(selectedControlTowerPlateProvider.notifier).state = null;
+                Future.delayed(const Duration(milliseconds: 350), () {
+                  if (!mounted || _selectedIndex != 2) return;
+                  ref.read(selectedControlTowerPlateProvider.notifier).state = targetPlate;
+                });
+              });
+            }
+          },
+        );
+      case 2:
+        return const ControlTowerView();
+      case 3:
+        return const ServiceRequestsInboxView();
+      case 4:
+        return const FleetAnnouncementsAdminView();
+      case 5:
+        return const ClientesTarifarioView();
+      case 6:
+        return const CotizadorScreen();
+      case 7:
+        return const ZiyuConciliationView();
+      case 8:
+        return const ViaticosAdminView();
+      case 9:
+        return const FlotaAdminView();
+      case 10:
+        return const ConductoresView();
+      case 11:
+        return const MantenimientoAdminView();
+      case 12:
+        return const LiquidacionesAdminView();
+      case 13:
+        return const RemuneracionesView();
+      case 14:
+        return const FuelPerformanceView();
+      case 15:
+        return const AnalyticsView();
+      case 16:
+        return const DriverEfficiencyMatrixView();
+      case 17:
+        return const MonthlyReportsView();
+      case 18:
+        return const ConfigAdminView();
+      default:
+        return const KpiDashboardView();
+    }
   }
 }
 

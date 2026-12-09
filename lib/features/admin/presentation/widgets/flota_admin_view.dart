@@ -8,6 +8,7 @@ import 'package:bitacora/features/auth/presentation/providers/auth_provider.dart
 
 import 'package:bitacora/features/trips/domain/models/vehicle_model.dart';
 import 'package:bitacora/features/trips/domain/models/vehicle_spec_catalog.dart';
+import 'package:bitacora/features/trips/presentation/widgets/axle_schematic_widget.dart';
 import 'package:bitacora/core/theme/app_theme.dart';
 
 
@@ -488,9 +489,7 @@ class _FlotaAdminViewState extends ConsumerState<FlotaAdminView> {
     }
 
     // Específicos por subtipo de rampla
-    final selectedContCaps = ((existingSpecs['capacidadesContenedor'] as List?) ?? const [])
-        .map((e) => e.toString())
-        .toSet();
+    final selectedContCaps = VehicleSpecCatalog.getContainerConfigs(existingSpecs).toSet();
     String enganchePortacont = VehicleSpecCatalog.enganchesPortacontenedor.contains(existingSpecs['tipoEnganche'])
         ? existingSpecs['tipoEnganche'].toString()
         : VehicleSpecCatalog.enganchesPortacontenedor.first;
@@ -708,12 +707,68 @@ class _FlotaAdminViewState extends ConsumerState<FlotaAdminView> {
                         ...VehicleSpecCatalog.configuracionesEjesMop.entries.map(
                           (e) => DropdownMenuItem<String?>(
                             value: e.key,
-                            child: Text(e.value, overflow: TextOverflow.ellipsis),
+                            child: Row(
+                              children: [
+                                TrailerAxleSchematic(mopCode: e.key, compact: true),
+                                const SizedBox(width: 8),
+                                Expanded(
+                                  child: Text(e.value, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 12)),
+                                ),
+                              ],
+                            ),
                           ),
                         ),
                       ],
-                      onChanged: (v) => setDialogState(() => selectedEjesMop = v),
+                      onChanged: (v) => setDialogState(() {
+                        selectedEjesMop = v;
+                        final syncedAxles = VehicleSpecCatalog.axlesForMopTrailer(v);
+                        if (syncedAxles != null) {
+                          ejesCtrl.text = syncedAxles.toString();
+                        }
+                      }),
                     ),
+                    if (selectedEjesMop != null) ...[
+                      const SizedBox(height: 8),
+                      Container(
+                        padding: const EdgeInsets.all(10),
+                        decoration: BoxDecoration(
+                          color: ctx.palette.bgSurfaceElevated,
+                          borderRadius: BorderRadius.circular(10),
+                          border: Border.all(color: ctx.palette.borderSubtle),
+                        ),
+                        child: Row(
+                          children: [
+                            TrailerAxleSchematic(mopCode: selectedEjesMop, compact: false),
+                            const SizedBox(width: 12),
+                            Expanded(
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Text(
+                                    'Guía Visual MOP · $selectedEjesMop',
+                                    style: TextStyle(
+                                      color: ctx.palette.textPrimary,
+                                      fontSize: 11.5,
+                                      fontWeight: FontWeight.w700,
+                                    ),
+                                  ),
+                                  const SizedBox(height: 3),
+                                  Text(
+                                    VehicleSpecCatalog.configuracionesEjesMop[selectedEjesMop] ?? '',
+                                    style: TextStyle(color: ctx.palette.textSecondary, fontSize: 11),
+                                  ),
+                                  const SizedBox(height: 2),
+                                  Text(
+                                    'Doble barra = Rodado doble · Perno rey a la izq.',
+                                    style: TextStyle(color: ctx.palette.textMuted, fontSize: 10),
+                                  ),
+                                ],
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ],
                     SwitchListTile(
                       contentPadding: EdgeInsets.zero,
                       dense: true,
@@ -753,6 +808,10 @@ class _FlotaAdminViewState extends ConsumerState<FlotaAdminView> {
                           );
                         }).toList(),
                       ),
+                      if (selectedContCaps.isNotEmpty) ...[
+                        const SizedBox(height: 8),
+                        ContainerLoadSchematic(configurations: selectedContCaps.toList()),
+                      ],
                       const SizedBox(height: 10),
                       _compactDropdown<String>(
                         ctx,
@@ -824,6 +883,41 @@ class _FlotaAdminViewState extends ConsumerState<FlotaAdminView> {
                           );
                         }).toList(),
                       ),
+                      if (pinasTwistLocks || cargasPlanaSel.contains('Contenedores')) ...[
+                        const SizedBox(height: 12),
+                        Text(
+                          'Configuraciones de Contenedor (Plana con Piñas)',
+                          style: TextStyle(
+                            color: ctx.palette.accentText,
+                            fontSize: 12,
+                            fontWeight: FontWeight.w700,
+                          ),
+                        ),
+                        const SizedBox(height: 6),
+                        Wrap(
+                          spacing: 6,
+                          runSpacing: 6,
+                          children: VehicleSpecCatalog.configuracionesContenedor.map((c) {
+                            final sel = selectedContCaps.contains(c);
+                            return FilterChip(
+                              label: Text(c, style: const TextStyle(fontSize: 11.5)),
+                              selected: sel,
+                              selectedColor: ctx.palette.accentSoft,
+                              onSelected: (v) => setDialogState(() {
+                                if (v) {
+                                  selectedContCaps.add(c);
+                                } else {
+                                  selectedContCaps.remove(c);
+                                }
+                              }),
+                            );
+                          }).toList(),
+                        ),
+                        if (selectedContCaps.isNotEmpty) ...[
+                          const SizedBox(height: 8),
+                          ContainerLoadSchematic(configurations: selectedContCaps.toList()),
+                        ],
+                      ],
                     ] else if (selectedSubtipo == 'Furgón / Cerrado') ...[
                       Row(
                         children: [
@@ -1072,6 +1166,7 @@ class _FlotaAdminViewState extends ConsumerState<FlotaAdminView> {
                 }
                 if (selectedSubtipo == 'Portacontenedor') {
                   specs['capacidadesContenedor'] = selectedContCaps.toList();
+                  specs['configuracionesContenedor'] = selectedContCaps.toList();
                   specs['tipoEnganche'] = enganchePortacont;
                   specs['extensible'] = extensible;
                   specs['soporteReeferGenset'] = soporteGenset;
@@ -1085,6 +1180,13 @@ class _FlotaAdminViewState extends ConsumerState<FlotaAdminView> {
                   specs['pinasTwistLocks'] = pinasTwistLocks;
                   specs['siderEncarpado'] = siderEncarpado;
                   specs['cargasPermitidas'] = cargasPlanaSel.toList();
+                  if (pinasTwistLocks || cargasPlanaSel.contains('Contenedores')) {
+                    specs['configuracionesContenedor'] = selectedContCaps.toList();
+                    specs['capacidadesContenedor'] = selectedContCaps.toList();
+                  } else {
+                    specs.remove('configuracionesContenedor');
+                    specs.remove('capacidadesContenedor');
+                  }
                 } else if (selectedSubtipo == 'Furgón / Cerrado') {
                   if (int.tryParse(palletsCtrl.text.trim()) != null) {
                     specs['capacidadPallets'] = int.parse(palletsCtrl.text.trim());
@@ -1717,10 +1819,26 @@ class _FlotaAdminViewState extends ConsumerState<FlotaAdminView> {
                                 value: selectedTraccion,
                                 items: [
                                   const DropdownMenuItem<String?>(value: null, child: Text('Sin definir')),
-                                  ...VehicleSpecCatalog.configuracionesTraccion
-                                      .map((s) => DropdownMenuItem<String?>(value: s, child: Text(s))),
+                                  ...VehicleSpecCatalog.configuracionesTraccion.map(
+                                    (s) => DropdownMenuItem<String?>(
+                                      value: s,
+                                      child: Row(
+                                        children: [
+                                          TractorAxleSchematic(traccion: s, compact: true),
+                                          const SizedBox(width: 8),
+                                          Text(s),
+                                        ],
+                                      ),
+                                    ),
+                                  ),
                                 ],
-                                onChanged: (v) => setState(() => selectedTraccion = v),
+                                onChanged: (v) => setState(() {
+                                  selectedTraccion = v;
+                                  final synced = VehicleSpecCatalog.axlesForTraction(v);
+                                  if (synced != null) {
+                                    ejesCtrl.text = synced.toString();
+                                  }
+                                }),
                               ),
                             ),
                             const SizedBox(width: 8),
@@ -1744,11 +1862,63 @@ class _FlotaAdminViewState extends ConsumerState<FlotaAdminView> {
                             label: 'Rodado Eje de Apoyo',
                             value: selectedRodadoApoyo,
                             items: VehicleSpecCatalog.rodadosEjeApoyo
-                                .map((s) => DropdownMenuItem(value: s, child: Text(s)))
+                                .map(
+                                  (s) => DropdownMenuItem(
+                                    value: s,
+                                    child: Row(
+                                      children: [
+                                        TractorAxleSchematic(traccion: '6x2', rodadoEjeApoyo: s, compact: true),
+                                        const SizedBox(width: 8),
+                                        Expanded(child: Text(s, overflow: TextOverflow.ellipsis)),
+                                      ],
+                                    ),
+                                  ),
+                                )
                                 .toList(),
                             onChanged: (v) {
                               if (v != null) setState(() => selectedRodadoApoyo = v);
                             },
+                          ),
+                        ],
+                        if (selectedTraccion != null) ...[
+                          const SizedBox(height: 10),
+                          Container(
+                            padding: const EdgeInsets.all(10),
+                            decoration: BoxDecoration(
+                              color: context.palette.bgSurfaceElevated,
+                              borderRadius: BorderRadius.circular(10),
+                              border: Border.all(color: context.palette.borderSubtle),
+                            ),
+                            child: Row(
+                              children: [
+                                TractorAxleSchematic(
+                                  traccion: selectedTraccion,
+                                  rodadoEjeApoyo: selectedTraccion == '6x2' ? selectedRodadoApoyo : null,
+                                  compact: false,
+                                ),
+                                const SizedBox(width: 12),
+                                Expanded(
+                                  child: Column(
+                                    crossAxisAlignment: CrossAxisAlignment.start,
+                                    children: [
+                                      Text(
+                                        'Guía Visual de Ejes · $selectedTraccion',
+                                        style: TextStyle(
+                                          color: context.palette.textPrimary,
+                                          fontSize: 11.5,
+                                          fontWeight: FontWeight.w700,
+                                        ),
+                                      ),
+                                      const SizedBox(height: 3),
+                                      Text(
+                                        'Ámbar = Eje tractor · Doble barra = Rodado doble',
+                                        style: TextStyle(color: context.palette.textSecondary, fontSize: 10.5),
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                              ],
+                            ),
                           ),
                         ],
                         _compactSwitch(context, 'Toma de Fuerza (PTO)', tomaFuerzaPto,
@@ -1767,10 +1937,26 @@ class _FlotaAdminViewState extends ConsumerState<FlotaAdminView> {
                                 value: selectedTraccion,
                                 items: [
                                   const DropdownMenuItem<String?>(value: null, child: Text('Sin definir')),
-                                  ...VehicleSpecCatalog.configuracionesTraccion
-                                      .map((s) => DropdownMenuItem<String?>(value: s, child: Text(s))),
+                                  ...VehicleSpecCatalog.configuracionesTraccion.map(
+                                    (s) => DropdownMenuItem<String?>(
+                                      value: s,
+                                      child: Row(
+                                        children: [
+                                          TractorAxleSchematic(traccion: s, compact: true),
+                                          const SizedBox(width: 8),
+                                          Text(s),
+                                        ],
+                                      ),
+                                    ),
+                                  ),
                                 ],
-                                onChanged: (v) => setState(() => selectedTraccion = v),
+                                onChanged: (v) => setState(() {
+                                  selectedTraccion = v;
+                                  final synced = VehicleSpecCatalog.axlesForTraction(v);
+                                  if (synced != null) {
+                                    ejesCtrl.text = synced.toString();
+                                  }
+                                }),
                               ),
                             ),
                             const SizedBox(width: 8),

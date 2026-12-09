@@ -1,0 +1,429 @@
+import 'package:flutter/material.dart';
+import '../../../../core/theme/app_theme.dart';
+import '../../../trips/domain/models/vehicle_model.dart';
+import '../../../trips/domain/models/vehicle_spec_catalog.dart';
+import '../../../trips/domain/services/container_validator.dart';
+
+/// Opción evaluada de unidad motorizada para el selector inteligente en cabina.
+class SmartUnitOption {
+  final VehicleModel vehicle;
+  final bool isHabitual;
+  final bool isAvailable;
+  final String? blockReason;
+
+  const SmartUnitOption({
+    required this.vehicle,
+    required this.isHabitual,
+    required this.isAvailable,
+    this.blockReason,
+  });
+}
+
+/// Lógica pura (sin dependencias de Firestore/UI) para ordenar tractocamiones,
+/// priorizar ramplas y validar contenedores ISO 6346 en cabina.
+class SmartUnitSelectorLogic {
+  static String normalizePlate(String? plate) =>
+      (plate ?? '').trim().toUpperCase().replaceAll(RegExp(r'[^A-Z0-9]'), '');
+
+  /// Ordena los motorizados (`tipoUnidad == 'tractocamion'`) estrictamente así:
+  /// 1) `habitualPlate` en Posición #1 (disponible o bloqueada con su motivo).
+  /// 2) Resto de motorizados con `estadoOperativo == 'disponible'` y sin otro turno/viaje activo.
+  /// 3) Unidades en taller, fuera de servicio u ocupadas por otro conductor (bloqueadas).
+  static List<SmartUnitOption> sortMotorizedUnits({
+    required List<VehicleModel> vehicles,
+    required String? habitualPlate,
+    Map<String, String> occupiedPlatesByDriver = const {},
+  }) {
+    final normHabitual = normalizePlate(habitualPlate);
+    final normOccupied = <String, String>{};
+    for (final entry in occupiedPlatesByDriver.entries) {
+      final k = normalizePlate(entry.key);
+      if (k.isNotEmpty) normOccupied[k] = entry.value;
+    }
+
+    final options = <SmartUnitOption>[];
+    for (final v in vehicles) {
+      if (!v.isTractocamion) continue;
+      final normPlate = normalizePlate(v.patente);
+      final isHabitual = normHabitual.isNotEmpty && normPlate == normHabitual;
+
+      String? blockReason;
+      if (v.estadoOperativo == 'en_taller') {
+        blockReason = 'En taller';
+      } else if (v.estadoOperativo == 'fuera_servicio') {
+        blockReason = 'Fuera de servicio';
+      } else if (normOccupied.containsKey(normPlate)) {
+        final driverName = normOccupied[normPlate]!.trim();
+        blockReason = driverName.isNotEmpty
+            ? 'En ruta con $driverName'
+            : 'En ruta con otro conductor';
+      }
+
+      options.add(
+        SmartUnitOption(
+          vehicle: v,
+          isHabitual: isHabitual,
+          isAvailable: blockReason == null,
+          blockReason: blockReason,
+        ),
+      );
+    }
+
+    options.sort((a, b) {
+      if (a.isHabitual != b.isHabitual) return a.isHabitual ? -1 : 1;
+      if (a.isAvailable != b.isAvailable) return a.isAvailable ? -1 : 1;
+      return a.vehicle.patente.compareTo(b.vehicle.patente);
+    });
+
+    return options;
+  }
+
+  /// Retorna la primera unidad disponible sugerida (priorizando la habitual si está libre).
+  static VehicleModel? pickDefaultTractor(List<SmartUnitOption> options) {
+    final habitualAvail = options.where((o) => o.isHabitual && o.isAvailable).firstOrNull;
+    if (habitualAvail != null) return habitualAvail.vehicle;
+    return null;
+  }
+
+  /// Prioriza ramplas disponibles (`tipoUnidad == 'semirremolque'`):
+  /// 1) Vinculada al tracto seleccionado (`tractoVinculadoPatente`).
+  /// 2) Pool / Relevos (sin vinculación fija).
+  /// 3) Otras ramplas disponibles.
+  static List<VehicleModel> sortTrailersForTractor({
+    required List<VehicleModel> vehicles,
+    required String? selectedTractorPlate,
+  }) {
+    final normTractor = normalizePlate(selectedTractorPlate);
+    final trailers = vehicles
+        .where((v) => v.isSemirremolque && v.estadoOperativo == 'disponible')
+        .toList();
+
+    int rank(VehicleModel t) {
+      final linked = normalizePlate(t.tractoVinculadoPatente);
+      if (normTractor.isNotEmpty && linked == normTractor) return 0;
+      if (linked.isEmpty) return 1;
+      return 2;
+    }
+
+    trailers.sort((a, b) {
+      final ra = rank(a);
+      final rb = rank(b);
+      if (ra != rb) return ra.compareTo(rb);
+      return a.patente.compareTo(b.patente);
+    });
+
+    return trailers;
+  }
+
+  /// Valida formato ISO 6346 obligatorio (`4 letras + 7 dígitos` + dígito verificador).
+  static String? validateExportContainer(String? input) {
+    return ContainerValidator.validateRequired(input);
+  }
+}
+
+/// Selector inteligente reutilizable para Cabina Conductor (Inicio de Jornada y Viaje Manual).
+class SmartUnitSelector extends StatelessWidget {
+  final List<VehicleModel> vehicles;
+  final String? habitualPlate;
+  final Map<String, String> occupiedPlatesByDriver;
+  final String? selectedTractorPlate;
+  final String? selectedTrailerPlate;
+  final bool showTrailerSelector;
+  final void Function(VehicleModel? tractor, VehicleModel? trailer) onChanged;
+
+  const SmartUnitSelector({
+    super.key,
+    required this.vehicles,
+    required this.habitualPlate,
+    this.occupiedPlatesByDriver = const {},
+    required this.selectedTractorPlate,
+    this.selectedTrailerPlate,
+    this.showTrailerSelector = true,
+    required this.onChanged,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final options = SmartUnitSelectorLogic.sortMotorizedUnits(
+      vehicles: vehicles,
+      habitualPlate: habitualPlate,
+      occupiedPlatesByDriver: occupiedPlatesByDriver,
+    );
+
+    final normSelected = SmartUnitSelectorLogic.normalizePlate(selectedTractorPlate);
+    final selectedTractor = options
+        .where((o) => SmartUnitSelectorLogic.normalizePlate(o.vehicle.patente) == normSelected)
+        .map((o) => o.vehicle)
+        .firstOrNull;
+
+    final trailers = showTrailerSelector
+        ? SmartUnitSelectorLogic.sortTrailersForTractor(
+            vehicles: vehicles,
+            selectedTractorPlate: selectedTractor?.patente ?? selectedTractorPlate,
+          )
+        : const <VehicleModel>[];
+
+    final normTrailer = SmartUnitSelectorLogic.normalizePlate(selectedTrailerPlate);
+    final selectedTrailer = trailers
+        .where((t) => SmartUnitSelectorLogic.normalizePlate(t.patente) == normTrailer)
+        .firstOrNull;
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        const Text(
+          'UNIDAD MOTORIZADA',
+          style: TextStyle(
+            color: AppColors.textMuted,
+            fontSize: 11,
+            fontWeight: FontWeight.w700,
+            letterSpacing: 1.0,
+          ),
+        ),
+        const SizedBox(height: 8),
+        if (options.isEmpty)
+          Container(
+            width: double.infinity,
+            padding: const EdgeInsets.all(14),
+            decoration: BoxDecoration(
+              color: const Color(0xFF161A22),
+              borderRadius: BorderRadius.circular(12),
+              border: Border.all(color: Colors.amber.withValues(alpha: 0.35)),
+            ),
+            child: const Text(
+              'No hay tractocamiones registrados para tu empresa. Solicita al administrador cargar la flota.',
+              style: TextStyle(color: Colors.amberAccent, fontSize: 12.5),
+            ),
+          )
+        else
+          ...options.map((opt) {
+            final v = opt.vehicle;
+            final isSelected = normSelected.isNotEmpty &&
+                SmartUnitSelectorLogic.normalizePlate(v.patente) == normSelected;
+            final badges = VehicleSpecCatalog.buildVehicleSpecBadges(v);
+            final title = '${v.marca} ${v.modelo}'.trim().isEmpty
+                ? v.patente
+                : '${v.marca} ${v.modelo} · ${v.patente}';
+
+            return Container(
+              margin: const EdgeInsets.only(bottom: 8),
+              decoration: BoxDecoration(
+                color: isSelected
+                    ? AppColors.primary.withValues(alpha: 0.14)
+                    : (opt.isAvailable ? const Color(0xFF161A22) : const Color(0xFF12141A)),
+                borderRadius: BorderRadius.circular(12),
+                border: Border.all(
+                  color: isSelected
+                      ? AppColors.primary
+                      : (opt.isAvailable
+                          ? Colors.white.withValues(alpha: 0.08)
+                          : Colors.redAccent.withValues(alpha: 0.30)),
+                  width: isSelected ? 1.5 : 1,
+                ),
+              ),
+              child: InkWell(
+                borderRadius: BorderRadius.circular(12),
+                onTap: opt.isAvailable
+                    ? () {
+                        // Al cambiar tracto, preseleccionamos su rampla vinculada si existe
+                        final nextTrailers = SmartUnitSelectorLogic.sortTrailersForTractor(
+                          vehicles: vehicles,
+                          selectedTractorPlate: v.patente,
+                        );
+                        final linked = nextTrailers
+                            .where((t) =>
+                                SmartUnitSelectorLogic.normalizePlate(t.tractoVinculadoPatente) ==
+                                SmartUnitSelectorLogic.normalizePlate(v.patente))
+                            .firstOrNull;
+                        onChanged(v, linked ?? selectedTrailer);
+                      }
+                    : null,
+                child: Padding(
+                  padding: const EdgeInsets.all(12),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Row(
+                        children: [
+                          Icon(
+                            opt.isAvailable
+                                ? (isSelected ? Icons.radio_button_checked : Icons.radio_button_off)
+                                : Icons.lock_outline_rounded,
+                            size: 18,
+                            color: opt.isAvailable
+                                ? (isSelected ? AppColors.primary : Colors.white54)
+                                : Colors.redAccent,
+                          ),
+                          const SizedBox(width: 8),
+                          Expanded(
+                            child: Text(
+                              title,
+                              style: TextStyle(
+                                color: opt.isAvailable ? Colors.white : Colors.white54,
+                                fontSize: 13.5,
+                                fontWeight: FontWeight.w700,
+                              ),
+                              overflow: TextOverflow.ellipsis,
+                            ),
+                          ),
+                          if (opt.isHabitual)
+                            Container(
+                              padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
+                              decoration: BoxDecoration(
+                                color: AppColors.primary.withValues(alpha: 0.2),
+                                borderRadius: BorderRadius.circular(6),
+                                border: Border.all(color: AppColors.primary.withValues(alpha: 0.5)),
+                              ),
+                              child: const Text(
+                                'Unidad habitual',
+                                style: TextStyle(
+                                  color: AppColors.primary,
+                                  fontSize: 10,
+                                  fontWeight: FontWeight.w700,
+                                ),
+                              ),
+                            ),
+                        ],
+                      ),
+                      if (!opt.isAvailable && opt.blockReason != null) ...[
+                        const SizedBox(height: 6),
+                        Row(
+                          children: [
+                            const Icon(Icons.warning_amber_rounded, size: 13, color: Colors.redAccent),
+                            const SizedBox(width: 5),
+                            Expanded(
+                              child: Text(
+                                'Bloqueada · ${opt.blockReason}',
+                                style: const TextStyle(
+                                  color: Colors.redAccent,
+                                  fontSize: 11.5,
+                                  fontWeight: FontWeight.w600,
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ],
+                      if (badges.isNotEmpty) ...[
+                        const SizedBox(height: 8),
+                        Wrap(
+                          spacing: 6,
+                          runSpacing: 5,
+                          children: badges
+                              .map(
+                                (b) => Container(
+                                  padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2.5),
+                                  decoration: BoxDecoration(
+                                    color: Colors.white.withValues(alpha: 0.06),
+                                    borderRadius: BorderRadius.circular(6),
+                                    border: Border.all(color: Colors.white.withValues(alpha: 0.10)),
+                                  ),
+                                  child: Text(
+                                    b,
+                                    style: const TextStyle(
+                                      color: Colors.white70,
+                                      fontSize: 10.5,
+                                      fontWeight: FontWeight.w500,
+                                    ),
+                                  ),
+                                ),
+                              )
+                              .toList(),
+                        ),
+                      ],
+                    ],
+                  ),
+                ),
+              ),
+            );
+          }),
+
+        // ── SELECTOR OPCIONAL DE SEMIRREMOLQUE / RAMPLA ──
+        if (showTrailerSelector && trailers.isNotEmpty) ...[
+          const SizedBox(height: 12),
+          const Text(
+            'SEMIRREMOLQUE / RAMPLA (OPCIONAL)',
+            style: TextStyle(
+              color: AppColors.textMuted,
+              fontSize: 11,
+              fontWeight: FontWeight.w700,
+              letterSpacing: 1.0,
+            ),
+          ),
+          const SizedBox(height: 8),
+          DropdownButtonFormField<String?>(
+            initialValue: selectedTrailer?.patente,
+            dropdownColor: const Color(0xFF1A1F2B),
+            style: const TextStyle(color: Colors.white, fontSize: 13),
+            decoration: InputDecoration(
+              filled: true,
+              fillColor: const Color(0xFF161A22),
+              contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+              border: OutlineInputBorder(
+                borderRadius: BorderRadius.circular(10),
+                borderSide: BorderSide(color: Colors.white.withValues(alpha: 0.12)),
+              ),
+              enabledBorder: OutlineInputBorder(
+                borderRadius: BorderRadius.circular(10),
+                borderSide: BorderSide(color: Colors.white.withValues(alpha: 0.12)),
+              ),
+            ),
+            items: [
+              const DropdownMenuItem<String?>(
+                value: null,
+                child: Text('Sin rampla seleccionada', style: TextStyle(color: Colors.white60)),
+              ),
+              ...trailers.map((t) {
+                final linked = SmartUnitSelectorLogic.normalizePlate(t.tractoVinculadoPatente);
+                final isLinked = normSelected.isNotEmpty && linked == normSelected;
+                final tag = isLinked
+                    ? 'Vinculada'
+                    : (linked.isEmpty ? 'Pool / Relevos' : 'De ${t.tractoVinculadoPatente}');
+                final sub = t.subtipoRampla ?? 'Rampla';
+                return DropdownMenuItem<String?>(
+                  value: t.patente,
+                  child: Text(
+                    '${t.patente} · $sub ($tag)',
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                );
+              }),
+            ],
+            onChanged: (patente) {
+              final next = trailers.where((t) => t.patente == patente).firstOrNull;
+              onChanged(selectedTractor, next);
+            },
+          ),
+          if (selectedTrailer != null) ...[
+            const SizedBox(height: 8),
+            Wrap(
+              spacing: 6,
+              runSpacing: 5,
+              children: VehicleSpecCatalog.buildVehicleSpecBadges(selectedTrailer)
+                  .map(
+                    (b) => Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2.5),
+                      decoration: BoxDecoration(
+                        color: AppColors.primary.withValues(alpha: 0.12),
+                        borderRadius: BorderRadius.circular(6),
+                        border: Border.all(color: AppColors.primary.withValues(alpha: 0.35)),
+                      ),
+                      child: Text(
+                        b,
+                        style: const TextStyle(
+                          color: AppColors.primary,
+                          fontSize: 10.5,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                    ),
+                  )
+                  .toList(),
+            ),
+          ],
+        ],
+      ],
+    );
+  }
+}
+

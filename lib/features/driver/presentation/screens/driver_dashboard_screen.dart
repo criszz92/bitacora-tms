@@ -1,6 +1,9 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import '../widgets/end_trip_dialog.dart';
 import '../widgets/end_shift_dialog.dart';
+import '../widgets/smart_unit_selector.dart';
+import '../../../trips/domain/services/container_validator.dart';
 import 'cabin_navigator_screen.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
@@ -30,6 +33,8 @@ import '../../../../core/theme/app_theme.dart';
 import '../../../../core/widgets/glass_container.dart';
 
 class DriverDashboardScreen extends ConsumerWidget {
+  static final Set<String> _notifiedChangeTripIds = <String>{};
+
   const DriverDashboardScreen({super.key});
 
   @override
@@ -269,7 +274,7 @@ class DriverDashboardScreen extends ConsumerWidget {
                       color: Colors.transparent,
                       child: InkWell(
                         borderRadius: BorderRadius.circular(16),
-                        onTap: () => context.push('/start-shift'),
+                        onTap: () => _showSmartStartShiftSheet(context, ref),
                         child: const Row(
                           mainAxisAlignment: MainAxisAlignment.center,
                           children: [
@@ -358,15 +363,39 @@ class DriverDashboardScreen extends ConsumerWidget {
   }
 
   Widget _buildDriverDrawer(BuildContext context, WidgetRef ref) {
-    final user = ref.read(currentUserProfileProvider).value;
+    final user = ref.watch(currentUserProfileProvider).value;
+    final activeShift = ref.watch(activeShiftProvider).value;
+    final activeTrips = ref.watch(activeTripsProvider).value ?? const <TripModel>[];
+    final vehicles = ref.watch(vehiclesProvider).value ?? const <VehicleModel>[];
     final isAdmin = user?.rol == 'ADMIN';
-    
+
     String displayName = 'Conductor';
     String initial = 'C';
     if (user != null && user.nombre.isNotEmpty) {
       final parts = user.nombre.trim().split(RegExp(r'\s+'));
       displayName = parts.length > 1 ? '${parts[0]} ${parts[1]}' : parts[0];
       initial = displayName[0].toUpperCase();
+    }
+
+    // Patente activa ÚNICAMENTE desde jornada abierta o viaje en curso (CERO hardcoding)
+    final shiftPlate = activeShift?.patenteCamion.trim() ?? '';
+    final tripPlate = activeTrips.isNotEmpty ? (activeTrips.first.vehicleId?.trim() ?? '') : '';
+    final activePlate = shiftPlate.isNotEmpty ? shiftPlate : tripPlate;
+
+    String unitSubtitle;
+    bool hasActiveUnit = false;
+    if (activePlate.isNotEmpty) {
+      hasActiveUnit = true;
+      final normActive = SmartUnitSelectorLogic.normalizePlate(activePlate);
+      final matched = vehicles
+          .where((v) => SmartUnitSelectorLogic.normalizePlate(v.patente) == normActive)
+          .firstOrNull;
+      final brandModel = matched != null ? '${matched.marca} ${matched.modelo}'.trim() : '';
+      unitSubtitle = brandModel.isNotEmpty
+          ? '$brandModel · ${activePlate.toUpperCase()}'
+          : activePlate.toUpperCase();
+    } else {
+      unitSubtitle = 'Sin unidad asignada · Jornada cerrada';
     }
 
     return Drawer(
@@ -449,11 +478,11 @@ class DriverDashboardScreen extends ConsumerWidget {
                               ),
                               const SizedBox(height: 3),
                               Text(
-                                'DAF XF 105 · ${(user?.patenteAsignada?.trim().isNotEmpty == true) ? user!.patenteAsignada!.trim() : 'JHBZ64'}',
-                                style: const TextStyle(
-                                  color: AppColors.primary,
+                                unitSubtitle,
+                                style: TextStyle(
+                                  color: hasActiveUnit ? AppColors.primary : AppColors.textSecondary,
                                   fontSize: 12,
-                                  fontWeight: FontWeight.w600,
+                                  fontWeight: hasActiveUnit ? FontWeight.w600 : FontWeight.w500,
                                 ),
                                 overflow: TextOverflow.ellipsis,
                               ),
@@ -899,7 +928,7 @@ class DriverDashboardScreen extends ConsumerWidget {
                       padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
                       visualDensity: VisualDensity.compact,
                     ),
-                    onPressed: () => _showStartMovementOptions(context),
+                    onPressed: () => _showStartMovementOptions(context, ref),
                     icon: const Icon(Icons.add_rounded, size: 16, color: AppColors.primary),
                     label: const Text('Nuevo Movimiento', style: TextStyle(color: AppColors.primary, fontSize: 12, fontWeight: FontWeight.bold)),
                   );
@@ -965,7 +994,7 @@ class DriverDashboardScreen extends ConsumerWidget {
                       color: Colors.transparent,
                       child: InkWell(
                         borderRadius: BorderRadius.circular(14),
-                        onTap: () => _showStartMovementOptions(context),
+                        onTap: () => _showStartMovementOptions(context, ref),
                         child: const Row(
                           mainAxisAlignment: MainAxisAlignment.center,
                           children: [
@@ -995,7 +1024,55 @@ class DriverDashboardScreen extends ConsumerWidget {
     );
   }
 
-  void _showStartMovementOptions(BuildContext context) {
+  void _showStartMovementOptions(BuildContext context, WidgetRef ref) {
+    // Principio Fail-Closed: exigir jornada abierta o viaje asignado desde Web antes de crear movimiento en vivo
+    final activeShift = ref.read(activeShiftProvider).value;
+    final activeTrips = ref.read(activeTripsProvider).value ?? const <TripModel>[];
+    if (activeShift == null && activeTrips.isEmpty) {
+      showDialog(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          backgroundColor: const Color(0xFF161A22),
+          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+          title: const Row(
+            children: [
+              Icon(Icons.lock_clock_outlined, color: AppColors.primary),
+              SizedBox(width: 10),
+              Expanded(
+                child: Text(
+                  'Inicia tu jornada primero',
+                  style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 16),
+                ),
+              ),
+            ],
+          ),
+          content: const Text(
+            'Para iniciar un movimiento en vivo debes abrir tu jornada laboral y seleccionar una unidad real disponible de tu empresa.',
+            style: TextStyle(color: Colors.white70, fontSize: 13.5, height: 1.4),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(ctx),
+              child: const Text('Cancelar', style: TextStyle(color: Colors.white60)),
+            ),
+            ElevatedButton.icon(
+              style: ElevatedButton.styleFrom(
+                backgroundColor: AppColors.primary,
+                foregroundColor: Colors.black,
+              ),
+              onPressed: () {
+                Navigator.pop(ctx);
+                _showSmartStartShiftSheet(context, ref);
+              },
+              icon: const Icon(Icons.play_arrow_rounded, size: 18),
+              label: const Text('Iniciar Jornada', style: TextStyle(fontWeight: FontWeight.bold)),
+            ),
+          ],
+        ),
+      );
+      return;
+    }
+
     showModalBottomSheet(
       context: context,
       backgroundColor: const Color(0xFF1E222B),
@@ -1464,6 +1541,198 @@ class DriverDashboardScreen extends ConsumerWidget {
               ],
             ),
             const SizedBox(height: 10),
+
+            // ── BADGES DE DESPACHO CENTRAL Y RAMPLA ASIGNADA ──
+            if (trip.origenRegistro == 'web_despacho' ||
+                (trip.patenteRemolque != null && trip.patenteRemolque!.trim().isNotEmpty)) ...[
+              Wrap(
+                spacing: 6,
+                runSpacing: 6,
+                children: [
+                  if (trip.origenRegistro == 'web_despacho')
+                    Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                      decoration: BoxDecoration(
+                        color: AppColors.primary.withValues(alpha: 0.16),
+                        borderRadius: BorderRadius.circular(6),
+                        border: Border.all(color: AppColors.primary.withValues(alpha: 0.55)),
+                      ),
+                      child: const Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Icon(Icons.hub_outlined, size: 12, color: AppColors.primary),
+                          SizedBox(width: 4),
+                          Text(
+                            'DESPACHO CENTRAL',
+                            style: TextStyle(
+                              color: AppColors.primary,
+                              fontSize: 10,
+                              fontWeight: FontWeight.w800,
+                              letterSpacing: 0.6,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  if (trip.patenteRemolque != null && trip.patenteRemolque!.trim().isNotEmpty)
+                    Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                      decoration: BoxDecoration(
+                        color: Colors.white.withValues(alpha: 0.08),
+                        borderRadius: BorderRadius.circular(6),
+                        border: Border.all(color: Colors.white24),
+                      ),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          const Icon(Icons.rv_hookup_rounded, size: 12, color: Colors.white70),
+                          const SizedBox(width: 4),
+                          Text(
+                            'Rampla: ${trip.patenteRemolque!.trim().toUpperCase()}',
+                            style: const TextStyle(
+                              color: Colors.white,
+                              fontSize: 10.5,
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                ],
+              ),
+              const SizedBox(height: 10),
+            ],
+
+            // ── CONFIRMACIÓN ACTIVA DE CAMBIOS DESDE DESPACHO CENTRAL ──
+            if (trip.requiereConfirmacionCambio) ...[
+              Builder(
+                builder: (ctx) {
+                  if (!_notifiedChangeTripIds.contains(trip.id)) {
+                    _notifiedChangeTripIds.add(trip.id);
+                    WidgetsBinding.instance.addPostFrameCallback((_) {
+                      SystemSound.play(SystemSoundType.alert);
+                      HapticFeedback.heavyImpact();
+                    });
+                  }
+                  return Container(
+                    margin: const EdgeInsets.only(bottom: 10),
+                    padding: const EdgeInsets.all(12),
+                    decoration: BoxDecoration(
+                      color: const Color(0xFF3B1D06).withValues(alpha: 0.92),
+                      borderRadius: BorderRadius.circular(12),
+                      border: Border.all(color: AppColors.primary, width: 1.5),
+                    ),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        const Row(
+                          children: [
+                            Icon(Icons.notifications_active_rounded, color: AppColors.primary, size: 18),
+                            SizedBox(width: 8),
+                            Expanded(
+                              child: Text(
+                                'Despacho Central actualizó este servicio',
+                                style: TextStyle(
+                                  color: Colors.white,
+                                  fontWeight: FontWeight.w800,
+                                  fontSize: 13,
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                        const SizedBox(height: 4),
+                        const Text(
+                          'Se modificaron datos del viaje (horario, paradas, unidad o relevo). Revisa la ruta y confirma recepción.',
+                          style: TextStyle(color: Colors.white70, fontSize: 11.5, height: 1.35),
+                        ),
+                        const SizedBox(height: 10),
+                        SizedBox(
+                          width: double.infinity,
+                          child: ElevatedButton.icon(
+                            style: ElevatedButton.styleFrom(
+                              backgroundColor: AppColors.primary,
+                              foregroundColor: Colors.black,
+                              padding: const EdgeInsets.symmetric(vertical: 10),
+                              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                            ),
+                            onPressed: () async {
+                              await ref.read(tripRepositoryProvider).confirmarCambioDespacho(trip.id);
+                              _notifiedChangeTripIds.remove(trip.id);
+                              if (context.mounted) {
+                                ScaffoldMessenger.of(context).showSnackBar(
+                                  const SnackBar(
+                                    content: Text('✓ Cambio de Despacho Central confirmado'),
+                                    backgroundColor: Colors.green,
+                                  ),
+                                );
+                              }
+                            },
+                            icon: const Icon(Icons.check_circle_outline, size: 18),
+                            label: const Text(
+                              'Confirmar Cambio Recibido',
+                              style: TextStyle(fontWeight: FontWeight.w800, fontSize: 12.5),
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  );
+                },
+              ),
+            ],
+
+            // ── BANNER FLUJO EXPORTACIÓN (CONTENEDOR ISO 6346 + GUÍA) ──
+            if (trip.tipoOperacion == 'exportacion' &&
+                ((trip.containerNumber ?? '').trim().isEmpty ||
+                    (trip.guideNumber ?? '').trim().isEmpty)) ...[
+              Container(
+                margin: const EdgeInsets.only(bottom: 10),
+                padding: const EdgeInsets.all(12),
+                decoration: BoxDecoration(
+                  color: AppColors.primary.withValues(alpha: 0.14),
+                  borderRadius: BorderRadius.circular(12),
+                  border: Border.all(color: AppColors.primary.withValues(alpha: 0.6), width: 1.2),
+                ),
+                child: Row(
+                  children: [
+                    const Icon(Icons.inventory_2_outlined, color: AppColors.primary, size: 20),
+                    const SizedBox(width: 10),
+                    const Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            'Completar Contenedor y Guía (Exportación)',
+                            style: TextStyle(
+                              color: AppColors.primary,
+                              fontWeight: FontWeight.w800,
+                              fontSize: 12,
+                            ),
+                          ),
+                          SizedBox(height: 2),
+                          Text(
+                            'Registra el contenedor ISO 6346 y N° de Guía antes de cerrar el tramo a puerto.',
+                            style: TextStyle(color: Colors.white70, fontSize: 11),
+                          ),
+                        ],
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    ElevatedButton(
+                      style: ElevatedButton.styleFrom(
+                        backgroundColor: AppColors.primary,
+                        foregroundColor: Colors.black,
+                        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+                      ),
+                      onPressed: () => _showExportContainerGuideDialog(context, ref, trip),
+                      child: const Text('Ingresar', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 11.5)),
+                    ),
+                  ],
+                ),
+              ),
+            ],
 
             // ── ALERTA PROACTIVA DE LLEGADA DETECTADA POR GEOCERCA ──
             if (pendingArrival != null && pendingArrival.tripId == trip.id) ...[
@@ -2825,6 +3094,21 @@ class DriverDashboardScreen extends ConsumerWidget {
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               Text('${trip.origin} → ${trip.destination}', style: const TextStyle(color: Colors.grey, fontSize: 13)),
+              if (trip.origenRegistro == 'web_despacho') ...[
+                const SizedBox(height: 8),
+                Container(
+                  padding: const EdgeInsets.all(8),
+                  decoration: BoxDecoration(
+                    color: AppColors.primary.withValues(alpha: 0.12),
+                    borderRadius: BorderRadius.circular(8),
+                    border: Border.all(color: AppColors.primary.withValues(alpha: 0.35)),
+                  ),
+                  child: const Text(
+                    'Servicio gestionado por Despacho Central: ruta, cliente y tarifa están bloqueados en cabina.',
+                    style: TextStyle(color: AppColors.primary, fontSize: 11.5),
+                  ),
+                ),
+              ],
               const SizedBox(height: 16),
               TextFormField(
                 controller: guideCtrl,
@@ -2896,6 +3180,285 @@ class DriverDashboardScreen extends ConsumerWidget {
             child: const Text('GUARDAR', style: TextStyle(fontWeight: FontWeight.bold)),
           ),
         ],
+      ),
+    );
+  }
+
+  Future<void> _showExportContainerGuideDialog(
+    BuildContext context,
+    WidgetRef ref,
+    TripModel trip,
+  ) async {
+    final containerCtrl = TextEditingController(text: trip.containerNumber ?? '');
+    final guideCtrl = TextEditingController(text: trip.guideNumber ?? '');
+    final formKey = GlobalKey<FormState>();
+
+    await showDialog(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        backgroundColor: const Color(0xFF161A22),
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+        title: const Row(
+          children: [
+            Icon(Icons.inventory_2_outlined, color: AppColors.primary),
+            SizedBox(width: 8),
+            Expanded(
+              child: Text(
+                'Contenedor y Guía (Exportación)',
+                style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 15.5),
+              ),
+            ),
+          ],
+        ),
+        content: Form(
+          key: formKey,
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              TextFormField(
+                controller: containerCtrl,
+                textCapitalization: TextCapitalization.characters,
+                style: const TextStyle(color: Colors.white, fontWeight: FontWeight.w600),
+                decoration: InputDecoration(
+                  labelText: 'N° Contenedor (ISO 6346)',
+                  hintText: 'Ej: MSKU8492014',
+                  labelStyle: const TextStyle(color: Colors.white70),
+                  hintStyle: const TextStyle(color: Colors.white38),
+                  filled: true,
+                  fillColor: Colors.black26,
+                  border: OutlineInputBorder(borderRadius: BorderRadius.circular(10), borderSide: BorderSide.none),
+                ),
+                validator: SmartUnitSelectorLogic.validateExportContainer,
+              ),
+              const SizedBox(height: 14),
+              TextFormField(
+                controller: guideCtrl,
+                keyboardType: TextInputType.text,
+                style: const TextStyle(color: Colors.white),
+                decoration: InputDecoration(
+                  labelText: 'N° Guía de Despacho',
+                  hintText: 'Ej: 145890',
+                  labelStyle: const TextStyle(color: Colors.white70),
+                  hintStyle: const TextStyle(color: Colors.white38),
+                  filled: true,
+                  fillColor: Colors.black26,
+                  border: OutlineInputBorder(borderRadius: BorderRadius.circular(10), borderSide: BorderSide.none),
+                ),
+                validator: (val) => (val == null || val.trim().isEmpty) ? 'Ingresa el N° de Guía' : null,
+              ),
+            ],
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx),
+            child: const Text('Cancelar', style: TextStyle(color: Colors.white60)),
+          ),
+          ElevatedButton(
+            style: ElevatedButton.styleFrom(
+              backgroundColor: AppColors.primary,
+              foregroundColor: Colors.black,
+            ),
+            onPressed: () async {
+              if (!formKey.currentState!.validate()) return;
+              final formatted = ContainerValidator.format(containerCtrl.text);
+              await ref.read(tripRepositoryProvider).actualizarContenedorYGuiaExportacion(
+                tripId: trip.id,
+                containerNumber: formatted,
+                guideNumber: guideCtrl.text.trim(),
+              );
+              if (ctx.mounted) Navigator.pop(ctx);
+              if (context.mounted) {
+                ScaffoldMessenger.of(context).showSnackBar(
+                  SnackBar(
+                    content: Text('✓ Contenedor $formatted y guía guardados'),
+                    backgroundColor: Colors.green,
+                  ),
+                );
+              }
+            },
+            child: const Text('GUARDAR', style: TextStyle(fontWeight: FontWeight.bold)),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Future<void> _showSmartStartShiftSheet(BuildContext context, WidgetRef ref) async {
+    final user = ref.read(currentUserProfileProvider).value;
+    if (user == null || user.idEmpresa.isEmpty) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('No se pudo cargar tu perfil de empresa.'), backgroundColor: Colors.red),
+      );
+      return;
+    }
+
+    final repo = ref.read(tripRepositoryProvider);
+    final vehicles = ref.read(vehiclesProvider).value ?? await repo.watchVehicles().first;
+    final occupied = await repo.getOccupiedTractorPlates(excludeDriverId: user.uid);
+
+    final options = SmartUnitSelectorLogic.sortMotorizedUnits(
+      vehicles: vehicles,
+      habitualPlate: user.patenteAsignada,
+      occupiedPlatesByDriver: occupied,
+    );
+    VehicleModel? selectedTractor = SmartUnitSelectorLogic.pickDefaultTractor(options);
+    VehicleModel? selectedTrailer;
+    if (selectedTractor != null) {
+      final trailers = SmartUnitSelectorLogic.sortTrailersForTractor(
+        vehicles: vehicles,
+        selectedTractorPlate: selectedTractor.patente,
+      );
+      selectedTrailer = trailers
+          .where((t) =>
+              SmartUnitSelectorLogic.normalizePlate(t.tractoVinculadoPatente) ==
+              SmartUnitSelectorLogic.normalizePlate(selectedTractor!.patente))
+          .firstOrNull;
+    }
+
+    final odoCtrl = TextEditingController(
+      text: selectedTractor != null && selectedTractor.currentOdometer > 0
+          ? selectedTractor.currentOdometer.round().toString()
+          : '',
+    );
+    final formKey = GlobalKey<FormState>();
+    bool saving = false;
+
+    if (!context.mounted) return;
+    await showModalBottomSheet(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: const Color(0xFF13161D),
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(22)),
+      ),
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setModalState) => Padding(
+          padding: EdgeInsets.fromLTRB(20, 16, 20, MediaQuery.of(ctx).viewInsets.bottom + 24),
+          child: SingleChildScrollView(
+            child: Form(
+              key: formKey,
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Center(
+                    child: Container(
+                      width: 42,
+                      height: 4,
+                      decoration: BoxDecoration(
+                        color: Colors.white24,
+                        borderRadius: BorderRadius.circular(2),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(height: 16),
+                  const Text(
+                    'Iniciar Jornada Laboral',
+                    style: TextStyle(color: Colors.white, fontSize: 18, fontWeight: FontWeight.w800),
+                  ),
+                  const SizedBox(height: 4),
+                  const Text(
+                    'Confirma el tractocamión real asignado hoy y tu odómetro inicial.',
+                    style: TextStyle(color: Colors.white60, fontSize: 12.5),
+                  ),
+                  const SizedBox(height: 16),
+                  SmartUnitSelector(
+                    vehicles: vehicles,
+                    habitualPlate: user.patenteAsignada,
+                    occupiedPlatesByDriver: occupied,
+                    selectedTractorPlate: selectedTractor?.patente,
+                    selectedTrailerPlate: selectedTrailer?.patente,
+                    onChanged: (tractor, trailer) {
+                      setModalState(() {
+                        selectedTractor = tractor;
+                        selectedTrailer = trailer;
+                        if (tractor != null && tractor.currentOdometer > 0) {
+                          odoCtrl.text = tractor.currentOdometer.round().toString();
+                        }
+                      });
+                    },
+                  ),
+                  const SizedBox(height: 14),
+                  TextFormField(
+                    controller: odoCtrl,
+                    keyboardType: TextInputType.number,
+                    style: const TextStyle(color: Colors.white, fontWeight: FontWeight.w600),
+                    decoration: InputDecoration(
+                      labelText: 'Odómetro Inicial (KM)',
+                      labelStyle: const TextStyle(color: Colors.white70),
+                      filled: true,
+                      fillColor: const Color(0xFF161A22),
+                      border: OutlineInputBorder(
+                        borderRadius: BorderRadius.circular(10),
+                        borderSide: BorderSide(color: Colors.white.withValues(alpha: 0.12)),
+                      ),
+                    ),
+                    validator: (val) {
+                      final parsed = int.tryParse((val ?? '').replaceAll(RegExp(r'[^0-9]'), ''));
+                      if (parsed == null || parsed < 0) {
+                        return 'Ingresa el odómetro inicial';
+                      }
+                      return null;
+                    },
+                  ),
+                  const SizedBox(height: 18),
+                  SizedBox(
+                    width: double.infinity,
+                    height: 50,
+                    child: ElevatedButton.icon(
+                      style: ElevatedButton.styleFrom(
+                        backgroundColor: AppColors.primary,
+                        foregroundColor: Colors.black,
+                        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                      ),
+                      onPressed: saving || selectedTractor == null
+                          ? null
+                          : () async {
+                              if (!formKey.currentState!.validate()) return;
+                              setModalState(() => saving = true);
+                              try {
+                                final odo = int.tryParse(odoCtrl.text.replaceAll(RegExp(r'[^0-9]'), '')) ?? 0;
+                                final shift = ShiftModel(
+                                  id: 'JOR-${DateTime.now().millisecondsSinceEpoch}',
+                                  idEmpresa: user.idEmpresa,
+                                  idChofer: user.uid,
+                                  patenteCamion: selectedTractor!.patente,
+                                  startTime: DateTime.now(),
+                                  startOdometer: odo,
+                                  status: 'Activa',
+                                );
+                                await repo.startShift(shift);
+                                if (ctx.mounted) Navigator.pop(ctx);
+                              } catch (e) {
+                                if (ctx.mounted) {
+                                  ScaffoldMessenger.of(ctx).showSnackBar(
+                                    SnackBar(content: Text('Error: $e'), backgroundColor: Colors.red),
+                                  );
+                                }
+                              } finally {
+                                if (ctx.mounted) setModalState(() => saving = false);
+                              }
+                            },
+                      icon: saving
+                          ? const SizedBox(
+                              width: 18,
+                              height: 18,
+                              child: CircularProgressIndicator(strokeWidth: 2, color: Colors.black),
+                            )
+                          : const Icon(Icons.play_arrow_rounded),
+                      label: Text(
+                        selectedTractor == null ? 'SELECCIONA UNA UNIDAD' : 'INICIAR JORNADA',
+                        style: const TextStyle(fontWeight: FontWeight.w800, letterSpacing: 0.6),
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
       ),
     );
   }

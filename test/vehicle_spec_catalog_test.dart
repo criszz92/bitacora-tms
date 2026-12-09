@@ -104,6 +104,78 @@ void main() {
         isNull,
       );
     });
+
+    test('Plana / Abierta con Piñas y configuracionesContenedor genera badges y valida compatibilidad 20/40', () {
+      final planaSinPinas = VehicleModel(
+        id: 'pl_0',
+        idEmpresa: 'emp_test',
+        patente: 'PLNA00',
+        tipoUnidad: 'semirremolque',
+        subtipoRampla: 'Plana / Abierta',
+        especificacionesTecnicas: const {
+          'pinasTwistLocks': false,
+        },
+      );
+      expect(
+        VehicleSpecCatalog.evaluateTrailerCompatibilityWarning(
+          tipoOperacion: 'importacion',
+          trailer: planaSinPinas,
+        ),
+        isNotNull,
+      );
+
+      final planaConPinas20 = VehicleModel(
+        id: 'pl_20',
+        idEmpresa: 'emp_test',
+        patente: 'PLNA20',
+        tipoUnidad: 'semirremolque',
+        subtipoRampla: 'Plana / Abierta',
+        especificacionesTecnicas: const {
+          'pinasTwistLocks': true,
+          'configuracionesContenedor': ["1×20'", "2×20'"],
+          'configuracionEjesMop': '3RD',
+        },
+      );
+
+      final badges = VehicleSpecCatalog.buildVehicleSpecBadges(planaConPinas20);
+      expect(badges, contains('Plana'));
+      expect(badges, contains('Twist-locks'));
+      expect(badges.any((b) => b.contains("1×20'")), isTrue);
+
+      // Apta para 20', advierte si solicitan 40'
+      expect(
+        VehicleSpecCatalog.evaluateTrailerCompatibilityWarning(
+          tipoOperacion: 'exportacion',
+          trailer: planaConPinas20,
+          containerSizeHint: "20'",
+        ),
+        isNull,
+      );
+      expect(
+        VehicleSpecCatalog.evaluateTrailerCompatibilityWarning(
+          tipoOperacion: 'exportacion',
+          trailer: planaConPinas20,
+          containerSizeHint: "40' HC",
+        ),
+        isNotNull,
+      );
+
+      // Apta para 40' cuando incluye 1×40'
+      final planaConPinas40 = planaConPinas20.copyWith(
+        especificacionesTecnicas: const {
+          'pinasTwistLocks': true,
+          'configuracionesContenedor': ["1×20'", "1×40' HC"],
+        },
+      );
+      expect(
+        VehicleSpecCatalog.evaluateTrailerCompatibilityWarning(
+          tipoOperacion: 'importacion',
+          trailer: planaConPinas40,
+          containerSizeHint: "40' HC",
+        ),
+        isNull,
+      );
+    });
   });
 }
 

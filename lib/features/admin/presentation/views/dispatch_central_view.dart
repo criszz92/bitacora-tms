@@ -12,6 +12,7 @@ import '../../../trips/domain/models/trip_model.dart';
 import '../../../trips/domain/models/vehicle_model.dart';
 import '../../../trips/domain/models/vehicle_spec_catalog.dart';
 import '../../../trips/domain/services/mop_compliance_service.dart';
+import '../../../trips/presentation/widgets/axle_schematic_widget.dart';
 import '../../../trips/presentation/providers/trip_provider.dart';
 import '../../domain/models/client_tariff_model.dart';
 import '../../domain/models/company_config_model.dart';
@@ -1135,29 +1136,97 @@ class _DispatchCentralViewState extends ConsumerState<DispatchCentralView> {
               const SizedBox(width: 10),
               Expanded(
                 child: DropdownButtonFormField<String?>(
+                  isExpanded: true,
                   initialValue: trailers.any((r) => r.patente == _selectedTrailerPlate)
                       ? _selectedTrailerPlate
                       : null,
                   dropdownColor: cardBg,
                   style: TextStyle(color: titleColor, fontSize: 13),
                   decoration: _deco(context, 'Semirremolque / Rampla'),
+                  selectedItemBuilder: (ctx) {
+                    return [
+                      Align(
+                        alignment: Alignment.centerLeft,
+                        child: Text(
+                          'Sin rampla asignada',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(color: ctx.palette.textSecondary, fontSize: 13),
+                        ),
+                      ),
+                      ...trailers.map((r) {
+                        final isLinked = _selectedTractorPlate != null &&
+                            r.tractoVinculadoPatente?.toUpperCase() == _selectedTractorPlate!.toUpperCase();
+                        final tag = isLinked
+                            ? ' (Vinculada)'
+                            : (r.tractoVinculadoPatente == null ? ' (Pool)' : '');
+                        final sub = VehicleSpecCatalog.normalizeRamplaSubtype(r.subtipoRampla).split(' / ').first;
+                        return Align(
+                          alignment: Alignment.centerLeft,
+                          child: Text(
+                            '${r.patente} · $sub$tag',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(color: titleColor, fontSize: 13),
+                          ),
+                        );
+                      }),
+                    ];
+                  },
                   items: [
-                    const DropdownMenuItem<String?>(value: null, child: Text('Sin rampla asignada')),
+                    const DropdownMenuItem<String?>(
+                      value: null,
+                      child: Text('Sin rampla asignada', maxLines: 1, overflow: TextOverflow.ellipsis),
+                    ),
                     ...trailers.map((r) {
                       final isLinked = _selectedTractorPlate != null &&
                           r.tractoVinculadoPatente?.toUpperCase() == _selectedTractorPlate!.toUpperCase();
                       final tag = isLinked
-                          ? ' ★ Vinculada'
-                          : (r.tractoVinculadoPatente == null ? ' · Pool' : '');
+                          ? '★ Vinculada'
+                          : (r.tractoVinculadoPatente == null ? 'Pool' : 'De ${r.tractoVinculadoPatente}');
+                      final sub = VehicleSpecCatalog.normalizeRamplaSubtype(r.subtipoRampla).split(' / ').first;
                       final badges = VehicleSpecCatalog.buildVehicleSpecBadges(r);
-                      final specSummary = badges.isNotEmpty
-                          ? badges.take(3).join(' · ')
-                          : (r.subtipoRampla ?? 'Rampla');
+                      final detailLine = badges.length > 1
+                          ? badges.skip(1).join(' · ')
+                          : (r.capacidadCargaTon != null ? '${r.capacidadCargaTon} t' : 'Sin ficha técnica');
                       return DropdownMenuItem<String?>(
                         value: r.patente,
-                        child: Text(
-                          '${r.patente} · $specSummary$tag',
-                          overflow: TextOverflow.ellipsis,
+                        child: Column(
+                          mainAxisSize: MainAxisSize.min,
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Row(
+                              children: [
+                                Expanded(
+                                  child: Text(
+                                    '${r.patente} · $sub',
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: TextStyle(
+                                      color: titleColor,
+                                      fontSize: 12.5,
+                                      fontWeight: FontWeight.w700,
+                                    ),
+                                  ),
+                                ),
+                                const SizedBox(width: 6),
+                                Text(
+                                  tag,
+                                  style: TextStyle(
+                                    color: isLinked ? context.palette.accentText : context.palette.textMuted,
+                                    fontSize: 10.5,
+                                    fontWeight: FontWeight.w600,
+                                  ),
+                                ),
+                              ],
+                            ),
+                            Text(
+                              detailLine,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(color: context.palette.textSecondary, fontSize: 10.5),
+                            ),
+                          ],
                         ),
                       );
                     }),
@@ -1194,13 +1263,79 @@ class _DispatchCentralViewState extends ConsumerState<DispatchCentralView> {
                 if (mop != null) ...mop.todasAdvertencias,
               ];
 
-              if (mop == null && allWarnings.isEmpty) return const SizedBox.shrink();
+              if (selectedTrailer == null && mop == null && allWarnings.isEmpty) return const SizedBox.shrink();
+
+              final trailerChips = selectedTrailer != null
+                  ? VehicleSpecCatalog.buildAllTrailerDetailChips(selectedTrailer)
+                  : const <String>[];
+              final trailerMopCode =
+                  selectedTrailer?.especificacionesTecnicas['configuracionEjesMop']?.toString();
 
               return Padding(
                 padding: const EdgeInsets.only(top: 10),
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
+                    if (selectedTrailer != null && trailerChips.isNotEmpty) ...[
+                      Container(
+                        padding: const EdgeInsets.all(10),
+                        decoration: BoxDecoration(
+                          color: context.palette.bgSurfaceElevated,
+                          borderRadius: BorderRadius.circular(10),
+                          border: Border.all(color: context.palette.borderSubtle),
+                        ),
+                        child: Row(
+                          crossAxisAlignment: CrossAxisAlignment.center,
+                          children: [
+                            if (trailerMopCode != null && trailerMopCode.isNotEmpty) ...[
+                              TrailerAxleSchematic(mopCode: trailerMopCode, compact: true),
+                              const SizedBox(width: 10),
+                            ],
+                            Expanded(
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Text(
+                                    'Ficha del Semirremolque · ${selectedTrailer.patente}',
+                                    style: TextStyle(
+                                      color: context.palette.textPrimary,
+                                      fontSize: 11,
+                                      fontWeight: FontWeight.w700,
+                                    ),
+                                  ),
+                                  const SizedBox(height: 6),
+                                  Wrap(
+                                    spacing: 5,
+                                    runSpacing: 5,
+                                    children: trailerChips
+                                        .map(
+                                          (chip) => Container(
+                                            padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2.5),
+                                            decoration: BoxDecoration(
+                                              color: context.palette.bgSurface,
+                                              borderRadius: BorderRadius.circular(6),
+                                              border: Border.all(color: context.palette.borderSubtle),
+                                            ),
+                                            child: Text(
+                                              chip,
+                                              style: TextStyle(
+                                                color: context.palette.textSecondary,
+                                                fontSize: 10.5,
+                                                fontWeight: FontWeight.w600,
+                                              ),
+                                            ),
+                                          ),
+                                        )
+                                        .toList(),
+                                  ),
+                                ],
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                      if (mop != null || allWarnings.isNotEmpty) const SizedBox(height: 8),
+                    ],
                     if (mop != null)
                       Container(
                         padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),

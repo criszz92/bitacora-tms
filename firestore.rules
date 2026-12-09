@@ -9,61 +9,93 @@ service cloud.firestore {
       return request.auth != null;
     }
 
-    // Obtiene el idEmpresa del usuario autenticado leyendo su perfil
+    // Verifica si el usuario autenticado tiene documento de perfil en /usuarios
+    function hasUserProfile() {
+      return isAuthenticated() && exists(/databases/$(database)/documents/usuarios/$(request.auth.uid));
+    }
+
+    // Obtiene el idEmpresa del usuario autenticado leyendo su perfil de forma null-safe
     function getUserEmpresa() {
-      return get(/databases/$(database)/documents/usuarios/$(request.auth.uid)).data.idEmpresa;
+      return hasUserProfile()
+        ? get(/databases/$(database)/documents/usuarios/$(request.auth.uid)).data.get('idEmpresa', '')
+        : '';
     }
 
     // Verifica si el documento existente pertenece a la misma empresa del usuario
     function isSameEmpresa() {
-      return resource == null || resource.data.idEmpresa == getUserEmpresa();
+      return resource == null || (
+        'idEmpresa' in resource.data &&
+        getUserEmpresa() != '' &&
+        resource.data.idEmpresa == getUserEmpresa()
+      );
     }
 
     // Verifica si el nuevo documento que se intenta crear pertenece a la misma empresa del usuario
     function isCreatingForSameEmpresa() {
-      return request.resource.data.idEmpresa == getUserEmpresa();
+      return request.resource != null &&
+        'idEmpresa' in request.resource.data &&
+        getUserEmpresa() != '' &&
+        request.resource.data.idEmpresa == getUserEmpresa();
     }
 
     // Verifica si el usuario es administrador
     function isCompanyAdmin() {
-      return get(/databases/$(database)/documents/usuarios/$(request.auth.uid)).data.rol == 'ADMIN';
+      return hasUserProfile() &&
+        get(/databases/$(database)/documents/usuarios/$(request.auth.uid)).data.get('rol', '') == 'ADMIN';
+    }
+
+    // Helper interno para evaluar perfil de SuperAdmin solo cuando el documento existe
+    function isSuperAdminProfile(userData) {
+      let userEmail = request.auth.token.get('email', '');
+      return userData.get('rol', '') == 'SUPER_ADMIN' ||
+             userData.get('isSuperAdmin', false) == true ||
+             (userData.get('rol', '') == 'ADMIN' && (
+               userEmail == 'cristian.inostroza@gmail.com' ||
+               userEmail == 'tte.inostroza@gmail.com' ||
+               userEmail == 'admin@heirlog.cl' ||
+               userEmail == 'contacto@heirlog.cl' ||
+               userData.get('idEmpresa', '') == 'heirlog'
+             ));
     }
 
     // Verifica si el usuario es SUPER_ADMIN / Maestro de la plataforma
     function isSuperAdmin() {
-      let userData = get(/databases/$(database)/documents/usuarios/$(request.auth.uid)).data;
-      return request.auth.token.isSuperAdmin == true ||
-             userData.rol == 'SUPER_ADMIN' || 
-             userData.isSuperAdmin == true || 
-             (userData.rol == 'ADMIN' && (
-               request.auth.token.email == 'cristian.inostroza@gmail.com' ||
-               request.auth.token.email == 'tte.inostroza@gmail.com' ||
-               request.auth.token.email == 'admin@heirlog.cl' ||
-               request.auth.token.email == 'contacto@heirlog.cl' ||
-               userData.idEmpresa == 'heirlog'
-             ));
+      return isAuthenticated() && (
+        request.auth.token.get('isSuperAdmin', false) == true ||
+        (hasUserProfile() && isSuperAdminProfile(get(/databases/$(database)/documents/usuarios/$(request.auth.uid)).data))
+      );
     }
 
     // Verifica si el usuario es dueño del documento (asumiendo campo idChofer)
     function isOwner() {
-      return resource.data.idChofer == request.auth.uid;
+      return isAuthenticated() &&
+        resource != null &&
+        'idChofer' in resource.data &&
+        resource.data.idChofer == request.auth.uid;
     }
 
     // Valida que no se estén alterando campos protegidos (rol e idEmpresa)
     function isNotAlteringProtectedFields() {
-      return !request.resource.data.diff(resource.data).affectedKeys().hasAny(['rol', 'idEmpresa']);
+      return resource != null &&
+        request.resource != null &&
+        !request.resource.data.diff(resource.data).affectedKeys().hasAny(['rol', 'idEmpresa']);
     }
 
     // ─── REGLAS POR COLECCIÓN ────────────────────────────────────────────────
 
     // 1. Usuarios
     match /usuarios/{userId} {
-      allow read: if isAuthenticated() && (request.auth.uid == userId || resource.data.idEmpresa == getUserEmpresa());
-      // Solo el propio usuario o un ADMIN pueden escribir, pero NADIE puede cambiarse el rol/empresa a sí mismo (excepto ADMIN de su propia empresa)
-      allow write: if isAuthenticated() && (
-        (request.auth.uid == userId && isNotAlteringProtectedFields()) || 
+      allow read: if isAuthenticated() && (request.auth.uid == userId || isSameEmpresa());
+      // Solo el propio usuario o un ADMIN pueden crear/actualizar/eliminar, pero NADIE puede cambiarse el rol/empresa a sí mismo (excepto ADMIN de su propia empresa)
+      allow create: if isAuthenticated() && (
+        request.auth.uid == userId ||
+        (isCreatingForSameEmpresa() && isCompanyAdmin())
+      );
+      allow update: if isAuthenticated() && (
+        (request.auth.uid == userId && isNotAlteringProtectedFields()) ||
         (isSameEmpresa() && isCompanyAdmin())
       );
+      allow delete: if isAuthenticated() && isSameEmpresa() && isCompanyAdmin();
     }
 
     // 2. Empresas
@@ -87,7 +119,10 @@ service cloud.firestore {
       // Solo admins pueden crear invitaciones
       allow create: if isAuthenticated() && isCompanyAdmin();
       // Solo el destinatario (por email) o el admin de la empresa pueden leer
-      allow read: if isAuthenticated() && (request.auth.token.email == resource.data.email || isSameEmpresa());
+      allow read: if isAuthenticated() && (
+        (resource != null && 'email' in resource.data && request.auth.token.get('email', '') == resource.data.email) ||
+        isSameEmpresa()
+      );
       // Solo el admin puede borrar o modificar
       allow update, delete: if isAuthenticated() && isSameEmpresa() && isCompanyAdmin();
     }
@@ -116,7 +151,8 @@ service cloud.firestore {
     match /viajes/{docId} {
       allow read: if isAuthenticated() && isSameEmpresa();
       // Choferes y administradores pueden crear viajes con su valor inicial correspondiente
-      allow create: if isAuthenticated() && isCreatingForSameEmpresa() 
+      allow create: if isAuthenticated() && isCreatingForSameEmpresa()
+                    && 'value' in request.resource.data
                     && request.resource.data.value is number;
       // Admins pueden actualizar cualquier campo. Choferes (isOwner) NO pueden corregir ni alterar valores financieros
       allow update: if isAuthenticated() && isSameEmpresa() && (
@@ -129,9 +165,13 @@ service cloud.firestore {
       // Subcolección de traza GPS del viaje
       match /puntos/{puntoId} {
         allow read, create: if isAuthenticated() &&
-          get(/databases/$(database)/documents/viajes/$(docId)).data.idEmpresa == getUserEmpresa();
+          exists(/databases/$(database)/documents/viajes/$(docId)) &&
+          getUserEmpresa() != '' &&
+          get(/databases/$(database)/documents/viajes/$(docId)).data.get('idEmpresa', '') == getUserEmpresa();
         allow update, delete: if isAuthenticated() &&
-          get(/databases/$(database)/documents/viajes/$(docId)).data.idEmpresa == getUserEmpresa() &&
+          exists(/databases/$(database)/documents/viajes/$(docId)) &&
+          getUserEmpresa() != '' &&
+          get(/databases/$(database)/documents/viajes/$(docId)).data.get('idEmpresa', '') == getUserEmpresa() &&
           isCompanyAdmin();
       }
     }
@@ -139,6 +179,7 @@ service cloud.firestore {
     match /gastos/{docId} {
       allow read: if isAuthenticated() && isSameEmpresa();
       allow create: if isAuthenticated() && isCreatingForSameEmpresa()
+                    && 'amount' in request.resource.data
                     && request.resource.data.amount is number;
       allow update, delete: if isAuthenticated() && isSameEmpresa() && (isOwner() || isCompanyAdmin());
     }
@@ -159,12 +200,17 @@ service cloud.firestore {
       allow read: if isAuthenticated() && isSameEmpresa();
       allow create: if isAuthenticated() && isCreatingForSameEmpresa() && (
         isCompanyAdmin() ||
-        (request.resource.data.idChofer == request.auth.uid && request.resource.data.estado == 'pendiente')
+        (
+          'idChofer' in request.resource.data &&
+          'estado' in request.resource.data &&
+          request.resource.data.idChofer == request.auth.uid &&
+          request.resource.data.estado == 'pendiente'
+        )
       );
       allow update: if isAuthenticated() && isSameEmpresa() && isCompanyAdmin();
       allow delete: if isAuthenticated() && isSameEmpresa() && (
         isCompanyAdmin() ||
-        (isOwner() && resource.data.estado == 'pendiente')
+        (isOwner() && 'estado' in resource.data && resource.data.estado == 'pendiente')
       );
     }
 
@@ -251,7 +297,9 @@ service cloud.firestore {
     // Solo el SuperAdmin puede moderar, aprobar o descartar
     match /reportes_infraestructura/{docId} {
       allow read: if isAuthenticated() && (isSameEmpresa() || isSuperAdmin());
-      allow create: if isAuthenticated() && request.resource.data.estado == 'pendiente';
+      allow create: if isAuthenticated() &&
+        'estado' in request.resource.data &&
+        request.resource.data.estado == 'pendiente';
       allow update, delete: if isAuthenticated() && isSuperAdmin();
     }
 
@@ -272,13 +320,17 @@ service cloud.firestore {
     // 13. Rutas Oficiales Homologadas (Navegador Cabina)
     match /rutas_oficiales/{docId} {
       allow read: if isAuthenticated() && (
+        resource == null ||
         !('idEmpresa' in resource.data) ||
-        resource.data.idEmpresa == getUserEmpresa()
+        (getUserEmpresa() != '' && resource.data.idEmpresa == getUserEmpresa())
       );
       allow create: if isAuthenticated() && isCreatingForSameEmpresa();
-      allow update: if isAuthenticated() && (
+      allow update: if isAuthenticated() &&
+        request.resource != null &&
+        'idEmpresa' in request.resource.data &&
+        getUserEmpresa() != '' && (
         (!('idEmpresa' in resource.data) && request.resource.data.idEmpresa == getUserEmpresa()) ||
-        (resource.data.idEmpresa == getUserEmpresa() && request.resource.data.idEmpresa == getUserEmpresa())
+        ('idEmpresa' in resource.data && resource.data.idEmpresa == getUserEmpresa() && request.resource.data.idEmpresa == getUserEmpresa())
       );
       allow delete: if isAuthenticated() && isSameEmpresa() && isCompanyAdmin();
     }

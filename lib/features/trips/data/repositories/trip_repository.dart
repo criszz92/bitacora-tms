@@ -691,6 +691,83 @@ class TripRepository {
     await _firestore.collection('viajes').doc(tripId).update(updates);
   }
 
+  /// Confirma en Firestore que el conductor recibió las modificaciones realizadas desde Despacho Central.
+  Future<void> confirmarCambioDespacho(String tripId) async {
+    await _firestore.collection('viajes').doc(tripId).update({
+      'requiereConfirmacionCambio': false,
+      'cambioConfirmadoAt': FieldValue.serverTimestamp(),
+    });
+  }
+
+  /// Guarda el contenedor ISO 6346 y la guía de despacho capturados en cabina para flujos de exportación.
+  Future<void> actualizarContenedorYGuiaExportacion({
+    required String tripId,
+    required String containerNumber,
+    required String guideNumber,
+  }) async {
+    final cleanContainer = SecurityUtils.sanitizeText(containerNumber).toUpperCase();
+    final cleanGuide = SecurityUtils.sanitizeText(guideNumber);
+    await _firestore.collection('viajes').doc(tripId).update({
+      'containerNumber': cleanContainer,
+      'guideNumber': cleanGuide,
+    });
+  }
+
+  /// Consulta segura (sin índices compuestos nuevos) de patentes ocupadas actualmente
+  /// por otros conductores en jornadas activas o viajes en curso dentro de la misma empresa.
+  Future<Map<String, String>> getOccupiedTractorPlates({
+    required String excludeDriverId,
+  }) async {
+    if (currentEmpresaId.isEmpty) return const {};
+    final occupied = <String, String>{};
+    try {
+      final results = await Future.wait([
+        _firestore
+            .collection('jornadas')
+            .where('idEmpresa', isEqualTo: currentEmpresaId)
+            .where('status', isEqualTo: 'Activa')
+            .limit(60)
+            .get(),
+        _firestore
+            .collection('viajes')
+            .where('idEmpresa', isEqualTo: currentEmpresaId)
+            .where('status', isEqualTo: 'En Ruta')
+            .limit(60)
+            .get(),
+        _firestore
+            .collection('usuarios')
+            .where('idEmpresa', isEqualTo: currentEmpresaId)
+            .limit(100)
+            .get(),
+      ]);
+
+      final driverNames = <String, String>{};
+      for (final doc in results[2].docs) {
+        final nombre = (doc.data()['nombre'] ?? '').toString().trim();
+        if (nombre.isNotEmpty) driverNames[doc.id] = nombre;
+      }
+
+      for (final doc in results[0].docs) {
+        final d = doc.data();
+        final choferId = (d['idChofer'] ?? '').toString();
+        final plate = (d['patenteCamion'] ?? '').toString().trim().toUpperCase();
+        if (plate.isNotEmpty && choferId != excludeDriverId) {
+          occupied[plate] = driverNames[choferId] ?? 'otro conductor';
+        }
+      }
+
+      for (final doc in results[1].docs) {
+        final d = doc.data();
+        final choferId = (d['idChofer'] ?? '').toString();
+        final plate = (d['vehicleId'] ?? '').toString().trim().toUpperCase();
+        if (plate.isNotEmpty && choferId != excludeDriverId && !occupied.containsKey(plate)) {
+          occupied[plate] = driverNames[choferId] ?? 'otro conductor';
+        }
+      }
+    } catch (_) {}
+    return occupied;
+  }
+
   // ================= VEHÍCULOS =================
 
   /// Escucha en tiempo real la lista de camiones registrados para esta empresa.

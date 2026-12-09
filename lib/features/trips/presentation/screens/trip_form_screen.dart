@@ -14,6 +14,8 @@ import '../../../auth/presentation/providers/auth_provider.dart';
 import '../../../admin/domain/models/service_request_model.dart';
 import '../providers/trip_draft_provider.dart';
 import '../../../../core/theme/app_theme.dart';
+import '../../../driver/presentation/widgets/smart_unit_selector.dart';
+import '../../domain/models/vehicle_model.dart';
 
 // ─── Tipos de carga disponibles ───────────────────────────────────────────────
 enum CargoType {
@@ -60,6 +62,9 @@ class _TripFormScreenState extends ConsumerState<TripFormScreen> {
   CargoType _cargoType = CargoType.completo;
   bool _isLoading = false;
   String? _containerError; // Feedback en tiempo real del validador ISO 6346
+  String? _selectedTractorPlate;
+  String? _selectedTrailerPlate;
+  Map<String, String> _occupiedPlates = const {};
 
   @override
   void initState() {
@@ -68,6 +73,7 @@ class _TripFormScreenState extends ConsumerState<TripFormScreen> {
     // Cargar datos iniciales (Borrador o Pre-asignación)
     WidgetsBinding.instance.addPostFrameCallback((_) {
       _initializeData();
+      _loadUnitOccupancy();
     });
 
     // Validadores de contenedor en tiempo real
@@ -81,6 +87,22 @@ class _TripFormScreenState extends ConsumerState<TripFormScreen> {
     _mandanteCtrl.addListener(_saveDraft);
     _valueCtrl.addListener(_saveDraft);
     _containerCtrl.addListener(_saveDraft);
+  }
+
+  Future<void> _loadUnitOccupancy() async {
+    final user = ref.read(currentUserProfileProvider).value;
+    final shift = ref.read(activeShiftProvider).value;
+    if (user == null) return;
+    final occupied = await ref.read(tripRepositoryProvider).getOccupiedTractorPlates(
+      excludeDriverId: user.uid,
+    );
+    if (!mounted) return;
+    setState(() {
+      _occupiedPlates = occupied;
+      if (_selectedTractorPlate == null && shift != null && shift.patenteCamion.trim().isNotEmpty) {
+        _selectedTractorPlate = shift.patenteCamion.trim().toUpperCase();
+      }
+    });
   }
 
   void _initializeData() {
@@ -182,16 +204,17 @@ class _TripFormScreenState extends ConsumerState<TripFormScreen> {
     try {
       final user = ref.read(currentUserProfileProvider).value;
       final shift = ref.read(activeShiftProvider).value;
-      if (user == null || shift == null) throw Exception('No hay jornada activa.');
-
-      // RESPALDO DE PATENTE: Si la jornada no la tiene, intentamos del perfil o avisamos
-      String? vehicleId = shift.patenteCamion.trim().isEmpty ? null : shift.patenteCamion;
-      if (vehicleId == null && user.patenteAsignada != null) {
-        vehicleId = user.patenteAsignada;
+      if (user == null || shift == null) {
+        throw Exception('Debes iniciar tu jornada y seleccionar una unidad antes de registrar un viaje.');
       }
 
-      if (vehicleId == null || vehicleId.isEmpty) {
-        throw Exception('No se detectó patente para este viaje. Por favor verifique su perfil o jornada.');
+      // Patente seleccionada en SmartUnitSelector o la de la jornada abierta (sin fallback hardcodeado)
+      final selectedPlate = (_selectedTractorPlate ?? '').trim();
+      final shiftPlate = shift.patenteCamion.trim();
+      final vehicleId = selectedPlate.isNotEmpty ? selectedPlate : shiftPlate;
+
+      if (vehicleId.isEmpty) {
+        throw Exception('Selecciona una unidad motorizada disponible para iniciar este viaje.');
       }
 
       final isOperativo = _tipoMovimiento == 'operativo';
@@ -253,7 +276,11 @@ class _TripFormScreenState extends ConsumerState<TripFormScreen> {
         mandante: mandante,
         value: value,
         billingType: _isZiyu ? 'OS' : 'OT',
-        vehicleId: vehicleId, // USAMOS EL RESPALDO
+        vehicleId: vehicleId,
+        patenteRemolque: (_selectedTrailerPlate ?? '').trim().isNotEmpty
+            ? _selectedTrailerPlate!.trim().toUpperCase()
+            : null,
+        origenRegistro: 'manual_app',
         comments: '',
         tipoMovimiento: _tipoMovimiento,
         puntoDescarga: isOperativo ? destination : null,
@@ -328,6 +355,38 @@ class _TripFormScreenState extends ConsumerState<TripFormScreen> {
             const SizedBox(height: 14),
             _buildTipoMovimientoBanner(),
             const SizedBox(height: 24),
+
+            // ── 0B. SELECTOR INTELIGENTE DE UNIDAD Y RAMPLA ───────────────
+            Builder(
+              builder: (ctx) {
+                final user = ref.watch(currentUserProfileProvider).value;
+                final shift = ref.watch(activeShiftProvider).value;
+                final vehicles = ref.watch(vehiclesProvider).value ?? const <VehicleModel>[];
+                final effectiveTractor = _selectedTractorPlate ??
+                    (shift != null && shift.patenteCamion.trim().isNotEmpty ? shift.patenteCamion : null);
+                return Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    _sectionHeader('Equipo Asignado', Icons.local_shipping_outlined),
+                    const SizedBox(height: 10),
+                    SmartUnitSelector(
+                      vehicles: vehicles,
+                      habitualPlate: user?.patenteAsignada,
+                      occupiedPlatesByDriver: _occupiedPlates,
+                      selectedTractorPlate: effectiveTractor,
+                      selectedTrailerPlate: _selectedTrailerPlate,
+                      onChanged: (tractor, trailer) {
+                        setState(() {
+                          _selectedTractorPlate = tractor?.patente;
+                          _selectedTrailerPlate = trailer?.patente;
+                        });
+                      },
+                    ),
+                    const SizedBox(height: 24),
+                  ],
+                );
+              },
+            ),
 
             // ── 1. TIPO DE SERVICIO (Ziyu / OT) (Solo operativo) ───────────
             if (isOperativo) ...[

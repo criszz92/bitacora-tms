@@ -138,6 +138,127 @@ class VehicleSpecCatalog {
     return subtiposRampla.first;
   }
 
+  /// Extrae configuraciones de contenedor desde `configuracionesContenedor` o `capacidadesContenedor` (retrocompatible).
+  static List<String> getContainerConfigs(Map<String, dynamic> specs) {
+    final raw = (specs['configuracionesContenedor'] as List?) ??
+        (specs['capacidadesContenedor'] as List?) ??
+        const [];
+    return raw.map((e) => e.toString().trim()).where((e) => e.isNotEmpty).toList();
+  }
+
+  /// Sincroniza cantidad de ejes recomendada según tracción de motorizado.
+  static int? axlesForTraction(String? traccion) {
+    switch ((traccion ?? '').trim().toLowerCase()) {
+      case '4x2':
+        return 2;
+      case '6x2':
+      case '6x4':
+        return 3;
+      case '8x4':
+        return 4;
+      default:
+        return null;
+    }
+  }
+
+  /// Sincroniza cantidad de ejes recomendada según código MOP de semirremolque.
+  static int? axlesForMopTrailer(String? mopCode) {
+    switch ((mopCode ?? '').trim().toUpperCase()) {
+      case '3RD':
+      case 'RSRDRD':
+      case 'RD_2RD':
+        return 3;
+      case '2RD':
+      case 'RD_RD':
+        return 2;
+      case 'RD':
+        return 1;
+      default:
+        return null;
+    }
+  }
+
+  /// Genera TODOS los chips técnicos reales de un semirremolque (sin tope de 5) para la ficha de Despacho.
+  static List<String> buildAllTrailerDetailChips(VehicleModel trailer) {
+    final specs = trailer.especificacionesTecnicas;
+    final chips = <String>[];
+
+    void addChip(String? text) {
+      final clean = (text ?? '').trim();
+      if (clean.isNotEmpty && !chips.contains(clean)) {
+        chips.add(clean);
+      }
+    }
+
+    final sub = normalizeRamplaSubtype(trailer.subtipoRampla);
+    addChip(sub.split(' / ').first);
+
+    final mopEjesKey = specs['configuracionEjesMop']?.toString();
+    if (mopEjesKey != null && configuracionesEjesMopShort.containsKey(mopEjesKey)) {
+      addChip(configuracionesEjesMopShort[mopEjesKey]);
+    } else if (trailer.cantidadEjes != null) {
+      addChip('${trailer.cantidadEjes} ejes');
+    }
+
+    final contConfigs = getContainerConfigs(specs);
+    for (final c in contConfigs) {
+      addChip(c);
+    }
+
+    if (sub == 'Portacontenedor') {
+      if (specs['soporteReeferGenset'] == true) addChip('Genset');
+      if (specs['extensible'] == true) addChip('Extensible');
+      if (specs['tipoEnganche'] != null) addChip(specs['tipoEnganche'].toString());
+    } else if (sub == 'Plana / Abierta') {
+      if (specs['pinasTwistLocks'] == true) addChip('Piñas / Twist-locks');
+      if (specs['tipoPiso'] != null) addChip('Piso ${specs['tipoPiso']}');
+      if (specs['barandas'] != null) addChip(specs['barandas'].toString());
+      if ((specs['largoM'] as num?) != null) addChip('${specs['largoM']} m');
+      for (final c in ((specs['cargasPermitidas'] as List?) ?? const [])) {
+        addChip(c.toString());
+      }
+    } else if (sub == 'Furgón / Cerrado') {
+      if (specs['capacidadPallets'] != null) addChip('${specs['capacidadPallets']} pallets');
+      if (specs['capacidadM3'] != null) addChip('${specs['capacidadM3']} m³');
+      if (specs['tipoPuerta'] != null) addChip(specs['tipoPuerta'].toString());
+      if (specs['rampaHidraulica'] == true) addChip('Rampa Hidr.');
+    } else if (sub == 'Frigorífico / Reefer') {
+      if (specs['tempMinC'] != null || specs['tempMaxC'] != null) {
+        addChip('${specs['tempMinC'] ?? ''}°/${specs['tempMaxC'] ?? ''}°C');
+      }
+      if (specs['biTemperatura'] == true) addChip('Bi-Temp');
+      if (specs['capacidadPallets'] != null) addChip('${specs['capacidadPallets']} pallets');
+    } else if (sub == 'Tolva / Batea') {
+      if (specs['capacidadM3'] != null) addChip('${specs['capacidadM3']} m³');
+      if (specs['tipoDescarga'] != null) addChip(specs['tipoDescarga'].toString());
+      if (specs['material'] != null) addChip(specs['material'].toString());
+    } else if (sub == 'Estanque / Cisterna') {
+      if (specs['capacidadLitros'] != null) addChip('${specs['capacidadLitros']} L');
+      if (specs['tipoCarga'] != null) addChip(specs['tipoCarga'].toString());
+      if (specs['sistemaDescarga'] != null) addChip(specs['sistemaDescarga'].toString());
+    } else if (sub == 'Cama Baja / Lowboy') {
+      if (specs['configuracionCamaBaja'] != null) addChip(specs['configuracionCamaBaja'].toString());
+      if (specs['largoCamaM'] != null) addChip('${specs['largoCamaM']} m');
+      if (specs['ejeDireccionable'] == true) addChip('Eje Direcc.');
+    } else if (sub == 'Forestal / Atrilera') {
+      if (specs['cantidadAtriles'] != null) addChip('${specs['cantidadAtriles']} atriles');
+      if (specs['largoTroza'] != null) addChip(specs['largoTroza'].toString());
+      if (specs['gruaAutocargable'] == true) addChip('Grúa');
+    }
+
+    if (trailer.capacidadCargaTon != null) {
+      addChip('${trailer.capacidadCargaTon!.toStringAsFixed(trailer.capacidadCargaTon! % 1 == 0 ? 0 : 1)} t');
+    }
+    if (trailer.tipoSuspension != null && trailer.tipoSuspension!.isNotEmpty) {
+      addChip(trailer.tipoSuspension);
+    }
+    if (trailer.habilitadoCargasPeligrosas) {
+      addChip(trailer.claseCargaPeligrosa ?? 'Cargas Peligrosas');
+    }
+
+    return chips;
+  }
+
   /// Genera entre 2 y 5 chips cortos y legibles con los datos técnicos configurados.
   static List<String> buildVehicleSpecBadges(VehicleModel vehicle) {
     final specs = vehicle.especificacionesTecnicas;
@@ -159,17 +280,16 @@ class VehicleSpecCatalog {
       }
 
       if (sub == 'Portacontenedor') {
-        final caps = ((specs['capacidadesContenedor'] as List?) ?? const [])
-            .map((e) => e.toString())
-            .where((e) => e.isNotEmpty)
-            .toList();
+        final caps = getContainerConfigs(specs);
         if (caps.isNotEmpty) addChip(caps.take(2).join(' · '));
         if (specs['soporteReeferGenset'] == true) addChip('Genset');
         if (specs['extensible'] == true) addChip('Extensible');
       } else if (sub == 'Plana / Abierta') {
+        final caps = getContainerConfigs(specs);
+        if (specs['pinasTwistLocks'] == true) addChip('Twist-locks');
+        if (caps.isNotEmpty) addChip(caps.take(2).join(' · '));
         if ((specs['largoM'] as num?) != null) addChip('${specs['largoM']} m');
         if (specs['barandas'] != null) addChip(specs['barandas'].toString());
-        if (specs['pinasTwistLocks'] == true) addChip('Twist-locks');
       } else if (sub == 'Furgón / Cerrado') {
         if (specs['capacidadPallets'] != null) addChip('${specs['capacidadPallets']} pallets');
         if (specs['capacidadM3'] != null) addChip('${specs['capacidadM3']} m³');
@@ -264,19 +384,33 @@ class VehicleSpecCatalog {
       return 'Advertencia: La rampla ${trailer.patente} ($sub) no es habitual para operación de contenedores ($tipoOperacion).';
     }
 
-    if (sub == 'Plana / Abierta' && specs['pinasTwistLocks'] != true) {
-      return 'Advertencia: La rampla plana ${trailer.patente} no tiene registrados Piñas / Twist-locks para contenedores.';
+    if (sub == 'Plana / Abierta') {
+      final hasTwistLocks = specs['pinasTwistLocks'] == true;
+      final caps = getContainerConfigs(specs);
+      if (!hasTwistLocks) {
+        return 'Advertencia: La rampla plana ${trailer.patente} no tiene registrados Piñas / Twist-locks para contenedores.';
+      }
+      final sizeHint = (containerSizeHint ?? '').trim().toUpperCase();
+      if (caps.isNotEmpty && sizeHint.isNotEmpty) {
+        if (sizeHint.contains('40') && !caps.any((c) => c.contains('40') || c.contains('45'))) {
+          return 'Advertencia: La plana ${trailer.patente} solo declara capacidad (${caps.join(', ')}) y no 40\'.';
+        }
+        if (sizeHint.contains('20') && !caps.any((c) => c.contains('20'))) {
+          return 'Advertencia: La plana ${trailer.patente} solo declara capacidad (${caps.join(', ')}) y no 20\'.';
+        }
+      }
+      return null;
     }
 
     if (sub == 'Portacontenedor') {
-      final caps = ((specs['capacidadesContenedor'] as List?) ?? const [])
-          .map((e) => e.toString())
-          .toList();
+      final caps = getContainerConfigs(specs);
       final sizeHint = (containerSizeHint ?? '').trim().toUpperCase();
-      if (caps.isNotEmpty && sizeHint.contains('40')) {
-        final supports40 = caps.any((c) => c.contains('40') || c.contains('45'));
-        if (!supports40) {
+      if (caps.isNotEmpty && sizeHint.isNotEmpty) {
+        if (sizeHint.contains('40') && !caps.any((c) => c.contains('40') || c.contains('45'))) {
           return 'Advertencia: ${trailer.patente} solo declara capacidad (${caps.join(', ')}) y no 40\'.';
+        }
+        if (sizeHint.contains('20') && !caps.any((c) => c.contains('20'))) {
+          return 'Advertencia: ${trailer.patente} solo declara capacidad (${caps.join(', ')}) y no 20\'.';
         }
       }
     }

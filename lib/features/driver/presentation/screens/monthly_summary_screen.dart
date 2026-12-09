@@ -1,4 +1,5 @@
 import '../../../../core/utils/tms_backbone.dart';
+import '../../../../core/utils/chilean_financial_calculator.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:url_launcher/url_launcher.dart';
@@ -61,17 +62,36 @@ class _MonthlySummaryScreenState extends ConsumerState<MonthlySummaryScreen> {
               builder: (context, snapshot) {
                 if (!snapshot.hasData) return const Center(child: CircularProgressIndicator(color: AppColors.primary));
                 
-                final trips = snapshot.data!.where((t) => t.idChofer == driver.uid).toList();
-                
-                // Comisión: solo viajes operativos (incluye extraCostos y sobreEstadia)
-                double totalFacturacion = 0;
-                for (var t in trips) {
-                  totalFacturacion += TmsBackbone.tripCommissionableAmount(t);
-                }
-                final comision = totalFacturacion * ((config?.porcentajeComision ?? 0) / 100);
-                
-                // Viáticos: calculados desde Columna Vertebral Única
+                final trips = snapshot.data!.where((t) {
+                  if (t.idChofer == driver.uid) return true;
+                  final relays = t.tramosRelevo;
+                  if (relays == null || relays.isEmpty) return false;
+                  return relays.any((leg) => leg['conductorId'] == driver.uid);
+                }).toList();
+
                 final effectiveConfig = config ?? CompanyConfigModel(idEmpresa: driver.idEmpresa);
+
+                // Comisión unificada viaje por viaje (snapshot histórico, fijo tramo, % conductor, % empresa y relevos proporcionales)
+                double totalFacturacion = 0;
+                double comision = 0;
+                for (final t in trips) {
+                  if (t.idChofer == driver.uid) {
+                    totalFacturacion += TmsBackbone.tripCommissionableAmount(t);
+                  }
+                  comision += _resolveDriverCommissionForTrip(t, effectiveConfig, driver);
+                }
+
+                final String comisionLabel;
+                if (driver.tipoComision == 'sin_comision') {
+                  comisionLabel = 'Comisión (Sueldo fijo)';
+                } else if (driver.tipoComision == 'porcentaje_personalizado' &&
+                    driver.porcentajeComisionPersonalizado != null) {
+                  comisionLabel = 'Comisión (${driver.porcentajeComisionPersonalizado}%)';
+                } else {
+                  comisionLabel = 'Comisión (${effectiveConfig.porcentajeComision}%)';
+                }
+
+                // Viáticos: calculados desde Columna Vertebral Única
                 final viaticos = TmsBackbone.calculateTripsViaticos(
                   trips: trips,
                   driver: driver,
@@ -131,7 +151,7 @@ class _MonthlySummaryScreenState extends ConsumerState<MonthlySummaryScreen> {
                         children: [
                           Expanded(child: _summaryCard('Viáticos', _fmt(viaticos), Icons.payments_outlined, Colors.greenAccent)),
                           const SizedBox(width: 12),
-                          Expanded(child: _summaryCard('Comisión (${config?.porcentajeComision ?? 0}%)', _fmt(comision), Icons.trending_up, Colors.orangeAccent)),
+                          Expanded(child: _summaryCard(comisionLabel, _fmt(comision), Icons.trending_up, Colors.orangeAccent)),
                         ],
                       ),
                       const SizedBox(height: 12),
@@ -240,6 +260,40 @@ class _MonthlySummaryScreenState extends ConsumerState<MonthlySummaryScreen> {
           },
         ),
       ),
+    );
+  }
+
+  double _resolveDriverCommissionForTrip(
+    TripModel trip,
+    CompanyConfigModel config,
+    UserModel driver,
+  ) {
+    final relays = trip.tramosRelevo;
+    if (relays != null && relays.isNotEmpty) {
+      final myLegs = relays.where((leg) => leg['conductorId'] == driver.uid).toList();
+      if (myLegs.isNotEmpty) {
+        double sum = 0.0;
+        final fullCommission = ChileanFinancialCalculator.resolveTripCommission(
+          trip: trip,
+          config: config,
+          driver: driver,
+        );
+        for (final leg in myLegs) {
+          final explicit = (leg['comisionProporcional'] as num?)?.toDouble();
+          if (explicit != null) {
+            sum += explicit;
+          } else {
+            final prop = (leg['proporcionKm'] as num?)?.toDouble() ?? 0.0;
+            sum += fullCommission * prop;
+          }
+        }
+        return sum;
+      }
+    }
+    return ChileanFinancialCalculator.resolveTripCommission(
+      trip: trip,
+      config: config,
+      driver: driver,
     );
   }
 
