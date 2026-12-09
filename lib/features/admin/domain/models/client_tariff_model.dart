@@ -8,6 +8,11 @@ class ContractedRouteTariff {
   final double tarifaFlete;
   final double comisionConductor;
   final double peajesEstimados;
+  // Requisitos opcionales de equipo del cliente para este tramo
+  final String? traccionRequerida;            // null | '4x2' | '6x2 / 6x4' | 'Solo 6x4'
+  final String? subtipoRamplaRequerido;       // VehicleSpecCatalog.subtiposRampla
+  final String? ejesRamplaRequeridos;         // Clave MOP: '3RD' | 'RD_2RD' | '2RD' | ...
+  final String? capacidadContenedorRequerida; // "1×20'" | "2×20'" | "1×40'" | "1×40' HC" | "1×45'"
 
   const ContractedRouteTariff({
     required this.id,
@@ -19,6 +24,10 @@ class ContractedRouteTariff {
     this.tarifaFlete = 0.0,
     this.comisionConductor = 0.0,
     this.peajesEstimados = 0.0,
+    this.traccionRequerida,
+    this.subtipoRamplaRequerido,
+    this.ejesRamplaRequeridos,
+    this.capacidadContenedorRequerida,
   });
 
   factory ContractedRouteTariff.fromMap(Map<String, dynamic> map) {
@@ -34,6 +43,18 @@ class ContractedRouteTariff {
       tarifaFlete: (map['tarifaFlete'] as num?)?.toDouble() ?? 0.0,
       comisionConductor: (map['comisionConductor'] as num?)?.toDouble() ?? 0.0,
       peajesEstimados: (map['peajesEstimados'] as num?)?.toDouble() ?? 0.0,
+      traccionRequerida: (map['traccionRequerida'] as String?)?.trim().isNotEmpty == true
+          ? (map['traccionRequerida'] as String).trim()
+          : null,
+      subtipoRamplaRequerido: (map['subtipoRamplaRequerido'] as String?)?.trim().isNotEmpty == true
+          ? (map['subtipoRamplaRequerido'] as String).trim()
+          : null,
+      ejesRamplaRequeridos: (map['ejesRamplaRequeridos'] as String?)?.trim().isNotEmpty == true
+          ? (map['ejesRamplaRequeridos'] as String).trim()
+          : null,
+      capacidadContenedorRequerida: (map['capacidadContenedorRequerida'] as String?)?.trim().isNotEmpty == true
+          ? (map['capacidadContenedorRequerida'] as String).trim()
+          : null,
     );
   }
 
@@ -48,6 +69,10 @@ class ContractedRouteTariff {
       'tarifaFlete': tarifaFlete,
       'comisionConductor': comisionConductor,
       'peajesEstimados': peajesEstimados,
+      if (traccionRequerida != null) 'traccionRequerida': traccionRequerida,
+      if (subtipoRamplaRequerido != null) 'subtipoRamplaRequerido': subtipoRamplaRequerido,
+      if (ejesRamplaRequeridos != null) 'ejesRamplaRequeridos': ejesRamplaRequeridos,
+      if (capacidadContenedorRequerida != null) 'capacidadContenedorRequerida': capacidadContenedorRequerida,
     };
   }
 
@@ -61,6 +86,10 @@ class ContractedRouteTariff {
     double? tarifaFlete,
     double? comisionConductor,
     double? peajesEstimados,
+    String? traccionRequerida,
+    String? subtipoRamplaRequerido,
+    String? ejesRamplaRequeridos,
+    String? capacidadContenedorRequerida,
   }) {
     return ContractedRouteTariff(
       id: id ?? this.id,
@@ -72,6 +101,10 @@ class ContractedRouteTariff {
       tarifaFlete: tarifaFlete ?? this.tarifaFlete,
       comisionConductor: comisionConductor ?? this.comisionConductor,
       peajesEstimados: peajesEstimados ?? this.peajesEstimados,
+      traccionRequerida: traccionRequerida ?? this.traccionRequerida,
+      subtipoRamplaRequerido: subtipoRamplaRequerido ?? this.subtipoRamplaRequerido,
+      ejesRamplaRequeridos: ejesRamplaRequeridos ?? this.ejesRamplaRequeridos,
+      capacidadContenedorRequerida: capacidadContenedorRequerida ?? this.capacidadContenedorRequerida,
     );
   }
 }

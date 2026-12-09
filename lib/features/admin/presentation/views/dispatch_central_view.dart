@@ -10,6 +10,8 @@ import '../../../auth/presentation/providers/auth_provider.dart';
 import '../../../trips/domain/models/shift_model.dart';
 import '../../../trips/domain/models/trip_model.dart';
 import '../../../trips/domain/models/vehicle_model.dart';
+import '../../../trips/domain/models/vehicle_spec_catalog.dart';
+import '../../../trips/domain/services/mop_compliance_service.dart';
 import '../../../trips/presentation/providers/trip_provider.dart';
 import '../../domain/models/client_tariff_model.dart';
 import '../../domain/models/company_config_model.dart';
@@ -49,6 +51,7 @@ class _DispatchCentralViewState extends ConsumerState<DispatchCentralView> {
   final _containerCtrl = TextEditingController();
   final _guideCtrl = TextEditingController();
   final _tarifaCtrl = TextEditingController();
+  final _pesoCargaCtrl = TextEditingController();
   final _kmEstimadosCtrl = TextEditingController();
   final _peajesEstCtrl = TextEditingController();
   final _dieselRefCtrl = TextEditingController();
@@ -69,6 +72,7 @@ class _DispatchCentralViewState extends ConsumerState<DispatchCentralView> {
     _containerCtrl.dispose();
     _guideCtrl.dispose();
     _tarifaCtrl.dispose();
+    _pesoCargaCtrl.dispose();
     _kmEstimadosCtrl.dispose();
     _peajesEstCtrl.dispose();
     _dieselRefCtrl.dispose();
@@ -168,6 +172,7 @@ class _DispatchCentralViewState extends ConsumerState<DispatchCentralView> {
       _containerCtrl.clear();
       _guideCtrl.clear();
       _tarifaCtrl.clear();
+      _pesoCargaCtrl.clear();
       _kmEstimadosCtrl.clear();
       _peajesEstCtrl.clear();
       for (final c in _paradaCtrls) {
@@ -300,6 +305,7 @@ class _DispatchCentralViewState extends ConsumerState<DispatchCentralView> {
         comisionTipoAplicado: preview.tipo,
         comisionPorcentajeAplicado: preview.porcentaje,
         comisionMontoCalculado: preview.monto,
+        pesoCargaTon: double.tryParse(_pesoCargaCtrl.text.trim().replaceAll(',', '.')),
       );
 
       await FirebaseFirestore.instance.collection('viajes').doc(docId).set(trip.toMap());
@@ -640,6 +646,36 @@ class _DispatchCentralViewState extends ConsumerState<DispatchCentralView> {
               style: TextStyle(color: context.palette.textSecondary, fontSize: 12),
               maxLines: 1,
               overflow: TextOverflow.ellipsis,
+            ),
+            Builder(
+              builder: (context) {
+                final badges = VehicleSpecCatalog.buildVehicleSpecBadges(unit.vehicle);
+                if (badges.isEmpty) return const SizedBox.shrink();
+                return Padding(
+                  padding: const EdgeInsets.only(top: 5),
+                  child: Wrap(
+                    spacing: 4,
+                    runSpacing: 4,
+                    children: badges
+                        .take(3)
+                        .map(
+                          (b) => Container(
+                            padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                            decoration: BoxDecoration(
+                              color: context.palette.bgSurface,
+                              borderRadius: BorderRadius.circular(5),
+                              border: Border.all(color: cardBorder),
+                            ),
+                            child: Text(
+                              b,
+                              style: TextStyle(color: context.palette.textSecondary, fontSize: 9.5),
+                            ),
+                          ),
+                        )
+                        .toList(),
+                  ),
+                );
+              },
             ),
             if (unit.isHabitual) ...[
               const SizedBox(height: 4),
@@ -984,6 +1020,10 @@ class _DispatchCentralViewState extends ConsumerState<DispatchCentralView> {
               Expanded(
                 child: _txt(context, _tarifaCtrl, 'Tarifa Flete (\$) *', isNumber: true),
               ),
+              const SizedBox(width: 10),
+              Expanded(
+                child: _txt(context, _pesoCargaCtrl, 'Peso Est. Carga (Ton)', isNumber: true),
+              ),
             ],
           ),
 
@@ -1109,10 +1149,14 @@ class _DispatchCentralViewState extends ConsumerState<DispatchCentralView> {
                       final tag = isLinked
                           ? ' ★ Vinculada'
                           : (r.tractoVinculadoPatente == null ? ' · Pool' : '');
+                      final badges = VehicleSpecCatalog.buildVehicleSpecBadges(r);
+                      final specSummary = badges.isNotEmpty
+                          ? badges.take(3).join(' · ')
+                          : (r.subtipoRampla ?? 'Rampla');
                       return DropdownMenuItem<String?>(
                         value: r.patente,
                         child: Text(
-                          '${r.patente} (${r.subtipoRampla ?? 'Rampla'})$tag',
+                          '${r.patente} · $specSummary$tag',
                           overflow: TextOverflow.ellipsis,
                         ),
                       );
@@ -1122,6 +1166,100 @@ class _DispatchCentralViewState extends ConsumerState<DispatchCentralView> {
                 ),
               ),
             ],
+          ),
+          Builder(
+            builder: (context) {
+              final selectedTrailer = trailers.where((r) => r.patente == _selectedTrailerPlate).firstOrNull;
+              final selectedTramo = selectedClient?.tramosContratados
+                  .where((t) => t.id == _selectedTramoId)
+                  .firstOrNull;
+              final pesoCarga = double.tryParse(_pesoCargaCtrl.text.trim().replaceAll(',', '.'));
+
+              final compatWarning = VehicleSpecCatalog.evaluateTrailerCompatibilityWarning(
+                tipoOperacion: _tipoOperacion,
+                trailer: selectedTrailer,
+                containerSizeHint: _containerCtrl.text.trim(),
+              );
+              final mop = selectedUnitStatus != null
+                  ? MopComplianceService.evaluate(
+                      tracto: selectedUnitStatus.vehicle,
+                      rampla: selectedTrailer,
+                      pesoCargaTon: pesoCarga,
+                      tramo: selectedTramo,
+                    )
+                  : null;
+
+              final allWarnings = <String>[
+                ?compatWarning,
+                if (mop != null) ...mop.todasAdvertencias,
+              ];
+
+              if (mop == null && allWarnings.isEmpty) return const SizedBox.shrink();
+
+              return Padding(
+                padding: const EdgeInsets.only(top: 10),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    if (mop != null)
+                      Container(
+                        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                        decoration: BoxDecoration(
+                          color: context.palette.infoSoft,
+                          borderRadius: BorderRadius.circular(10),
+                          border: Border.all(color: context.palette.infoText.withValues(alpha: 0.35)),
+                        ),
+                        child: Row(
+                          children: [
+                            Icon(Icons.balance_outlined, size: 16, color: context.palette.infoText),
+                            const SizedBox(width: 8),
+                            Expanded(
+                              child: Text(
+                                mop.cargaUtilLegalTon != null
+                                    ? 'Conjunto MOP: ${mop.codigoMop} (${mop.totalEjes} ejes) · PBV Máx: ${mop.pbvMaxTon.toStringAsFixed(1)} t · Carga Útil Legal: ${mop.cargaUtilLegalTon!.toStringAsFixed(1)} t'
+                                    : 'Conjunto MOP: ${mop.codigoMop} (${mop.totalEjes} ejes) · PBV Máx: ${mop.pbvMaxTon.toStringAsFixed(1)} t · Configura taras en Flota para calcular carga útil',
+                                style: TextStyle(
+                                  color: context.palette.infoText,
+                                  fontSize: 11.5,
+                                  fontWeight: FontWeight.w600,
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    if (allWarnings.isNotEmpty) ...[
+                      if (mop != null) const SizedBox(height: 8),
+                      Container(
+                        padding: const EdgeInsets.all(10),
+                        decoration: BoxDecoration(
+                          color: context.palette.accentSoft,
+                          borderRadius: BorderRadius.circular(10),
+                          border: Border.all(color: const Color(0xFFD97706).withValues(alpha: 0.45)),
+                        ),
+                        child: Row(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            const Icon(Icons.warning_amber_rounded, size: 17, color: Color(0xFFD97706)),
+                            const SizedBox(width: 8),
+                            Expanded(
+                              child: Text(
+                                allWarnings.join('\n'),
+                                style: TextStyle(
+                                  color: context.palette.accentText,
+                                  fontSize: 11.5,
+                                  fontWeight: FontWeight.w600,
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ],
+                  ],
+                ),
+              );
+            },
           ),
 
           // Vista previa y estampado de Comisión + Rentabilidad Proyectada

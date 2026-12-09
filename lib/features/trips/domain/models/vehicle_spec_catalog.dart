@@ -1,0 +1,287 @@
+import 'vehicle_model.dart';
+
+/// Catálogo técnico puro multi-rubro para unidades motorizadas y semirremolques/ramplas.
+class VehicleSpecCatalog {
+  static const List<String> subtiposMotorizado = [
+    'Tractocamión',
+    'Camión Rígido',
+    'Furgón / Van Carga',
+    'Transporte de Pasajeros',
+    'Camioneta / Escolta',
+  ];
+
+  static const List<String> subtiposRampla = [
+    'Portacontenedor',
+    'Plana / Abierta',
+    'Furgón / Cerrado',
+    'Frigorífico / Reefer',
+    'Tolva / Batea',
+    'Estanque / Cisterna',
+    'Cama Baja / Lowboy',
+    'Forestal / Atrilera',
+  ];
+
+  static const List<String> configuracionesTraccion = ['4x2', '6x2', '6x4', '8x4'];
+  static const List<String> rodadosEjeApoyo = [
+    'Rodado Doble (2RD · 18t)',
+    'Rodado Simple (RSRD · 16t)',
+  ];
+  static const Map<String, String> configuracionesEjesMop = {
+    '3RD': '3 ejes juntos / Trídem doble (25t)',
+    'RSRDRD': '3 ejes juntos 2+1 simple (23t)',
+    'RD_2RD': '3 ejes (1 separado + Tándem · 11+18t)',
+    '2RD': '2 ejes juntos / Tándem doble (18t)',
+    'RD_RD': '2 ejes separados >2,4m (11+11t)',
+    'RD': '1 eje rodado doble (11t)',
+  };
+  static const Map<String, String> configuracionesEjesMopShort = {
+    '3RD': 'Trídem 3RD',
+    'RSRDRD': 'Trídem 2+1',
+    'RD_2RD': '1+2 RD_2RD',
+    '2RD': 'Tándem 2RD',
+    'RD_RD': '2 Sep. RD_RD',
+    'RD': '1 Eje RD',
+  };
+  static const List<String> traccionesRequeridas = ['4x2', '6x2 / 6x4', 'Solo 6x4'];
+  static const List<String> tiposSuspension = ['Neumática', 'Paquete de Resortes', 'Mixta'];
+  static const List<String> enganchesTracto = ['Quinta Rueda 2"', 'Quinta Rueda 3.5"'];
+  static const List<String> enganchesPortacontenedor = ['Quinta Rueda', 'Lanza / Dolly'];
+  static const List<String> enganchesRigido = ['Sin enganche', 'Lanza / Carro'];
+  static const List<String> carroceriasRigido = [
+    'Plana',
+    'Furgón Seco',
+    'Frigorífico',
+    'Tolva',
+    'Estanque',
+    'Grúa Pluma',
+    'Ganadero',
+  ];
+  static const List<String> usosVanCarga = ['Carga Seca', 'Refrigerado', 'Congelado'];
+  static const List<String> configuracionesContenedor = [
+    "1×20'",
+    "2×20'",
+    "1×40'",
+    "1×40' HC",
+    "1×45'",
+  ];
+  static const List<String> tiposPisoPlana = ['Madera', 'Acero / Diamantado', 'Mixto'];
+  static const List<String> tiposBarandaPlana = [
+    'Sin baranda',
+    'Baranda baja',
+    'Baranda alta',
+    'Estacas / Atriles',
+  ];
+  static const List<String> cargasPlana = [
+    'Carga General',
+    'Madera / Forestal',
+    'Acero / Bobinas',
+    'Maquinaria',
+    'Contenedores',
+  ];
+  static const List<String> tiposPuertaFurgon = [
+    'Doble hoja',
+    'Cortina / Roll-up',
+    'Puerta lateral',
+  ];
+  static const List<String> tiposDescargaTolva = [
+    'Volteo trasero',
+    'Volteo lateral',
+    'Descarga inferior',
+  ];
+  static const List<String> materialesTolva = ['Acero Hardox', 'Acero Carbono', 'Aluminio'];
+  static const List<String> carpasTolva = ['Manual', 'Eléctrica', 'Sin carpa'];
+  static const List<String> cargasTolva = [
+    'Áridos',
+    'Minería / Concentrado',
+    'Granos / Agrícola',
+    'Asfalto',
+    'Escombros',
+  ];
+  static const List<String> tiposCargaEstanque = [
+    'Combustible',
+    'Químicos',
+    'Grado Alimenticio',
+    'Agua Industrial',
+    'Silo / Polvo',
+  ];
+  static const List<String> sistemasDescargaEstanque = ['Gravedad', 'Bomba', 'Presurizado'];
+  static const List<String> configuracionesCamaBaja = [
+    'Cuello desmontable',
+    'Rampas hidráulicas',
+    'Rampas mecánicas',
+  ];
+  static const List<String> largosTrozaForestal = ['Metro ruma', 'Estándar 2.44m+', 'Mixto'];
+  static const List<String> clasesCargaPeligrosa = [
+    'Clase 1 - Explosivos',
+    'Clase 2 - Gases',
+    'Clase 3 - Líquidos Inflamables',
+    'Clase 4 - Sólidos Inflamables',
+    'Clase 5 - Comburentes',
+    'Clase 6 - Tóxicos',
+    'Clase 8 - Corrosivos',
+    'Clase 9 - Misceláneos',
+  ];
+
+  /// Normaliza subtipos legacy de rampla ('Plana' -> 'Plana / Abierta', etc.)
+  static String normalizeRamplaSubtype(String? raw) {
+    final s = (raw ?? '').trim();
+    if (s.isEmpty) return subtiposRampla.first;
+    if (subtiposRampla.contains(s)) return s;
+    final low = s.toLowerCase();
+    if (low.contains('plana')) return 'Plana / Abierta';
+    if (low.contains('furg')) return 'Furgón / Cerrado';
+    if (low.contains('frigo') || low.contains('reefer')) return 'Frigorífico / Reefer';
+    if (low.contains('tolva') || low.contains('batea')) return 'Tolva / Batea';
+    if (low.contains('estanque') || low.contains('cisterna')) return 'Estanque / Cisterna';
+    if (low.contains('cama') || low.contains('lowboy')) return 'Cama Baja / Lowboy';
+    if (low.contains('forestal') || low.contains('atril')) return 'Forestal / Atrilera';
+    return subtiposRampla.first;
+  }
+
+  /// Genera entre 2 y 5 chips cortos y legibles con los datos técnicos configurados.
+  static List<String> buildVehicleSpecBadges(VehicleModel vehicle) {
+    final specs = vehicle.especificacionesTecnicas;
+    final badges = <String>[];
+
+    void addChip(String? text) {
+      final clean = (text ?? '').trim();
+      if (clean.isNotEmpty && !badges.contains(clean) && badges.length < 5) {
+        badges.add(clean);
+      }
+    }
+
+    if (vehicle.isSemirremolque) {
+      final sub = normalizeRamplaSubtype(vehicle.subtipoRampla);
+      addChip(sub.split(' / ').first);
+      final mopEjesKey = specs['configuracionEjesMop']?.toString();
+      if (mopEjesKey != null && configuracionesEjesMopShort.containsKey(mopEjesKey)) {
+        addChip(configuracionesEjesMopShort[mopEjesKey]);
+      }
+
+      if (sub == 'Portacontenedor') {
+        final caps = ((specs['capacidadesContenedor'] as List?) ?? const [])
+            .map((e) => e.toString())
+            .where((e) => e.isNotEmpty)
+            .toList();
+        if (caps.isNotEmpty) addChip(caps.take(2).join(' · '));
+        if (specs['soporteReeferGenset'] == true) addChip('Genset');
+        if (specs['extensible'] == true) addChip('Extensible');
+      } else if (sub == 'Plana / Abierta') {
+        if ((specs['largoM'] as num?) != null) addChip('${specs['largoM']} m');
+        if (specs['barandas'] != null) addChip(specs['barandas'].toString());
+        if (specs['pinasTwistLocks'] == true) addChip('Twist-locks');
+      } else if (sub == 'Furgón / Cerrado') {
+        if (specs['capacidadPallets'] != null) addChip('${specs['capacidadPallets']} pallets');
+        if (specs['capacidadM3'] != null) addChip('${specs['capacidadM3']} m³');
+        if (specs['rampaHidraulica'] == true) addChip('Rampa Hidr.');
+      } else if (sub == 'Frigorífico / Reefer') {
+        if (specs['tempMinC'] != null || specs['tempMaxC'] != null) {
+          addChip('${specs['tempMinC'] ?? ''}°/${specs['tempMaxC'] ?? ''}°C');
+        }
+        if (specs['biTemperatura'] == true) addChip('Bi-Temp');
+        if (specs['capacidadPallets'] != null) addChip('${specs['capacidadPallets']} pallets');
+      } else if (sub == 'Tolva / Batea') {
+        if (specs['capacidadM3'] != null) addChip('${specs['capacidadM3']} m³');
+        if (specs['tipoDescarga'] != null) addChip(specs['tipoDescarga'].toString());
+        final cargas = ((specs['cargasPermitidas'] as List?) ?? const []).map((e) => e.toString()).toList();
+        if (cargas.isNotEmpty) addChip(cargas.first);
+      } else if (sub == 'Estanque / Cisterna') {
+        if (specs['capacidadLitros'] != null) addChip('${specs['capacidadLitros']} L');
+        if (specs['tipoCarga'] != null) addChip(specs['tipoCarga'].toString());
+        if (specs['sistemaDescarga'] != null) addChip(specs['sistemaDescarga'].toString());
+      } else if (sub == 'Cama Baja / Lowboy') {
+        if (specs['configuracionCamaBaja'] != null) addChip(specs['configuracionCamaBaja'].toString());
+        if (specs['largoCamaM'] != null) addChip('${specs['largoCamaM']} m');
+        if (specs['ejeDireccionable'] == true) addChip('Eje Direcc.');
+      } else if (sub == 'Forestal / Atrilera') {
+        if (specs['cantidadAtriles'] != null) addChip('${specs['cantidadAtriles']} atriles');
+        if (specs['largoTroza'] != null) addChip(specs['largoTroza'].toString());
+        if (specs['gruaAutocargable'] == true) addChip('Grúa');
+      }
+    } else {
+      final sub = vehicle.subtipoVehiculo;
+      if (sub != 'Tractocamión') addChip(sub.split(' / ').first);
+
+      final rodadoApoyo = specs['rodadoEjeApoyo']?.toString() ?? '';
+      final traccionLabel = (vehicle.configuracionTraccion == '6x2' && rodadoApoyo.isNotEmpty)
+          ? (rodadoApoyo.contains('Simple') ? '6x2 Simple' : '6x2 Doble')
+          : (vehicle.configuracionTraccion ?? '');
+      final axisTraction = [
+        if (vehicle.cantidadEjes != null) '${vehicle.cantidadEjes} ejes',
+        if (traccionLabel.isNotEmpty) traccionLabel,
+      ].join(' · ');
+      if (axisTraction.isNotEmpty) addChip(axisTraction);
+
+      if (sub == 'Tractocamión') {
+        if (specs['tipoEnganche'] != null) addChip(specs['tipoEnganche'].toString());
+        if (specs['kitHidraulico'] == true) addChip('Kit Hidráulico');
+        if (specs['tomaFuerzaPto'] == true) addChip('PTO');
+      } else if (sub == 'Camión Rígido') {
+        if (specs['carroceria'] != null) addChip(specs['carroceria'].toString());
+        if (specs['rampaHidraulica'] == true) addChip('Rampa Hidr.');
+      } else if (sub == 'Furgón / Van Carga') {
+        if (specs['usoVan'] != null) addChip(specs['usoVan'].toString());
+        if (specs['capacidadM3'] != null) addChip('${specs['capacidadM3']} m³');
+      } else if (sub == 'Transporte de Pasajeros') {
+        if (specs['cantidadAsientos'] != null) addChip('${specs['cantidadAsientos']} asientos');
+        if (specs['estandarMinero'] == true) addChip('Estándar minero');
+      } else if (sub == 'Camioneta / Escolta') {
+        if (specs['traccion4x4'] == true) addChip('4x4');
+        if (specs['habilitadaEscolta'] == true) addChip('Escolta');
+        if (specs['estandarMinero'] == true) addChip('Estándar minero');
+      }
+    }
+
+    if (vehicle.capacidadCargaTon != null && badges.length < 5) {
+      addChip('${vehicle.capacidadCargaTon!.toStringAsFixed(vehicle.capacidadCargaTon! % 1 == 0 ? 0 : 1)} t');
+    }
+    if (vehicle.habilitadoCargasPeligrosas && badges.length < 5) {
+      addChip('Cargas Peligrosas');
+    }
+
+    return badges;
+  }
+
+  /// Evalúa compatibilidad preventiva (NO bloqueante) entre la operación y el semirremolque elegido.
+  static String? evaluateTrailerCompatibilityWarning({
+    required String tipoOperacion,
+    required VehicleModel? trailer,
+    String? containerSizeHint,
+  }) {
+    if (trailer == null) return null;
+    final op = tipoOperacion.trim().toLowerCase();
+    final isContainerOp = op == 'importacion' || op == 'exportacion';
+    if (!isContainerOp) return null;
+
+    final sub = normalizeRamplaSubtype(trailer.subtipoRampla);
+    final specs = trailer.especificacionesTecnicas;
+
+    if (sub == 'Tolva / Batea' ||
+        sub == 'Estanque / Cisterna' ||
+        sub == 'Forestal / Atrilera' ||
+        sub == 'Furgón / Cerrado' ||
+        sub == 'Frigorífico / Reefer') {
+      return 'Advertencia: La rampla ${trailer.patente} ($sub) no es habitual para operación de contenedores ($tipoOperacion).';
+    }
+
+    if (sub == 'Plana / Abierta' && specs['pinasTwistLocks'] != true) {
+      return 'Advertencia: La rampla plana ${trailer.patente} no tiene registrados Piñas / Twist-locks para contenedores.';
+    }
+
+    if (sub == 'Portacontenedor') {
+      final caps = ((specs['capacidadesContenedor'] as List?) ?? const [])
+          .map((e) => e.toString())
+          .toList();
+      final sizeHint = (containerSizeHint ?? '').trim().toUpperCase();
+      if (caps.isNotEmpty && sizeHint.contains('40')) {
+        final supports40 = caps.any((c) => c.contains('40') || c.contains('45'));
+        if (!supports40) {
+          return 'Advertencia: ${trailer.patente} solo declara capacidad (${caps.join(', ')}) y no 40\'.';
+        }
+      }
+    }
+
+    return null;
+  }
+}
+

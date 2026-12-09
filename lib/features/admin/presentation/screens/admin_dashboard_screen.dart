@@ -307,7 +307,7 @@ class _AdminDashboardScreenState extends ConsumerState<AdminDashboardScreen> {
   Widget _buildSidebar(int pendientesCount, {bool isDrawer = false}) {
     final items = [
       (Icons.dashboard_outlined, 'Dashboard', 0),
-      (Icons.assignment_turned_in_outlined, 'Despacho Central', 0),
+      (Icons.hub_outlined, 'Despacho Central', 0),
       (Icons.satellite_alt_outlined, 'Torre de Control', 0),
       (Icons.auto_awesome_outlined, 'Solicitudes IA', 0),
       (Icons.notifications_active_outlined, 'Avisos Masivos', 0),

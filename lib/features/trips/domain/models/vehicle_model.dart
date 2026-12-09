@@ -48,9 +48,20 @@ class VehicleModel {
 
   // Clasificación operativa y vinculación Tractocamión / Semirremolque
   final String tipoUnidad;              // 'tractocamion' | 'semirremolque'
-  final String? subtipoRampla;          // 'Portacontenedor' | 'Plana' | 'Furgón' | 'Frigorífico' | 'Tolva'
+  final String? subtipoRampla;          // 'Portacontenedor' | 'Plana / Abierta' | 'Furgón / Cerrado' | ...
   final String? tractoVinculadoPatente; // Patente del tractocamión habitual (null = pool libre)
   final String estadoOperativo;         // 'disponible' | 'en_taller' | 'fuera_servicio'
+
+  // Ficha técnica dinámica por rubro (100% retrocompatible)
+  final String subtipoVehiculo;         // Default 'Tractocamión' para motorizados
+  final int? cantidadEjes;
+  final String? configuracionTraccion;  // '4x2' | '6x2' | '6x4' | '8x4'
+  final double? taraKg;
+  final double? capacidadCargaTon;
+  final String? tipoSuspension;         // 'Neumática' | 'Paquete de Resortes' | 'Mixta'
+  final bool habilitadoCargasPeligrosas;
+  final String? claseCargaPeligrosa;
+  final Map<String, dynamic> especificacionesTecnicas;
 
   bool get isSemirremolque => tipoUnidad == 'semirremolque';
   bool get isTractocamion => !isSemirremolque;
@@ -92,6 +103,15 @@ class VehicleModel {
     this.subtipoRampla,
     this.tractoVinculadoPatente,
     this.estadoOperativo = 'disponible',
+    this.subtipoVehiculo = 'Tractocamión',
+    this.cantidadEjes,
+    this.configuracionTraccion,
+    this.taraKg,
+    this.capacidadCargaTon,
+    this.tipoSuspension,
+    this.habilitadoCargasPeligrosas = false,
+    this.claseCargaPeligrosa,
+    this.especificacionesTecnicas = const {},
   });
 
   Map<String, dynamic> toMap() {
@@ -131,6 +151,15 @@ class VehicleModel {
       'subtipoRampla': subtipoRampla,
       'tractoVinculadoPatente': tractoVinculadoPatente,
       'estadoOperativo': estadoOperativo,
+      'subtipoVehiculo': subtipoVehiculo,
+      'cantidadEjes': cantidadEjes,
+      'configuracionTraccion': configuracionTraccion,
+      'taraKg': taraKg,
+      'capacidadCargaTon': capacidadCargaTon,
+      'tipoSuspension': tipoSuspension,
+      'habilitadoCargasPeligrosas': habilitadoCargasPeligrosas,
+      'claseCargaPeligrosa': habilitadoCargasPeligrosas ? claseCargaPeligrosa : null,
+      'especificacionesTecnicas': especificacionesTecnicas,
     };
   }
 
@@ -178,6 +207,19 @@ class VehicleModel {
       estadoOperativo: (map['estadoOperativo'] as String?)?.trim().isNotEmpty == true
           ? (map['estadoOperativo'] as String).trim()
           : 'disponible',
+      subtipoVehiculo: (map['subtipoVehiculo'] as String?)?.trim().isNotEmpty == true
+          ? (map['subtipoVehiculo'] as String).trim()
+          : 'Tractocamión',
+      cantidadEjes: (map['cantidadEjes'] as num?)?.toInt(),
+      configuracionTraccion: map['configuracionTraccion'] as String?,
+      taraKg: (map['taraKg'] as num?)?.toDouble(),
+      capacidadCargaTon: (map['capacidadCargaTon'] as num?)?.toDouble(),
+      tipoSuspension: map['tipoSuspension'] as String?,
+      habilitadoCargasPeligrosas: map['habilitadoCargasPeligrosas'] as bool? ?? false,
+      claseCargaPeligrosa: map['claseCargaPeligrosa'] as String?,
+      especificacionesTecnicas: map['especificacionesTecnicas'] is Map
+          ? Map<String, dynamic>.from(map['especificacionesTecnicas'] as Map)
+          : const {},
     );
   }
 
@@ -219,7 +261,17 @@ class VehicleModel {
     String? tractoVinculadoPatente,
     bool clearTractoVinculado = false,
     String? estadoOperativo,
+    String? subtipoVehiculo,
+    int? cantidadEjes,
+    String? configuracionTraccion,
+    double? taraKg,
+    double? capacidadCargaTon,
+    String? tipoSuspension,
+    bool? habilitadoCargasPeligrosas,
+    String? claseCargaPeligrosa,
+    Map<String, dynamic>? especificacionesTecnicas,
   }) {
+    final nextPeligrosas = habilitadoCargasPeligrosas ?? this.habilitadoCargasPeligrosas;
     return VehicleModel(
       id: id ?? this.id,
       idEmpresa: idEmpresa ?? this.idEmpresa,
@@ -259,6 +311,15 @@ class VehicleModel {
           ? null
           : (tractoVinculadoPatente ?? this.tractoVinculadoPatente),
       estadoOperativo: estadoOperativo ?? this.estadoOperativo,
+      subtipoVehiculo: subtipoVehiculo ?? this.subtipoVehiculo,
+      cantidadEjes: cantidadEjes ?? this.cantidadEjes,
+      configuracionTraccion: configuracionTraccion ?? this.configuracionTraccion,
+      taraKg: taraKg ?? this.taraKg,
+      capacidadCargaTon: capacidadCargaTon ?? this.capacidadCargaTon,
+      tipoSuspension: tipoSuspension ?? this.tipoSuspension,
+      habilitadoCargasPeligrosas: nextPeligrosas,
+      claseCargaPeligrosa: nextPeligrosas ? (claseCargaPeligrosa ?? this.claseCargaPeligrosa) : null,
+      especificacionesTecnicas: especificacionesTecnicas ?? this.especificacionesTecnicas,
     );
   }
 

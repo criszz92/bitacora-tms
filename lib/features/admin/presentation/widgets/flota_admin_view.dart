@@ -7,7 +7,7 @@ import 'package:bitacora/features/admin/presentation/providers/admin_provider.da
 import 'package:bitacora/features/auth/presentation/providers/auth_provider.dart';
 
 import 'package:bitacora/features/trips/domain/models/vehicle_model.dart';
-
+import 'package:bitacora/features/trips/domain/models/vehicle_spec_catalog.dart';
 import 'package:bitacora/core/theme/app_theme.dart';
 
 
@@ -24,14 +24,6 @@ class FlotaAdminView extends ConsumerStatefulWidget {
 
 class _FlotaAdminViewState extends ConsumerState<FlotaAdminView> {
   String _filtroTipo = 'todos'; // 'todos' | 'tractocamion' | 'semirremolque'
-
-  static const List<String> _subtiposRampla = [
-    'Portacontenedor',
-    'Plana',
-    'Furgón',
-    'Frigorífico',
-    'Tolva',
-  ];
 
   @override
   Widget build(BuildContext context) {
@@ -172,7 +164,7 @@ class _FlotaAdminViewState extends ConsumerState<FlotaAdminView> {
     return GridView.builder(
       gridDelegate: const SliverGridDelegateWithMaxCrossAxisExtent(
         maxCrossAxisExtent: 400,
-        childAspectRatio: 1.15,
+        childAspectRatio: 1.02,
         crossAxisSpacing: 16,
         mainAxisSpacing: 16,
       ),
@@ -387,6 +379,39 @@ class _FlotaAdminViewState extends ConsumerState<FlotaAdminView> {
                   ),
                 ],
               ],
+              Builder(
+                builder: (context) {
+                  final specBadges = VehicleSpecCatalog.buildVehicleSpecBadges(v);
+                  if (specBadges.isEmpty) return const SizedBox.shrink();
+                  return Padding(
+                    padding: const EdgeInsets.only(top: 8),
+                    child: Wrap(
+                      spacing: 5,
+                      runSpacing: 4,
+                      children: specBadges
+                          .map(
+                            (b) => Container(
+                              padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2.5),
+                              decoration: BoxDecoration(
+                                color: context.palette.bgSurfaceElevated,
+                                borderRadius: BorderRadius.circular(6),
+                                border: Border.all(color: context.palette.borderSubtle),
+                              ),
+                              child: Text(
+                                b,
+                                style: TextStyle(
+                                  color: context.palette.textSecondary,
+                                  fontSize: 10,
+                                  fontWeight: FontWeight.w600,
+                                ),
+                              ),
+                            ),
+                          )
+                          .toList(),
+                    ),
+                  );
+                },
+              ),
             ],
           ),
           Row(
@@ -438,16 +463,103 @@ class _FlotaAdminViewState extends ConsumerState<FlotaAdminView> {
     VehicleModel? ramplaAEditar,
   }) async {
     final formKey = GlobalKey<FormState>();
+    final existingSpecs = ramplaAEditar?.especificacionesTecnicas ?? const <String, dynamic>{};
+
     final patenteCtrl = TextEditingController(text: ramplaAEditar?.patente ?? '');
     final anioCtrl = TextEditingController(text: ramplaAEditar?.anio?.toString() ?? '');
-    String selectedSubtipo = _subtiposRampla.contains(ramplaAEditar?.subtipoRampla)
-        ? ramplaAEditar!.subtipoRampla!
-        : _subtiposRampla.first;
+    final ejesCtrl = TextEditingController(text: ramplaAEditar?.cantidadEjes?.toString() ?? '');
+    final capTonCtrl = TextEditingController(text: ramplaAEditar?.capacidadCargaTon?.toString() ?? '');
+    final taraCtrl = TextEditingController(text: ramplaAEditar?.taraKg?.toStringAsFixed(0) ?? '');
+    String? selectedSuspension = VehicleSpecCatalog.tiposSuspension.contains(ramplaAEditar?.tipoSuspension)
+        ? ramplaAEditar!.tipoSuspension
+        : null;
+    String? selectedEjesMop = VehicleSpecCatalog.configuracionesEjesMop
+            .containsKey(existingSpecs['configuracionEjesMop']?.toString())
+        ? existingSpecs['configuracionEjesMop'].toString()
+        : null;
+    bool habilitadoPeligrosas = ramplaAEditar?.habilitadoCargasPeligrosas ?? false;
+    final clasePeligrosaCtrl = TextEditingController(text: ramplaAEditar?.claseCargaPeligrosa ?? '');
+
+    String selectedSubtipo = VehicleSpecCatalog.normalizeRamplaSubtype(ramplaAEditar?.subtipoRampla);
     String selectedEstado = ramplaAEditar?.estadoOperativo ?? 'disponible';
     String? selectedTracto = ramplaAEditar?.tractoVinculadoPatente;
     if (selectedTracto != null && !tractocamiones.any((t) => t.patente == selectedTracto)) {
       selectedTracto = null;
     }
+
+    // Específicos por subtipo de rampla
+    final selectedContCaps = ((existingSpecs['capacidadesContenedor'] as List?) ?? const [])
+        .map((e) => e.toString())
+        .toSet();
+    String enganchePortacont = VehicleSpecCatalog.enganchesPortacontenedor.contains(existingSpecs['tipoEnganche'])
+        ? existingSpecs['tipoEnganche'].toString()
+        : VehicleSpecCatalog.enganchesPortacontenedor.first;
+    bool extensible = existingSpecs['extensible'] == true;
+    bool soporteGenset = existingSpecs['soporteReeferGenset'] == true;
+    bool ejeRetractil = existingSpecs['ejeRetractil'] == true;
+
+    String tipoPiso = VehicleSpecCatalog.tiposPisoPlana.contains(existingSpecs['tipoPiso'])
+        ? existingSpecs['tipoPiso'].toString()
+        : VehicleSpecCatalog.tiposPisoPlana.first;
+    String barandas = VehicleSpecCatalog.tiposBarandaPlana.contains(existingSpecs['barandas'])
+        ? existingSpecs['barandas'].toString()
+        : VehicleSpecCatalog.tiposBarandaPlana.first;
+    final largoCtrl = TextEditingController(text: existingSpecs['largoM']?.toString() ?? '');
+    bool pinasTwistLocks = existingSpecs['pinasTwistLocks'] == true;
+    bool siderEncarpado = existingSpecs['siderEncarpado'] == true;
+    final cargasPlanaSel = ((existingSpecs['cargasPermitidas'] as List?) ?? const [])
+        .map((e) => e.toString())
+        .where((e) => VehicleSpecCatalog.cargasPlana.contains(e))
+        .toSet();
+
+    final palletsCtrl = TextEditingController(text: existingSpecs['capacidadPallets']?.toString() ?? '');
+    final m3Ctrl = TextEditingController(text: existingSpecs['capacidadM3']?.toString() ?? '');
+    String tipoPuerta = VehicleSpecCatalog.tiposPuertaFurgon.contains(existingSpecs['tipoPuerta'])
+        ? existingSpecs['tipoPuerta'].toString()
+        : VehicleSpecCatalog.tiposPuertaFurgon.first;
+    bool rampaHidraulica = existingSpecs['rampaHidraulica'] == true;
+
+    final tempMinCtrl = TextEditingController(text: existingSpecs['tempMinC']?.toString() ?? '');
+    final tempMaxCtrl = TextEditingController(text: existingSpecs['tempMaxC']?.toString() ?? '');
+    bool equipoFrioPropio = existingSpecs['equipoFrioPropio'] == true;
+    bool biTemperatura = existingSpecs['biTemperatura'] == true;
+
+    String tipoDescargaTolva = VehicleSpecCatalog.tiposDescargaTolva.contains(existingSpecs['tipoDescarga'])
+        ? existingSpecs['tipoDescarga'].toString()
+        : VehicleSpecCatalog.tiposDescargaTolva.first;
+    String materialTolva = VehicleSpecCatalog.materialesTolva.contains(existingSpecs['material'])
+        ? existingSpecs['material'].toString()
+        : VehicleSpecCatalog.materialesTolva.first;
+    String carpaTolva = VehicleSpecCatalog.carpasTolva.contains(existingSpecs['carpa'])
+        ? existingSpecs['carpa'].toString()
+        : VehicleSpecCatalog.carpasTolva.first;
+    final cargasTolvaSel = ((existingSpecs['cargasPermitidas'] as List?) ?? const [])
+        .map((e) => e.toString())
+        .where((e) => VehicleSpecCatalog.cargasTolva.contains(e))
+        .toSet();
+
+    final litrosEstanqueCtrl = TextEditingController(text: existingSpecs['capacidadLitros']?.toString() ?? '');
+    final compartimentosCtrl = TextEditingController(text: existingSpecs['compartimentos']?.toString() ?? '');
+    String tipoCargaEstanque = VehicleSpecCatalog.tiposCargaEstanque.contains(existingSpecs['tipoCarga'])
+        ? existingSpecs['tipoCarga'].toString()
+        : VehicleSpecCatalog.tiposCargaEstanque.first;
+    String sistemaDescargaEstanque =
+        VehicleSpecCatalog.sistemasDescargaEstanque.contains(existingSpecs['sistemaDescarga'])
+            ? existingSpecs['sistemaDescarga'].toString()
+            : VehicleSpecCatalog.sistemasDescargaEstanque.first;
+
+    String configCamaBaja = VehicleSpecCatalog.configuracionesCamaBaja.contains(existingSpecs['configuracionCamaBaja'])
+        ? existingSpecs['configuracionCamaBaja'].toString()
+        : VehicleSpecCatalog.configuracionesCamaBaja.first;
+    final largoCamaCtrl = TextEditingController(text: existingSpecs['largoCamaM']?.toString() ?? '');
+    final anchoCamaCtrl = TextEditingController(text: existingSpecs['anchoM']?.toString() ?? '');
+    bool ejeDireccionable = existingSpecs['ejeDireccionable'] == true;
+
+    final atrilesCtrl = TextEditingController(text: existingSpecs['cantidadAtriles']?.toString() ?? '');
+    String largoTroza = VehicleSpecCatalog.largosTrozaForestal.contains(existingSpecs['largoTroza'])
+        ? existingSpecs['largoTroza'].toString()
+        : VehicleSpecCatalog.largosTrozaForestal.first;
+    bool gruaAutocargable = existingSpecs['gruaAutocargable'] == true;
 
     await showDialog(
       context: context,
@@ -460,7 +572,7 @@ class _FlotaAdminViewState extends ConsumerState<FlotaAdminView> {
             style: TextStyle(color: ctx.palette.textPrimary, fontWeight: FontWeight.bold),
           ),
           content: SizedBox(
-            width: 440,
+            width: 520,
             child: Form(
               key: formKey,
               child: SingleChildScrollView(
@@ -468,53 +580,39 @@ class _FlotaAdminViewState extends ConsumerState<FlotaAdminView> {
                   mainAxisSize: MainAxisSize.min,
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    _dialogField(patenteCtrl, 'Patente Semirremolque *', TextCapitalization.characters, true),
-                    const SizedBox(height: 12),
-                    DropdownButtonFormField<String>(
-                      initialValue: selectedSubtipo,
-                      dropdownColor: ctx.palette.bgSurface,
-                      style: TextStyle(color: ctx.palette.textPrimary),
-                      decoration: InputDecoration(
-                        labelText: 'Subtipo de Rampla',
-                        labelStyle: TextStyle(color: ctx.palette.textSecondary),
-                        filled: true,
-                        fillColor: ctx.palette.bgSurfaceElevated,
-                        border: OutlineInputBorder(borderRadius: BorderRadius.circular(8), borderSide: BorderSide.none),
-                        isDense: true,
-                      ),
-                      items: _subtiposRampla
-                          .map((s) => DropdownMenuItem(value: s, child: Text(s)))
-                          .toList(),
-                      onChanged: (v) {
-                        if (v != null) setDialogState(() => selectedSubtipo = v);
-                      },
-                    ),
-                    const SizedBox(height: 12),
                     Row(
                       children: [
                         Expanded(
-                          child: _dialogField(
-                            anioCtrl,
-                            'Año',
-                            TextCapitalization.none,
-                            false,
-                            inputType: TextInputType.number,
+                          child: _dialogField(patenteCtrl, 'Patente Semirremolque *', TextCapitalization.characters, true),
+                        ),
+                        const SizedBox(width: 10),
+                        Expanded(
+                          child: _compactDropdown<String>(
+                            ctx,
+                            label: 'Subtipo de Rampla',
+                            value: selectedSubtipo,
+                            items: VehicleSpecCatalog.subtiposRampla
+                                .map((s) => DropdownMenuItem(value: s, child: Text(s, overflow: TextOverflow.ellipsis)))
+                                .toList(),
+                            onChanged: (v) {
+                              if (v != null) setDialogState(() => selectedSubtipo = v);
+                            },
                           ),
                         ),
-                        const SizedBox(width: 12),
+                      ],
+                    ),
+                    const SizedBox(height: 10),
+                    Row(
+                      children: [
                         Expanded(
-                          child: DropdownButtonFormField<String>(
-                            initialValue: selectedEstado,
-                            dropdownColor: ctx.palette.bgSurface,
-                            style: TextStyle(color: ctx.palette.textPrimary),
-                            decoration: InputDecoration(
-                              labelText: 'Estado Operativo',
-                              labelStyle: TextStyle(color: ctx.palette.textSecondary),
-                              filled: true,
-                              fillColor: ctx.palette.bgSurfaceElevated,
-                              border: OutlineInputBorder(borderRadius: BorderRadius.circular(8), borderSide: BorderSide.none),
-                              isDense: true,
-                            ),
+                          child: _dialogField(anioCtrl, 'Año', TextCapitalization.none, false, inputType: TextInputType.number),
+                        ),
+                        const SizedBox(width: 10),
+                        Expanded(
+                          child: _compactDropdown<String>(
+                            ctx,
+                            label: 'Estado Operativo',
+                            value: selectedEstado,
                             items: const [
                               DropdownMenuItem(value: 'disponible', child: Text('Disponible')),
                               DropdownMenuItem(value: 'en_taller', child: Text('En Taller')),
@@ -527,19 +625,11 @@ class _FlotaAdminViewState extends ConsumerState<FlotaAdminView> {
                         ),
                       ],
                     ),
-                    const SizedBox(height: 12),
-                    DropdownButtonFormField<String?>(
-                      initialValue: selectedTracto,
-                      dropdownColor: ctx.palette.bgSurface,
-                      style: TextStyle(color: ctx.palette.textPrimary),
-                      decoration: InputDecoration(
-                        labelText: 'Tractocamión Vinculado (opcional)',
-                        labelStyle: TextStyle(color: ctx.palette.textSecondary),
-                        filled: true,
-                        fillColor: ctx.palette.bgSurfaceElevated,
-                        border: OutlineInputBorder(borderRadius: BorderRadius.circular(8), borderSide: BorderSide.none),
-                        isDense: true,
-                      ),
+                    const SizedBox(height: 10),
+                    _compactDropdown<String?>(
+                      ctx,
+                      label: 'Tractocamión Vinculado (opcional)',
+                      value: selectedTracto,
                       items: [
                         const DropdownMenuItem<String?>(
                           value: null,
@@ -555,9 +645,9 @@ class _FlotaAdminViewState extends ConsumerState<FlotaAdminView> {
                       onChanged: (v) => setDialogState(() => selectedTracto = v),
                     ),
                     if (selectedTracto == null) ...[
-                      const SizedBox(height: 10),
+                      const SizedBox(height: 8),
                       Container(
-                        padding: const EdgeInsets.all(10),
+                        padding: const EdgeInsets.all(9),
                         decoration: BoxDecoration(
                           color: ctx.palette.infoSoft,
                           borderRadius: BorderRadius.circular(8),
@@ -565,17 +655,391 @@ class _FlotaAdminViewState extends ConsumerState<FlotaAdminView> {
                         ),
                         child: Row(
                           children: [
-                            Icon(Icons.info_outline, size: 16, color: ctx.palette.infoText),
+                            Icon(Icons.info_outline, size: 15, color: ctx.palette.infoText),
                             const SizedBox(width: 8),
                             Expanded(
                               child: Text(
                                 'Quedará disponible como Pool / Relevos (sin vinculación fija)',
-                                style: TextStyle(color: ctx.palette.infoText, fontSize: 12),
+                                style: TextStyle(color: ctx.palette.infoText, fontSize: 11.5),
                               ),
                             ),
                           ],
                         ),
                       ),
+                    ],
+                    const SizedBox(height: 14),
+                    _sectionLabel(ctx, 'FICHA TÉCNICA TRANSVERSAL'),
+                    const SizedBox(height: 8),
+                    Row(
+                      children: [
+                        Expanded(
+                          child: _dialogField(ejesCtrl, 'Ejes', TextCapitalization.none, false, inputType: TextInputType.number),
+                        ),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: _dialogField(capTonCtrl, 'Capacidad (Ton)', TextCapitalization.none, false,
+                              inputType: const TextInputType.numberWithOptions(decimal: true)),
+                        ),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: _dialogField(taraCtrl, 'Tara (Kg)', TextCapitalization.none, false, inputType: TextInputType.number),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 10),
+                    _compactDropdown<String?>(
+                      ctx,
+                      label: 'Tipo de Suspensión',
+                      value: selectedSuspension,
+                      items: [
+                        const DropdownMenuItem<String?>(value: null, child: Text('No especificada')),
+                        ...VehicleSpecCatalog.tiposSuspension
+                            .map((s) => DropdownMenuItem<String?>(value: s, child: Text(s))),
+                      ],
+                      onChanged: (v) => setDialogState(() => selectedSuspension = v),
+                    ),
+                    const SizedBox(height: 10),
+                    _compactDropdown<String?>(
+                      ctx,
+                      label: 'Configuración de Ejes (MOP)',
+                      value: selectedEjesMop,
+                      items: [
+                        const DropdownMenuItem<String?>(value: null, child: Text('Sin definir')),
+                        ...VehicleSpecCatalog.configuracionesEjesMop.entries.map(
+                          (e) => DropdownMenuItem<String?>(
+                            value: e.key,
+                            child: Text(e.value, overflow: TextOverflow.ellipsis),
+                          ),
+                        ),
+                      ],
+                      onChanged: (v) => setDialogState(() => selectedEjesMop = v),
+                    ),
+                    SwitchListTile(
+                      contentPadding: EdgeInsets.zero,
+                      dense: true,
+                      title: Text('Habilitado Cargas Peligrosas',
+                          style: TextStyle(color: ctx.palette.textPrimary, fontSize: 13, fontWeight: FontWeight.w600)),
+                      value: habilitadoPeligrosas,
+                      activeThumbColor: ctx.palette.accent,
+                      onChanged: (v) => setDialogState(() => habilitadoPeligrosas = v),
+                    ),
+                    if (habilitadoPeligrosas) ...[
+                      _dialogField(clasePeligrosaCtrl, 'Clase / Permiso (Ej: Clase 3 - Inflamables)',
+                          TextCapitalization.sentences, false),
+                      const SizedBox(height: 8),
+                    ],
+                    const SizedBox(height: 10),
+                    _sectionLabel(ctx, 'ESPECIFICACIONES: ${selectedSubtipo.toUpperCase()}'),
+                    const SizedBox(height: 8),
+                    if (selectedSubtipo == 'Portacontenedor') ...[
+                      Text('Capacidades de Contenedor', style: TextStyle(color: ctx.palette.textSecondary, fontSize: 12)),
+                      const SizedBox(height: 6),
+                      Wrap(
+                        spacing: 6,
+                        runSpacing: 6,
+                        children: VehicleSpecCatalog.configuracionesContenedor.map((c) {
+                          final sel = selectedContCaps.contains(c);
+                          return FilterChip(
+                            label: Text(c, style: const TextStyle(fontSize: 11.5)),
+                            selected: sel,
+                            selectedColor: ctx.palette.accentSoft,
+                            onSelected: (v) => setDialogState(() {
+                              if (v) {
+                                selectedContCaps.add(c);
+                              } else {
+                                selectedContCaps.remove(c);
+                              }
+                            }),
+                          );
+                        }).toList(),
+                      ),
+                      const SizedBox(height: 10),
+                      _compactDropdown<String>(
+                        ctx,
+                        label: 'Tipo de Enganche',
+                        value: enganchePortacont,
+                        items: VehicleSpecCatalog.enganchesPortacontenedor
+                            .map((s) => DropdownMenuItem(value: s, child: Text(s)))
+                            .toList(),
+                        onChanged: (v) => setDialogState(() => enganchePortacont = v!),
+                      ),
+                      _compactSwitch(ctx, 'Extensible', extensible, (v) => setDialogState(() => extensible = v)),
+                      _compactSwitch(ctx, 'Soporte Reefer / Genset', soporteGenset,
+                          (v) => setDialogState(() => soporteGenset = v)),
+                      _compactSwitch(ctx, 'Eje Retráctil', ejeRetractil, (v) => setDialogState(() => ejeRetractil = v)),
+                    ] else if (selectedSubtipo == 'Plana / Abierta') ...[
+                      Row(
+                        children: [
+                          Expanded(
+                            child: _compactDropdown<String>(
+                              ctx,
+                              label: 'Tipo de Piso',
+                              value: tipoPiso,
+                              items: VehicleSpecCatalog.tiposPisoPlana
+                                  .map((s) => DropdownMenuItem(value: s, child: Text(s)))
+                                  .toList(),
+                              onChanged: (v) => setDialogState(() => tipoPiso = v!),
+                            ),
+                          ),
+                          const SizedBox(width: 8),
+                          Expanded(
+                            child: _compactDropdown<String>(
+                              ctx,
+                              label: 'Barandas',
+                              value: barandas,
+                              items: VehicleSpecCatalog.tiposBarandaPlana
+                                  .map((s) => DropdownMenuItem(value: s, child: Text(s)))
+                                  .toList(),
+                              onChanged: (v) => setDialogState(() => barandas = v!),
+                            ),
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 10),
+                      _dialogField(largoCtrl, 'Largo útil (m)', TextCapitalization.none, false,
+                          inputType: const TextInputType.numberWithOptions(decimal: true)),
+                      _compactSwitch(ctx, 'Piñas / Twist-locks', pinasTwistLocks,
+                          (v) => setDialogState(() => pinasTwistLocks = v)),
+                      _compactSwitch(ctx, 'Sider / Encarpado', siderEncarpado,
+                          (v) => setDialogState(() => siderEncarpado = v)),
+                      const SizedBox(height: 6),
+                      Text('Cargas Permitidas', style: TextStyle(color: ctx.palette.textSecondary, fontSize: 12)),
+                      const SizedBox(height: 6),
+                      Wrap(
+                        spacing: 6,
+                        runSpacing: 6,
+                        children: VehicleSpecCatalog.cargasPlana.map((c) {
+                          final sel = cargasPlanaSel.contains(c);
+                          return FilterChip(
+                            label: Text(c, style: const TextStyle(fontSize: 11.5)),
+                            selected: sel,
+                            selectedColor: ctx.palette.accentSoft,
+                            onSelected: (v) => setDialogState(() {
+                              if (v) {
+                                cargasPlanaSel.add(c);
+                              } else {
+                                cargasPlanaSel.remove(c);
+                              }
+                            }),
+                          );
+                        }).toList(),
+                      ),
+                    ] else if (selectedSubtipo == 'Furgón / Cerrado') ...[
+                      Row(
+                        children: [
+                          Expanded(
+                              child: _dialogField(palletsCtrl, 'Pallets', TextCapitalization.none, false,
+                                  inputType: TextInputType.number)),
+                          const SizedBox(width: 8),
+                          Expanded(
+                              child: _dialogField(m3Ctrl, 'Volumen (m³)', TextCapitalization.none, false,
+                                  inputType: const TextInputType.numberWithOptions(decimal: true))),
+                          const SizedBox(width: 8),
+                          Expanded(
+                              child: _dialogField(largoCtrl, 'Largo (m)', TextCapitalization.none, false,
+                                  inputType: const TextInputType.numberWithOptions(decimal: true))),
+                        ],
+                      ),
+                      const SizedBox(height: 10),
+                      _compactDropdown<String>(
+                        ctx,
+                        label: 'Tipo de Puerta',
+                        value: tipoPuerta,
+                        items: VehicleSpecCatalog.tiposPuertaFurgon
+                            .map((s) => DropdownMenuItem(value: s, child: Text(s)))
+                            .toList(),
+                        onChanged: (v) => setDialogState(() => tipoPuerta = v!),
+                      ),
+                      _compactSwitch(ctx, 'Rampa Hidráulica', rampaHidraulica,
+                          (v) => setDialogState(() => rampaHidraulica = v)),
+                    ] else if (selectedSubtipo == 'Frigorífico / Reefer') ...[
+                      Row(
+                        children: [
+                          Expanded(
+                              child: _dialogField(palletsCtrl, 'Pallets', TextCapitalization.none, false,
+                                  inputType: TextInputType.number)),
+                          const SizedBox(width: 8),
+                          Expanded(
+                              child: _dialogField(m3Ctrl, 'Volumen (m³)', TextCapitalization.none, false,
+                                  inputType: const TextInputType.numberWithOptions(decimal: true))),
+                        ],
+                      ),
+                      const SizedBox(height: 10),
+                      Row(
+                        children: [
+                          Expanded(
+                              child: _dialogField(tempMinCtrl, 'Temp. Mín (°C)', TextCapitalization.none, false,
+                                  inputType: const TextInputType.numberWithOptions(decimal: true, signed: true))),
+                          const SizedBox(width: 8),
+                          Expanded(
+                              child: _dialogField(tempMaxCtrl, 'Temp. Máx (°C)', TextCapitalization.none, false,
+                                  inputType: const TextInputType.numberWithOptions(decimal: true, signed: true))),
+                        ],
+                      ),
+                      _compactSwitch(ctx, 'Equipo Frío Propio', equipoFrioPropio,
+                          (v) => setDialogState(() => equipoFrioPropio = v)),
+                      _compactSwitch(ctx, 'Bi-Temperatura', biTemperatura,
+                          (v) => setDialogState(() => biTemperatura = v)),
+                      _compactSwitch(ctx, 'Rampa Hidráulica', rampaHidraulica,
+                          (v) => setDialogState(() => rampaHidraulica = v)),
+                    ] else if (selectedSubtipo == 'Tolva / Batea') ...[
+                      Row(
+                        children: [
+                          Expanded(
+                              child: _dialogField(m3Ctrl, 'Capacidad (m³)', TextCapitalization.none, false,
+                                  inputType: const TextInputType.numberWithOptions(decimal: true))),
+                          const SizedBox(width: 8),
+                          Expanded(
+                            child: _compactDropdown<String>(
+                              ctx,
+                              label: 'Descarga',
+                              value: tipoDescargaTolva,
+                              items: VehicleSpecCatalog.tiposDescargaTolva
+                                  .map((s) => DropdownMenuItem(value: s, child: Text(s)))
+                                  .toList(),
+                              onChanged: (v) => setDialogState(() => tipoDescargaTolva = v!),
+                            ),
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 10),
+                      Row(
+                        children: [
+                          Expanded(
+                            child: _compactDropdown<String>(
+                              ctx,
+                              label: 'Material',
+                              value: materialTolva,
+                              items: VehicleSpecCatalog.materialesTolva
+                                  .map((s) => DropdownMenuItem(value: s, child: Text(s)))
+                                  .toList(),
+                              onChanged: (v) => setDialogState(() => materialTolva = v!),
+                            ),
+                          ),
+                          const SizedBox(width: 8),
+                          Expanded(
+                            child: _compactDropdown<String>(
+                              ctx,
+                              label: 'Carpa',
+                              value: carpaTolva,
+                              items: VehicleSpecCatalog.carpasTolva
+                                  .map((s) => DropdownMenuItem(value: s, child: Text(s)))
+                                  .toList(),
+                              onChanged: (v) => setDialogState(() => carpaTolva = v!),
+                            ),
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 8),
+                      Text('Cargas Permitidas', style: TextStyle(color: ctx.palette.textSecondary, fontSize: 12)),
+                      const SizedBox(height: 6),
+                      Wrap(
+                        spacing: 6,
+                        runSpacing: 6,
+                        children: VehicleSpecCatalog.cargasTolva.map((c) {
+                          final sel = cargasTolvaSel.contains(c);
+                          return FilterChip(
+                            label: Text(c, style: const TextStyle(fontSize: 11.5)),
+                            selected: sel,
+                            selectedColor: ctx.palette.accentSoft,
+                            onSelected: (v) => setDialogState(() {
+                              if (v) {
+                                cargasTolvaSel.add(c);
+                              } else {
+                                cargasTolvaSel.remove(c);
+                              }
+                            }),
+                          );
+                        }).toList(),
+                      ),
+                    ] else if (selectedSubtipo == 'Estanque / Cisterna') ...[
+                      Row(
+                        children: [
+                          Expanded(
+                              child: _dialogField(litrosEstanqueCtrl, 'Capacidad (Litros)', TextCapitalization.none,
+                                  false,
+                                  inputType: TextInputType.number)),
+                          const SizedBox(width: 8),
+                          Expanded(
+                              child: _dialogField(compartimentosCtrl, 'N° Compartimentos', TextCapitalization.none,
+                                  false,
+                                  inputType: TextInputType.number)),
+                        ],
+                      ),
+                      const SizedBox(height: 10),
+                      Row(
+                        children: [
+                          Expanded(
+                            child: _compactDropdown<String>(
+                              ctx,
+                              label: 'Tipo de Carga',
+                              value: tipoCargaEstanque,
+                              items: VehicleSpecCatalog.tiposCargaEstanque
+                                  .map((s) => DropdownMenuItem(value: s, child: Text(s)))
+                                  .toList(),
+                              onChanged: (v) => setDialogState(() => tipoCargaEstanque = v!),
+                            ),
+                          ),
+                          const SizedBox(width: 8),
+                          Expanded(
+                            child: _compactDropdown<String>(
+                              ctx,
+                              label: 'Sistema Descarga',
+                              value: sistemaDescargaEstanque,
+                              items: VehicleSpecCatalog.sistemasDescargaEstanque
+                                  .map((s) => DropdownMenuItem(value: s, child: Text(s)))
+                                  .toList(),
+                              onChanged: (v) => setDialogState(() => sistemaDescargaEstanque = v!),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ] else if (selectedSubtipo == 'Cama Baja / Lowboy') ...[
+                      _compactDropdown<String>(
+                        ctx,
+                        label: 'Configuración',
+                        value: configCamaBaja,
+                        items: VehicleSpecCatalog.configuracionesCamaBaja
+                            .map((s) => DropdownMenuItem(value: s, child: Text(s)))
+                            .toList(),
+                        onChanged: (v) => setDialogState(() => configCamaBaja = v!),
+                      ),
+                      const SizedBox(height: 10),
+                      Row(
+                        children: [
+                          Expanded(
+                              child: _dialogField(largoCamaCtrl, 'Largo Cama (m)', TextCapitalization.none, false,
+                                  inputType: const TextInputType.numberWithOptions(decimal: true))),
+                          const SizedBox(width: 8),
+                          Expanded(
+                              child: _dialogField(anchoCamaCtrl, 'Ancho (m)', TextCapitalization.none, false,
+                                  inputType: const TextInputType.numberWithOptions(decimal: true))),
+                        ],
+                      ),
+                      _compactSwitch(ctx, 'Eje Direccionable', ejeDireccionable,
+                          (v) => setDialogState(() => ejeDireccionable = v)),
+                    ] else if (selectedSubtipo == 'Forestal / Atrilera') ...[
+                      Row(
+                        children: [
+                          Expanded(
+                              child: _dialogField(atrilesCtrl, 'Cantidad de Atriles', TextCapitalization.none, false,
+                                  inputType: TextInputType.number)),
+                          const SizedBox(width: 8),
+                          Expanded(
+                            child: _compactDropdown<String>(
+                              ctx,
+                              label: 'Largo de Troza',
+                              value: largoTroza,
+                              items: VehicleSpecCatalog.largosTrozaForestal
+                                  .map((s) => DropdownMenuItem(value: s, child: Text(s)))
+                                  .toList(),
+                              onChanged: (v) => setDialogState(() => largoTroza = v!),
+                            ),
+                          ),
+                        ],
+                      ),
+                      _compactSwitch(ctx, 'Grúa Autocargable', gruaAutocargable,
+                          (v) => setDialogState(() => gruaAutocargable = v)),
                     ],
                   ],
                 ),
@@ -598,6 +1062,91 @@ class _FlotaAdminViewState extends ConsumerState<FlotaAdminView> {
                 if (!formKey.currentState!.validate()) return;
                 final pat = patenteCtrl.text.trim().toUpperCase();
                 final anio = int.tryParse(anioCtrl.text.trim());
+                final ejes = int.tryParse(ejesCtrl.text.trim());
+                final capTon = double.tryParse(capTonCtrl.text.trim().replaceAll(',', '.'));
+                final tara = double.tryParse(taraCtrl.text.trim().replaceAll(',', '.'));
+
+                final specs = <String, dynamic>{};
+                if (selectedEjesMop != null) {
+                  specs['configuracionEjesMop'] = selectedEjesMop;
+                }
+                if (selectedSubtipo == 'Portacontenedor') {
+                  specs['capacidadesContenedor'] = selectedContCaps.toList();
+                  specs['tipoEnganche'] = enganchePortacont;
+                  specs['extensible'] = extensible;
+                  specs['soporteReeferGenset'] = soporteGenset;
+                  specs['ejeRetractil'] = ejeRetractil;
+                } else if (selectedSubtipo == 'Plana / Abierta') {
+                  specs['tipoPiso'] = tipoPiso;
+                  specs['barandas'] = barandas;
+                  if (double.tryParse(largoCtrl.text.trim().replaceAll(',', '.')) != null) {
+                    specs['largoM'] = double.parse(largoCtrl.text.trim().replaceAll(',', '.'));
+                  }
+                  specs['pinasTwistLocks'] = pinasTwistLocks;
+                  specs['siderEncarpado'] = siderEncarpado;
+                  specs['cargasPermitidas'] = cargasPlanaSel.toList();
+                } else if (selectedSubtipo == 'Furgón / Cerrado') {
+                  if (int.tryParse(palletsCtrl.text.trim()) != null) {
+                    specs['capacidadPallets'] = int.parse(palletsCtrl.text.trim());
+                  }
+                  if (double.tryParse(m3Ctrl.text.trim().replaceAll(',', '.')) != null) {
+                    specs['capacidadM3'] = double.parse(m3Ctrl.text.trim().replaceAll(',', '.'));
+                  }
+                  if (double.tryParse(largoCtrl.text.trim().replaceAll(',', '.')) != null) {
+                    specs['largoM'] = double.parse(largoCtrl.text.trim().replaceAll(',', '.'));
+                  }
+                  specs['tipoPuerta'] = tipoPuerta;
+                  specs['rampaHidraulica'] = rampaHidraulica;
+                } else if (selectedSubtipo == 'Frigorífico / Reefer') {
+                  if (int.tryParse(palletsCtrl.text.trim()) != null) {
+                    specs['capacidadPallets'] = int.parse(palletsCtrl.text.trim());
+                  }
+                  if (double.tryParse(m3Ctrl.text.trim().replaceAll(',', '.')) != null) {
+                    specs['capacidadM3'] = double.parse(m3Ctrl.text.trim().replaceAll(',', '.'));
+                  }
+                  if (double.tryParse(tempMinCtrl.text.trim().replaceAll(',', '.')) != null) {
+                    specs['tempMinC'] = double.parse(tempMinCtrl.text.trim().replaceAll(',', '.'));
+                  }
+                  if (double.tryParse(tempMaxCtrl.text.trim().replaceAll(',', '.')) != null) {
+                    specs['tempMaxC'] = double.parse(tempMaxCtrl.text.trim().replaceAll(',', '.'));
+                  }
+                  specs['equipoFrioPropio'] = equipoFrioPropio;
+                  specs['biTemperatura'] = biTemperatura;
+                  specs['rampaHidraulica'] = rampaHidraulica;
+                } else if (selectedSubtipo == 'Tolva / Batea') {
+                  if (double.tryParse(m3Ctrl.text.trim().replaceAll(',', '.')) != null) {
+                    specs['capacidadM3'] = double.parse(m3Ctrl.text.trim().replaceAll(',', '.'));
+                  }
+                  specs['tipoDescarga'] = tipoDescargaTolva;
+                  specs['material'] = materialTolva;
+                  specs['carpa'] = carpaTolva;
+                  specs['cargasPermitidas'] = cargasTolvaSel.toList();
+                } else if (selectedSubtipo == 'Estanque / Cisterna') {
+                  if (double.tryParse(litrosEstanqueCtrl.text.trim().replaceAll(',', '.')) != null) {
+                    specs['capacidadLitros'] = double.parse(litrosEstanqueCtrl.text.trim().replaceAll(',', '.'));
+                  }
+                  if (int.tryParse(compartimentosCtrl.text.trim()) != null) {
+                    specs['compartimentos'] = int.parse(compartimentosCtrl.text.trim());
+                  }
+                  specs['tipoCarga'] = tipoCargaEstanque;
+                  specs['sistemaDescarga'] = sistemaDescargaEstanque;
+                } else if (selectedSubtipo == 'Cama Baja / Lowboy') {
+                  specs['configuracionCamaBaja'] = configCamaBaja;
+                  if (double.tryParse(largoCamaCtrl.text.trim().replaceAll(',', '.')) != null) {
+                    specs['largoCamaM'] = double.parse(largoCamaCtrl.text.trim().replaceAll(',', '.'));
+                  }
+                  if (double.tryParse(anchoCamaCtrl.text.trim().replaceAll(',', '.')) != null) {
+                    specs['anchoM'] = double.parse(anchoCamaCtrl.text.trim().replaceAll(',', '.'));
+                  }
+                  specs['ejeDireccionable'] = ejeDireccionable;
+                } else if (selectedSubtipo == 'Forestal / Atrilera') {
+                  if (int.tryParse(atrilesCtrl.text.trim()) != null) {
+                    specs['cantidadAtriles'] = int.parse(atrilesCtrl.text.trim());
+                  }
+                  specs['largoTroza'] = largoTroza;
+                  specs['gruaAutocargable'] = gruaAutocargable;
+                }
+
                 final model = ramplaAEditar == null
                     ? VehicleModel(
                         id: '${idEmpresa}_$pat',
@@ -608,6 +1157,13 @@ class _FlotaAdminViewState extends ConsumerState<FlotaAdminView> {
                         subtipoRampla: selectedSubtipo,
                         tractoVinculadoPatente: selectedTracto,
                         estadoOperativo: selectedEstado,
+                        cantidadEjes: ejes,
+                        capacidadCargaTon: capTon,
+                        taraKg: tara,
+                        tipoSuspension: selectedSuspension,
+                        habilitadoCargasPeligrosas: habilitadoPeligrosas,
+                        claseCargaPeligrosa: habilitadoPeligrosas ? clasePeligrosaCtrl.text.trim() : null,
+                        especificacionesTecnicas: specs,
                       )
                     : ramplaAEditar.copyWith(
                         patente: pat,
@@ -617,6 +1173,13 @@ class _FlotaAdminViewState extends ConsumerState<FlotaAdminView> {
                         tractoVinculadoPatente: selectedTracto,
                         clearTractoVinculado: selectedTracto == null,
                         estadoOperativo: selectedEstado,
+                        cantidadEjes: ejes,
+                        capacidadCargaTon: capTon,
+                        taraKg: tara,
+                        tipoSuspension: selectedSuspension,
+                        habilitadoCargasPeligrosas: habilitadoPeligrosas,
+                        claseCargaPeligrosa: habilitadoPeligrosas ? clasePeligrosaCtrl.text.trim() : null,
+                        especificacionesTecnicas: specs,
                       );
 
                 if (ramplaAEditar == null) {
@@ -633,8 +1196,73 @@ class _FlotaAdminViewState extends ConsumerState<FlotaAdminView> {
       ),
     );
 
-    patenteCtrl.dispose();
-    anioCtrl.dispose();
+    for (final c in [
+      patenteCtrl,
+      anioCtrl,
+      ejesCtrl,
+      capTonCtrl,
+      taraCtrl,
+      clasePeligrosaCtrl,
+      largoCtrl,
+      palletsCtrl,
+      m3Ctrl,
+      tempMinCtrl,
+      tempMaxCtrl,
+      litrosEstanqueCtrl,
+      compartimentosCtrl,
+      largoCamaCtrl,
+      anchoCamaCtrl,
+      atrilesCtrl,
+    ]) {
+      c.dispose();
+    }
+  }
+
+  Widget _sectionLabel(BuildContext context, String text) {
+    return Text(
+      text,
+      style: TextStyle(
+        color: context.palette.textMuted,
+        fontSize: 10.5,
+        fontWeight: FontWeight.bold,
+        letterSpacing: 1.1,
+      ),
+    );
+  }
+
+  Widget _compactDropdown<T>(
+    BuildContext context, {
+    required String label,
+    required T value,
+    required List<DropdownMenuItem<T>> items,
+    required ValueChanged<T?> onChanged,
+  }) {
+    return DropdownButtonFormField<T>(
+      initialValue: value,
+      dropdownColor: context.palette.bgSurface,
+      style: TextStyle(color: context.palette.textPrimary, fontSize: 13),
+      decoration: InputDecoration(
+        labelText: label,
+        labelStyle: TextStyle(color: context.palette.textSecondary, fontSize: 12),
+        filled: true,
+        fillColor: context.palette.bgSurfaceElevated,
+        border: OutlineInputBorder(borderRadius: BorderRadius.circular(8), borderSide: BorderSide.none),
+        isDense: true,
+      ),
+      items: items,
+      onChanged: onChanged,
+    );
+  }
+
+  Widget _compactSwitch(BuildContext context, String title, bool value, ValueChanged<bool> onChanged) {
+    return SwitchListTile(
+      contentPadding: EdgeInsets.zero,
+      dense: true,
+      title: Text(title, style: TextStyle(color: context.palette.textPrimary, fontSize: 12.5)),
+      value: value,
+      activeThumbColor: context.palette.accent,
+      onChanged: onChanged,
+    );
   }
 
 
@@ -678,6 +1306,57 @@ class _FlotaAdminViewState extends ConsumerState<FlotaAdminView> {
 
 
     String selectedCategoria = vehiculoAEditar?.categoriaPeaje ?? 'camion_mas_2_ejes';
+    final existingSpecs = vehiculoAEditar?.especificacionesTecnicas ?? const <String, dynamic>{};
+    String selectedSubtipoVehiculo = VehicleSpecCatalog.subtiposMotorizado.contains(vehiculoAEditar?.subtipoVehiculo)
+        ? vehiculoAEditar!.subtipoVehiculo
+        : VehicleSpecCatalog.subtiposMotorizado.first;
+    final ejesCtrl = TextEditingController(text: vehiculoAEditar?.cantidadEjes?.toString() ?? '');
+    final capTonCtrl = TextEditingController(text: vehiculoAEditar?.capacidadCargaTon?.toString() ?? '');
+    final taraCtrl = TextEditingController(text: vehiculoAEditar?.taraKg?.toStringAsFixed(0) ?? '');
+    String? selectedSuspension = VehicleSpecCatalog.tiposSuspension.contains(vehiculoAEditar?.tipoSuspension)
+        ? vehiculoAEditar!.tipoSuspension
+        : null;
+    bool habilitadoPeligrosas = vehiculoAEditar?.habilitadoCargasPeligrosas ?? false;
+    final clasePeligrosaCtrl = TextEditingController(text: vehiculoAEditar?.claseCargaPeligrosa ?? '');
+
+    String? selectedTraccion =
+        VehicleSpecCatalog.configuracionesTraccion.contains(vehiculoAEditar?.configuracionTraccion)
+            ? vehiculoAEditar!.configuracionTraccion
+            : null;
+    String selectedRodadoApoyo = VehicleSpecCatalog.rodadosEjeApoyo.contains(existingSpecs['rodadoEjeApoyo'])
+        ? existingSpecs['rodadoEjeApoyo'].toString()
+        : VehicleSpecCatalog.rodadosEjeApoyo.first;
+    String engancheTracto = VehicleSpecCatalog.enganchesTracto.contains(existingSpecs['tipoEnganche'])
+        ? existingSpecs['tipoEnganche'].toString()
+        : VehicleSpecCatalog.enganchesTracto.first;
+    bool tomaFuerzaPto = existingSpecs['tomaFuerzaPto'] == true;
+    bool kitHidraulico = existingSpecs['kitHidraulico'] == true;
+    bool ejeRetractil = existingSpecs['ejeRetractil'] == true;
+
+    String carroceriaRigido = VehicleSpecCatalog.carroceriasRigido.contains(existingSpecs['carroceria'])
+        ? existingSpecs['carroceria'].toString()
+        : VehicleSpecCatalog.carroceriasRigido.first;
+    final largoUtilCtrl = TextEditingController(text: existingSpecs['largoUtilM']?.toString() ?? '');
+    final capM3Ctrl = TextEditingController(text: existingSpecs['capacidadM3']?.toString() ?? '');
+    final capPalletsCtrl = TextEditingController(text: existingSpecs['capacidadPallets']?.toString() ?? '');
+    String engancheRigido = VehicleSpecCatalog.enganchesRigido.contains(existingSpecs['engancheTrasero'])
+        ? existingSpecs['engancheTrasero'].toString()
+        : VehicleSpecCatalog.enganchesRigido.first;
+    bool rampaHidraulica = existingSpecs['rampaHidraulica'] == true;
+
+    String usoVan = VehicleSpecCatalog.usosVanCarga.contains(existingSpecs['usoVan'])
+        ? existingSpecs['usoVan'].toString()
+        : VehicleSpecCatalog.usosVanCarga.first;
+    final vanTempMinCtrl = TextEditingController(text: existingSpecs['tempMinC']?.toString() ?? '');
+    final vanTempMaxCtrl = TextEditingController(text: existingSpecs['tempMaxC']?.toString() ?? '');
+
+    final asientosCtrl = TextEditingController(text: existingSpecs['cantidadAsientos']?.toString() ?? '');
+    bool aireAcondicionado = existingSpecs['aireAcondicionado'] == true;
+    bool estandarMinero = existingSpecs['estandarMinero'] == true;
+    bool tieneBano = existingSpecs['bano'] == true;
+
+    bool traccion4x4 = existingSpecs['traccion4x4'] == true;
+    bool habilitadaEscolta = existingSpecs['habilitadaEscolta'] == true;
 
     final formKey = GlobalKey<FormState>();
 
@@ -720,7 +1399,18 @@ class _FlotaAdminViewState extends ConsumerState<FlotaAdminView> {
                     crossAxisAlignment: CrossAxisAlignment.start,
 
                     children: [
-
+                      _compactDropdown<String>(
+                        context,
+                        label: 'Subtipo de Vehículo',
+                        value: selectedSubtipoVehiculo,
+                        items: VehicleSpecCatalog.subtiposMotorizado
+                            .map((s) => DropdownMenuItem(value: s, child: Text(s)))
+                            .toList(),
+                        onChanged: (v) {
+                          if (v != null) setState(() => selectedSubtipoVehiculo = v);
+                        },
+                      ),
+                      const SizedBox(height: 12),
                       _dialogField(patenteCtrl, 'Patente *', TextCapitalization.characters, true),
 
                       const SizedBox(height: 12),
@@ -971,14 +1661,213 @@ class _FlotaAdminViewState extends ConsumerState<FlotaAdminView> {
 
                               ),
 
+                              ],
                             ],
-
-                          ],
-
+                          ),
                         ),
-
+                      const SizedBox(height: 14),
+                      _sectionLabel(context, 'FICHA TÉCNICA TRANSVERSAL'),
+                      const SizedBox(height: 8),
+                      Row(
+                        children: [
+                          Expanded(
+                            child: _dialogField(ejesCtrl, 'Ejes', TextCapitalization.none, false,
+                                inputType: TextInputType.number),
+                          ),
+                          const SizedBox(width: 8),
+                          Expanded(
+                            child: _dialogField(capTonCtrl, 'Capacidad (Ton)', TextCapitalization.none, false,
+                                inputType: const TextInputType.numberWithOptions(decimal: true)),
+                          ),
+                          const SizedBox(width: 8),
+                          Expanded(
+                            child: _dialogField(taraCtrl, 'Tara (Kg)', TextCapitalization.none, false,
+                                inputType: TextInputType.number),
+                          ),
+                        ],
                       ),
-
+                      const SizedBox(height: 10),
+                      _compactDropdown<String?>(
+                        context,
+                        label: 'Tipo de Suspensión',
+                        value: selectedSuspension,
+                        items: [
+                          const DropdownMenuItem<String?>(value: null, child: Text('No especificada')),
+                          ...VehicleSpecCatalog.tiposSuspension
+                              .map((s) => DropdownMenuItem<String?>(value: s, child: Text(s))),
+                        ],
+                        onChanged: (v) => setState(() => selectedSuspension = v),
+                      ),
+                      _compactSwitch(context, 'Habilitado Cargas Peligrosas', habilitadoPeligrosas,
+                          (v) => setState(() => habilitadoPeligrosas = v)),
+                      if (habilitadoPeligrosas) ...[
+                        _dialogField(clasePeligrosaCtrl, 'Clase / Permiso', TextCapitalization.sentences, false),
+                        const SizedBox(height: 8),
+                      ],
+                      const SizedBox(height: 10),
+                      _sectionLabel(context, 'ESPECIFICACIONES: ${selectedSubtipoVehiculo.toUpperCase()}'),
+                      const SizedBox(height: 8),
+                      if (selectedSubtipoVehiculo == 'Tractocamión') ...[
+                        Row(
+                          children: [
+                            Expanded(
+                              child: _compactDropdown<String?>(
+                                context,
+                                label: 'Tracción',
+                                value: selectedTraccion,
+                                items: [
+                                  const DropdownMenuItem<String?>(value: null, child: Text('Sin definir')),
+                                  ...VehicleSpecCatalog.configuracionesTraccion
+                                      .map((s) => DropdownMenuItem<String?>(value: s, child: Text(s))),
+                                ],
+                                onChanged: (v) => setState(() => selectedTraccion = v),
+                              ),
+                            ),
+                            const SizedBox(width: 8),
+                            Expanded(
+                              child: _compactDropdown<String>(
+                                context,
+                                label: 'Tipo de Enganche',
+                                value: engancheTracto,
+                                items: VehicleSpecCatalog.enganchesTracto
+                                    .map((s) => DropdownMenuItem(value: s, child: Text(s)))
+                                    .toList(),
+                                onChanged: (v) => setState(() => engancheTracto = v!),
+                              ),
+                            ),
+                          ],
+                        ),
+                        if (selectedTraccion == '6x2') ...[
+                          const SizedBox(height: 10),
+                          _compactDropdown<String>(
+                            context,
+                            label: 'Rodado Eje de Apoyo',
+                            value: selectedRodadoApoyo,
+                            items: VehicleSpecCatalog.rodadosEjeApoyo
+                                .map((s) => DropdownMenuItem(value: s, child: Text(s)))
+                                .toList(),
+                            onChanged: (v) {
+                              if (v != null) setState(() => selectedRodadoApoyo = v);
+                            },
+                          ),
+                        ],
+                        _compactSwitch(context, 'Toma de Fuerza (PTO)', tomaFuerzaPto,
+                            (v) => setState(() => tomaFuerzaPto = v)),
+                        _compactSwitch(context, 'Kit Hidráulico', kitHidraulico,
+                            (v) => setState(() => kitHidraulico = v)),
+                        _compactSwitch(context, 'Eje Retráctil', ejeRetractil,
+                            (v) => setState(() => ejeRetractil = v)),
+                      ] else if (selectedSubtipoVehiculo == 'Camión Rígido') ...[
+                        Row(
+                          children: [
+                            Expanded(
+                              child: _compactDropdown<String?>(
+                                context,
+                                label: 'Tracción',
+                                value: selectedTraccion,
+                                items: [
+                                  const DropdownMenuItem<String?>(value: null, child: Text('Sin definir')),
+                                  ...VehicleSpecCatalog.configuracionesTraccion
+                                      .map((s) => DropdownMenuItem<String?>(value: s, child: Text(s))),
+                                ],
+                                onChanged: (v) => setState(() => selectedTraccion = v),
+                              ),
+                            ),
+                            const SizedBox(width: 8),
+                            Expanded(
+                              child: _compactDropdown<String>(
+                                context,
+                                label: 'Carrocería',
+                                value: carroceriaRigido,
+                                items: VehicleSpecCatalog.carroceriasRigido
+                                    .map((s) => DropdownMenuItem(value: s, child: Text(s)))
+                                    .toList(),
+                                onChanged: (v) => setState(() => carroceriaRigido = v!),
+                              ),
+                            ),
+                          ],
+                        ),
+                        const SizedBox(height: 10),
+                        Row(
+                          children: [
+                            Expanded(
+                                child: _dialogField(largoUtilCtrl, 'Largo útil (m)', TextCapitalization.none, false,
+                                    inputType: const TextInputType.numberWithOptions(decimal: true))),
+                            const SizedBox(width: 8),
+                            Expanded(
+                                child: _dialogField(capM3Ctrl, 'Volumen (m³)', TextCapitalization.none, false,
+                                    inputType: const TextInputType.numberWithOptions(decimal: true))),
+                            const SizedBox(width: 8),
+                            Expanded(
+                                child: _dialogField(capPalletsCtrl, 'Pallets', TextCapitalization.none, false,
+                                    inputType: TextInputType.number)),
+                          ],
+                        ),
+                        const SizedBox(height: 10),
+                        _compactDropdown<String>(
+                          context,
+                          label: 'Enganche Trasero',
+                          value: engancheRigido,
+                          items: VehicleSpecCatalog.enganchesRigido
+                              .map((s) => DropdownMenuItem(value: s, child: Text(s)))
+                              .toList(),
+                          onChanged: (v) => setState(() => engancheRigido = v!),
+                        ),
+                        _compactSwitch(context, 'Rampa Hidráulica', rampaHidraulica,
+                            (v) => setState(() => rampaHidraulica = v)),
+                      ] else if (selectedSubtipoVehiculo == 'Furgón / Van Carga') ...[
+                        _compactDropdown<String>(
+                          context,
+                          label: 'Uso',
+                          value: usoVan,
+                          items: VehicleSpecCatalog.usosVanCarga
+                              .map((s) => DropdownMenuItem(value: s, child: Text(s)))
+                              .toList(),
+                          onChanged: (v) => setState(() => usoVan = v!),
+                        ),
+                        const SizedBox(height: 10),
+                        Row(
+                          children: [
+                            Expanded(
+                                child: _dialogField(capM3Ctrl, 'Volumen (m³)', TextCapitalization.none, false,
+                                    inputType: const TextInputType.numberWithOptions(decimal: true))),
+                            const SizedBox(width: 8),
+                            Expanded(
+                                child: _dialogField(capPalletsCtrl, 'Pallets', TextCapitalization.none, false,
+                                    inputType: TextInputType.number)),
+                          ],
+                        ),
+                        if (usoVan != 'Carga Seca') ...[
+                          const SizedBox(height: 10),
+                          Row(
+                            children: [
+                              Expanded(
+                                  child: _dialogField(vanTempMinCtrl, 'Temp. Mín (°C)', TextCapitalization.none, false,
+                                      inputType: const TextInputType.numberWithOptions(decimal: true, signed: true))),
+                              const SizedBox(width: 8),
+                              Expanded(
+                                  child: _dialogField(vanTempMaxCtrl, 'Temp. Máx (°C)', TextCapitalization.none, false,
+                                      inputType: const TextInputType.numberWithOptions(decimal: true, signed: true))),
+                            ],
+                          ),
+                        ],
+                        _compactSwitch(context, 'Rampa Hidráulica', rampaHidraulica,
+                            (v) => setState(() => rampaHidraulica = v)),
+                      ] else if (selectedSubtipoVehiculo == 'Transporte de Pasajeros') ...[
+                        _dialogField(asientosCtrl, 'Cantidad de Asientos', TextCapitalization.none, false,
+                            inputType: TextInputType.number),
+                        _compactSwitch(context, 'Aire Acondicionado', aireAcondicionado,
+                            (v) => setState(() => aireAcondicionado = v)),
+                        _compactSwitch(context, 'Estándar Minero / Faena', estandarMinero,
+                            (v) => setState(() => estandarMinero = v)),
+                        _compactSwitch(context, 'Baño', tieneBano, (v) => setState(() => tieneBano = v)),
+                      ] else if (selectedSubtipoVehiculo == 'Camioneta / Escolta') ...[
+                        _compactSwitch(context, 'Tracción 4x4', traccion4x4, (v) => setState(() => traccion4x4 = v)),
+                        _compactSwitch(context, 'Estándar Minero', estandarMinero,
+                            (v) => setState(() => estandarMinero = v)),
+                        _compactSwitch(context, 'Habilitada Escolta', habilitadaEscolta,
+                            (v) => setState(() => habilitadaEscolta = v)),
+                      ],
                     ],
 
                   ),
@@ -1032,81 +1921,116 @@ class _FlotaAdminViewState extends ConsumerState<FlotaAdminView> {
 
 
               final costoMaint = double.tryParse(costoMantenimientoCtrl.text.trim());
+              final ejes = int.tryParse(ejesCtrl.text.trim());
+              final capTon = double.tryParse(capTonCtrl.text.trim().replaceAll(',', '.'));
+              final tara = double.tryParse(taraCtrl.text.trim().replaceAll(',', '.'));
 
-
+              final motorSpecs = <String, dynamic>{};
+              if (selectedSubtipoVehiculo == 'Tractocamión') {
+                motorSpecs['tipoEnganche'] = engancheTracto;
+                if (selectedTraccion == '6x2') {
+                  motorSpecs['rodadoEjeApoyo'] = selectedRodadoApoyo;
+                }
+                motorSpecs['tomaFuerzaPto'] = tomaFuerzaPto;
+                motorSpecs['kitHidraulico'] = kitHidraulico;
+                motorSpecs['ejeRetractil'] = ejeRetractil;
+              } else if (selectedSubtipoVehiculo == 'Camión Rígido') {
+                motorSpecs['carroceria'] = carroceriaRigido;
+                if (double.tryParse(largoUtilCtrl.text.trim().replaceAll(',', '.')) != null) {
+                  motorSpecs['largoUtilM'] = double.parse(largoUtilCtrl.text.trim().replaceAll(',', '.'));
+                }
+                if (double.tryParse(capM3Ctrl.text.trim().replaceAll(',', '.')) != null) {
+                  motorSpecs['capacidadM3'] = double.parse(capM3Ctrl.text.trim().replaceAll(',', '.'));
+                }
+                if (int.tryParse(capPalletsCtrl.text.trim()) != null) {
+                  motorSpecs['capacidadPallets'] = int.parse(capPalletsCtrl.text.trim());
+                }
+                motorSpecs['engancheTrasero'] = engancheRigido;
+                motorSpecs['rampaHidraulica'] = rampaHidraulica;
+              } else if (selectedSubtipoVehiculo == 'Furgón / Van Carga') {
+                motorSpecs['usoVan'] = usoVan;
+                if (double.tryParse(capM3Ctrl.text.trim().replaceAll(',', '.')) != null) {
+                  motorSpecs['capacidadM3'] = double.parse(capM3Ctrl.text.trim().replaceAll(',', '.'));
+                }
+                if (int.tryParse(capPalletsCtrl.text.trim()) != null) {
+                  motorSpecs['capacidadPallets'] = int.parse(capPalletsCtrl.text.trim());
+                }
+                motorSpecs['rampaHidraulica'] = rampaHidraulica;
+                if (usoVan != 'Carga Seca') {
+                  if (double.tryParse(vanTempMinCtrl.text.trim().replaceAll(',', '.')) != null) {
+                    motorSpecs['tempMinC'] = double.parse(vanTempMinCtrl.text.trim().replaceAll(',', '.'));
+                  }
+                  if (double.tryParse(vanTempMaxCtrl.text.trim().replaceAll(',', '.')) != null) {
+                    motorSpecs['tempMaxC'] = double.parse(vanTempMaxCtrl.text.trim().replaceAll(',', '.'));
+                  }
+                }
+              } else if (selectedSubtipoVehiculo == 'Transporte de Pasajeros') {
+                if (int.tryParse(asientosCtrl.text.trim()) != null) {
+                  motorSpecs['cantidadAsientos'] = int.parse(asientosCtrl.text.trim());
+                }
+                motorSpecs['aireAcondicionado'] = aireAcondicionado;
+                motorSpecs['estandarMinero'] = estandarMinero;
+                motorSpecs['bano'] = tieneBano;
+              } else if (selectedSubtipoVehiculo == 'Camioneta / Escolta') {
+                motorSpecs['traccion4x4'] = traccion4x4;
+                motorSpecs['estandarMinero'] = estandarMinero;
+                motorSpecs['habilitadaEscolta'] = habilitadaEscolta;
+              }
 
               final vehicle = vehiculoAEditar == null
-
                   ? VehicleModel(
-
                       id: 'VEH-${DateTime.now().millisecondsSinceEpoch}',
-
                       idEmpresa: idEmpresa,
-
                       patente: patenteCtrl.text.trim().toUpperCase(),
-
                       marca: marcaCtrl.text.trim().isEmpty ? null : marcaCtrl.text.trim(),
-
                       modelo: modeloCtrl.text.trim().isEmpty ? null : modeloCtrl.text.trim(),
-
                       anio: int.tryParse(anioCtrl.text.trim()),
-
                       categoriaPeaje: selectedCategoria,
-
                       rendimientoKmPorLitro: rendKm,
-
                       costoMantenimientoPorKm: costoMaint,
-
                       capacidadEstanqueLitros: capEstanque,
-
                       tieneEquipoAuxiliar: tieneAuxiliar,
-
                       tipoEquipoAuxiliar: tieneAuxiliar ? 'Thermo King / Reefer' : null,
-
                       identificadorAuxiliar: tieneAuxiliar ? idAuxiliarCtrl.text.trim() : null,
-
                       capacidadEstanqueAuxiliar: capAux,
-
                       consumoHoraAuxiliar: consumoAux,
-
                       consumoRalentiLitrosHora: ralentiConsumo,
-
                       maxMinutosRalentiAlerta: ralentiAlerta,
-
+                      subtipoVehiculo: selectedSubtipoVehiculo,
+                      cantidadEjes: ejes,
+                      configuracionTraccion: selectedTraccion,
+                      capacidadCargaTon: capTon,
+                      taraKg: tara,
+                      tipoSuspension: selectedSuspension,
+                      habilitadoCargasPeligrosas: habilitadoPeligrosas,
+                      claseCargaPeligrosa: habilitadoPeligrosas ? clasePeligrosaCtrl.text.trim() : null,
+                      especificacionesTecnicas: motorSpecs,
                     )
-
                   : vehiculoAEditar.copyWith(
-
                       patente: patenteCtrl.text.trim().toUpperCase(),
-
                       marca: marcaCtrl.text.trim().isEmpty ? null : marcaCtrl.text.trim(),
-
                       modelo: modeloCtrl.text.trim().isEmpty ? null : modeloCtrl.text.trim(),
-
                       anio: int.tryParse(anioCtrl.text.trim()),
-
                       categoriaPeaje: selectedCategoria,
-
                       rendimientoKmPorLitro: rendKm,
-
                       costoMantenimientoPorKm: costoMaint,
-
                       capacidadEstanqueLitros: capEstanque,
-
                       tieneEquipoAuxiliar: tieneAuxiliar,
-
                       tipoEquipoAuxiliar: tieneAuxiliar ? 'Thermo King / Reefer' : vehiculoAEditar.tipoEquipoAuxiliar,
-
                       identificadorAuxiliar: tieneAuxiliar ? idAuxiliarCtrl.text.trim() : vehiculoAEditar.identificadorAuxiliar,
-
                       capacidadEstanqueAuxiliar: capAux ?? vehiculoAEditar.capacidadEstanqueAuxiliar,
-
                       consumoHoraAuxiliar: consumoAux,
-
                       consumoRalentiLitrosHora: ralentiConsumo,
-
                       maxMinutosRalentiAlerta: ralentiAlerta,
-
+                      subtipoVehiculo: selectedSubtipoVehiculo,
+                      cantidadEjes: ejes,
+                      configuracionTraccion: selectedTraccion,
+                      capacidadCargaTon: capTon,
+                      taraKg: tara,
+                      tipoSuspension: selectedSuspension,
+                      habilitadoCargasPeligrosas: habilitadoPeligrosas,
+                      claseCargaPeligrosa: habilitadoPeligrosas ? clasePeligrosaCtrl.text.trim() : null,
+                      especificacionesTecnicas: motorSpecs,
                     );
 
 
@@ -1160,7 +2084,16 @@ class _FlotaAdminViewState extends ConsumerState<FlotaAdminView> {
     consumoAuxCtrl.dispose();
 
     costoMantenimientoCtrl.dispose();
-
+    ejesCtrl.dispose();
+    capTonCtrl.dispose();
+    taraCtrl.dispose();
+    clasePeligrosaCtrl.dispose();
+    largoUtilCtrl.dispose();
+    capM3Ctrl.dispose();
+    capPalletsCtrl.dispose();
+    vanTempMinCtrl.dispose();
+    vanTempMaxCtrl.dispose();
+    asientosCtrl.dispose();
   }
 
 

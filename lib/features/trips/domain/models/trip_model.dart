@@ -52,6 +52,7 @@ class TripModel {
   final bool requiereConfirmacionCambio;
   final DateTime? cambioConfirmadoAt;
   final List<Map<String, dynamic>>? tramosRelevo;
+  final double? pesoCargaTon;
 
   bool get isOperativo => tipoMovimiento == 'operativo';
   bool get isRetiroAnticipado => tipoMovimiento == 'retiro_anticipado';
@@ -166,6 +167,7 @@ class TripModel {
     this.requiereConfirmacionCambio = false,
     this.cambioConfirmadoAt,
     this.tramosRelevo,
+    this.pesoCargaTon,
   });
 
   Map<String, dynamic> toMap() {
@@ -217,6 +219,7 @@ class TripModel {
       'requiereConfirmacionCambio': requiereConfirmacionCambio,
       if (cambioConfirmadoAt != null) 'cambioConfirmadoAt': cambioConfirmadoAt!.toIso8601String(),
       if (tramosRelevo != null) 'tramosRelevo': tramosRelevo,
+      if (pesoCargaTon != null) 'pesoCargaTon': pesoCargaTon,
     };
   }
 
@@ -278,6 +281,7 @@ class TripModel {
               (map['tramosRelevo'] as List).whereType<Map>().map((m) => Map<String, dynamic>.from(m)),
             )
           : null,
+      pesoCargaTon: (map['pesoCargaTon'] as num?)?.toDouble(),
     );
   }
 
@@ -325,6 +329,7 @@ class TripModel {
     bool? requiereConfirmacionCambio,
     DateTime? cambioConfirmadoAt,
     List<Map<String, dynamic>>? tramosRelevo,
+    double? pesoCargaTon,
   }) {
     return TripModel(
       id: id ?? this.id,
@@ -375,6 +380,7 @@ class TripModel {
       requiereConfirmacionCambio: requiereConfirmacionCambio ?? this.requiereConfirmacionCambio,
       cambioConfirmadoAt: cambioConfirmadoAt ?? this.cambioConfirmadoAt,
       tramosRelevo: tramosRelevo ?? this.tramosRelevo,
+      pesoCargaTon: pesoCargaTon ?? this.pesoCargaTon,
     );
   }
 }

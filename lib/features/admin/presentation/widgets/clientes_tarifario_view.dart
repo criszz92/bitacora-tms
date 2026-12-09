@@ -5,6 +5,7 @@ import 'package:intl/intl.dart';
 import 'package:uuid/uuid.dart';
 import 'package:bitacora/core/theme/app_theme.dart';
 import '../../../auth/presentation/providers/auth_provider.dart';
+import '../../../trips/domain/models/vehicle_spec_catalog.dart';
 import '../../domain/models/client_tariff_model.dart';
 
 class ClientesTarifarioView extends ConsumerStatefulWidget {
@@ -182,6 +183,19 @@ class _ClientesTarifarioViewState extends ConsumerState<ClientesTarifarioView> {
         TextEditingController(text: existing != null ? existing.comisionConductor.toStringAsFixed(0) : '');
     final peajesCtrl = TextEditingController(text: existing != null ? existing.peajesEstimados.toStringAsFixed(0) : '');
     String tipoOperacion = existing?.tipoOperacion ?? 'carga_general';
+    String? traccionReq = VehicleSpecCatalog.traccionesRequeridas.contains(existing?.traccionRequerida)
+        ? existing!.traccionRequerida
+        : null;
+    String? subtipoRamplaReq = VehicleSpecCatalog.subtiposRampla.contains(existing?.subtipoRamplaRequerido)
+        ? existing!.subtipoRamplaRequerido
+        : null;
+    String? ejesRamplaReq = VehicleSpecCatalog.configuracionesEjesMop.containsKey(existing?.ejesRamplaRequeridos)
+        ? existing!.ejesRamplaRequeridos
+        : null;
+    String? capContenedorReq =
+        VehicleSpecCatalog.configuracionesContenedor.contains(existing?.capacidadContenedorRequerida)
+            ? existing!.capacidadContenedorRequerida
+            : null;
 
     await showDialog(
       context: context,
@@ -263,6 +277,106 @@ class _ClientesTarifarioViewState extends ConsumerState<ClientesTarifarioView> {
                         helperStyle: TextStyle(color: ctx.palette.textSecondary, fontSize: 11),
                       ),
                     ),
+                    const SizedBox(height: 12),
+                    Theme(
+                      data: Theme.of(ctx).copyWith(dividerColor: Colors.transparent),
+                      child: ExpansionTile(
+                        tilePadding: EdgeInsets.zero,
+                        childrenPadding: const EdgeInsets.only(top: 8),
+                        initiallyExpanded: traccionReq != null ||
+                            subtipoRamplaReq != null ||
+                            ejesRamplaReq != null ||
+                            capContenedorReq != null,
+                        title: Text(
+                          'Requisitos de Equipo del Cliente (Opcional)',
+                          style: TextStyle(
+                            color: ctx.palette.textPrimary,
+                            fontSize: 12.5,
+                            fontWeight: FontWeight.bold,
+                          ),
+                        ),
+                        children: [
+                          Row(
+                            children: [
+                              Expanded(
+                                child: DropdownButtonFormField<String?>(
+                                  initialValue: traccionReq,
+                                  dropdownColor: ctx.palette.bgSurface,
+                                  style: TextStyle(color: ctx.palette.textPrimary, fontSize: 12.5),
+                                  decoration: _inputDeco(ctx, 'Tracción Requerida'),
+                                  items: [
+                                    const DropdownMenuItem<String?>(value: null, child: Text('Cualquiera')),
+                                    ...VehicleSpecCatalog.traccionesRequeridas
+                                        .map((s) => DropdownMenuItem<String?>(value: s, child: Text(s))),
+                                  ],
+                                  onChanged: (v) => setDialogState(() => traccionReq = v),
+                                ),
+                              ),
+                              const SizedBox(width: 8),
+                              Expanded(
+                                child: DropdownButtonFormField<String?>(
+                                  initialValue: subtipoRamplaReq,
+                                  dropdownColor: ctx.palette.bgSurface,
+                                  style: TextStyle(color: ctx.palette.textPrimary, fontSize: 12.5),
+                                  decoration: _inputDeco(ctx, 'Tipo de Rampla'),
+                                  items: [
+                                    const DropdownMenuItem<String?>(value: null, child: Text('Cualquiera')),
+                                    ...VehicleSpecCatalog.subtiposRampla.map(
+                                      (s) => DropdownMenuItem<String?>(
+                                        value: s,
+                                        child: Text(s, overflow: TextOverflow.ellipsis),
+                                      ),
+                                    ),
+                                  ],
+                                  onChanged: (v) => setDialogState(() => subtipoRamplaReq = v),
+                                ),
+                              ),
+                            ],
+                          ),
+                          const SizedBox(height: 10),
+                          Row(
+                            children: [
+                              Expanded(
+                                child: DropdownButtonFormField<String?>(
+                                  initialValue: ejesRamplaReq,
+                                  dropdownColor: ctx.palette.bgSurface,
+                                  style: TextStyle(color: ctx.palette.textPrimary, fontSize: 12.5),
+                                  decoration: _inputDeco(ctx, 'Ejes Rampla (MOP)'),
+                                  items: [
+                                    const DropdownMenuItem<String?>(value: null, child: Text('Cualquiera')),
+                                    ...VehicleSpecCatalog.configuracionesEjesMop.entries.map(
+                                      (e) => DropdownMenuItem<String?>(
+                                        value: e.key,
+                                        child: Text(
+                                          VehicleSpecCatalog.configuracionesEjesMopShort[e.key] ?? e.key,
+                                          overflow: TextOverflow.ellipsis,
+                                        ),
+                                      ),
+                                    ),
+                                  ],
+                                  onChanged: (v) => setDialogState(() => ejesRamplaReq = v),
+                                ),
+                              ),
+                              const SizedBox(width: 8),
+                              Expanded(
+                                child: DropdownButtonFormField<String?>(
+                                  initialValue: capContenedorReq,
+                                  dropdownColor: ctx.palette.bgSurface,
+                                  style: TextStyle(color: ctx.palette.textPrimary, fontSize: 12.5),
+                                  decoration: _inputDeco(ctx, 'Capacidad Contenedor'),
+                                  items: [
+                                    const DropdownMenuItem<String?>(value: null, child: Text('Cualquiera')),
+                                    ...VehicleSpecCatalog.configuracionesContenedor
+                                        .map((s) => DropdownMenuItem<String?>(value: s, child: Text(s))),
+                                  ],
+                                  onChanged: (v) => setDialogState(() => capContenedorReq = v),
+                                ),
+                              ),
+                            ],
+                          ),
+                        ],
+                      ),
+                    ),
                   ],
                 ),
               ),
@@ -293,6 +407,10 @@ class _ClientesTarifarioViewState extends ConsumerState<ClientesTarifarioView> {
                   comisionConductor:
                       double.tryParse(comisionCtrl.text.replaceAll('.', '').replaceAll(',', '.')) ?? 0.0,
                   peajesEstimados: double.tryParse(peajesCtrl.text.replaceAll('.', '').replaceAll(',', '.')) ?? 0.0,
+                  traccionRequerida: traccionReq,
+                  subtipoRamplaRequerido: subtipoRamplaReq,
+                  ejesRamplaRequeridos: ejesRamplaReq,
+                  capacidadContenedorRequerida: capContenedorReq,
                 );
                 setState(() {
                   if (index != null) {
@@ -823,6 +941,34 @@ class _ClientesTarifarioViewState extends ConsumerState<ClientesTarifarioView> {
                                     ),
                                   ],
                                 ),
+                                if (t.traccionRequerida != null ||
+                                    t.subtipoRamplaRequerido != null ||
+                                    t.ejesRamplaRequeridos != null ||
+                                    t.capacidadContenedorRequerida != null) ...[
+                                  const SizedBox(height: 6),
+                                  Wrap(
+                                    spacing: 6,
+                                    runSpacing: 4,
+                                    children: [
+                                      if (t.traccionRequerida != null)
+                                        _miniBadge(context, 'Tracción: ${t.traccionRequerida}',
+                                            context.palette.accentSoft, context.palette.accentText),
+                                      if (t.subtipoRamplaRequerido != null)
+                                        _miniBadge(context, t.subtipoRamplaRequerido!,
+                                            context.palette.accentSoft, context.palette.accentText),
+                                      if (t.ejesRamplaRequeridos != null)
+                                        _miniBadge(
+                                          context,
+                                          'MOP: ${VehicleSpecCatalog.configuracionesEjesMopShort[t.ejesRamplaRequeridos] ?? t.ejesRamplaRequeridos}',
+                                          context.palette.accentSoft,
+                                          context.palette.accentText,
+                                        ),
+                                      if (t.capacidadContenedorRequerida != null)
+                                        _miniBadge(context, 'Cont.: ${t.capacidadContenedorRequerida}',
+                                            context.palette.accentSoft, context.palette.accentText),
+                                    ],
+                                  ),
+                                ],
                               ],
                             ),
                           ),
