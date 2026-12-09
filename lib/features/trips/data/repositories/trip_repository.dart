@@ -353,27 +353,74 @@ class TripRepository {
   }) async {
     final tripRef = _firestore.collection('viajes').doc(tripId);
     DocumentReference<Map<String, dynamic>>? vehicleRef;
+    Map<String, dynamic>? existingTripData;
 
     if (totalKm != null && totalKm > 0) {
+      final tripSnap = await tripRef.get();
+      existingTripData = tripSnap.data();
+
       String? targetVehicleKey = vehicleId;
       String empresaId = currentEmpresaId;
-
-      if (targetVehicleKey == null || targetVehicleKey.isEmpty || empresaId.isEmpty) {
-        final tripSnap = await tripRef.get();
-        final data = tripSnap.data();
-        if (data != null) {
-          targetVehicleKey ??= data['vehicleId'] as String?;
-          if (empresaId.isEmpty) {
-            empresaId = data['idEmpresa'] as String? ?? '';
-          }
+      if (existingTripData != null) {
+        targetVehicleKey ??= existingTripData['vehicleId'] as String?;
+        if (empresaId.isEmpty) {
+          empresaId = existingTripData['idEmpresa'] as String? ?? '';
         }
       }
 
       vehicleRef = await _resolveVehicleRef(targetVehicleKey, empresaId);
     }
 
+    final finalTripUpdates = Map<String, dynamic>.from(tripUpdates);
+    if (existingTripData != null && totalKm != null && totalKm > 0) {
+      final rawRelays = (existingTripData['tramosRelevo'] as List?)
+          ?.whereType<Map>()
+          .map((m) => Map<String, dynamic>.from(m))
+          .toList();
+      if (rawRelays != null && rawRelays.isNotEmpty) {
+        double kmTramoA = 0.0;
+        for (final leg in rawRelays) {
+          if (leg['estadoTramo'] == 'cerrado_relevo') {
+            kmTramoA += (leg['kmRecorridos'] as num?)?.toDouble() ?? 0.0;
+          }
+        }
+        final kmTramoB = (totalKm - kmTramoA) > 0 ? (totalKm - kmTramoA) : 0.0;
+        final comisionTotal = (existingTripData['comisionMontoCalculado'] as num?)?.toDouble() ?? 0.0;
+
+        bool hasOpenB = false;
+        final updatedRelays = rawRelays.map((leg) {
+          final copy = Map<String, dynamic>.from(leg);
+          if (copy['estadoTramo'] == 'en_curso_relevo') {
+            hasOpenB = true;
+            copy['kmRecorridos'] = kmTramoB;
+            copy['estadoTramo'] = 'cerrado_destino';
+            copy['fechaCierre'] = DateTime.now().toIso8601String();
+          }
+          final kmLeg = (copy['kmRecorridos'] as num?)?.toDouble() ?? 0.0;
+          final prop = totalKm > 0 ? (kmLeg / totalKm) : 0.0;
+          copy['proporcionKm'] = double.parse(prop.toStringAsFixed(4));
+          copy['comisionProporcional'] = double.parse((comisionTotal * prop).toStringAsFixed(0));
+          return copy;
+        }).toList();
+
+        if (!hasOpenB) {
+          final propB = totalKm > 0 ? (kmTramoB / totalKm) : 0.0;
+          updatedRelays.add({
+            'conductorId': existingTripData['idChofer'] ?? '',
+            'patenteTracto': existingTripData['vehicleId'] ?? '',
+            'kmRecorridos': kmTramoB,
+            'estadoTramo': 'cerrado_destino',
+            'proporcionKm': double.parse(propB.toStringAsFixed(4)),
+            'comisionProporcional': double.parse((comisionTotal * propB).toStringAsFixed(0)),
+            'fechaCierre': DateTime.now().toIso8601String(),
+          });
+        }
+        finalTripUpdates['tramosRelevo'] = updatedRelays;
+      }
+    }
+
     final batch = _firestore.batch();
-    batch.update(tripRef, tripUpdates);
+    batch.update(tripRef, finalTripUpdates);
     if (vehicleRef != null && totalKm != null && totalKm > 0) {
       batch.update(vehicleRef, {
         'currentOdometer': FieldValue.increment(totalKm),
@@ -471,6 +518,115 @@ class TripRepository {
       coleccion: 'viajes',
       documentoId: tripId,
       detalles: updates,
+    );
+  }
+
+  /// Edición en vivo de un servicio despachado o activo desde Despacho Central.
+  /// Marca `requiereConfirmacionCambio: true` para notificar al conductor en cabina.
+  Future<void> editarDespachoEnVivo({
+    required String tripId,
+    DateTime? fechaProgramada,
+    String? destination,
+    List<String>? paradasIntermedias,
+    String? vehicleId,
+    String? patenteRemolque,
+    bool marcarConfirmacionCambio = true,
+  }) async {
+    final updates = <String, dynamic>{};
+    if (fechaProgramada != null) {
+      updates['fechaProgramada'] = fechaProgramada.toIso8601String();
+      updates['startDate'] = fechaProgramada.toIso8601String();
+    }
+    if (destination != null && destination.trim().isNotEmpty) {
+      final cleanDest = SecurityUtils.sanitizeText(destination.trim());
+      updates['destination'] = cleanDest;
+      updates['puntoDescarga'] = cleanDest;
+    }
+    if (paradasIntermedias != null) {
+      updates['paradasIntermedias'] = paradasIntermedias
+          .map((s) => SecurityUtils.sanitizeText(s.trim()))
+          .where((s) => s.isNotEmpty)
+          .toList();
+    }
+    if (vehicleId != null && vehicleId.trim().isNotEmpty) {
+      updates['vehicleId'] = vehicleId.trim().toUpperCase();
+    }
+    if (patenteRemolque != null) {
+      updates['patenteRemolque'] =
+          patenteRemolque.trim().isEmpty ? null : patenteRemolque.trim().toUpperCase();
+    }
+    if (marcarConfirmacionCambio) {
+      updates['requiereConfirmacionCambio'] = true;
+      updates['cambioConfirmadoAt'] = null;
+    }
+    if (updates.isEmpty) return;
+
+    await _firestore.collection('viajes').doc(tripId).update(updates);
+    await _logAction(
+      accion: 'EDICION_DESPACHO_VIVO',
+      coleccion: 'viajes',
+      documentoId: tripId,
+      detalles: updates,
+    );
+  }
+
+  /// Registra un relevo en ruta (Conductor A -> Conductor B) preservando hitos y geocercas.
+  Future<void> registrarRelevoViaje({
+    required String tripId,
+    required String conductorAId,
+    required String conductorANombre,
+    required String patenteTractoA,
+    required double kmTramoA,
+    required String conductorBId,
+    required String conductorBNombre,
+    required String patenteTractoB,
+  }) async {
+    final tripRef = _firestore.collection('viajes').doc(tripId);
+    final snap = await tripRef.get();
+    final data = snap.data() ?? {};
+
+    final existingRelays = ((data['tramosRelevo'] as List?) ?? const [])
+        .whereType<Map>()
+        .map((m) => Map<String, dynamic>.from(m))
+        .where((m) => m['estadoTramo'] != 'en_curso_relevo')
+        .toList();
+
+    final nowIso = DateTime.now().toIso8601String();
+    existingRelays.add({
+      'conductorId': conductorAId,
+      'conductorNombre': conductorANombre,
+      'patenteTracto': patenteTractoA.trim().toUpperCase(),
+      'kmRecorridos': kmTramoA,
+      'estadoTramo': 'cerrado_relevo',
+      'fechaRelevo': nowIso,
+    });
+    existingRelays.add({
+      'conductorId': conductorBId,
+      'conductorNombre': conductorBNombre,
+      'patenteTracto': patenteTractoB.trim().toUpperCase(),
+      'kmRecorridos': 0.0,
+      'estadoTramo': 'en_curso_relevo',
+      'fechaRelevo': nowIso,
+    });
+
+    await tripRef.update({
+      'idChofer': conductorBId,
+      'vehicleId': patenteTractoB.trim().toUpperCase(),
+      'tramosRelevo': existingRelays,
+      'requiereConfirmacionCambio': true,
+      'cambioConfirmadoAt': null,
+    });
+
+    await _logAction(
+      accion: 'RELEVO_EN_RUTA',
+      coleccion: 'viajes',
+      documentoId: tripId,
+      detalles: {
+        'conductorAId': conductorAId,
+        'kmTramoA': kmTramoA,
+        'conductorBId': conductorBId,
+        'patenteTractoB': patenteTractoB,
+      },
     );
   }
 

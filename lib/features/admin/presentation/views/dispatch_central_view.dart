@@ -10,6 +10,7 @@ import '../../../auth/presentation/providers/auth_provider.dart';
 import '../../../trips/domain/models/shift_model.dart';
 import '../../../trips/domain/models/trip_model.dart';
 import '../../../trips/domain/models/vehicle_model.dart';
+import '../../../trips/presentation/providers/trip_provider.dart';
 import '../../domain/models/client_tariff_model.dart';
 import '../../domain/models/company_config_model.dart';
 import '../../domain/services/dispatch_availability_service.dart';
@@ -32,6 +33,8 @@ class _DispatchCentralViewState extends ConsumerState<DispatchCentralView> {
   int _leftTab = 0; // 0 = Camiones, 1 = Conductores
   String _tipoOperacion = 'importacion'; // 'importacion' | 'exportacion' | 'carga_general'
   DateTime _fechaProgramada = DateTime.now();
+  DateTime _scheduleDate = DateTime.now();
+  String _turnFilter = 'todos'; // 'todos' | 'am' | 'pm' | 'noche'
 
   String? _selectedClientId;
   String? _selectedTramoId;
@@ -46,6 +49,12 @@ class _DispatchCentralViewState extends ConsumerState<DispatchCentralView> {
   final _containerCtrl = TextEditingController();
   final _guideCtrl = TextEditingController();
   final _tarifaCtrl = TextEditingController();
+  final _kmEstimadosCtrl = TextEditingController();
+  final _peajesEstCtrl = TextEditingController();
+  final _dieselRefCtrl = TextEditingController();
+  bool _dieselInitDone = false;
+  List<Map<String, dynamic>> _officialRoutes = const [];
+  String? _loadedOfficialRoutesEmpresa;
   final List<TextEditingController> _paradaCtrls = [];
 
   bool _isSubmitting = false;
@@ -60,10 +69,45 @@ class _DispatchCentralViewState extends ConsumerState<DispatchCentralView> {
     _containerCtrl.dispose();
     _guideCtrl.dispose();
     _tarifaCtrl.dispose();
+    _kmEstimadosCtrl.dispose();
+    _peajesEstCtrl.dispose();
+    _dieselRefCtrl.dispose();
     for (final c in _paradaCtrls) {
       c.dispose();
     }
     super.dispose();
+  }
+
+  Future<void> _ensureOfficialRoutesLoaded(String idEmpresa) async {
+    if (_loadedOfficialRoutesEmpresa == idEmpresa || idEmpresa.isEmpty) return;
+    _loadedOfficialRoutesEmpresa = idEmpresa;
+    try {
+      final snap = await FirebaseFirestore.instance
+          .collection('rutas_oficiales')
+          .where('idEmpresa', isEqualTo: idEmpresa)
+          .limit(60)
+          .get();
+      if (!mounted) return;
+      setState(() {
+        _officialRoutes = snap.docs.map((d) => d.data()).toList();
+      });
+    } catch (_) {}
+  }
+
+  void _tryAutofillKmFromOfficialRoutes() {
+    final dest = _destinationCtrl.text.trim().toUpperCase();
+    final orig = _originCtrl.text.trim().toUpperCase();
+    if (dest.isEmpty || _officialRoutes.isEmpty) return;
+    for (final r in _officialRoutes) {
+      final rDest = (r['destinationName'] ?? '').toString().trim().toUpperCase();
+      final rOrig = (r['originName'] ?? '').toString().trim().toUpperCase();
+      final km = (r['distanceKm'] as num?)?.toDouble() ?? 0.0;
+      if (km <= 0) continue;
+      if (rDest == dest && (orig.isEmpty || rOrig == orig)) {
+        _kmEstimadosCtrl.text = km.toStringAsFixed(0);
+        return;
+      }
+    }
   }
 
   void _applyTramo(ClientTariffModel client, ContractedRouteTariff tramo) {
@@ -75,7 +119,9 @@ class _DispatchCentralViewState extends ConsumerState<DispatchCentralView> {
       _clientPlantaCtrl.text = tramo.clientePlanta.isNotEmpty ? tramo.clientePlanta : client.razonSocial;
       _destinationCtrl.text = tramo.destino;
       _tarifaCtrl.text = tramo.tarifaFlete.toStringAsFixed(0);
+      _peajesEstCtrl.text = tramo.peajesEstimados > 0 ? tramo.peajesEstimados.toStringAsFixed(0) : '';
       _tramoComisionFija = tramo.comisionConductor > 0 ? tramo.comisionConductor : null;
+      _tryAutofillKmFromOfficialRoutes();
     });
   }
 
@@ -122,6 +168,8 @@ class _DispatchCentralViewState extends ConsumerState<DispatchCentralView> {
       _containerCtrl.clear();
       _guideCtrl.clear();
       _tarifaCtrl.clear();
+      _kmEstimadosCtrl.clear();
+      _peajesEstCtrl.clear();
       for (final c in _paradaCtrls) {
         c.dispose();
       }
@@ -297,6 +345,11 @@ class _DispatchCentralViewState extends ConsumerState<DispatchCentralView> {
     final drivers = ref.watch(choferesProvider).value ?? const <UserModel>[];
     final config = ref.watch(companyConfigProvider).value;
     final exigirArt25BisEstricto = config?.extras['exigirArt25BisEstricto'] as bool? ?? false;
+    if (!_dieselInitDone && config != null) {
+      _dieselInitDone = true;
+      _dieselRefCtrl.text = config.precioDieselNeto.toStringAsFixed(0);
+    }
+    _ensureOfficialRoutesLoaded(user.idEmpresa);
 
     final clientsStream = FirebaseFirestore.instance
         .collection('clientes')
@@ -398,6 +451,7 @@ class _DispatchCentralViewState extends ConsumerState<DispatchCentralView> {
                     titleColor: titleColor,
                     trips: trips,
                     drivers: drivers,
+                    vehicles: vehicles,
                     config: config,
                     selectedDriver: selectedDriver,
                   );
@@ -1070,54 +1124,103 @@ class _DispatchCentralViewState extends ConsumerState<DispatchCentralView> {
             ],
           ),
 
-          // Vista previa y estampado de Comisión
-          const SizedBox(height: 16),
-          Container(
-            padding: const EdgeInsets.all(14),
-            decoration: BoxDecoration(
-              color: context.palette.bgSurfaceElevated,
-              borderRadius: BorderRadius.circular(12),
-              border: Border.all(color: cardBorder),
-            ),
-            child: Row(
-              mainAxisAlignment: MainAxisAlignment.spaceBetween,
-              children: [
-                Column(
+          // Vista previa y estampado de Comisión + Rentabilidad Proyectada
+          const SizedBox(height: 14),
+          Row(
+            children: [
+              Expanded(child: _txt(context, _kmEstimadosCtrl, 'KM Estimados', isNumber: true)),
+              const SizedBox(width: 10),
+              Expanded(child: _txt(context, _peajesEstCtrl, 'Peajes Est. (\$)', isNumber: true)),
+              const SizedBox(width: 10),
+              Expanded(child: _txt(context, _dieselRefCtrl, 'Diésel (\$/L)', isNumber: true)),
+            ],
+          ),
+          const SizedBox(height: 12),
+          Builder(
+            builder: (context) {
+              final kmEst = double.tryParse(_kmEstimadosCtrl.text.replaceAll('.', '').replaceAll(',', '.')) ?? 0.0;
+              final peajes = double.tryParse(_peajesEstCtrl.text.replaceAll('.', '').replaceAll(',', '.')) ?? 0.0;
+              final dieselPrice = double.tryParse(_dieselRefCtrl.text.replaceAll('.', '').replaceAll(',', '.')) ??
+                  (config?.precioDieselNeto ?? 800.0);
+              final selectedTruck = selectedUnitStatus?.vehicle;
+              final rend = (selectedTruck?.rendimientoKmPorLitro ?? 2.5).clamp(0.5, 20.0);
+              final dieselEst = kmEst > 0 ? (kmEst / rend) * dieselPrice : 0.0;
+              final maintPerKm = selectedTruck?.costoMantenimientoPorKm ?? 49.0;
+              final desgasteEst = kmEst > 0 ? kmEst * maintPerKm : 0.0;
+              final margenNeto = tarifa - dieselEst - peajes - preview.monto - desgasteEst;
+              final margenPct = tarifa > 0 ? (margenNeto / tarifa) * 100.0 : 0.0;
+              final isHealthy = margenNeto > 0 && margenPct >= 10.0;
+              final marginColor = isHealthy ? const Color(0xFF059669) : context.palette.dangerText;
+
+              return Container(
+                padding: const EdgeInsets.all(14),
+                decoration: BoxDecoration(
+                  color: context.palette.bgSurfaceElevated,
+                  borderRadius: BorderRadius.circular(12),
+                  border: Border.all(color: cardBorder),
+                ),
+                child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    Text(
-                      'Comisión Estimada (Snapshot al Despachar)',
-                      style: TextStyle(color: context.palette.textSecondary, fontSize: 11.5),
+                    Row(
+                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                      children: [
+                        Text(
+                          'Rentabilidad Proyectada',
+                          style: TextStyle(color: titleColor, fontSize: 13, fontWeight: FontWeight.bold),
+                        ),
+                        Container(
+                          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                          decoration: BoxDecoration(
+                            color: context.palette.accentSoft,
+                            borderRadius: BorderRadius.circular(8),
+                          ),
+                          child: Text(
+                            preview.chipLabel,
+                            style: TextStyle(
+                              color: context.palette.accentText,
+                              fontSize: 11,
+                              fontWeight: FontWeight.bold,
+                            ),
+                          ),
+                        ),
+                      ],
                     ),
-                    const SizedBox(height: 4),
-                    Text(
-                      '\$${_clp.format(preview.monto)}',
-                      style: TextStyle(
-                        color: titleColor,
-                        fontSize: 18,
-                        fontWeight: FontWeight.bold,
-                        fontFeatures: const [FontFeature.tabularFigures()],
-                      ),
+                    const SizedBox(height: 10),
+                    Wrap(
+                      spacing: 14,
+                      runSpacing: 6,
+                      children: [
+                        _metricItem(context, 'Ingreso Flete', '\$${_clp.format(tarifa)}', titleColor),
+                        _metricItem(context, 'Diésel Est.', '-\$${_clp.format(dieselEst)}', context.palette.textSecondary),
+                        _metricItem(context, 'Peajes', '-\$${_clp.format(peajes)}', context.palette.textSecondary),
+                        _metricItem(context, 'Comisión Chofer', '-\$${_clp.format(preview.monto)}', context.palette.textSecondary),
+                        _metricItem(context, 'Desgaste Flota', '-\$${_clp.format(desgasteEst)}', context.palette.textSecondary),
+                      ],
+                    ),
+                    Divider(color: cardBorder, height: 18),
+                    Row(
+                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                      children: [
+                        Text(
+                          'Margen Neto Proyectado',
+                          style: TextStyle(color: titleColor, fontWeight: FontWeight.bold, fontSize: 13),
+                        ),
+                        Text(
+                          '\$${_clp.format(margenNeto)} (${margenPct.toStringAsFixed(1)}%)',
+                          style: TextStyle(
+                            color: marginColor,
+                            fontSize: 16,
+                            fontWeight: FontWeight.w900,
+                            fontFeatures: const [FontFeature.tabularFigures()],
+                          ),
+                        ),
+                      ],
                     ),
                   ],
                 ),
-                Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
-                  decoration: BoxDecoration(
-                    color: context.palette.accentSoft,
-                    borderRadius: BorderRadius.circular(8),
-                  ),
-                  child: Text(
-                    preview.chipLabel,
-                    style: TextStyle(
-                      color: context.palette.accentText,
-                      fontSize: 11.5,
-                      fontWeight: FontWeight.bold,
-                    ),
-                  ),
-                ),
-              ],
-            ),
+              );
+            },
           ),
 
           const SizedBox(height: 18),
@@ -1180,6 +1283,217 @@ class _DispatchCentralViewState extends ConsumerState<DispatchCentralView> {
     );
   }
 
+  Future<void> _showLiveEditDialog(
+    BuildContext context,
+    TripModel trip,
+    List<VehicleModel> vehicles,
+  ) async {
+    DateTime editDate = trip.fechaProgramada ?? trip.startDate;
+    final destCtrl = TextEditingController(text: trip.puntoDescarga ?? trip.destination);
+    final paradasCtrl = TextEditingController(text: (trip.paradasIntermedias ?? const []).join(', '));
+    final tractos = vehicles.where((v) => v.isTractocamion && v.estadoOperativo == 'disponible').toList();
+    final ramplas = vehicles.where((v) => v.isSemirremolque && v.estadoOperativo == 'disponible').toList();
+    String? selectedPlate = tractos.any((t) => t.patente == trip.vehicleId) ? trip.vehicleId : null;
+    String? selectedTrailer = ramplas.any((r) => r.patente == trip.patenteRemolque) ? trip.patenteRemolque : null;
+
+    await showDialog(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setDlgState) => AlertDialog(
+          backgroundColor: ctx.palette.bgSurface,
+          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+          title: Text('Editar Servicio en Vivo', style: TextStyle(color: ctx.palette.textPrimary, fontWeight: FontWeight.bold)),
+          content: SizedBox(
+            width: 440,
+            child: SingleChildScrollView(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  InkWell(
+                    onTap: () async {
+                      final d = await showDatePicker(
+                        context: ctx,
+                        initialDate: editDate,
+                        firstDate: DateTime.now().subtract(const Duration(days: 7)),
+                        lastDate: DateTime.now().add(const Duration(days: 90)),
+                      );
+                      if (d == null || !ctx.mounted) return;
+                      final t = await showTimePicker(context: ctx, initialTime: TimeOfDay.fromDateTime(editDate));
+                      if (t != null) {
+                        setDlgState(() => editDate = DateTime(d.year, d.month, d.day, t.hour, t.minute));
+                      }
+                    },
+                    child: InputDecorator(
+                      decoration: _deco(ctx, 'Horario Programado'),
+                      child: Text(
+                        DateFormat('dd/MM/yyyy · HH:mm').format(editDate),
+                        style: TextStyle(color: ctx.palette.textPrimary, fontWeight: FontWeight.w600),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(height: 12),
+                  _txt(ctx, destCtrl, 'Destino Final'),
+                  const SizedBox(height: 12),
+                  _txt(ctx, paradasCtrl, 'Paradas Intermedias (separadas por coma)'),
+                  const SizedBox(height: 12),
+                  DropdownButtonFormField<String?>(
+                    initialValue: selectedPlate,
+                    dropdownColor: ctx.palette.bgSurface,
+                    style: TextStyle(color: ctx.palette.textPrimary, fontSize: 13),
+                    decoration: _deco(ctx, 'Tractocamión'),
+                    items: [
+                      const DropdownMenuItem<String?>(value: null, child: Text('Mantener actual')),
+                      ...tractos.map((v) => DropdownMenuItem<String?>(value: v.patente, child: Text(v.displayName))),
+                    ],
+                    onChanged: (v) => setDlgState(() => selectedPlate = v),
+                  ),
+                  const SizedBox(height: 12),
+                  DropdownButtonFormField<String?>(
+                    initialValue: selectedTrailer,
+                    dropdownColor: ctx.palette.bgSurface,
+                    style: TextStyle(color: ctx.palette.textPrimary, fontSize: 13),
+                    decoration: _deco(ctx, 'Semirremolque / Rampla'),
+                    items: [
+                      const DropdownMenuItem<String?>(value: null, child: Text('Sin rampla')),
+                      ...ramplas.map((r) => DropdownMenuItem<String?>(value: r.patente, child: Text(r.patente))),
+                    ],
+                    onChanged: (v) => setDlgState(() => selectedTrailer = v),
+                  ),
+                ],
+              ),
+            ),
+          ),
+          actions: [
+            TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Cancelar')),
+            ElevatedButton(
+              style: ElevatedButton.styleFrom(backgroundColor: const Color(0xFFD97706), foregroundColor: Colors.white),
+              onPressed: () async {
+                final paradas = paradasCtrl.text.split(',').map((s) => s.trim()).where((s) => s.isNotEmpty).toList();
+                await ref.read(tripRepositoryProvider).editarDespachoEnVivo(
+                      tripId: trip.id,
+                      fechaProgramada: editDate,
+                      destination: destCtrl.text.trim(),
+                      paradasIntermedias: paradas,
+                      vehicleId: selectedPlate ?? trip.vehicleId,
+                      patenteRemolque: selectedTrailer ?? '',
+                      marcarConfirmacionCambio: true,
+                    );
+                if (ctx.mounted) {
+                  Navigator.pop(ctx);
+                  ScaffoldMessenger.of(context).showSnackBar(
+                    const SnackBar(
+                      content: Text('Servicio actualizado. Se notificará confirmación en cabina.'),
+                      backgroundColor: Color(0xFF059669),
+                    ),
+                  );
+                }
+              },
+              child: const Text('Guardar Cambios'),
+            ),
+          ],
+        ),
+      ),
+    );
+    destCtrl.dispose();
+    paradasCtrl.dispose();
+  }
+
+  Future<void> _showRelayDialog(
+    BuildContext context,
+    TripModel trip,
+    List<UserModel> drivers,
+    List<VehicleModel> vehicles,
+  ) async {
+    final kmACtrl = TextEditingController();
+    final tractos = vehicles.where((v) => v.isTractocamion && v.estadoOperativo == 'disponible').toList();
+    String? conductorBId;
+    String selectedPlateB = trip.vehicleId ?? (tractos.isNotEmpty ? tractos.first.patente : '');
+    final conductorA = drivers.where((d) => d.uid == trip.idChofer).firstOrNull;
+
+    await showDialog(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setDlgState) => AlertDialog(
+          backgroundColor: ctx.palette.bgSurface,
+          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+          title: Text('Registrar Relevo en Ruta', style: TextStyle(color: ctx.palette.textPrimary, fontWeight: FontWeight.bold)),
+          content: SizedBox(
+            width: 440,
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  'Conductor A actual: ${conductorA?.nombre ?? 'Sin asignar'} (${trip.vehicleId ?? 'Sin unidad'})',
+                  style: TextStyle(color: ctx.palette.textSecondary, fontSize: 12.5),
+                ),
+                const SizedBox(height: 12),
+                DropdownButtonFormField<String?>(
+                  initialValue: conductorBId,
+                  dropdownColor: ctx.palette.bgSurface,
+                  style: TextStyle(color: ctx.palette.textPrimary, fontSize: 13),
+                  decoration: _deco(ctx, 'Conductor B (Relevo) *'),
+                  items: drivers
+                      .where((d) => d.uid != trip.idChofer && d.estadoLaboral == 'activo')
+                      .map((d) => DropdownMenuItem<String?>(value: d.uid, child: Text(d.nombre)))
+                      .toList(),
+                  onChanged: (v) => setDlgState(() => conductorBId = v),
+                ),
+                const SizedBox(height: 12),
+                DropdownButtonFormField<String>(
+                  initialValue: tractos.any((t) => t.patente == selectedPlateB)
+                      ? selectedPlateB
+                      : (tractos.isNotEmpty ? tractos.first.patente : null),
+                  dropdownColor: ctx.palette.bgSurface,
+                  style: TextStyle(color: ctx.palette.textPrimary, fontSize: 13),
+                  decoration: _deco(ctx, 'Tractocamión para Tramo B'),
+                  items: tractos.map((v) => DropdownMenuItem(value: v.patente, child: Text(v.displayName))).toList(),
+                  onChanged: (v) {
+                    if (v != null) setDlgState(() => selectedPlateB = v);
+                  },
+                ),
+                const SizedBox(height: 12),
+                _txt(ctx, kmACtrl, 'KM Recorridos por Conductor A hasta posta *', isNumber: true),
+              ],
+            ),
+          ),
+          actions: [
+            TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Cancelar')),
+            ElevatedButton(
+              style: ElevatedButton.styleFrom(backgroundColor: const Color(0xFFD97706), foregroundColor: Colors.white),
+              onPressed: () async {
+                final kmA = double.tryParse(kmACtrl.text.replaceAll(',', '.')) ?? -1;
+                if (conductorBId == null || kmA < 0) return;
+                final conductorB = drivers.firstWhere((d) => d.uid == conductorBId);
+                await ref.read(tripRepositoryProvider).registrarRelevoViaje(
+                      tripId: trip.id,
+                      conductorAId: trip.idChofer,
+                      conductorANombre: conductorA?.nombre ?? 'Conductor A',
+                      patenteTractoA: trip.vehicleId ?? '',
+                      kmTramoA: kmA,
+                      conductorBId: conductorB.uid,
+                      conductorBNombre: conductorB.nombre,
+                      patenteTractoB: selectedPlateB,
+                    );
+                if (ctx.mounted) {
+                  Navigator.pop(ctx);
+                  ScaffoldMessenger.of(context).showSnackBar(
+                    SnackBar(
+                      content: Text('Relevo registrado hacia ${conductorB.nombre}.'),
+                      backgroundColor: const Color(0xFF059669),
+                    ),
+                  );
+                }
+              },
+              child: const Text('Confirmar Relevo'),
+            ),
+          ],
+        ),
+      ),
+    );
+    kmACtrl.dispose();
+  }
+
   Widget _buildRightColumn({
     required BuildContext context,
     required Color cardBg,
@@ -1187,18 +1501,32 @@ class _DispatchCentralViewState extends ConsumerState<DispatchCentralView> {
     required Color titleColor,
     required List<TripModel> trips,
     required List<UserModel> drivers,
+    required List<VehicleModel> vehicles,
     required CompanyConfigModel? config,
     required UserModel? selectedDriver,
   }) {
-    final dayStart = DateTime(_fechaProgramada.year, _fechaProgramada.month, _fechaProgramada.day);
+    final dayStart = DateTime(_scheduleDate.year, _scheduleDate.month, _scheduleDate.day);
     final dayEnd = dayStart.add(const Duration(days: 1));
-    final todayServices = trips.where((t) {
+    final dayServices = trips.where((t) {
       final refDate = t.fechaProgramada ?? t.startDate;
       return !refDate.isBefore(dayStart) && refDate.isBefore(dayEnd);
     }).toList()
       ..sort((a, b) => (a.fechaProgramada ?? a.startDate).compareTo(b.fechaProgramada ?? b.startDate));
 
+    final conflictsByTrip = DispatchAvailabilityService.detectScheduleConflicts(dayServices);
+    final filteredServices = dayServices.where((t) {
+      final refDate = t.fechaProgramada ?? t.startDate;
+      return DispatchAvailabilityService.matchesTurnBlock(refDate, _turnFilter);
+    }).toList();
+
     final driverNames = {for (final d in drivers) d.uid: d.nombre};
+    final kmEst = double.tryParse(_kmEstimadosCtrl.text.replaceAll('.', '').replaceAll(',', '.')) ?? 0.0;
+    final peajesEst = double.tryParse(_peajesEstCtrl.text.replaceAll('.', '').replaceAll(',', '.')) ?? 0.0;
+    final estMins = kmEst > 0 ? ((kmEst / 60.0) * 60.0).round() : 0;
+    final estTimeLabel = estMins >= 60
+        ? '${estMins ~/ 60}h ${estMins % 60}m'
+        : (estMins > 0 ? '${estMins}m' : '—');
+
     final nodes = <String>[
       if (_originCtrl.text.trim().isNotEmpty) _originCtrl.text.trim() else 'Origen',
       if (_clientPlantaCtrl.text.trim().isNotEmpty) _clientPlantaCtrl.text.trim() else 'Cliente / Planta',
@@ -1208,7 +1536,7 @@ class _DispatchCentralViewState extends ConsumerState<DispatchCentralView> {
 
     return Column(
       children: [
-        // Tarjeta superior oscura: resumen visual del corredor
+        // Tarjeta superior oscura: resumen visual del corredor + métricas estimadas
         Container(
           width: double.infinity,
           padding: const EdgeInsets.all(18),
@@ -1262,17 +1590,36 @@ class _DispatchCentralViewState extends ConsumerState<DispatchCentralView> {
                 ],
               ),
               const SizedBox(height: 12),
+              Wrap(
+                spacing: 12,
+                runSpacing: 6,
+                children: [
+                  Text(
+                    'KM Est.: ${kmEst > 0 ? '${kmEst.toStringAsFixed(0)} km' : '—'}',
+                    style: const TextStyle(color: Color(0xFFFBBF24), fontSize: 11.5, fontWeight: FontWeight.bold),
+                  ),
+                  Text(
+                    'Tiempo Aprox.: $estTimeLabel',
+                    style: const TextStyle(color: Colors.white70, fontSize: 11.5),
+                  ),
+                  Text(
+                    'Peajes: \$${_clp.format(peajesEst)}',
+                    style: const TextStyle(color: Colors.white70, fontSize: 11.5),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 6),
               Text(
                 'Unidad: ${_selectedTractorPlate ?? 'Por asignar'}'
                 '${_selectedTrailerPlate != null ? ' + $_selectedTrailerPlate' : ''}'
                 ' · Chofer: ${selectedDriver?.nombre ?? 'Por asignar'}',
-                style: const TextStyle(color: Colors.white70, fontSize: 11.5),
+                style: const TextStyle(color: Colors.white60, fontSize: 11),
               ),
             ],
           ),
         ),
         const SizedBox(height: 14),
-        // Tarjeta inferior: servicios cronológicos del día
+        // Tarjeta inferior: Cronograma Diario / Turnos + Conflictos + Edición en Vivo / Relevo
         Expanded(
           child: Container(
             width: double.infinity,
@@ -1285,55 +1632,106 @@ class _DispatchCentralViewState extends ConsumerState<DispatchCentralView> {
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 Padding(
-                  padding: const EdgeInsets.fromLTRB(16, 14, 16, 12),
-                  child: Row(
-                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                  padding: const EdgeInsets.fromLTRB(14, 12, 14, 10),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      Text(
-                        'Servicios del ${DateFormat('dd/MM/yyyy').format(_fechaProgramada)}',
-                        style: TextStyle(color: titleColor, fontSize: 15, fontWeight: FontWeight.bold),
-                      ),
-                      Container(
-                        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-                        decoration: BoxDecoration(
-                          color: context.palette.accentSoft,
-                          borderRadius: BorderRadius.circular(8),
-                        ),
-                        child: Text(
-                          '${todayServices.length}',
-                          style: TextStyle(
-                            color: context.palette.accentText,
-                            fontWeight: FontWeight.bold,
-                            fontSize: 12,
+                      Row(
+                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                        children: [
+                          Text(
+                            'Cronograma Diario',
+                            style: TextStyle(color: titleColor, fontSize: 15, fontWeight: FontWeight.bold),
                           ),
-                        ),
+                          Row(
+                            children: [
+                              IconButton(
+                                icon: Icon(Icons.chevron_left, size: 18, color: context.palette.textSecondary),
+                                constraints: const BoxConstraints(minWidth: 28, minHeight: 28),
+                                padding: EdgeInsets.zero,
+                                onPressed: () => setState(
+                                  () => _scheduleDate = _scheduleDate.subtract(const Duration(days: 1)),
+                                ),
+                              ),
+                              InkWell(
+                                onTap: () async {
+                                  final picked = await showDatePicker(
+                                    context: context,
+                                    initialDate: _scheduleDate,
+                                    firstDate: DateTime(2024),
+                                    lastDate: DateTime.now().add(const Duration(days: 180)),
+                                  );
+                                  if (picked != null) setState(() => _scheduleDate = picked);
+                                },
+                                child: Text(
+                                  DateFormat('dd/MM/yyyy').format(_scheduleDate),
+                                  style: TextStyle(
+                                    color: context.palette.accentText,
+                                    fontWeight: FontWeight.bold,
+                                    fontSize: 12.5,
+                                  ),
+                                ),
+                              ),
+                              IconButton(
+                                icon: Icon(Icons.chevron_right, size: 18, color: context.palette.textSecondary),
+                                constraints: const BoxConstraints(minWidth: 28, minHeight: 28),
+                                padding: EdgeInsets.zero,
+                                onPressed: () => setState(
+                                  () => _scheduleDate = _scheduleDate.add(const Duration(days: 1)),
+                                ),
+                              ),
+                            ],
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 8),
+                      Wrap(
+                        spacing: 6,
+                        runSpacing: 6,
+                        children: [
+                          _turnChip('Todos (${dayServices.length})', 'todos'),
+                          _turnChip('AM 06-14h', 'am'),
+                          _turnChip('PM 14-22h', 'pm'),
+                          _turnChip('Noche 22-06h', 'noche'),
+                        ],
                       ),
                     ],
                   ),
                 ),
                 Divider(color: cardBorder, height: 1),
                 Expanded(
-                  child: todayServices.isEmpty
+                  child: filteredServices.isEmpty
                       ? Center(
                           child: Text(
-                            'Sin servicios programados para esta fecha.',
+                            'Sin servicios en este bloque horario.',
                             style: TextStyle(color: context.palette.textMuted, fontSize: 13),
                           ),
                         )
                       : ListView.separated(
                           padding: const EdgeInsets.all(12),
-                          itemCount: todayServices.length,
+                          itemCount: filteredServices.length,
                           separatorBuilder: (_, _) => const SizedBox(height: 8),
                           itemBuilder: (ctx, i) {
-                            final t = todayServices[i];
+                            final t = filteredServices[i];
                             final refTime = t.fechaProgramada ?? t.startDate;
                             final fare = t.tarifaFlete ?? t.value;
+                            final conflicts = conflictsByTrip[t.id] ?? const <String>[];
+                            final sLow = t.status.toLowerCase();
+                            final canRelay = sLow == 'en ruta' ||
+                                sLow == 'en tránsito' ||
+                                sLow == 'en transito' ||
+                                sLow == 'programado' ||
+                                sLow == 'asignado';
+
                             return Container(
                               padding: const EdgeInsets.all(12),
                               decoration: BoxDecoration(
                                 color: context.palette.bgSurfaceElevated,
                                 borderRadius: BorderRadius.circular(12),
-                                border: Border.all(color: cardBorder),
+                                border: Border.all(
+                                  color: conflicts.isNotEmpty ? const Color(0xFFD97706) : cardBorder,
+                                  width: conflicts.isNotEmpty ? 1.4 : 1.0,
+                                ),
                               ),
                               child: Column(
                                 crossAxisAlignment: CrossAxisAlignment.start,
@@ -1350,16 +1748,47 @@ class _DispatchCentralViewState extends ConsumerState<DispatchCentralView> {
                                           fontFeatures: const [FontFeature.tabularFigures()],
                                         ),
                                       ),
-                                      Text(
-                                        t.status,
-                                        style: TextStyle(
-                                          color: context.palette.infoText,
-                                          fontSize: 11,
-                                          fontWeight: FontWeight.bold,
-                                        ),
+                                      Row(
+                                        children: [
+                                          if (t.requiereConfirmacionCambio)
+                                            Padding(
+                                              padding: const EdgeInsets.only(right: 6),
+                                              child: Icon(
+                                                Icons.notifications_active_outlined,
+                                                size: 14,
+                                                color: context.palette.accentText,
+                                              ),
+                                            ),
+                                          Text(
+                                            t.status,
+                                            style: TextStyle(
+                                              color: context.palette.infoText,
+                                              fontSize: 11,
+                                              fontWeight: FontWeight.bold,
+                                            ),
+                                          ),
+                                        ],
                                       ),
                                     ],
                                   ),
+                                  if (conflicts.isNotEmpty) ...[
+                                    const SizedBox(height: 4),
+                                    Container(
+                                      padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
+                                      decoration: BoxDecoration(
+                                        color: context.palette.accentSoft,
+                                        borderRadius: BorderRadius.circular(6),
+                                      ),
+                                      child: Text(
+                                        '⚠ ${conflicts.toSet().join(' · ')}',
+                                        style: TextStyle(
+                                          color: context.palette.accentText,
+                                          fontSize: 10.5,
+                                          fontWeight: FontWeight.bold,
+                                        ),
+                                      ),
+                                    ),
+                                  ],
                                   const SizedBox(height: 4),
                                   Text(
                                     '${t.client} → ${t.destination}',
@@ -1380,13 +1809,43 @@ class _DispatchCentralViewState extends ConsumerState<DispatchCentralView> {
                                       ),
                                       Text(
                                         '\$${_clp.format(fare)}',
-                                        style: TextStyle(
-                                          color: const Color(0xFF059669),
+                                        style: const TextStyle(
+                                          color: Color(0xFF059669),
                                           fontWeight: FontWeight.bold,
                                           fontSize: 12,
-                                          fontFeatures: const [FontFeature.tabularFigures()],
+                                          fontFeatures: [FontFeature.tabularFigures()],
                                         ),
                                       ),
+                                    ],
+                                  ),
+                                  const SizedBox(height: 6),
+                                  Row(
+                                    mainAxisAlignment: MainAxisAlignment.end,
+                                    children: [
+                                      TextButton.icon(
+                                        style: TextButton.styleFrom(
+                                          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+                                          minimumSize: Size.zero,
+                                          tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                                        ),
+                                        onPressed: () => _showLiveEditDialog(context, t, vehicles),
+                                        icon: const Icon(Icons.edit_outlined, size: 13),
+                                        label: const Text('Editar', style: TextStyle(fontSize: 11)),
+                                      ),
+                                      if (canRelay) ...[
+                                        const SizedBox(width: 4),
+                                        TextButton.icon(
+                                          style: TextButton.styleFrom(
+                                            foregroundColor: context.palette.accentText,
+                                            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+                                            minimumSize: Size.zero,
+                                            tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                                          ),
+                                          onPressed: () => _showRelayDialog(context, t, drivers, vehicles),
+                                          icon: const Icon(Icons.swap_horiz_rounded, size: 14),
+                                          label: const Text('Registrar Relevo', style: TextStyle(fontSize: 11)),
+                                        ),
+                                      ],
                                     ],
                                   ),
                                 ],
@@ -1400,6 +1859,45 @@ class _DispatchCentralViewState extends ConsumerState<DispatchCentralView> {
           ),
         ),
       ],
+    );
+  }
+
+  Widget _metricItem(BuildContext context, String label, String value, Color valueColor) {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Text(label, style: TextStyle(color: context.palette.textMuted, fontSize: 10.5)),
+        Text(
+          value,
+          style: TextStyle(
+            color: valueColor,
+            fontSize: 12,
+            fontWeight: FontWeight.bold,
+            fontFeatures: const [FontFeature.tabularFigures()],
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _turnChip(String label, String value) {
+    final active = _turnFilter == value;
+    return ChoiceChip(
+      label: Text(
+        label,
+        style: TextStyle(
+          color: active ? const Color(0xFFD97706) : context.palette.textSecondary,
+          fontWeight: active ? FontWeight.bold : FontWeight.w500,
+          fontSize: 11,
+        ),
+      ),
+      selected: active,
+      selectedColor: context.palette.accentSoft,
+      backgroundColor: context.palette.bgSurfaceElevated,
+      side: BorderSide(color: active ? const Color(0xFFD97706) : context.palette.borderSubtle),
+      visualDensity: VisualDensity.compact,
+      onSelected: (_) => setState(() => _turnFilter = value),
     );
   }
 

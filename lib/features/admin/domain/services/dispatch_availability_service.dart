@@ -272,5 +272,52 @@ class DispatchAvailabilityService {
     });
     return results;
   }
+
+  /// Evalúa si una fecha/hora cae en el bloque horario filtrado ('todos' | 'am' | 'pm' | 'noche').
+  static bool matchesTurnBlock(DateTime dt, String turnFilter) {
+    final h = dt.hour;
+    return switch (turnFilter) {
+      'am' => h >= 6 && h < 14,
+      'pm' => h >= 14 && h < 22,
+      'noche' => h >= 22 || h < 6,
+      _ => true,
+    };
+  }
+
+  /// Detecta conflictos horarios cuando dos servicios del día comparten tractocamión o conductor
+  /// dentro de una ventana de solapamiento (por defecto 3 horas).
+  static Map<String, List<String>> detectScheduleConflicts(
+    List<TripModel> dayTrips, {
+    int overlapWindowMinutes = 180,
+  }) {
+    final conflicts = <String, List<String>>{};
+    final active = dayTrips.where((t) {
+      final s = t.status.trim().toLowerCase();
+      return s != 'cancelado' && s != 'borrador';
+    }).toList();
+
+    for (int i = 0; i < active.length; i++) {
+      for (int j = i + 1; j < active.length; j++) {
+        final a = active[i];
+        final b = active[j];
+        final timeA = a.fechaProgramada ?? a.startDate;
+        final timeB = b.fechaProgramada ?? b.startDate;
+        final diffMin = timeA.difference(timeB).inMinutes.abs();
+        if (diffMin >= overlapWindowMinutes) continue;
+
+        final plateA = _normPlate(a.vehicleId);
+        final plateB = _normPlate(b.vehicleId);
+        if (plateA.isNotEmpty && plateA == plateB) {
+          conflicts.putIfAbsent(a.id, () => []).add('Conflicto de unidad ($plateA)');
+          conflicts.putIfAbsent(b.id, () => []).add('Conflicto de unidad ($plateB)');
+        }
+        if (a.idChofer.isNotEmpty && a.idChofer == b.idChofer) {
+          conflicts.putIfAbsent(a.id, () => []).add('Conflicto de conductor');
+          conflicts.putIfAbsent(b.id, () => []).add('Conflicto de conductor');
+        }
+      }
+    }
+    return conflicts;
+  }
 }
 
