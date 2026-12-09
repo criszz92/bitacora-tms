@@ -134,6 +134,61 @@ class TripRepository {
     });
   }
 
+  // Escucha en TIEMPO REAL los viajes programados desde Despacho Central asignados al chofer
+  // Reutiliza exactamente el mismo índice (idEmpresa, idChofer, status) sin requerir índices compuestos nuevos
+  Stream<List<TripModel>> watchScheduledTrips() {
+    if (currentEmpresaId.isEmpty || currentChoferId.isEmpty) {
+      return Stream.value(const <TripModel>[]);
+    }
+    return _firestore
+        .collection('viajes')
+        .where('idEmpresa', isEqualTo: currentEmpresaId)
+        .where('idChofer', isEqualTo: currentChoferId)
+        .where('status', isEqualTo: 'Programado')
+        .snapshots()
+        .map((snapshot) {
+      final list = snapshot.docs
+          .map((doc) => TripModel.fromMap(doc.data(), doc.id))
+          .where((t) => t.idEmpresa.isEmpty || t.idEmpresa == currentEmpresaId)
+          .toList();
+      list.sort((a, b) {
+        final dateA = a.fechaProgramada ?? a.startDate;
+        final dateB = b.fechaProgramada ?? b.startDate;
+        return dateA.compareTo(dateB);
+      });
+      return list;
+    });
+  }
+
+  /// Vincula un viaje programado desde Despacho Central a la jornada activa y lo pasa a 'En Ruta'.
+  Future<void> iniciarViajeProgramado({
+    required String tripId,
+    required String idJornada,
+    String? vehicleId,
+    String? patenteRemolque,
+  }) async {
+    final updates = <String, dynamic>{
+      'idJornada': idJornada,
+      'status': 'En Ruta',
+      'hitoActual': 'En Ruta a Origen',
+      'startDate': FieldValue.serverTimestamp(),
+      'hitos': FieldValue.arrayUnion([
+        {
+          'nombre': 'En Ruta a Origen',
+          'timestamp': DateTime.now().toIso8601String(),
+          'origen': 'cabina_activacion_despacho',
+        }
+      ]),
+    };
+    if (vehicleId != null && vehicleId.trim().isNotEmpty) {
+      updates['vehicleId'] = vehicleId.trim().toUpperCase();
+    }
+    if (patenteRemolque != null && patenteRemolque.trim().isNotEmpty) {
+      updates['patenteRemolque'] = patenteRemolque.trim().toUpperCase();
+    }
+    await _firestore.collection('viajes').doc(tripId).update(updates);
+  }
+
   // Escucha en TIEMPO REAL todos los viajes de una jornada específica
   Stream<List<TripModel>> watchShiftTrips(String shiftId) {
     return _firestore
@@ -521,21 +576,43 @@ class TripRepository {
     );
   }
 
-  /// Edición en vivo de un servicio despachado o activo desde Despacho Central.
-  /// Marca `requiereConfirmacionCambio: true` para notificar al conductor en cabina.
+  /// Edición en vivo completa de un servicio despachado o activo desde Despacho Central.
+  /// Marca `requiereConfirmacionCambio: true` siempre que el servicio esté asignado a un conductor.
   Future<void> editarDespachoEnVivo({
     required String tripId,
+    String? tipoOperacion,
     DateTime? fechaProgramada,
+    String? origin,
+    String? client,
     String? destination,
     List<String>? paradasIntermedias,
+    String? idChofer,
+    String? driverName,
     String? vehicleId,
     String? patenteRemolque,
+    double? tarifaFlete,
+    double? pesoCargaTon,
+    String? containerNumber,
+    String? guideNumber,
+    String? comisionTipoAplicado,
+    double? comisionPorcentajeAplicado,
+    double? comisionMontoCalculado,
     bool marcarConfirmacionCambio = true,
   }) async {
     final updates = <String, dynamic>{};
+    if (tipoOperacion != null && tipoOperacion.trim().isNotEmpty) {
+      updates['tipoOperacion'] = tipoOperacion.trim();
+      updates['cargoType'] = tipoOperacion.trim() == 'carga_general' ? 'suelta' : 'completo';
+    }
     if (fechaProgramada != null) {
       updates['fechaProgramada'] = fechaProgramada.toIso8601String();
       updates['startDate'] = fechaProgramada.toIso8601String();
+    }
+    if (origin != null && origin.trim().isNotEmpty) {
+      updates['origin'] = SecurityUtils.sanitizeText(origin.trim());
+    }
+    if (client != null && client.trim().isNotEmpty) {
+      updates['client'] = SecurityUtils.sanitizeText(client.trim());
     }
     if (destination != null && destination.trim().isNotEmpty) {
       final cleanDest = SecurityUtils.sanitizeText(destination.trim());
@@ -548,6 +625,12 @@ class TripRepository {
           .where((s) => s.isNotEmpty)
           .toList();
     }
+    if (idChofer != null) {
+      updates['idChofer'] = idChofer.trim();
+    }
+    if (driverName != null && driverName.trim().isNotEmpty) {
+      updates['driverName'] = SecurityUtils.sanitizeText(driverName.trim());
+    }
     if (vehicleId != null && vehicleId.trim().isNotEmpty) {
       updates['vehicleId'] = vehicleId.trim().toUpperCase();
     }
@@ -555,7 +638,33 @@ class TripRepository {
       updates['patenteRemolque'] =
           patenteRemolque.trim().isEmpty ? null : patenteRemolque.trim().toUpperCase();
     }
-    if (marcarConfirmacionCambio) {
+    if (tarifaFlete != null) {
+      updates['tarifaFlete'] = tarifaFlete;
+      updates['value'] = tarifaFlete;
+    }
+    if (pesoCargaTon != null) {
+      updates['pesoCargaTon'] = pesoCargaTon > 0 ? pesoCargaTon : null;
+    }
+    if (containerNumber != null) {
+      final cleanCont = SecurityUtils.sanitizeText(containerNumber.trim()).toUpperCase();
+      updates['containerNumber'] = cleanCont.isEmpty ? null : cleanCont;
+    }
+    if (guideNumber != null) {
+      final cleanGuide = SecurityUtils.sanitizeText(guideNumber.trim());
+      updates['guideNumber'] = cleanGuide.isEmpty ? null : cleanGuide;
+    }
+    if (comisionTipoAplicado != null) {
+      updates['comisionTipoAplicado'] = comisionTipoAplicado;
+    }
+    if (comisionPorcentajeAplicado != null) {
+      updates['comisionPorcentajeAplicado'] = comisionPorcentajeAplicado;
+    }
+    if (comisionMontoCalculado != null) {
+      updates['comisionMontoCalculado'] = comisionMontoCalculado;
+    }
+
+    final hasAssignedDriver = (idChofer ?? '').trim().isNotEmpty;
+    if (marcarConfirmacionCambio && (idChofer == null || hasAssignedDriver)) {
       updates['requiereConfirmacionCambio'] = true;
       updates['cambioConfirmadoAt'] = null;
     }
@@ -567,6 +676,29 @@ class TripRepository {
       coleccion: 'viajes',
       documentoId: tripId,
       detalles: updates,
+    );
+  }
+
+  /// Anula un servicio programado o activo desde Despacho Central,
+  /// retirándolo automáticamente de la cola `Programado` del conductor en cabina.
+  Future<void> anularDespacho(String tripId, {String? motivo}) async {
+    final updates = <String, dynamic>{
+      'status': 'Cancelado',
+      'hitoActual': 'Cancelado',
+      'requiereConfirmacionCambio': false,
+      'canceladoAt': FieldValue.serverTimestamp(),
+      if (motivo != null && motivo.trim().isNotEmpty)
+        'motivoCancelacion': SecurityUtils.sanitizeText(motivo.trim()),
+    };
+    await _firestore.collection('viajes').doc(tripId).update(updates);
+
+    await _logAction(
+      accion: 'ANULACION_DESPACHO',
+      coleccion: 'viajes',
+      documentoId: tripId,
+      detalles: {
+        if (motivo != null && motivo.trim().isNotEmpty) 'motivo': motivo.trim(),
+      },
     );
   }
 

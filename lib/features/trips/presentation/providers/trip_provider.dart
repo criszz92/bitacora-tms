@@ -28,6 +28,12 @@ final activeTripsProvider = StreamProvider<List<TripModel>>((ref) {
   return repo.watchActiveTrips();
 });
 
+// Escucha en tiempo real los servicios programados desde Despacho Central asignados al conductor
+final scheduledTripsProvider = StreamProvider.autoDispose<List<TripModel>>((ref) {
+  final repo = ref.watch(tripRepositoryProvider);
+  return repo.watchScheduledTrips();
+});
+
 // Selector reactivo de un viaje activo específico por ID
 final activeTripProvider = Provider.family<TripModel?, String>((ref, tripId) {
   final trips = ref.watch(activeTripsProvider).value ?? const <TripModel>[];

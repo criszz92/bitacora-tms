@@ -1,9 +1,12 @@
+import 'dart:async';
+import 'dart:convert';
 import 'dart:math' as math;
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart' show rootBundle;
 import 'package:flutter_map/flutter_map.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:http/http.dart' as http;
 import 'package:intl/intl.dart';
 import 'package:latlong2/latlong.dart';
 import 'package:uuid/uuid.dart';
@@ -24,6 +27,19 @@ import '../../domain/services/dispatch_availability_service.dart';
 import '../../domain/services/modogps_service.dart';
 import '../providers/admin_provider.dart';
 import '../widgets/control_tower_view.dart';
+
+/// Resultado cacheable de una consulta OSRM real por carretera.
+class OsrmRouteResult {
+  final List<LatLng> points;
+  final double distanceKm;
+  final double durationMinutes;
+
+  const OsrmRouteResult({
+    required this.points,
+    required this.distanceKm,
+    required this.durationMinutes,
+  });
+}
 
 /// Resultado de estimación automática de KM y tiempo en Despacho Central.
 class DispatchKmEstimate {
@@ -181,6 +197,100 @@ class DispatchKmCascadeCalculator {
       }
     }
     return bestMatch;
+  }
+
+  /// Construye una firma determinista de la secuencia de coordenadas resueltas para detectar cambios de ruta.
+  static String buildCoordsKey(
+    List<String> nodes,
+    Map<String, ({double lat, double lng})> geofenceCoords,
+  ) {
+    final parts = <String>[];
+    for (final n in nodes) {
+      final c = findGeofenceCoord(n, geofenceCoords);
+      if (c != null) {
+        parts.add('${c.lng.toStringAsFixed(5)},${c.lat.toStringAsFixed(5)}');
+      }
+    }
+    return parts.join(';');
+  }
+
+  /// Parsea respuesta GeoJSON de OSRM (`routes[0].geometry.coordinates`, `distance`, `duration`).
+  static OsrmRouteResult? parseOsrmGeoJson(Map<String, dynamic> json) {
+    final routes = json['routes'] as List?;
+    if (routes == null || routes.isEmpty) return null;
+    final first = routes.first;
+    if (first is! Map) return null;
+    final distanceM = (first['distance'] as num?)?.toDouble() ?? 0.0;
+    final durationS = (first['duration'] as num?)?.toDouble() ?? 0.0;
+    final geometry = first['geometry'];
+    final rawCoords = (geometry is Map ? geometry['coordinates'] : null) as List?;
+    if (rawCoords == null || rawCoords.length < 2) return null;
+
+    final points = <LatLng>[];
+    for (final c in rawCoords) {
+      if (c is List && c.length >= 2) {
+        final lng = (c[0] as num?)?.toDouble();
+        final lat = (c[1] as num?)?.toDouble();
+        if (lat != null && lng != null) {
+          points.add(LatLng(lat, lng));
+        }
+      }
+    }
+    if (points.length < 2 || distanceM <= 0) return null;
+    return OsrmRouteResult(
+      points: points,
+      distanceKm: double.parse((distanceM / 1000.0).toStringAsFixed(1)),
+      durationMinutes: double.parse((durationS / 60.0).toStringAsFixed(0)),
+    );
+  }
+
+  /// Combina marcadores que comparten la misma coordenada (ej. ida y vuelta `1/3`).
+  static List<({String badge, String tooltip, LatLng point})> mergeRoundTripMarkers(
+    List<({int number, String label, LatLng point})> stops,
+  ) {
+    final grouped = <String, List<({int number, String label, LatLng point})>>{};
+    final order = <String>[];
+    for (final s in stops) {
+      final key = '${s.point.latitude.toStringAsFixed(3)},${s.point.longitude.toStringAsFixed(3)}';
+      if (!grouped.containsKey(key)) {
+        grouped[key] = [];
+        order.add(key);
+      }
+      grouped[key]!.add(s);
+    }
+    return order.map((key) {
+      final list = grouped[key]!;
+      return (
+        badge: list.map((e) => '${e.number}').join('/'),
+        tooltip: list.map((e) => '${e.number}. ${e.label}').join(' / '),
+        point: list.first.point,
+      );
+    }).toList();
+  }
+
+  /// Indica si todas las piernas del corredor ya cuentan con `points` en `rutas_oficiales`.
+  static bool hasFullOfficialGeometry({
+    required List<String> nodes,
+    required List<Map<String, dynamic>> officialRoutes,
+  }) {
+    if (nodes.length < 2) return false;
+    for (int i = 0; i < nodes.length - 1; i++) {
+      final a = normalizePlace(nodes[i]);
+      final b = normalizePlace(nodes[i + 1]);
+      if (a == b) continue;
+      bool found = false;
+      for (final r in officialRoutes) {
+        final rOrig = normalizePlace((r['originName'] ?? '').toString());
+        final rDest = normalizePlace((r['destinationName'] ?? '').toString());
+        final rawPts = (r['points'] as List?) ?? const [];
+        if (rawPts.length >= 2 && ((rOrig == a && rDest == b) || (rOrig == b && rDest == a))) {
+          found = true;
+          break;
+        }
+      }
+      if (!found) return false;
+    }
+    return true;
   }
 
   /// Extrae puntos de polilínea para el mini mapa del corredor combinando rutas oficiales y geocercas.
@@ -371,6 +481,13 @@ class _DispatchCentralViewState extends ConsumerState<DispatchCentralView> {
   List<Map<String, dynamic>> _officialRoutes = const [];
   Map<String, ({double lat, double lng})> _geofenceCoords = const {};
   List<String> _knownGeofenceNames = const [];
+  final Map<String, OsrmRouteResult> _osrmCache = {};
+  List<LatLng> _osrmActivePoints = const [];
+  String? _osrmActiveKey;
+  String? _lastRoutedCoordsKey;
+  String? _manualKmCoordsKey;
+  Timer? _routeDebounceTimer;
+  int _routeRequestSeq = 0;
   String _kmSourceLabel = 'Manual';
   double? _estimatedDurationMinutes;
   double? _selectedTramoKmEstimados;
@@ -384,6 +501,7 @@ class _DispatchCentralViewState extends ConsumerState<DispatchCentralView> {
 
   @override
   void dispose() {
+    _routeDebounceTimer?.cancel();
     _originCtrl.dispose();
     _clientPlantaCtrl.dispose();
     _destinationCtrl.dispose();
@@ -509,6 +627,148 @@ class _DispatchCentralViewState extends ConsumerState<DispatchCentralView> {
     return estimate;
   }
 
+  Future<OsrmRouteResult?> _fetchOsrmRouteForNodes(
+    List<String> nodes, {
+    int? requestSeq,
+  }) async {
+    final coordString = DispatchKmCascadeCalculator.buildCoordsKey(nodes, _geofenceCoords);
+    if (coordString.isEmpty || !coordString.contains(';')) return null;
+
+    final cached = _osrmCache[coordString];
+    if (cached != null) {
+      if (mounted && (requestSeq == null || requestSeq == _routeRequestSeq)) {
+        setState(() {
+          _osrmActivePoints = cached.points;
+          _osrmActiveKey = coordString;
+        });
+      }
+      return cached;
+    }
+
+    try {
+      final uri = Uri.parse(
+        'https://router.project-osrm.org/route/v1/driving/$coordString?overview=simplified&geometries=geojson',
+      );
+      final resp = await http.get(uri).timeout(const Duration(seconds: 6));
+      if (requestSeq != null && requestSeq != _routeRequestSeq) return null;
+      if (resp.statusCode == 200) {
+        final decoded = jsonDecode(resp.body);
+        if (decoded is Map<String, dynamic>) {
+          final parsed = DispatchKmCascadeCalculator.parseOsrmGeoJson(decoded);
+          if (parsed != null) {
+            _osrmCache[coordString] = parsed;
+            if (mounted && (requestSeq == null || requestSeq == _routeRequestSeq)) {
+              setState(() {
+                _osrmActivePoints = parsed.points;
+                _osrmActiveKey = coordString;
+              });
+            }
+            return parsed;
+          }
+        }
+      }
+    } catch (_) {}
+    return null;
+  }
+
+  /// Invalida de inmediato datos obsoletos cuando cambia la secuencia de paradas resueltas
+  /// y dispara OSRM automáticamente (inmediato en selección/paradas o con debounce de 700 ms al tipear).
+  void _onRouteStopsChanged({bool immediate = false, bool fromTramoSelection = false}) {
+    final nodes = DispatchKmCascadeCalculator.buildLegNodes(
+      origin: _originCtrl.text,
+      clientPlanta: _clientPlantaCtrl.text,
+      intermediateStops: _paradaCtrls.map((c) => c.text).toList(),
+      destination: _destinationCtrl.text,
+    );
+    final newKey = DispatchKmCascadeCalculator.buildCoordsKey(nodes, _geofenceCoords);
+
+    if (newKey == _lastRoutedCoordsKey) return;
+
+    _routeDebounceTimer?.cancel();
+    final seq = ++_routeRequestSeq;
+
+    // 1) Invalidación inmediata de polilínea y KM de la ruta anterior
+    _lastRoutedCoordsKey = newKey;
+    _osrmActivePoints = const [];
+    _osrmActiveKey = null;
+    if (!fromTramoSelection) {
+      _selectedTramoKmEstimados = null;
+    }
+
+    final allowAutoKm = _manualKmCoordsKey != newKey;
+    final hasTwoStops = newKey.isNotEmpty && newKey.contains(';');
+
+    if (allowAutoKm) {
+      final localEstimate = DispatchKmCascadeCalculator.computeCascade(
+        tramoKmEstimados: fromTramoSelection ? _selectedTramoKmEstimados : null,
+        nodes: nodes,
+        officialRoutes: _officialRoutes,
+        geofenceCoords: _geofenceCoords,
+      );
+      if (localEstimate != null && localEstimate.distanceKm > 0) {
+        _kmEstimadosCtrl.text = localEstimate.distanceKm.toStringAsFixed(0);
+        _kmSourceLabel = localEstimate.source;
+        _estimatedDurationMinutes = localEstimate.durationMinutes;
+      } else {
+        _kmEstimadosCtrl.clear();
+        _kmSourceLabel = 'Manual';
+        _estimatedDurationMinutes = null;
+      }
+    }
+
+    if (!hasTwoStops) {
+      _isRecalculatingKm = false;
+      return;
+    }
+
+    final hasOfficialGeom = DispatchKmCascadeCalculator.hasFullOfficialGeometry(
+      nodes: nodes,
+      officialRoutes: _officialRoutes,
+    );
+    if (hasOfficialGeom) {
+      _isRecalculatingKm = false;
+      return;
+    }
+
+    // 2) Hit inmediato en caché OSRM (0 ms, sin petición HTTP)
+    final cached = _osrmCache[newKey];
+    if (cached != null) {
+      _osrmActivePoints = cached.points;
+      _osrmActiveKey = newKey;
+      _isRecalculatingKm = false;
+      if (allowAutoKm && (!fromTramoSelection || _selectedTramoKmEstimados == null || _selectedTramoKmEstimados! <= 0)) {
+        _kmEstimadosCtrl.text = cached.distanceKm.toStringAsFixed(0);
+        _kmSourceLabel = 'Ruta Vial (OSRM)';
+        _estimatedDurationMinutes = cached.durationMinutes;
+      }
+      return;
+    }
+
+    // 3) Disparo OSRM automático (inmediato o con debounce 700 ms)
+    void triggerOsrm() async {
+      if (!mounted || seq != _routeRequestSeq) return;
+      setState(() => _isRecalculatingKm = true);
+      final osrmRes = await _fetchOsrmRouteForNodes(nodes, requestSeq: seq);
+      if (!mounted || seq != _routeRequestSeq) return;
+      setState(() {
+        _isRecalculatingKm = false;
+        if (osrmRes != null &&
+            _manualKmCoordsKey != newKey &&
+            (!fromTramoSelection || _selectedTramoKmEstimados == null || _selectedTramoKmEstimados! <= 0)) {
+          _kmEstimadosCtrl.text = osrmRes.distanceKm.toStringAsFixed(0);
+          _kmSourceLabel = 'Ruta Vial (OSRM)';
+          _estimatedDurationMinutes = osrmRes.durationMinutes;
+        }
+      });
+    }
+
+    if (immediate) {
+      triggerOsrm();
+    } else {
+      _routeDebounceTimer = Timer(const Duration(milliseconds: 700), triggerOsrm);
+    }
+  }
+
   Future<void> _handleRecalculateKmPressed(String idEmpresa) async {
     setState(() {
       _isRecalculatingKm = true;
@@ -532,6 +792,46 @@ class _DispatchCentralViewState extends ConsumerState<DispatchCentralView> {
           const SnackBar(
             content: Text('Ingresa al menos 2 paradas distintas (ej. Origen y Destino) para calcular KM.'),
             backgroundColor: Colors.orange,
+          ),
+        );
+        return;
+      }
+
+      // Intentar trazado vial real con OSRM si no hay geometría oficial completa
+      _manualKmCoordsKey = null;
+      final seq = ++_routeRequestSeq;
+      _lastRoutedCoordsKey = DispatchKmCascadeCalculator.buildCoordsKey(nodes, _geofenceCoords);
+      OsrmRouteResult? osrmRes;
+      final hasOfficialGeom = DispatchKmCascadeCalculator.hasFullOfficialGeometry(
+        nodes: nodes,
+        officialRoutes: _officialRoutes,
+      );
+      if (!hasOfficialGeom) {
+        osrmRes = await _fetchOsrmRouteForNodes(nodes, requestSeq: seq);
+      }
+      if (!mounted || seq != _routeRequestSeq) return;
+
+      if (osrmRes != null && (_selectedTramoKmEstimados == null || _selectedTramoKmEstimados! <= 0)) {
+        final missing = <String>[];
+        for (final n in nodes) {
+          if (DispatchKmCascadeCalculator.findGeofenceCoord(n, _geofenceCoords) == null) {
+            missing.add(n);
+          }
+        }
+        setState(() {
+          _kmEstimadosCtrl.text = osrmRes!.distanceKm.toStringAsFixed(0);
+          _kmSourceLabel = 'Ruta Vial (OSRM)';
+          _estimatedDurationMinutes = osrmRes.durationMinutes;
+        });
+        final legsCount = nodes.length - 1;
+        final legsText = legsCount == 1 ? '1 pierna' : '$legsCount piernas';
+        final missingNote = missing.isNotEmpty ? ' · Sin coord.: ${missing.join(', ')}' : '';
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+              'KM recalculados desde Ruta Vial (OSRM): ${osrmRes.distanceKm.toStringAsFixed(0)} km ($legsText)$missingNote',
+            ),
+            backgroundColor: const Color(0xFF059669),
           ),
         );
         return;
@@ -586,7 +886,9 @@ class _DispatchCentralViewState extends ConsumerState<DispatchCentralView> {
       _peajesEstCtrl.text = tramo.peajesEstimados > 0 ? tramo.peajesEstimados.toStringAsFixed(0) : '';
       _tramoComisionFija = tramo.comisionConductor > 0 ? tramo.comisionConductor : null;
       _selectedTramoKmEstimados = tramo.kmEstimados;
-      _recalculateKmCascade(overrideTramoKm: tramo.kmEstimados);
+      _manualKmCoordsKey = null;
+      _lastRoutedCoordsKey = null;
+      _onRouteStopsChanged(immediate: true, fromTramoSelection: true);
     });
   }
 
@@ -1433,13 +1735,14 @@ class _DispatchCentralViewState extends ConsumerState<DispatchCentralView> {
               padding: const EdgeInsets.only(bottom: 8),
               child: Row(
                 children: [
-                  Expanded(child: _txt(context, _paradaCtrls[i], 'Parada Intermedia #${i + 1}')),
+                  Expanded(child: _geoTxt(context, _paradaCtrls[i], 'Parada Intermedia #${i + 1}')),
                   IconButton(
                     icon: Icon(Icons.close, size: 18, color: context.palette.dangerText),
                     onPressed: () {
                       setState(() {
                         _paradaCtrls[i].dispose();
                         _paradaCtrls.removeAt(i);
+                        _onRouteStopsChanged(immediate: true);
                       });
                     },
                   ),
@@ -1871,15 +2174,16 @@ class _DispatchCentralViewState extends ConsumerState<DispatchCentralView> {
                   keyboardType: const TextInputType.numberWithOptions(decimal: true),
                   style: TextStyle(color: titleColor, fontSize: 13),
                   decoration: _deco(context, 'KM Estimados').copyWith(
-                    suffixText: _kmSourceLabel,
+                    suffixText: _isRecalculatingKm ? 'Recalculando ruta...' : _kmSourceLabel,
                     suffixStyle: TextStyle(
-                      color: context.palette.infoText,
+                      color: _isRecalculatingKm ? context.palette.accentText : context.palette.infoText,
                       fontSize: 10,
                       fontWeight: FontWeight.w700,
                     ),
                   ),
                   onChanged: (_) => setState(() {
                     _kmSourceLabel = 'Manual';
+                    _manualKmCoordsKey = _lastRoutedCoordsKey;
                     _estimatedDurationMinutes = null;
                   }),
                 ),
@@ -2095,116 +2399,668 @@ class _DispatchCentralViewState extends ConsumerState<DispatchCentralView> {
   Future<void> _showLiveEditDialog(
     BuildContext context,
     TripModel trip,
+    List<UserModel> drivers,
     List<VehicleModel> vehicles,
+    CompanyConfigModel? config,
   ) async {
+    String editTipoOp = ['importacion', 'exportacion', 'carga_general'].contains(trip.tipoOperacion)
+        ? trip.tipoOperacion
+        : 'carga_general';
     DateTime editDate = trip.fechaProgramada ?? trip.startDate;
+    final originCtrl = TextEditingController(text: trip.origin);
+    final clientCtrl = TextEditingController(text: trip.client);
     final destCtrl = TextEditingController(text: trip.puntoDescarga ?? trip.destination);
     final paradasCtrl = TextEditingController(text: (trip.paradasIntermedias ?? const []).join(', '));
-    final tractos = vehicles.where((v) => v.isTractocamion && v.estadoOperativo == 'disponible').toList();
+    final tarifaCtrl = TextEditingController(
+      text: (trip.tarifaFlete ?? trip.value) > 0 ? (trip.tarifaFlete ?? trip.value).toStringAsFixed(0) : '',
+    );
+    final pesoCtrl = TextEditingController(
+      text: trip.pesoCargaTon != null && trip.pesoCargaTon! > 0 ? trip.pesoCargaTon!.toStringAsFixed(1) : '',
+    );
+    final containerCtrl = TextEditingController(text: trip.containerNumber ?? '');
+    final guideCtrl = TextEditingController(text: trip.guideNumber ?? '');
+
+    final tractos = vehicles.where((v) => v.isTractocamion).toList();
     final ramplas = vehicles.where((v) => v.isSemirremolque && v.estadoOperativo == 'disponible').toList();
+
+    String? selectedDriverId = drivers.any((d) => d.uid == trip.idChofer) ? trip.idChofer : null;
     String? selectedPlate = tractos.any((t) => t.patente == trip.vehicleId) ? trip.vehicleId : null;
     String? selectedTrailer = ramplas.any((r) => r.patente == trip.patenteRemolque) ? trip.patenteRemolque : null;
+    bool saving = false;
+
+    bool isDriverAbsentOn(UserModel d, DateTime refDate) {
+      if (d.estadoLaboral == 'activo') return false;
+      if (d.ausenciaDesde != null && d.ausenciaHasta != null) {
+        final day = DateTime(refDate.year, refDate.month, refDate.day);
+        final start = DateTime(d.ausenciaDesde!.year, d.ausenciaDesde!.month, d.ausenciaDesde!.day);
+        final end = DateTime(d.ausenciaHasta!.year, d.ausenciaHasta!.month, d.ausenciaHasta!.day);
+        return !day.isBefore(start) && !day.isAfter(end);
+      }
+      return true;
+    }
+
+    Widget dlgGeoField(BuildContext ctx, TextEditingController ctrl, String label, VoidCallback refresh) {
+      if (_knownGeofenceNames.isEmpty) {
+        return TextField(
+          controller: ctrl,
+          style: TextStyle(color: ctx.palette.textPrimary, fontSize: 13),
+          decoration: _deco(ctx, label),
+          onChanged: (_) => refresh(),
+        );
+      }
+      return Autocomplete<String>(
+        initialValue: TextEditingValue(text: ctrl.text),
+        optionsBuilder: (val) {
+          final q = DispatchKmCascadeCalculator.normalizePlace(val.text);
+          if (q.isEmpty) return _knownGeofenceNames.take(10);
+          return _knownGeofenceNames.where((n) => n.contains(q)).take(10);
+        },
+        onSelected: (sel) {
+          ctrl.text = sel;
+          refresh();
+        },
+        fieldViewBuilder: (ctx2, fieldCtrl, focusNode, _) {
+          if (fieldCtrl.text != ctrl.text && !focusNode.hasFocus) {
+            fieldCtrl.text = ctrl.text;
+          }
+          return TextField(
+            controller: fieldCtrl,
+            focusNode: focusNode,
+            style: TextStyle(color: ctx2.palette.textPrimary, fontSize: 13),
+            decoration: _deco(ctx2, label).copyWith(
+              suffixIcon: Icon(Icons.location_on_outlined, size: 15, color: ctx2.palette.textMuted),
+            ),
+            onChanged: (v) {
+              ctrl.text = v;
+              refresh();
+            },
+          );
+        },
+      );
+    }
 
     await showDialog(
       context: context,
       builder: (ctx) => StatefulBuilder(
-        builder: (ctx, setDlgState) => AlertDialog(
-          backgroundColor: ctx.palette.bgSurface,
-          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
-          title: Text('Editar Servicio en Vivo', style: TextStyle(color: ctx.palette.textPrimary, fontWeight: FontWeight.bold)),
-          content: SizedBox(
-            width: 440,
-            child: SingleChildScrollView(
+        builder: (ctx, setDlgState) {
+          final selectedDriver = drivers.where((d) => d.uid == selectedDriverId).firstOrNull;
+          final selectedTruck = tractos.where((v) => v.patente == selectedPlate).firstOrNull;
+          final selectedRampla = ramplas.where((r) => r.patente == selectedTrailer).firstOrNull;
+          final parsedTarifa = double.tryParse(tarifaCtrl.text.replaceAll('.', '').replaceAll(',', '.')) ?? 0.0;
+          final parsedPeso = double.tryParse(pesoCtrl.text.trim().replaceAll(',', '.'));
+
+          // Recalcular vista previa de comisión (respetando fijo tramo si venía en el viaje, o % conductor/empresa)
+          final safeConfig = config ?? CompanyConfigModel(idEmpresa: trip.idEmpresa);
+          final dummyTrip = trip.copyWith(
+            idChofer: selectedDriver?.uid ?? '',
+            value: parsedTarifa,
+            tarifaFlete: parsedTarifa,
+            comisionMontoCalculado: null,
+          );
+          final calcComision = ChileanFinancialCalculator.resolveTripCommission(
+            trip: TripModel(
+              id: dummyTrip.id,
+              idEmpresa: dummyTrip.idEmpresa,
+              idChofer: selectedDriver?.uid ?? '',
+              idJornada: dummyTrip.idJornada,
+              origin: originCtrl.text.trim(),
+              destination: destCtrl.text.trim(),
+              status: dummyTrip.status,
+              startDate: editDate,
+              cargoType: editTipoOp == 'carga_general' ? 'suelta' : 'completo',
+              client: clientCtrl.text.trim(),
+              mandante: dummyTrip.mandante,
+              value: parsedTarifa,
+              tarifaFlete: parsedTarifa,
+              billingType: dummyTrip.billingType,
+              comments: dummyTrip.comments,
+            ),
+            config: safeConfig,
+            driver: selectedDriver,
+          );
+          final String comTipo;
+          final double? comPct;
+          if (selectedDriver?.tipoComision == 'sin_comision') {
+            comTipo = 'sin_comision';
+            comPct = 0.0;
+          } else if (selectedDriver?.tipoComision == 'porcentaje_personalizado' &&
+              selectedDriver?.porcentajeComisionPersonalizado != null) {
+            comTipo = 'porcentaje_conductor';
+            comPct = selectedDriver!.porcentajeComisionPersonalizado;
+          } else {
+            comTipo = 'porcentaje_empresa';
+            comPct = safeConfig.porcentajeComision;
+          }
+
+          final mop = selectedTruck != null
+              ? MopComplianceService.evaluate(
+                  tracto: selectedTruck,
+                  rampla: selectedRampla,
+                  pesoCargaTon: parsedPeso,
+                )
+              : null;
+
+          return Dialog(
+            backgroundColor: ctx.palette.bgSurface,
+            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(18)),
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 680, maxHeight: 740),
               child: Column(
                 mainAxisSize: MainAxisSize.min,
                 children: [
-                  InkWell(
-                    onTap: () async {
-                      final d = await showDatePicker(
-                        context: ctx,
-                        initialDate: editDate,
-                        firstDate: DateTime.now().subtract(const Duration(days: 7)),
-                        lastDate: DateTime.now().add(const Duration(days: 90)),
-                      );
-                      if (d == null || !ctx.mounted) return;
-                      final t = await showTimePicker(context: ctx, initialTime: TimeOfDay.fromDateTime(editDate));
-                      if (t != null) {
-                        setDlgState(() => editDate = DateTime(d.year, d.month, d.day, t.hour, t.minute));
-                      }
-                    },
-                    child: InputDecorator(
-                      decoration: _deco(ctx, 'Horario Programado'),
-                      child: Text(
-                        DateFormat('dd/MM/yyyy · HH:mm').format(editDate),
-                        style: TextStyle(color: ctx.palette.textPrimary, fontWeight: FontWeight.w600),
+                  // Header
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(22, 18, 16, 12),
+                    child: Row(
+                      children: [
+                        Container(
+                          padding: const EdgeInsets.all(8),
+                          decoration: BoxDecoration(
+                            color: ctx.palette.accentSoft,
+                            borderRadius: BorderRadius.circular(10),
+                          ),
+                          child: Icon(Icons.edit_note_rounded, color: ctx.palette.accentText, size: 20),
+                        ),
+                        const SizedBox(width: 12),
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                'Editar Servicio en Vivo',
+                                style: TextStyle(
+                                  color: ctx.palette.textPrimary,
+                                  fontWeight: FontWeight.w800,
+                                  fontSize: 16.5,
+                                ),
+                              ),
+                              Text(
+                                'Estado actual: ${trip.status} · ID: ${trip.id.substring(0, math.min(8, trip.id.length))}',
+                                style: TextStyle(color: ctx.palette.textSecondary, fontSize: 11.5),
+                              ),
+                            ],
+                          ),
+                        ),
+                        IconButton(
+                          onPressed: () => Navigator.pop(ctx),
+                          icon: Icon(Icons.close, color: ctx.palette.textMuted),
+                        ),
+                      ],
+                    ),
+                  ),
+                  Divider(height: 1, color: ctx.palette.borderSubtle),
+
+                  // Body con 3 bloques
+                  Flexible(
+                    child: SingleChildScrollView(
+                      padding: const EdgeInsets.all(20),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          // ── BLOQUE 1: RUTA Y OPERACIÓN ──
+                          Text(
+                            '1. RUTA Y OPERACIÓN',
+                            style: TextStyle(
+                              color: ctx.palette.textMuted,
+                              fontSize: 11,
+                              fontWeight: FontWeight.w800,
+                              letterSpacing: 0.9,
+                            ),
+                          ),
+                          const SizedBox(height: 10),
+                          Row(
+                            children: [
+                              Expanded(
+                                child: Wrap(
+                                  spacing: 6,
+                                  runSpacing: 6,
+                                  children: [
+                                    for (final op in const [
+                                      ('importacion', 'Importación'),
+                                      ('exportacion', 'Exportación'),
+                                      ('carga_general', 'Carga General'),
+                                    ])
+                                      ChoiceChip(
+                                        label: Text(op.$2, style: const TextStyle(fontSize: 11.5)),
+                                        selected: editTipoOp == op.$1,
+                                        selectedColor: ctx.palette.accentSoft,
+                                        onSelected: (_) => setDlgState(() => editTipoOp = op.$1),
+                                      ),
+                                  ],
+                                ),
+                              ),
+                              const SizedBox(width: 10),
+                              InkWell(
+                                onTap: () async {
+                                  final d = await showDatePicker(
+                                    context: ctx,
+                                    initialDate: editDate,
+                                    firstDate: DateTime.now().subtract(const Duration(days: 7)),
+                                    lastDate: DateTime.now().add(const Duration(days: 90)),
+                                  );
+                                  if (d == null || !ctx.mounted) return;
+                                  final t = await showTimePicker(
+                                    context: ctx,
+                                    initialTime: TimeOfDay.fromDateTime(editDate),
+                                  );
+                                  if (t != null) {
+                                    setDlgState(() => editDate = DateTime(d.year, d.month, d.day, t.hour, t.minute));
+                                  }
+                                },
+                                child: Container(
+                                  padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
+                                  decoration: BoxDecoration(
+                                    color: ctx.palette.bgSurfaceElevated,
+                                    borderRadius: BorderRadius.circular(10),
+                                    border: Border.all(color: ctx.palette.borderSubtle),
+                                  ),
+                                  child: Row(
+                                    mainAxisSize: MainAxisSize.min,
+                                    children: [
+                                      Icon(Icons.calendar_today_outlined, size: 14, color: ctx.palette.accentText),
+                                      const SizedBox(width: 6),
+                                      Text(
+                                        DateFormat('dd/MM/yyyy · HH:mm').format(editDate),
+                                        style: TextStyle(
+                                          color: ctx.palette.textPrimary,
+                                          fontWeight: FontWeight.w700,
+                                          fontSize: 12,
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
+                          const SizedBox(height: 12),
+                          Row(
+                            children: [
+                              Expanded(
+                                child: dlgGeoField(ctx, originCtrl, 'Origen (Retiro)', () => setDlgState(() {})),
+                              ),
+                              const SizedBox(width: 10),
+                              Expanded(
+                                child: dlgGeoField(ctx, clientCtrl, 'Cliente / Planta (Presentación)', () => setDlgState(() {})),
+                              ),
+                            ],
+                          ),
+                          const SizedBox(height: 10),
+                          Row(
+                            children: [
+                              Expanded(
+                                child: TextField(
+                                  controller: paradasCtrl,
+                                  style: TextStyle(color: ctx.palette.textPrimary, fontSize: 13),
+                                  decoration: _deco(ctx, 'Paradas Intermedias (separadas por coma)'),
+                                ),
+                              ),
+                              const SizedBox(width: 10),
+                              Expanded(
+                                child: dlgGeoField(ctx, destCtrl, 'Destino Final (Entrega)', () => setDlgState(() {})),
+                              ),
+                            ],
+                          ),
+
+                          const SizedBox(height: 18),
+                          // ── BLOQUE 2: RECURSOS ASIGNADOS ──
+                          Text(
+                            '2. RECURSOS ASIGNADOS',
+                            style: TextStyle(
+                              color: ctx.palette.textMuted,
+                              fontSize: 11,
+                              fontWeight: FontWeight.w800,
+                              letterSpacing: 0.9,
+                            ),
+                          ),
+                          const SizedBox(height: 10),
+                          DropdownButtonFormField<String?>(
+                            isExpanded: true,
+                            initialValue: selectedDriverId,
+                            dropdownColor: ctx.palette.bgSurface,
+                            style: TextStyle(color: ctx.palette.textPrimary, fontSize: 13),
+                            decoration: _deco(ctx, 'Conductor Asignado'),
+                            items: [
+                              const DropdownMenuItem<String?>(value: null, child: Text('Sin conductor asignado')),
+                              ...drivers.map((d) {
+                                final absent = isDriverAbsentOn(d, editDate);
+                                final suffix = absent ? ' [AUSENTE · ${d.estadoLaboral}]' : '';
+                                return DropdownMenuItem<String?>(
+                                  value: d.uid,
+                                  child: Text(
+                                    '${d.nombre}$suffix',
+                                    overflow: TextOverflow.ellipsis,
+                                    style: TextStyle(
+                                      color: absent ? ctx.palette.dangerText : ctx.palette.textPrimary,
+                                    ),
+                                  ),
+                                );
+                              }),
+                            ],
+                            onChanged: (v) => setDlgState(() => selectedDriverId = v),
+                          ),
+                          const SizedBox(height: 10),
+                          Row(
+                            children: [
+                              Expanded(
+                                child: DropdownButtonFormField<String?>(
+                                  isExpanded: true,
+                                  initialValue: selectedPlate,
+                                  dropdownColor: ctx.palette.bgSurface,
+                                  style: TextStyle(color: ctx.palette.textPrimary, fontSize: 13),
+                                  decoration: _deco(ctx, 'Tractocamión'),
+                                  items: [
+                                    const DropdownMenuItem<String?>(value: null, child: Text('Mantener actual')),
+                                    ...tractos.map((v) {
+                                      final blocked = v.estadoOperativo != 'disponible';
+                                      return DropdownMenuItem<String?>(
+                                        value: v.patente,
+                                        enabled: !blocked || v.patente == trip.vehicleId,
+                                        child: Text(
+                                          '${v.displayName}${blocked ? ' [En Taller]' : ''}',
+                                          overflow: TextOverflow.ellipsis,
+                                          style: TextStyle(
+                                            color: blocked ? ctx.palette.textMuted : ctx.palette.textPrimary,
+                                          ),
+                                        ),
+                                      );
+                                    }),
+                                  ],
+                                  onChanged: (v) => setDlgState(() => selectedPlate = v),
+                                ),
+                              ),
+                              const SizedBox(width: 10),
+                              Expanded(
+                                child: DropdownButtonFormField<String?>(
+                                  isExpanded: true,
+                                  initialValue: selectedTrailer,
+                                  dropdownColor: ctx.palette.bgSurface,
+                                  style: TextStyle(color: ctx.palette.textPrimary, fontSize: 13),
+                                  decoration: _deco(ctx, 'Semirremolque / Rampla'),
+                                  items: [
+                                    const DropdownMenuItem<String?>(value: null, child: Text('Sin rampla')),
+                                    ...ramplas.map(
+                                      (r) => DropdownMenuItem<String?>(
+                                        value: r.patente,
+                                        child: Text(
+                                          '${r.patente} · ${r.subtipoRampla ?? 'Rampla'}',
+                                          overflow: TextOverflow.ellipsis,
+                                        ),
+                                      ),
+                                    ),
+                                  ],
+                                  onChanged: (v) => setDlgState(() => selectedTrailer = v),
+                                ),
+                              ),
+                            ],
+                          ),
+                          if (mop != null) ...[
+                            const SizedBox(height: 8),
+                            Container(
+                              width: double.infinity,
+                              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
+                              decoration: BoxDecoration(
+                                color: ctx.palette.infoSoft,
+                                borderRadius: BorderRadius.circular(8),
+                                border: Border.all(color: ctx.palette.infoText.withValues(alpha: 0.35)),
+                              ),
+                              child: Text(
+                                mop.cargaUtilLegalTon != null
+                                    ? 'MOP ${mop.codigoMop} (${mop.totalEjes} ejes) · PBV Máx ${mop.pbvMaxTon.toStringAsFixed(1)} t · Carga Útil ${mop.cargaUtilLegalTon!.toStringAsFixed(1)} t'
+                                    : 'MOP ${mop.codigoMop} (${mop.totalEjes} ejes) · PBV Máx ${mop.pbvMaxTon.toStringAsFixed(1)} t',
+                                style: TextStyle(color: ctx.palette.infoText, fontSize: 11, fontWeight: FontWeight.w600),
+                              ),
+                            ),
+                            if (mop.todasAdvertencias.isNotEmpty) ...[
+                              const SizedBox(height: 6),
+                              Container(
+                                width: double.infinity,
+                                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
+                                decoration: BoxDecoration(
+                                  color: ctx.palette.accentSoft,
+                                  borderRadius: BorderRadius.circular(8),
+                                  border: Border.all(color: const Color(0xFFD97706).withValues(alpha: 0.45)),
+                                ),
+                                child: Text(
+                                  mop.todasAdvertencias.join('\n'),
+                                  style: TextStyle(color: ctx.palette.accentText, fontSize: 11, fontWeight: FontWeight.w600),
+                                ),
+                              ),
+                            ],
+                          ],
+
+                          const SizedBox(height: 18),
+                          // ── BLOQUE 3: COMERCIAL Y DOCUMENTOS ──
+                          Text(
+                            '3. COMERCIAL Y DOCUMENTOS',
+                            style: TextStyle(
+                              color: ctx.palette.textMuted,
+                              fontSize: 11,
+                              fontWeight: FontWeight.w800,
+                              letterSpacing: 0.9,
+                            ),
+                          ),
+                          const SizedBox(height: 10),
+                          Row(
+                            children: [
+                              Expanded(
+                                child: TextField(
+                                  controller: tarifaCtrl,
+                                  keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                                  style: TextStyle(color: ctx.palette.textPrimary, fontSize: 13),
+                                  decoration: _deco(ctx, 'Tarifa Flete (\$)'),
+                                  onChanged: (_) => setDlgState(() {}),
+                                ),
+                              ),
+                              const SizedBox(width: 10),
+                              Expanded(
+                                child: TextField(
+                                  controller: pesoCtrl,
+                                  keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                                  style: TextStyle(color: ctx.palette.textPrimary, fontSize: 13),
+                                  decoration: _deco(ctx, 'Peso Est. Carga (Ton)'),
+                                  onChanged: (_) => setDlgState(() {}),
+                                ),
+                              ),
+                            ],
+                          ),
+                          const SizedBox(height: 10),
+                          Row(
+                            children: [
+                              Expanded(
+                                child: TextField(
+                                  controller: containerCtrl,
+                                  textCapitalization: TextCapitalization.characters,
+                                  style: TextStyle(color: ctx.palette.textPrimary, fontSize: 13),
+                                  decoration: _deco(ctx, 'Contenedor (ISO 6346)', hint: 'MSKU8492014'),
+                                ),
+                              ),
+                              const SizedBox(width: 10),
+                              Expanded(
+                                child: TextField(
+                                  controller: guideCtrl,
+                                  style: TextStyle(color: ctx.palette.textPrimary, fontSize: 13),
+                                  decoration: _deco(ctx, 'N° Guía'),
+                                ),
+                              ),
+                            ],
+                          ),
+                          const SizedBox(height: 10),
+                          Container(
+                            width: double.infinity,
+                            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                            decoration: BoxDecoration(
+                              color: ctx.palette.bgSurfaceElevated,
+                              borderRadius: BorderRadius.circular(10),
+                              border: Border.all(color: ctx.palette.borderSubtle),
+                            ),
+                            child: Row(
+                              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                              children: [
+                                Text(
+                                  'Comisión proyectada ($comTipo${comPct != null ? ' · ${comPct.toStringAsFixed(0)}%' : ''})',
+                                  style: TextStyle(color: ctx.palette.textSecondary, fontSize: 11.5),
+                                ),
+                                Text(
+                                  '\$${_clp.format(calcComision)}',
+                                  style: TextStyle(
+                                    color: ctx.palette.successText,
+                                    fontWeight: FontWeight.w800,
+                                    fontSize: 13,
+                                    fontFeatures: const [FontFeature.tabularFigures()],
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ],
                       ),
                     ),
                   ),
-                  const SizedBox(height: 12),
-                  _txt(ctx, destCtrl, 'Destino Final'),
-                  const SizedBox(height: 12),
-                  _txt(ctx, paradasCtrl, 'Paradas Intermedias (separadas por coma)'),
-                  const SizedBox(height: 12),
-                  DropdownButtonFormField<String?>(
-                    initialValue: selectedPlate,
-                    dropdownColor: ctx.palette.bgSurface,
-                    style: TextStyle(color: ctx.palette.textPrimary, fontSize: 13),
-                    decoration: _deco(ctx, 'Tractocamión'),
-                    items: [
-                      const DropdownMenuItem<String?>(value: null, child: Text('Mantener actual')),
-                      ...tractos.map((v) => DropdownMenuItem<String?>(value: v.patente, child: Text(v.displayName))),
-                    ],
-                    onChanged: (v) => setDlgState(() => selectedPlate = v),
-                  ),
-                  const SizedBox(height: 12),
-                  DropdownButtonFormField<String?>(
-                    initialValue: selectedTrailer,
-                    dropdownColor: ctx.palette.bgSurface,
-                    style: TextStyle(color: ctx.palette.textPrimary, fontSize: 13),
-                    decoration: _deco(ctx, 'Semirremolque / Rampla'),
-                    items: [
-                      const DropdownMenuItem<String?>(value: null, child: Text('Sin rampla')),
-                      ...ramplas.map((r) => DropdownMenuItem<String?>(value: r.patente, child: Text(r.patente))),
-                    ],
-                    onChanged: (v) => setDlgState(() => selectedTrailer = v),
+
+                  Divider(height: 1, color: ctx.palette.borderSubtle),
+                  // Footer: Anular Servicio a la izquierda, Cancelar + Guardar a la derecha
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(20, 12, 20, 16),
+                    child: Row(
+                      children: [
+                        TextButton.icon(
+                          style: TextButton.styleFrom(
+                            foregroundColor: ctx.palette.dangerText,
+                            backgroundColor: ctx.palette.dangerSoft,
+                            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+                            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                          ),
+                          onPressed: saving
+                              ? null
+                              : () async {
+                                  final confirm = await showDialog<bool>(
+                                    context: ctx,
+                                    builder: (c2) => AlertDialog(
+                                      backgroundColor: c2.palette.bgSurface,
+                                      title: Text('¿Anular este servicio?',
+                                          style: TextStyle(color: c2.palette.textPrimary, fontWeight: FontWeight.bold)),
+                                      content: Text(
+                                        'El servicio pasará a estado Cancelado y se retirará automáticamente de la cola del conductor en cabina.',
+                                        style: TextStyle(color: c2.palette.textSecondary, fontSize: 13),
+                                      ),
+                                      actions: [
+                                        TextButton(
+                                          onPressed: () => Navigator.pop(c2, false),
+                                          child: const Text('Volver'),
+                                        ),
+                                        ElevatedButton(
+                                          style: ElevatedButton.styleFrom(
+                                            backgroundColor: c2.palette.dangerText,
+                                            foregroundColor: Colors.white,
+                                          ),
+                                          onPressed: () => Navigator.pop(c2, true),
+                                          child: const Text('Confirmar Anulación'),
+                                        ),
+                                      ],
+                                    ),
+                                  );
+                                  if (confirm != true) return;
+                                  setDlgState(() => saving = true);
+                                  try {
+                                    await ref.read(tripRepositoryProvider).anularDespacho(trip.id);
+                                    if (ctx.mounted) {
+                                      Navigator.pop(ctx);
+                                      ScaffoldMessenger.of(context).showSnackBar(
+                                        const SnackBar(
+                                          content: Text('Servicio anulado y retirado de la cola en cabina.'),
+                                          backgroundColor: Colors.orange,
+                                        ),
+                                      );
+                                    }
+                                  } finally {
+                                    if (ctx.mounted) setDlgState(() => saving = false);
+                                  }
+                                },
+                          icon: const Icon(Icons.cancel_outlined, size: 16),
+                          label: const Text('Anular Servicio', style: TextStyle(fontWeight: FontWeight.w700, fontSize: 12)),
+                        ),
+                        const Spacer(),
+                        TextButton(
+                          onPressed: saving ? null : () => Navigator.pop(ctx),
+                          child: const Text('Cancelar'),
+                        ),
+                        const SizedBox(width: 8),
+                        ElevatedButton.icon(
+                          style: ElevatedButton.styleFrom(
+                            backgroundColor: const Color(0xFFD97706),
+                            foregroundColor: Colors.white,
+                            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+                            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                          ),
+                          onPressed: saving
+                              ? null
+                              : () async {
+                                  setDlgState(() => saving = true);
+                                  try {
+                                    final paradas = paradasCtrl.text
+                                        .split(',')
+                                        .map((s) => s.trim())
+                                        .where((s) => s.isNotEmpty)
+                                        .toList();
+                                    await ref.read(tripRepositoryProvider).editarDespachoEnVivo(
+                                          tripId: trip.id,
+                                          tipoOperacion: editTipoOp,
+                                          fechaProgramada: editDate,
+                                          origin: originCtrl.text.trim(),
+                                          client: clientCtrl.text.trim(),
+                                          destination: destCtrl.text.trim(),
+                                          paradasIntermedias: paradas,
+                                          idChofer: selectedDriverId ?? '',
+                                          driverName: selectedDriver?.nombre,
+                                          vehicleId: selectedPlate ?? trip.vehicleId,
+                                          patenteRemolque: selectedTrailer ?? '',
+                                          tarifaFlete: parsedTarifa,
+                                          pesoCargaTon: parsedPeso ?? 0.0,
+                                          containerNumber: containerCtrl.text.trim(),
+                                          guideNumber: guideCtrl.text.trim(),
+                                          comisionTipoAplicado: comTipo,
+                                          comisionPorcentajeAplicado: comPct,
+                                          comisionMontoCalculado: calcComision,
+                                          marcarConfirmacionCambio: (selectedDriverId ?? '').isNotEmpty,
+                                        );
+                                    if (ctx.mounted) {
+                                      Navigator.pop(ctx);
+                                      ScaffoldMessenger.of(context).showSnackBar(
+                                        const SnackBar(
+                                          content: Text('Servicio actualizado y notificado a cabina.'),
+                                          backgroundColor: Color(0xFF059669),
+                                        ),
+                                      );
+                                    }
+                                  } finally {
+                                    if (ctx.mounted) setDlgState(() => saving = false);
+                                  }
+                                },
+                          icon: const Icon(Icons.save_rounded, size: 16),
+                          label: const Text(
+                            'Guardar Cambios y Notificar a Cabina',
+                            style: TextStyle(fontWeight: FontWeight.bold, fontSize: 12.5),
+                          ),
+                        ),
+                      ],
+                    ),
                   ),
                 ],
               ),
             ),
-          ),
-          actions: [
-            TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Cancelar')),
-            ElevatedButton(
-              style: ElevatedButton.styleFrom(backgroundColor: const Color(0xFFD97706), foregroundColor: Colors.white),
-              onPressed: () async {
-                final paradas = paradasCtrl.text.split(',').map((s) => s.trim()).where((s) => s.isNotEmpty).toList();
-                await ref.read(tripRepositoryProvider).editarDespachoEnVivo(
-                      tripId: trip.id,
-                      fechaProgramada: editDate,
-                      destination: destCtrl.text.trim(),
-                      paradasIntermedias: paradas,
-                      vehicleId: selectedPlate ?? trip.vehicleId,
-                      patenteRemolque: selectedTrailer ?? '',
-                      marcarConfirmacionCambio: true,
-                    );
-                if (ctx.mounted) {
-                  Navigator.pop(ctx);
-                  ScaffoldMessenger.of(context).showSnackBar(
-                    const SnackBar(
-                      content: Text('Servicio actualizado. Se notificará confirmación en cabina.'),
-                      backgroundColor: Color(0xFF059669),
-                    ),
-                  );
-                }
-              },
-              child: const Text('Guardar Cambios'),
-            ),
-          ],
-        ),
+          );
+        },
       ),
     );
+    originCtrl.dispose();
+    clientCtrl.dispose();
     destCtrl.dispose();
     paradasCtrl.dispose();
+    tarifaCtrl.dispose();
+    pesoCtrl.dispose();
+    containerCtrl.dispose();
+    guideCtrl.dispose();
   }
 
   Future<void> _showRelayDialog(
@@ -2355,18 +3211,47 @@ class _DispatchCentralViewState extends ConsumerState<DispatchCentralView> {
         missingNodes.add(rawNodes[i]);
       }
     }
-    final corridorPolyline = resolvedStops.length >= 2
-        ? DispatchKmCascadeCalculator.buildCorridorPolylinePoints(
-            nodes: rawNodes,
-            officialRoutes: _officialRoutes,
-            geofenceCoords: _geofenceCoords,
-          )
-        : const <LatLng>[];
+    final currentCoordKey = resolvedStops
+        .map((s) => '${s.point.longitude.toStringAsFixed(5)},${s.point.latitude.toStringAsFixed(5)}')
+        .join(';');
+    final hasOfficialGeom = DispatchKmCascadeCalculator.hasFullOfficialGeometry(
+      nodes: rawNodes,
+      officialRoutes: _officialRoutes,
+    );
+    final osrmPointsForCurrent = (_osrmActiveKey == currentCoordKey && _osrmActivePoints.length >= 2)
+        ? _osrmActivePoints
+        : (_osrmCache[currentCoordKey]?.points ?? const <LatLng>[]);
+
+    final bool isRealRoadPolyline;
+    final List<LatLng> corridorPolyline;
+    if (resolvedStops.length < 2) {
+      isRealRoadPolyline = false;
+      corridorPolyline = const <LatLng>[];
+    } else if (hasOfficialGeom) {
+      isRealRoadPolyline = true;
+      corridorPolyline = DispatchKmCascadeCalculator.buildCorridorPolylinePoints(
+        nodes: rawNodes,
+        officialRoutes: _officialRoutes,
+        geofenceCoords: _geofenceCoords,
+      );
+    } else if (osrmPointsForCurrent.length >= 2) {
+      isRealRoadPolyline = true;
+      corridorPolyline = osrmPointsForCurrent;
+    } else {
+      isRealRoadPolyline = false;
+      corridorPolyline = DispatchKmCascadeCalculator.buildCorridorPolylinePoints(
+        nodes: rawNodes,
+        officialRoutes: _officialRoutes,
+        geofenceCoords: _geofenceCoords,
+      );
+    }
+
+    final mergedMarkers = DispatchKmCascadeCalculator.mergeRoundTripMarkers(resolvedStops);
     final mapBoundsPoints = corridorPolyline.length >= 2
         ? corridorPolyline
         : resolvedStops.map((s) => s.point).toList();
     final mapKey = ValueKey(
-      resolvedStops.map((s) => '${s.label}:${s.point.latitude.toStringAsFixed(3)},${s.point.longitude.toStringAsFixed(3)}').join('|'),
+      '$currentCoordKey|road:$isRealRoadPolyline|pts:${corridorPolyline.length}',
     );
 
     return Column(
@@ -2500,31 +3385,35 @@ class _DispatchCentralViewState extends ConsumerState<DispatchCentralView> {
                             polylines: [
                               Polyline(
                                 points: corridorPolyline,
-                                color: const Color(0xFFF59E0B),
-                                strokeWidth: 4.0,
+                                color: isRealRoadPolyline
+                                    ? const Color(0xFFF59E0B)
+                                    : const Color(0xFFF59E0B).withValues(alpha: 0.55),
+                                strokeWidth: isRealRoadPolyline ? 4.2 : 3.2,
                               ),
                             ],
                           ),
                         MarkerLayer(
-                          markers: resolvedStops.map((stop) {
+                          markers: mergedMarkers.map((stop) {
+                            final isCombined = stop.badge.contains('/');
                             return Marker(
                               point: stop.point,
-                              width: 28,
+                              width: isCombined ? 38 : 28,
                               height: 28,
                               child: Tooltip(
-                                message: '${stop.number}. ${stop.label}',
+                                message: stop.tooltip,
                                 child: Container(
+                                  padding: const EdgeInsets.symmetric(horizontal: 5),
                                   decoration: BoxDecoration(
                                     color: const Color(0xFF141820),
-                                    shape: BoxShape.circle,
+                                    borderRadius: BorderRadius.circular(14),
                                     border: Border.all(color: const Color(0xFFF59E0B), width: 2),
                                   ),
                                   alignment: Alignment.center,
                                   child: Text(
-                                    '${stop.number}',
+                                    stop.badge,
                                     style: const TextStyle(
                                       color: Colors.white,
-                                      fontSize: 11,
+                                      fontSize: 10.5,
                                       fontWeight: FontWeight.w800,
                                     ),
                                   ),
@@ -2800,7 +3689,7 @@ class _DispatchCentralViewState extends ConsumerState<DispatchCentralView> {
                                           minimumSize: Size.zero,
                                           tapTargetSize: MaterialTapTargetSize.shrinkWrap,
                                         ),
-                                        onPressed: () => _showLiveEditDialog(context, t, vehicles),
+                                        onPressed: () => _showLiveEditDialog(context, t, drivers, vehicles, config),
                                         icon: const Icon(Icons.edit_outlined, size: 13),
                                         label: const Text('Editar', style: TextStyle(fontSize: 11)),
                                       ),
@@ -2953,7 +3842,7 @@ class _DispatchCentralViewState extends ConsumerState<DispatchCentralView> {
       },
       onSelected: (selection) {
         ctrl.text = selection;
-        setState(() {});
+        setState(() => _onRouteStopsChanged(immediate: true));
       },
       fieldViewBuilder: (ctx, fieldCtrl, focusNode, onFieldSubmitted) {
         if (fieldCtrl.text != ctrl.text && !focusNode.hasFocus) {
@@ -2968,7 +3857,7 @@ class _DispatchCentralViewState extends ConsumerState<DispatchCentralView> {
           ),
           onChanged: (val) {
             ctrl.text = val;
-            setState(() {});
+            setState(() => _onRouteStopsChanged(immediate: false));
           },
         );
       },

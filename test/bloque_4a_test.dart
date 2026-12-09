@@ -1,4 +1,5 @@
 import 'package:flutter_test/flutter_test.dart';
+import 'package:latlong2/latlong.dart';
 import 'package:bitacora/features/admin/domain/models/client_tariff_model.dart';
 import 'package:bitacora/features/admin/domain/services/fuel_performance_service.dart';
 import 'package:bitacora/features/admin/presentation/views/dispatch_central_view.dart';
@@ -178,6 +179,79 @@ PUERTO CORONEL,-37.025872,-73.149208,alta
       expect(estimate.legsCount, 2);
       expect(estimate.distanceKm, greaterThan(200));
       expect(estimate.missingNodes, isEmpty);
+    });
+
+    test('parseOsrmGeoJson parsea geometría vial y mergeRoundTripMarkers combina 1/3', () {
+      final parsed = DispatchKmCascadeCalculator.parseOsrmGeoJson({
+        'routes': [
+          {
+            'distance': 264500.0,
+            'duration': 11400.0,
+            'geometry': {
+              'coordinates': [
+                [-73.1492, -37.0258],
+                [-72.6000, -36.8000],
+                [-72.1023, -36.5809],
+              ],
+            },
+          },
+        ],
+      });
+      expect(parsed, isNotNull);
+      expect(parsed!.distanceKm, 264.5);
+      expect(parsed.durationMinutes, 190.0);
+      expect(parsed.points.length, 3);
+      expect(parsed.points.first.latitude, closeTo(-37.0258, 0.0001));
+
+      final merged = DispatchKmCascadeCalculator.mergeRoundTripMarkers(const [
+        (number: 1, label: 'PUERTO CORONEL', point: LatLng(-37.0258, -73.1492)),
+        (number: 2, label: 'FORSAC CHILLAN', point: LatLng(-36.5809, -72.1023)),
+        (number: 3, label: 'PUERTO CORONEL', point: LatLng(-37.0258, -73.1492)),
+      ]);
+      expect(merged.length, 2);
+      expect(merged.first.badge, '1/3');
+      expect(merged.last.badge, '2');
+    });
+
+    test('cambiar una parada intermedia invalida buildCoordsKey y recalcula el corredor completo', () {
+      const coords = {
+        'PUERTO CORONEL': (lat: -37.025872, lng: -73.149208),
+        'FORSAC CHILLAN': (lat: -36.580939, lng: -72.102319),
+        'PUERTO SAN VICENTE': (lat: -36.7277, lng: -73.1286),
+      };
+
+      final nodes1 = DispatchKmCascadeCalculator.buildLegNodes(
+        origin: 'Puerto Coronel',
+        clientPlanta: 'Forsac Chillán',
+        destination: 'Puerto Coronel',
+      );
+      final key1 = DispatchKmCascadeCalculator.buildCoordsKey(nodes1, coords);
+      final est1 = DispatchKmCascadeCalculator.computeCascade(
+        tramoKmEstimados: null,
+        nodes: nodes1,
+        officialRoutes: const [],
+        geofenceCoords: coords,
+      );
+
+      // Al cambiar la parada intermedia a Puerto San Vicente, la clave y los KM deben cambiar inmediatamente
+      final nodes2 = DispatchKmCascadeCalculator.buildLegNodes(
+        origin: 'Puerto Coronel',
+        clientPlanta: 'Puerto San Vicente',
+        destination: 'Puerto Coronel',
+      );
+      final key2 = DispatchKmCascadeCalculator.buildCoordsKey(nodes2, coords);
+      final est2 = DispatchKmCascadeCalculator.computeCascade(
+        tramoKmEstimados: null,
+        nodes: nodes2,
+        officialRoutes: const [],
+        geofenceCoords: coords,
+      );
+
+      expect(key1, isNot(equals(key2)));
+      expect(est1, isNotNull);
+      expect(est2, isNotNull);
+      expect(est1!.distanceKm, greaterThan(200));
+      expect(est2!.distanceKm, lessThan(120));
     });
   });
 

@@ -32,8 +32,75 @@ import 'package:url_launcher/url_launcher.dart';
 import '../../../../core/theme/app_theme.dart';
 import '../../../../core/widgets/glass_container.dart';
 
+/// Lógica pura para ordenamiento cronológico y detección de nuevos despachos sin falsos positivos iniciales.
+class ScheduledTripsQueueLogic {
+  static List<TripModel> sortChronologically(List<TripModel> trips) {
+    final copy = List<TripModel>.from(trips);
+    copy.sort((a, b) {
+      final dateA = a.fechaProgramada ?? a.startDate;
+      final dateB = b.fechaProgramada ?? b.startDate;
+      return dateA.compareTo(dateB);
+    });
+    return copy;
+  }
+
+  /// Detecta viajes recién asignados o con `requiereConfirmacionCambio == true`.
+  /// En la carga inicial (`!hasInitialized`) solo registra los IDs existentes sin disparar alertas.
+  static ({
+    List<TripModel> toNotify,
+    Set<String> updatedKnownIds,
+    Set<String> updatedNotifiedChangeIds,
+  }) detectNewOrChangedDispatches({
+    required List<TripModel> currentTrips,
+    required Set<String> knownIds,
+    required Set<String> notifiedChangeIds,
+    required bool hasInitialized,
+  }) {
+    final nextKnown = Set<String>.from(knownIds);
+    final nextChangeNotified = Set<String>.from(notifiedChangeIds);
+    final toNotify = <TripModel>[];
+
+    if (!hasInitialized) {
+      for (final t in currentTrips) {
+        nextKnown.add(t.id);
+        if (t.requiereConfirmacionCambio) {
+          nextChangeNotified.add(t.id);
+        }
+      }
+      return (
+        toNotify: const <TripModel>[],
+        updatedKnownIds: nextKnown,
+        updatedNotifiedChangeIds: nextChangeNotified,
+      );
+    }
+
+    for (final t in currentTrips) {
+      final isNew = !nextKnown.contains(t.id);
+      final isNewChange = t.requiereConfirmacionCambio && !nextChangeNotified.contains(t.id);
+      if (isNew || isNewChange) {
+        toNotify.add(t);
+      }
+      nextKnown.add(t.id);
+      if (t.requiereConfirmacionCambio) {
+        nextChangeNotified.add(t.id);
+      } else {
+        nextChangeNotified.remove(t.id);
+      }
+    }
+
+    return (
+      toNotify: toNotify,
+      updatedKnownIds: nextKnown,
+      updatedNotifiedChangeIds: nextChangeNotified,
+    );
+  }
+}
+
 class DriverDashboardScreen extends ConsumerWidget {
   static final Set<String> _notifiedChangeTripIds = <String>{};
+  static bool _scheduledTripsInitialized = false;
+  static Set<String> _knownScheduledTripIds = <String>{};
+  static Set<String> _notifiedScheduledChangeIds = <String>{};
 
   const DriverDashboardScreen({super.key});
 
@@ -82,6 +149,39 @@ class DriverDashboardScreen extends ConsumerWidget {
             );
           }
         }
+      }
+    });
+
+    // Escuchar viajes programados desde Despacho Central (activo en Jornada Cerrada y Abierta)
+    ref.listen<AsyncValue<List<TripModel>>>(scheduledTripsProvider, (previous, next) {
+      final currentList = next.value;
+      if (currentList == null) return;
+      final res = ScheduledTripsQueueLogic.detectNewOrChangedDispatches(
+        currentTrips: currentList,
+        knownIds: _knownScheduledTripIds,
+        notifiedChangeIds: _notifiedScheduledChangeIds,
+        hasInitialized: _scheduledTripsInitialized,
+      );
+      _scheduledTripsInitialized = true;
+      _knownScheduledTripIds = res.updatedKnownIds;
+      _notifiedScheduledChangeIds = res.updatedNotifiedChangeIds;
+
+      for (final trip in res.toNotify) {
+        final refDate = trip.fechaProgramada ?? trip.startDate;
+        final hourStr = DateFormat('HH:mm').format(refDate);
+        final routeParts = [
+          if (trip.origin.trim().isNotEmpty) trip.origin.trim(),
+          if (trip.client.trim().isNotEmpty) trip.client.trim(),
+          if (trip.destination.trim().isNotEmpty) trip.destination.trim(),
+        ];
+        final body = '${routeParts.join(' → ')} · $hourStr';
+        PushNotificationService.showCustomNotification(
+          id: trip.id.hashCode,
+          title: trip.requiereConfirmacionCambio
+              ? 'Actualización de Servicio Programado'
+              : 'Nuevo Servicio Programado',
+          body: body,
+        );
       }
     });
 
@@ -190,14 +290,25 @@ class DriverDashboardScreen extends ConsumerWidget {
 
   // ================= PANTALLA DE BLOQUEO =================
   Widget _buildNoShiftView(BuildContext context, WidgetRef ref) {
-    return Center(
-      child: SingleChildScrollView(
-        padding: const EdgeInsets.symmetric(horizontal: 24.0, vertical: 20.0),
-        child: Column(
-          mainAxisAlignment: MainAxisAlignment.center,
-          children: [
-            _buildAssignedRequestBanner(context, ref), // Banner dinámico
-            const SizedBox(height: 12),
+    final scheduledTrips = ref.watch(scheduledTripsProvider).value ?? const <TripModel>[];
+    return SafeArea(
+      child: Center(
+        child: SingleChildScrollView(
+          padding: const EdgeInsets.symmetric(horizontal: 20.0, vertical: 18.0),
+          child: Column(
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: [
+              _buildAssignedRequestBanner(context, ref), // Banner dinámico
+              if (scheduledTrips.isNotEmpty) ...[
+                _buildScheduledTripsQueueSection(
+                  context: context,
+                  ref: ref,
+                  trips: scheduledTrips,
+                  activeShift: null,
+                ),
+                const SizedBox(height: 16),
+              ],
+              const SizedBox(height: 8),
             GlassContainer(
               padding: const EdgeInsets.symmetric(horizontal: 26.0, vertical: 34.0),
               borderRadius: BorderRadius.circular(14),
@@ -300,6 +411,202 @@ class DriverDashboardScreen extends ConsumerWidget {
           ],
         ),
       ),
+    ),
+    );
+  }
+
+  String _formatTipoOperacionLabel(String tipo) {
+    switch (tipo.trim().toLowerCase()) {
+      case 'importacion':
+        return 'Importación';
+      case 'exportacion':
+        return 'Exportación';
+      default:
+        return 'Carga General';
+    }
+  }
+
+  Widget _buildScheduledTripsQueueSection({
+    required BuildContext context,
+    required WidgetRef ref,
+    required List<TripModel> trips,
+    required ShiftModel? activeShift,
+  }) {
+    final sorted = ScheduledTripsQueueLogic.sortChronologically(trips);
+    final isClosed = activeShift == null;
+    final sectionTitle = isClosed
+        ? 'Servicios Programados (${sorted.length})'
+        : 'Servicios Programados (En Cola · ${sorted.length})';
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Row(
+          children: [
+            const Icon(Icons.schedule_send_rounded, color: AppColors.primary, size: 18),
+            const SizedBox(width: 8),
+            Text(
+              sectionTitle,
+              style: const TextStyle(
+                fontSize: 15,
+                fontWeight: FontWeight.w800,
+                color: AppColors.textPrimary,
+                letterSpacing: 0.2,
+              ),
+            ),
+          ],
+        ),
+        const SizedBox(height: 10),
+        ...sorted.map((trip) {
+          final schedDate = trip.fechaProgramada ?? trip.startDate;
+          final dateLabel = DateFormat('dd/MM · HH:mm').format(schedDate);
+          final opLabel = _formatTipoOperacionLabel(trip.tipoOperacion);
+          final routeText = [
+            if (trip.origin.trim().isNotEmpty) trip.origin.trim(),
+            if (trip.client.trim().isNotEmpty) trip.client.trim(),
+            if (trip.destination.trim().isNotEmpty) trip.destination.trim(),
+          ].join(' → ');
+          final unitParts = [
+            if ((trip.vehicleId ?? '').trim().isNotEmpty) trip.vehicleId!.trim().toUpperCase(),
+            if ((trip.patenteRemolque ?? '').trim().isNotEmpty) trip.patenteRemolque!.trim().toUpperCase(),
+          ];
+          final unitText = unitParts.isNotEmpty ? unitParts.join(' · ') : 'Unidad por confirmar';
+
+          return Container(
+            width: double.infinity,
+            margin: const EdgeInsets.only(bottom: 10),
+            padding: const EdgeInsets.all(14),
+            decoration: BoxDecoration(
+              color: const Color(0xFF151923),
+              borderRadius: BorderRadius.circular(14),
+              border: Border.all(
+                color: AppColors.primary.withValues(alpha: 0.45),
+                width: 1.2,
+              ),
+            ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  children: [
+                    Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
+                      decoration: BoxDecoration(
+                        color: AppColors.primary.withValues(alpha: 0.16),
+                        borderRadius: BorderRadius.circular(6),
+                        border: Border.all(color: AppColors.primary.withValues(alpha: 0.5)),
+                      ),
+                      child: const Text(
+                        'DESPACHO CENTRAL',
+                        style: TextStyle(
+                          color: AppColors.primary,
+                          fontSize: 9.5,
+                          fontWeight: FontWeight.w800,
+                          letterSpacing: 0.6,
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 6),
+                    Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
+                      decoration: BoxDecoration(
+                        color: Colors.white.withValues(alpha: 0.08),
+                        borderRadius: BorderRadius.circular(6),
+                      ),
+                      child: Text(
+                        opLabel,
+                        style: const TextStyle(color: Colors.white70, fontSize: 10, fontWeight: FontWeight.w600),
+                      ),
+                    ),
+                    const Spacer(),
+                    Text(
+                      dateLabel,
+                      style: const TextStyle(
+                        color: AppColors.primary,
+                        fontSize: 11.5,
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 10),
+                Text(
+                  routeText,
+                  style: const TextStyle(
+                    color: Colors.white,
+                    fontSize: 13.5,
+                    fontWeight: FontWeight.w700,
+                    height: 1.3,
+                  ),
+                ),
+                const SizedBox(height: 6),
+                Row(
+                  children: [
+                    const Icon(Icons.local_shipping_outlined, size: 14, color: Colors.white60),
+                    const SizedBox(width: 6),
+                    Expanded(
+                      child: Text(
+                        unitText,
+                        style: const TextStyle(color: Colors.white70, fontSize: 12, fontWeight: FontWeight.w600),
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 12),
+                SizedBox(
+                  width: double.infinity,
+                  height: 44,
+                  child: ElevatedButton.icon(
+                    style: ElevatedButton.styleFrom(
+                      backgroundColor: AppColors.primary,
+                      foregroundColor: const Color(0xFF090A0D),
+                      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                      elevation: 0,
+                    ),
+                    onPressed: () async {
+                      if (isClosed) {
+                        await _showSmartStartShiftSheet(context, ref, tripToActivate: trip);
+                      } else {
+                        try {
+                          await ref.read(tripRepositoryProvider).iniciarViajeProgramado(
+                                tripId: trip.id,
+                                idJornada: activeShift.id,
+                                vehicleId: activeShift.patenteCamion,
+                                patenteRemolque: trip.patenteRemolque,
+                              );
+                          if (context.mounted) {
+                            ScaffoldMessenger.of(context).showSnackBar(
+                              const SnackBar(
+                                content: Text('✓ Servicio iniciado y activado en Viajes de la Jornada'),
+                                backgroundColor: Colors.green,
+                              ),
+                            );
+                          }
+                        } catch (e) {
+                          if (context.mounted) {
+                            ScaffoldMessenger.of(context).showSnackBar(
+                              SnackBar(content: Text('Error al iniciar viaje: $e'), backgroundColor: Colors.red),
+                            );
+                          }
+                        }
+                      }
+                    },
+                    icon: Icon(
+                      isClosed ? Icons.play_circle_fill_rounded : Icons.play_arrow_rounded,
+                      size: 18,
+                    ),
+                    label: Text(
+                      isClosed ? 'Iniciar Jornada y Tomar Servicio' : 'Comenzar Viaje',
+                      style: const TextStyle(fontWeight: FontWeight.w900, fontSize: 13),
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          );
+        }),
+      ],
     );
   }
 
@@ -907,6 +1214,21 @@ class DriverDashboardScreen extends ConsumerWidget {
             error: (err, stack) => const SizedBox.shrink(),
           ),
           const SizedBox(height: 14),
+          Builder(
+            builder: (ctx) {
+              final scheduled = ref.watch(scheduledTripsProvider).value ?? const <TripModel>[];
+              if (scheduled.isEmpty) return const SizedBox.shrink();
+              return Padding(
+                padding: const EdgeInsets.only(bottom: 12),
+                child: _buildScheduledTripsQueueSection(
+                  context: context,
+                  ref: ref,
+                  trips: scheduled,
+                  activeShift: shift,
+                ),
+              );
+            },
+          ),
           Row(
             mainAxisAlignment: MainAxisAlignment.spaceBetween,
             children: [
@@ -3334,7 +3656,11 @@ class DriverDashboardScreen extends ConsumerWidget {
     context.push('/add-expense?type=$type');
   }
 
-  Future<void> _showSmartStartShiftSheet(BuildContext context, WidgetRef ref) async {
+  Future<void> _showSmartStartShiftSheet(
+    BuildContext context,
+    WidgetRef ref, {
+    TripModel? tripToActivate,
+  }) async {
     final user = ref.read(currentUserProfileProvider).value;
     if (user == null || user.idEmpresa.isEmpty) {
       ScaffoldMessenger.of(context).showSnackBar(
@@ -3349,7 +3675,7 @@ class DriverDashboardScreen extends ConsumerWidget {
 
     final options = SmartUnitSelectorLogic.sortMotorizedUnits(
       vehicles: vehicles,
-      habitualPlate: user.patenteAsignada,
+      habitualPlate: tripToActivate?.vehicleId ?? user.patenteAsignada,
       occupiedPlatesByDriver: occupied,
     );
     VehicleModel? selectedTractor = SmartUnitSelectorLogic.pickDefaultTractor(options);
@@ -3359,7 +3685,13 @@ class DriverDashboardScreen extends ConsumerWidget {
         vehicles: vehicles,
         selectedTractorPlate: selectedTractor.patente,
       );
-      selectedTrailer = trailers
+      final preferredTrailerNorm = SmartUnitSelectorLogic.normalizePlate(tripToActivate?.patenteRemolque);
+      if (preferredTrailerNorm.isNotEmpty) {
+        selectedTrailer = trailers
+            .where((t) => SmartUnitSelectorLogic.normalizePlate(t.patente) == preferredTrailerNorm)
+            .firstOrNull;
+      }
+      selectedTrailer ??= trailers
           .where((t) =>
               SmartUnitSelectorLogic.normalizePlate(t.tractoVinculadoPatente) ==
               SmartUnitSelectorLogic.normalizePlate(selectedTractor!.patente))
@@ -3518,6 +3850,14 @@ class DriverDashboardScreen extends ConsumerWidget {
                                     status: 'Activa',
                                   );
                                   await repo.startShift(shift);
+                                  if (tripToActivate != null) {
+                                    await repo.iniciarViajeProgramado(
+                                      tripId: tripToActivate.id,
+                                      idJornada: shift.id,
+                                      vehicleId: selectedTractor!.patente,
+                                      patenteRemolque: selectedTrailer?.patente ?? tripToActivate.patenteRemolque,
+                                    );
+                                  }
                                   if (ctx.mounted) Navigator.pop(ctx);
                                 } catch (e) {
                                   if (ctx.mounted) {
