@@ -37,6 +37,10 @@ class UserModel {
   final DateTime? ausenciaHasta;
   final String? motivoAusencia;
 
+  // Esquema Individual de Comisión (3 niveles)
+  final String tipoComision; // 'empresa' | 'porcentaje_personalizado' | 'sin_comision'
+  final double? porcentajeComisionPersonalizado;
+
   /// Determina si el usuario tiene privilegios de Usuario Maestro / SuperAdmin
   bool get isSuperAdmin =>
       rol == 'SUPER_ADMIN' ||
@@ -71,6 +75,8 @@ class UserModel {
     this.ausenciaDesde,
     this.ausenciaHasta,
     this.motivoAusencia,
+    this.tipoComision = 'empresa',
+    this.porcentajeComisionPersonalizado,
   });
 
   factory UserModel.fromMap(Map<String, dynamic> map, String documentId) {
@@ -111,6 +117,10 @@ class UserModel {
       ausenciaDesde: parseDate(map['ausenciaDesde']),
       ausenciaHasta: parseDate(map['ausenciaHasta']),
       motivoAusencia: map['motivoAusencia'] as String?,
+      tipoComision: (map['tipoComision'] as String?)?.trim().isNotEmpty == true
+          ? (map['tipoComision'] as String).trim()
+          : 'empresa',
+      porcentajeComisionPersonalizado: (map['porcentajeComisionPersonalizado'] as num?)?.toDouble(),
     );
   }
 
@@ -142,6 +152,9 @@ class UserModel {
       'ausenciaDesde': ausenciaDesde != null ? Timestamp.fromDate(ausenciaDesde!) : null,
       'ausenciaHasta': ausenciaHasta != null ? Timestamp.fromDate(ausenciaHasta!) : null,
       'motivoAusencia': motivoAusencia,
+      'tipoComision': tipoComision,
+      'porcentajeComisionPersonalizado':
+          tipoComision == 'porcentaje_personalizado' ? porcentajeComisionPersonalizado : null,
     };
   }
 
@@ -173,7 +186,11 @@ class UserModel {
     DateTime? ausenciaHasta,
     String? motivoAusencia,
     bool clearAusencia = false,
+    String? tipoComision,
+    double? porcentajeComisionPersonalizado,
+    bool clearPorcentajeComisionPersonalizado = false,
   }) {
+    final nextTipoComision = tipoComision ?? this.tipoComision;
     return UserModel(
       uid: uid ?? this.uid,
       idEmpresa: idEmpresa ?? this.idEmpresa,
@@ -200,6 +217,11 @@ class UserModel {
       ausenciaDesde: clearAusencia ? null : (ausenciaDesde ?? this.ausenciaDesde),
       ausenciaHasta: clearAusencia ? null : (ausenciaHasta ?? this.ausenciaHasta),
       motivoAusencia: clearAusencia ? null : (motivoAusencia ?? this.motivoAusencia),
+      tipoComision: nextTipoComision,
+      porcentajeComisionPersonalizado:
+          (clearPorcentajeComisionPersonalizado || nextTipoComision != 'porcentaje_personalizado')
+              ? null
+              : (porcentajeComisionPersonalizado ?? this.porcentajeComisionPersonalizado),
     );
   }
 }

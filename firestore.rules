@@ -148,6 +148,13 @@ service cloud.firestore {
       allow create: if isAuthenticated() && isCreatingForSameEmpresa();
     }
 
+    match /clientes/{clienteId} {
+      allow read: if isAuthenticated() && isSameEmpresa();
+      allow create: if isAuthenticated() && isCreatingForSameEmpresa() && isCompanyAdmin();
+      allow update: if isAuthenticated() && isSameEmpresa() && isCreatingForSameEmpresa() && isCompanyAdmin();
+      allow delete: if isAuthenticated() && isSameEmpresa() && isCompanyAdmin();
+    }
+
     match /viaticos/{docId} {
       allow read: if isAuthenticated() && isSameEmpresa();
       allow create: if isAuthenticated() && isCreatingForSameEmpresa() && (

@@ -16,6 +16,7 @@ import 'package:bitacora/features/admin/presentation/widgets/analytics_view.dart
 import 'package:bitacora/features/admin/presentation/widgets/conductores_view.dart';
 import 'package:bitacora/features/admin/presentation/widgets/config_admin_view.dart';
 import 'package:bitacora/features/admin/presentation/widgets/control_tower_view.dart';
+import 'package:bitacora/features/admin/presentation/views/dispatch_central_view.dart';
 import 'package:bitacora/features/admin/presentation/widgets/service_requests_inbox_view.dart';
 import 'package:bitacora/features/admin/presentation/widgets/mantenimiento_admin_view.dart';
 import 'package:bitacora/features/admin/presentation/widgets/fuel_performance_view.dart';
@@ -308,6 +309,7 @@ class _AdminDashboardScreenState extends ConsumerState<AdminDashboardScreen> {
       (Icons.dashboard_outlined, 'Dashboard', 0),
       (Icons.assessment_outlined, 'Informes Mensuales', 0),
       (Icons.satellite_alt_outlined, 'Torre de Control', 0),
+      (Icons.assignment_turned_in_outlined, 'Despacho Central', 0),
       (Icons.auto_awesome_outlined, 'Solicitudes IA', 0),
       (Icons.analytics_outlined, 'Analítica', 0),
       (Icons.local_gas_station, 'Rendimiento & Diésel', 0),
@@ -420,26 +422,29 @@ class _AdminDashboardScreenState extends ConsumerState<AdminDashboardScreen> {
 
   Widget _buildMainContent() {
     return IndexedStack(
-      index: _selectedIndex.clamp(0, 17),
-      children: const [
-        KpiDashboardView(),
-        MonthlyReportsView(),
-        ControlTowerView(),
-        ServiceRequestsInboxView(),
-        AnalyticsView(),
-        FuelPerformanceView(),
-        ZiyuConciliationView(),
-        CotizadorScreen(),
-        ClientesTarifarioView(),
-        LiquidacionesAdminView(),
-        RemuneracionesView(),
-        ViaticosAdminView(),
-        FlotaAdminView(),
-        MantenimientoAdminView(),
-        ConductoresView(),
-        DriverEfficiencyMatrixView(),
-        FleetAnnouncementsAdminView(),
-          ConfigAdminView(),
+      index: _selectedIndex.clamp(0, 18),
+      children: [
+        const KpiDashboardView(),
+        const MonthlyReportsView(),
+        const ControlTowerView(),
+        DispatchCentralView(
+          onOpenControlTower: () => setState(() => _selectedIndex = 2),
+        ),
+        const ServiceRequestsInboxView(),
+        const AnalyticsView(),
+        const FuelPerformanceView(),
+        const ZiyuConciliationView(),
+        const CotizadorScreen(),
+        const ClientesTarifarioView(),
+        const LiquidacionesAdminView(),
+        const RemuneracionesView(),
+        const ViaticosAdminView(),
+        const FlotaAdminView(),
+        const MantenimientoAdminView(),
+        const ConductoresView(),
+        const DriverEfficiencyMatrixView(),
+        const FleetAnnouncementsAdminView(),
+        const ConfigAdminView(),
       ],
     );
   }

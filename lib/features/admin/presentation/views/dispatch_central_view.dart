@@ -1,0 +1,1487 @@
+import 'package:cloud_firestore/cloud_firestore.dart';
+import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:intl/intl.dart';
+import 'package:uuid/uuid.dart';
+import 'package:bitacora/core/theme/app_theme.dart';
+import '../../../../core/utils/chilean_financial_calculator.dart';
+import '../../../auth/domain/models/user_model.dart';
+import '../../../auth/presentation/providers/auth_provider.dart';
+import '../../../trips/domain/models/shift_model.dart';
+import '../../../trips/domain/models/trip_model.dart';
+import '../../../trips/domain/models/vehicle_model.dart';
+import '../../domain/models/client_tariff_model.dart';
+import '../../domain/models/company_config_model.dart';
+import '../../domain/services/dispatch_availability_service.dart';
+import '../providers/admin_provider.dart';
+import '../widgets/control_tower_view.dart';
+
+class DispatchCentralView extends ConsumerStatefulWidget {
+  final VoidCallback? onOpenControlTower;
+
+  const DispatchCentralView({
+    super.key,
+    this.onOpenControlTower,
+  });
+
+  @override
+  ConsumerState<DispatchCentralView> createState() => _DispatchCentralViewState();
+}
+
+class _DispatchCentralViewState extends ConsumerState<DispatchCentralView> {
+  int _leftTab = 0; // 0 = Camiones, 1 = Conductores
+  String _tipoOperacion = 'importacion'; // 'importacion' | 'exportacion' | 'carga_general'
+  DateTime _fechaProgramada = DateTime.now();
+
+  String? _selectedClientId;
+  String? _selectedTramoId;
+  String? _selectedDriverId;
+  String? _selectedTractorPlate;
+  String? _selectedTrailerPlate;
+  double? _tramoComisionFija;
+
+  final _originCtrl = TextEditingController();
+  final _clientPlantaCtrl = TextEditingController();
+  final _destinationCtrl = TextEditingController();
+  final _containerCtrl = TextEditingController();
+  final _guideCtrl = TextEditingController();
+  final _tarifaCtrl = TextEditingController();
+  final List<TextEditingController> _paradaCtrls = [];
+
+  bool _isSubmitting = false;
+  final _clp = NumberFormat('#,##0', 'es_CL');
+  static final RegExp _iso6346Regex = RegExp(r'^[A-Z]{4}\d{7}$');
+
+  @override
+  void dispose() {
+    _originCtrl.dispose();
+    _clientPlantaCtrl.dispose();
+    _destinationCtrl.dispose();
+    _containerCtrl.dispose();
+    _guideCtrl.dispose();
+    _tarifaCtrl.dispose();
+    for (final c in _paradaCtrls) {
+      c.dispose();
+    }
+    super.dispose();
+  }
+
+  void _applyTramo(ClientTariffModel client, ContractedRouteTariff tramo) {
+    setState(() {
+      _selectedClientId = client.id;
+      _selectedTramoId = tramo.id;
+      _tipoOperacion = tramo.tipoOperacion;
+      _originCtrl.text = tramo.origen;
+      _clientPlantaCtrl.text = tramo.clientePlanta.isNotEmpty ? tramo.clientePlanta : client.razonSocial;
+      _destinationCtrl.text = tramo.destino;
+      _tarifaCtrl.text = tramo.tarifaFlete.toStringAsFixed(0);
+      _tramoComisionFija = tramo.comisionConductor > 0 ? tramo.comisionConductor : null;
+    });
+  }
+
+  void _selectDriver(
+    UserModel driver,
+    List<VehicleModel> vehicles,
+    List<TripModel> trips,
+  ) {
+    final sortedUnits = DispatchAvailabilityService.evaluateFleet(
+      vehicles: vehicles,
+      trips: trips,
+      selectedDriver: driver,
+    );
+    final habitual = sortedUnits.where((u) => u.isHabitual && !u.isBlocked).firstOrNull;
+    final chosenPlate = habitual?.vehicle.patente ?? _selectedTractorPlate;
+    final sortedTrailers = DispatchAvailabilityService.sortTrailersForTractor(
+      vehicles: vehicles,
+      selectedTractorPlate: chosenPlate,
+    );
+    final linkedTrailer = sortedTrailers
+        .where((r) =>
+            chosenPlate != null &&
+            r.tractoVinculadoPatente?.toUpperCase() == chosenPlate.toUpperCase())
+        .firstOrNull;
+
+    setState(() {
+      _selectedDriverId = driver.uid;
+      if (chosenPlate != null) _selectedTractorPlate = chosenPlate;
+      if (linkedTrailer != null) _selectedTrailerPlate = linkedTrailer.patente;
+    });
+  }
+
+  void _resetForm() {
+    setState(() {
+      _selectedClientId = null;
+      _selectedTramoId = null;
+      _selectedDriverId = null;
+      _selectedTractorPlate = null;
+      _selectedTrailerPlate = null;
+      _tramoComisionFija = null;
+      _originCtrl.clear();
+      _clientPlantaCtrl.clear();
+      _destinationCtrl.clear();
+      _containerCtrl.clear();
+      _guideCtrl.clear();
+      _tarifaCtrl.clear();
+      for (final c in _paradaCtrls) {
+        c.dispose();
+      }
+      _paradaCtrls.clear();
+      _fechaProgramada = DateTime.now();
+    });
+  }
+
+  ({String tipo, double? porcentaje, double monto, String chipLabel}) _computeCommissionPreview({
+    required double tarifa,
+    required CompanyConfigModel? config,
+    required UserModel? driver,
+  }) {
+    final safeConfig = config ?? CompanyConfigModel(idEmpresa: '');
+    final dummyTrip = TripModel(
+      id: 'preview',
+      idEmpresa: safeConfig.idEmpresa,
+      idChofer: driver?.uid ?? '',
+      idJornada: '',
+      origin: _originCtrl.text.trim(),
+      destination: _destinationCtrl.text.trim(),
+      status: 'En Ruta',
+      startDate: _fechaProgramada,
+      cargoType: 'completo',
+      client: _clientPlantaCtrl.text.trim(),
+      mandante: _clientPlantaCtrl.text.trim(),
+      value: tarifa,
+      billingType: 'OS',
+      comments: '',
+    );
+    final monto = ChileanFinancialCalculator.resolveTripCommission(
+      trip: dummyTrip,
+      config: safeConfig,
+      driver: driver,
+      tramoComisionFija: _tramoComisionFija,
+    );
+
+    if (_tramoComisionFija != null && _tramoComisionFija! > 0) {
+      return (tipo: 'fijo_tramo', porcentaje: null, monto: monto, chipLabel: 'Fijo Tramo');
+    }
+    if (driver?.tipoComision == 'sin_comision') {
+      return (tipo: 'sin_comision', porcentaje: 0.0, monto: 0.0, chipLabel: 'Sueldo Fijo');
+    }
+    if (driver?.tipoComision == 'porcentaje_personalizado' &&
+        driver?.porcentajeComisionPersonalizado != null) {
+      final p = driver!.porcentajeComisionPersonalizado!;
+      return (
+        tipo: 'porcentaje_conductor',
+        porcentaje: p,
+        monto: monto,
+        chipLabel: '${p.toStringAsFixed(p % 1 == 0 ? 0 : 1)}% Chofer',
+      );
+    }
+    final p = safeConfig.porcentajeComision;
+    return (
+      tipo: 'porcentaje_empresa',
+      porcentaje: p,
+      monto: monto,
+      chipLabel: '${p.toStringAsFixed(p % 1 == 0 ? 0 : 1)}% Global',
+    );
+  }
+
+  bool _canDispatch({
+    required DriverAvailabilityStatus? selectedDriverStatus,
+    required FleetUnitStatus? selectedUnitStatus,
+  }) {
+    if (_isSubmitting) return false;
+    if (_clientPlantaCtrl.text.trim().isEmpty || _destinationCtrl.text.trim().isEmpty) return false;
+    if (_selectedDriverId == null || _selectedTractorPlate == null) return false;
+    if (selectedDriverStatus == null || selectedDriverStatus.bloqueado) return false;
+    if (selectedUnitStatus == null || selectedUnitStatus.isBlocked) return false;
+
+    final isFuture = _fechaProgramada.isAfter(DateTime.now().add(const Duration(minutes: 15)));
+    if (selectedUnitStatus.isEnRuta && !isFuture) return false;
+
+    final tarifa = double.tryParse(_tarifaCtrl.text.replaceAll('.', '').replaceAll(',', '.')) ?? 0.0;
+    if (tarifa <= 0) return false;
+
+    if (_tipoOperacion == 'importacion') {
+      final cont = _containerCtrl.text.trim().toUpperCase();
+      if (!_iso6346Regex.hasMatch(cont) || _guideCtrl.text.trim().isEmpty) return false;
+    } else if (_tipoOperacion == 'carga_general') {
+      if (_guideCtrl.text.trim().isEmpty) return false;
+    }
+    return true;
+  }
+
+  Future<void> _submitDispatch({
+    required String idEmpresa,
+    required bool asDraft,
+    required CompanyConfigModel? config,
+    required UserModel? driver,
+    required ClientTariffModel? client,
+  }) async {
+    setState(() => _isSubmitting = true);
+    try {
+      final tarifa = double.tryParse(_tarifaCtrl.text.replaceAll('.', '').replaceAll(',', '.')) ?? 0.0;
+      final preview = _computeCommissionPreview(tarifa: tarifa, config: config, driver: driver);
+      final paradas = _paradaCtrls.map((c) => c.text.trim()).where((s) => s.isNotEmpty).toList();
+      final docId = const Uuid().v4();
+
+      final trip = TripModel(
+        id: docId,
+        idEmpresa: idEmpresa,
+        idChofer: _selectedDriverId ?? '',
+        idJornada: '',
+        origin: _originCtrl.text.trim().isNotEmpty ? _originCtrl.text.trim() : 'BASE',
+        destination: _destinationCtrl.text.trim(),
+        puntoDescarga: _destinationCtrl.text.trim(),
+        status: asDraft ? 'Borrador' : 'Programado',
+        startDate: _fechaProgramada,
+        cargoType: _tipoOperacion == 'carga_general' ? 'suelta' : 'completo',
+        containerNumber: _containerCtrl.text.trim().isNotEmpty ? _containerCtrl.text.trim().toUpperCase() : null,
+        guideNumber: _guideCtrl.text.trim().isNotEmpty ? _guideCtrl.text.trim() : null,
+        client: _clientPlantaCtrl.text.trim(),
+        mandante: client?.razonSocial ?? _clientPlantaCtrl.text.trim(),
+        value: tarifa,
+        tarifaFlete: tarifa,
+        billingType: 'OS',
+        comments: '',
+        vehicleId: _selectedTractorPlate,
+        patenteRemolque: _selectedTrailerPlate,
+        hitoActual: asDraft ? 'Borrador' : 'Asignado',
+        paradasIntermedias: paradas.isNotEmpty ? paradas : null,
+        origenRegistro: 'web_despacho',
+        tipoOperacion: _tipoOperacion,
+        fechaProgramada: _fechaProgramada,
+        comisionTipoAplicado: preview.tipo,
+        comisionPorcentajeAplicado: preview.porcentaje,
+        comisionMontoCalculado: preview.monto,
+      );
+
+      await FirebaseFirestore.instance.collection('viajes').doc(docId).set(trip.toMap());
+
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+              asDraft
+                  ? 'Borrador de despacho guardado correctamente.'
+                  : 'Servicio asignado y enviado a cabina (${_selectedTractorPlate ?? ''}).',
+            ),
+            backgroundColor: const Color(0xFF059669),
+          ),
+        );
+        _resetForm();
+      }
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Error al despachar servicio: $e'), backgroundColor: Colors.red),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _isSubmitting = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final user = ref.watch(currentUserProfileProvider).value;
+    if (user == null || user.idEmpresa.isEmpty) {
+      return Center(child: CircularProgressIndicator(color: context.palette.accent));
+    }
+
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final bgCanvas = isDark ? context.palette.bgCanvas : const Color(0xFFF6F5F2);
+    final cardBg = isDark ? context.palette.bgSurface : const Color(0xFFFFFFFF);
+    final cardBorder = isDark ? context.palette.borderSubtle : const Color(0xFFE5E2DC);
+    final titleColor = isDark ? context.palette.textPrimary : const Color(0xFF1C1917);
+
+    final vehicles = ref.watch(adminVehiclesProvider).value ?? const <VehicleModel>[];
+    final drivers = ref.watch(choferesProvider).value ?? const <UserModel>[];
+    final config = ref.watch(companyConfigProvider).value;
+    final exigirArt25BisEstricto = config?.extras['exigirArt25BisEstricto'] as bool? ?? false;
+
+    final clientsStream = FirebaseFirestore.instance
+        .collection('clientes')
+        .where('idEmpresa', isEqualTo: user.idEmpresa)
+        .snapshots();
+    final shiftsStream = FirebaseFirestore.instance
+        .collection('jornadas')
+        .where('idEmpresa', isEqualTo: user.idEmpresa)
+        .limit(150)
+        .snapshots();
+    final tripsStream = FirebaseFirestore.instance
+        .collection('viajes')
+        .where('idEmpresa', isEqualTo: user.idEmpresa)
+        .limit(150)
+        .snapshots();
+
+    return Container(
+      color: bgCanvas,
+      padding: const EdgeInsets.all(20),
+      child: StreamBuilder<QuerySnapshot<Map<String, dynamic>>>(
+        stream: clientsStream,
+        builder: (context, clientsSnap) {
+          final clients = (clientsSnap.data?.docs ?? const [])
+              .map((d) => ClientTariffModel.fromMap(d.data(), d.id))
+              .toList()
+            ..sort((a, b) => a.razonSocial.toLowerCase().compareTo(b.razonSocial.toLowerCase()));
+
+          return StreamBuilder<QuerySnapshot<Map<String, dynamic>>>(
+            stream: shiftsStream,
+            builder: (context, shiftsSnap) {
+              final shifts = (shiftsSnap.data?.docs ?? const [])
+                  .map((d) => ShiftModel.fromMap(d.data(), d.id))
+                  .toList();
+
+              return StreamBuilder<QuerySnapshot<Map<String, dynamic>>>(
+                stream: tripsStream,
+                builder: (context, tripsSnap) {
+                  final trips = (tripsSnap.data?.docs ?? const [])
+                      .map((d) => TripModel.fromMap(d.data(), d.id))
+                      .toList();
+
+                  final selectedDriver = drivers.where((d) => d.uid == _selectedDriverId).firstOrNull;
+                  final fleetStatuses = DispatchAvailabilityService.evaluateFleet(
+                    vehicles: vehicles,
+                    trips: trips,
+                    selectedDriver: selectedDriver,
+                  );
+                  final driverStatuses = DispatchAvailabilityService.evaluateDrivers(
+                    drivers: drivers,
+                    shifts: shifts,
+                    fechaProgramada: _fechaProgramada,
+                    exigirArt25BisEstricto: exigirArt25BisEstricto,
+                  );
+                  final trailers = DispatchAvailabilityService.sortTrailersForTractor(
+                    vehicles: vehicles,
+                    selectedTractorPlate: _selectedTractorPlate,
+                  );
+
+                  final selectedDriverStatus =
+                      driverStatuses.where((d) => d.driver.uid == _selectedDriverId).firstOrNull;
+                  final selectedUnitStatus =
+                      fleetStatuses.where((f) => f.vehicle.patente == _selectedTractorPlate).firstOrNull;
+                  final selectedClient =
+                      clients.where((c) => c.id == _selectedClientId).firstOrNull;
+
+                  final isWide = MediaQuery.of(context).size.width >= 1180;
+
+                  final leftCol = _buildLeftColumn(
+                    context: context,
+                    cardBg: cardBg,
+                    cardBorder: cardBorder,
+                    titleColor: titleColor,
+                    fleetStatuses: fleetStatuses,
+                    driverStatuses: driverStatuses,
+                    vehicles: vehicles,
+                    trips: trips,
+                  );
+                  final centerCol = _buildCenterColumn(
+                    context: context,
+                    idEmpresa: user.idEmpresa,
+                    cardBg: cardBg,
+                    cardBorder: cardBorder,
+                    titleColor: titleColor,
+                    clients: clients,
+                    selectedClient: selectedClient,
+                    fleetStatuses: fleetStatuses,
+                    driverStatuses: driverStatuses,
+                    trailers: trailers,
+                    selectedDriverStatus: selectedDriverStatus,
+                    selectedUnitStatus: selectedUnitStatus,
+                    config: config,
+                    vehicles: vehicles,
+                    trips: trips,
+                  );
+                  final rightCol = _buildRightColumn(
+                    context: context,
+                    cardBg: cardBg,
+                    cardBorder: cardBorder,
+                    titleColor: titleColor,
+                    trips: trips,
+                    drivers: drivers,
+                    config: config,
+                    selectedDriver: selectedDriver,
+                  );
+
+                  if (!isWide) {
+                    return ListView(
+                      children: [
+                        SizedBox(height: 460, child: leftCol),
+                        const SizedBox(height: 16),
+                        centerCol,
+                        const SizedBox(height: 16),
+                        SizedBox(height: 520, child: rightCol),
+                      ],
+                    );
+                  }
+
+                  return Row(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      SizedBox(width: 315, child: leftCol),
+                      const SizedBox(width: 16),
+                      Expanded(flex: 5, child: centerCol),
+                      const SizedBox(width: 16),
+                      Expanded(flex: 4, child: rightCol),
+                    ],
+                  );
+                },
+              );
+            },
+          );
+        },
+      ),
+    );
+  }
+
+  Widget _buildLeftColumn({
+    required BuildContext context,
+    required Color cardBg,
+    required Color cardBorder,
+    required Color titleColor,
+    required List<FleetUnitStatus> fleetStatuses,
+    required List<DriverAvailabilityStatus> driverStatuses,
+    required List<VehicleModel> vehicles,
+    required List<TripModel> trips,
+  }) {
+    return Container(
+      decoration: BoxDecoration(
+        color: cardBg,
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(color: cardBorder),
+      ),
+      child: Column(
+        children: [
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 16, 16, 12),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  'Flota y Conductores',
+                  style: TextStyle(color: titleColor, fontSize: 16, fontWeight: FontWeight.bold),
+                ),
+                const SizedBox(height: 12),
+                Row(
+                  children: [
+                    Expanded(
+                      child: _tabButton(
+                        context,
+                        label: 'Camiones (${fleetStatuses.length})',
+                        active: _leftTab == 0,
+                        onTap: () => setState(() => _leftTab = 0),
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: _tabButton(
+                        context,
+                        label: 'Conductores (${driverStatuses.length})',
+                        active: _leftTab == 1,
+                        onTap: () => setState(() => _leftTab = 1),
+                      ),
+                    ),
+                  ],
+                ),
+              ],
+            ),
+          ),
+          Divider(color: cardBorder, height: 1),
+          Expanded(
+            child: _leftTab == 0
+                ? ListView.separated(
+                    padding: const EdgeInsets.all(12),
+                    itemCount: fleetStatuses.length,
+                    separatorBuilder: (_, _) => const SizedBox(height: 8),
+                    itemBuilder: (ctx, i) => _buildUnitCard(ctx, fleetStatuses[i], cardBorder, titleColor),
+                  )
+                : ListView.separated(
+                    padding: const EdgeInsets.all(12),
+                    itemCount: driverStatuses.length,
+                    separatorBuilder: (_, _) => const SizedBox(height: 8),
+                    itemBuilder: (ctx, i) => _buildDriverCard(
+                      ctx,
+                      driverStatuses[i],
+                      cardBorder,
+                      titleColor,
+                      vehicles,
+                      trips,
+                    ),
+                  ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildUnitCard(
+    BuildContext context,
+    FleetUnitStatus unit,
+    Color cardBorder,
+    Color titleColor,
+  ) {
+    final isSelected = _selectedTractorPlate == unit.vehicle.patente;
+    final (badgeText, badgeColor, badgeBg) = switch (unit.status) {
+      FleetUnitAvailabilityStatus.disponible => (
+          'DISPONIBLE',
+          const Color(0xFF059669),
+          const Color(0xFF059669).withValues(alpha: 0.12),
+        ),
+      FleetUnitAvailabilityStatus.enRuta => (
+          'EN RUTA',
+          const Color(0xFF2563EB),
+          const Color(0xFF2563EB).withValues(alpha: 0.12),
+        ),
+      FleetUnitAvailabilityStatus.enTaller => (
+          'EN TALLER',
+          context.palette.dangerText,
+          context.palette.dangerSoft,
+        ),
+    };
+
+    return InkWell(
+      borderRadius: BorderRadius.circular(12),
+      onTap: unit.isBlocked
+          ? null
+          : () => setState(() => _selectedTractorPlate = unit.vehicle.patente),
+      child: Container(
+        padding: const EdgeInsets.all(12),
+        decoration: BoxDecoration(
+          color: isSelected ? context.palette.accentSoft : context.palette.bgSurfaceElevated,
+          borderRadius: BorderRadius.circular(12),
+          border: Border.all(
+            color: isSelected ? const Color(0xFFD97706) : cardBorder,
+            width: isSelected ? 1.5 : 1.0,
+          ),
+        ),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+              children: [
+                Text(
+                  unit.vehicle.patente,
+                  style: TextStyle(
+                    color: titleColor,
+                    fontSize: 15,
+                    fontWeight: FontWeight.w900,
+                    letterSpacing: 1.1,
+                  ),
+                ),
+                Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
+                  decoration: BoxDecoration(color: badgeBg, borderRadius: BorderRadius.circular(6)),
+                  child: Text(
+                    badgeText,
+                    style: TextStyle(color: badgeColor, fontSize: 10, fontWeight: FontWeight.bold),
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 4),
+            Text(
+              [unit.vehicle.marca, unit.vehicle.modelo, if (unit.vehicle.anio != null) '${unit.vehicle.anio}']
+                  .whereType<String>()
+                  .join(' '),
+              style: TextStyle(color: context.palette.textSecondary, fontSize: 12),
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+            ),
+            if (unit.isHabitual) ...[
+              const SizedBox(height: 4),
+              Text(
+                '★ Unidad habitual del conductor',
+                style: TextStyle(color: context.palette.accentText, fontSize: 11, fontWeight: FontWeight.w600),
+              ),
+            ],
+            if (unit.activeTrip != null) ...[
+              const SizedBox(height: 6),
+              Text(
+                '${unit.activeTrip!.client} → ${unit.activeTrip!.destination}',
+                style: TextStyle(color: titleColor, fontSize: 11.5, fontWeight: FontWeight.w600),
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+              ),
+              Text(
+                'Hito: ${unit.activeTrip!.hitoActual ?? 'En Ruta'}',
+                style: TextStyle(color: context.palette.textSecondary, fontSize: 11),
+              ),
+              const SizedBox(height: 6),
+              Align(
+                alignment: Alignment.centerRight,
+                child: TextButton.icon(
+                  style: TextButton.styleFrom(
+                    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                    minimumSize: Size.zero,
+                    tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                  ),
+                  onPressed: () {
+                    ref.read(selectedControlTowerPlateProvider.notifier).state = unit.vehicle.patente;
+                    widget.onOpenControlTower?.call();
+                  },
+                  icon: const Icon(Icons.satellite_alt_outlined, size: 14),
+                  label: const Text('Ver en Torre de Control', style: TextStyle(fontSize: 11)),
+                ),
+              ),
+            ],
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildDriverCard(
+    BuildContext context,
+    DriverAvailabilityStatus st,
+    Color cardBorder,
+    Color titleColor,
+    List<VehicleModel> vehicles,
+    List<TripModel> trips,
+  ) {
+    final isSelected = _selectedDriverId == st.driver.uid;
+    final (badgeText, badgeColor, badgeBg) = st.bloqueadoPorAusencia
+        ? ('AUSENTE', context.palette.dangerText, context.palette.dangerSoft)
+        : st.tieneAdvertencia
+            ? (
+                st.bloqueadoPorNorma ? 'BLOQ. ART.25' : 'ALERTA ART.25',
+                const Color(0xFFD97706),
+                const Color(0xFFF59E0B).withValues(alpha: 0.14),
+              )
+            : (
+                'DISPONIBLE',
+                const Color(0xFF059669),
+                const Color(0xFF059669).withValues(alpha: 0.12),
+              );
+
+    return InkWell(
+      borderRadius: BorderRadius.circular(12),
+      onTap: st.bloqueado ? null : () => _selectDriver(st.driver, vehicles, trips),
+      child: Container(
+        padding: const EdgeInsets.all(12),
+        decoration: BoxDecoration(
+          color: isSelected ? context.palette.accentSoft : context.palette.bgSurfaceElevated,
+          borderRadius: BorderRadius.circular(12),
+          border: Border.all(
+            color: isSelected ? const Color(0xFFD97706) : cardBorder,
+            width: isSelected ? 1.5 : 1.0,
+          ),
+        ),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+              children: [
+                Expanded(
+                  child: Text(
+                    st.driver.nombre,
+                    style: TextStyle(color: titleColor, fontWeight: FontWeight.bold, fontSize: 13.5),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                ),
+                const SizedBox(width: 6),
+                Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
+                  decoration: BoxDecoration(color: badgeBg, borderRadius: BorderRadius.circular(6)),
+                  child: Text(
+                    badgeText,
+                    style: TextStyle(color: badgeColor, fontSize: 9.5, fontWeight: FontWeight.bold),
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 4),
+            Text(
+              'Mes: ${st.horasMes.toStringAsFixed(0)}h · Cont.: ${st.diasContinuos}d'
+              '${st.driver.patenteAsignada != null ? ' · ${st.driver.patenteAsignada}' : ''}',
+              style: TextStyle(color: context.palette.textSecondary, fontSize: 11),
+            ),
+            if (st.bloqueadoPorAusencia) ...[
+              const SizedBox(height: 4),
+              Text(
+                '${st.motivoAusencia ?? 'Ausencia'}'
+                '${st.fechaRetorno != null ? ' · Retorno ${DateFormat('dd/MM').format(st.fechaRetorno!)}' : ''}',
+                style: TextStyle(color: context.palette.dangerText, fontSize: 11, fontWeight: FontWeight.w600),
+              ),
+            ] else if (st.tieneAdvertencia) ...[
+              const SizedBox(height: 4),
+              Text(
+                st.advertencias.join(' · '),
+                style: TextStyle(color: context.palette.accentText, fontSize: 10.5),
+              ),
+            ],
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildCenterColumn({
+    required BuildContext context,
+    required String idEmpresa,
+    required Color cardBg,
+    required Color cardBorder,
+    required Color titleColor,
+    required List<ClientTariffModel> clients,
+    required ClientTariffModel? selectedClient,
+    required List<FleetUnitStatus> fleetStatuses,
+    required List<DriverAvailabilityStatus> driverStatuses,
+    required List<VehicleModel> trailers,
+    required DriverAvailabilityStatus? selectedDriverStatus,
+    required FleetUnitStatus? selectedUnitStatus,
+    required CompanyConfigModel? config,
+    required List<VehicleModel> vehicles,
+    required List<TripModel> trips,
+  }) {
+    final tarifa = double.tryParse(_tarifaCtrl.text.replaceAll('.', '').replaceAll(',', '.')) ?? 0.0;
+    final preview = _computeCommissionPreview(
+      tarifa: tarifa,
+      config: config,
+      driver: selectedDriverStatus?.driver,
+    );
+    final canDispatch = _canDispatch(
+      selectedDriverStatus: selectedDriverStatus,
+      selectedUnitStatus: selectedUnitStatus,
+    );
+
+    return Container(
+      decoration: BoxDecoration(
+        color: cardBg,
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(color: cardBorder),
+      ),
+      child: ListView(
+        padding: const EdgeInsets.all(20),
+        children: [
+          Text(
+            'Nueva Asignación de Servicio',
+            style: TextStyle(color: titleColor, fontSize: 20, fontWeight: FontWeight.bold),
+          ),
+          const SizedBox(height: 4),
+          Text(
+            'Asigna cliente, tramo, unidad, rampla y estampa la comisión antes de enviar a cabina.',
+            style: TextStyle(color: context.palette.textSecondary, fontSize: 12.5),
+          ),
+          const SizedBox(height: 16),
+
+          // Tipo de Operación
+          Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            children: [
+              _opChip('Importación', 'importacion'),
+              _opChip('Exportación', 'exportacion'),
+              _opChip('Carga General', 'carga_general'),
+            ],
+          ),
+          if (_tipoOperacion == 'exportacion') ...[
+            const SizedBox(height: 10),
+            Container(
+              padding: const EdgeInsets.all(10),
+              decoration: BoxDecoration(
+                color: context.palette.infoSoft,
+                borderRadius: BorderRadius.circular(10),
+                border: Border.all(color: context.palette.infoText.withValues(alpha: 0.35)),
+              ),
+              child: Row(
+                children: [
+                  Icon(Icons.info_outline, size: 16, color: context.palette.infoText),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Text(
+                      'Contenedor y Guía quedarán pendientes para ingreso en cabina',
+                      style: TextStyle(color: context.palette.infoText, fontSize: 12, fontWeight: FontWeight.w600),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ],
+
+          const SizedBox(height: 16),
+          // Cliente y Tramo Contratado
+          Row(
+            children: [
+              Expanded(
+                child: DropdownButtonFormField<String?>(
+                  initialValue: clients.any((c) => c.id == _selectedClientId) ? _selectedClientId : null,
+                  dropdownColor: cardBg,
+                  style: TextStyle(color: titleColor, fontSize: 13),
+                  decoration: _deco(context, 'Cliente (Tarifario opcional)'),
+                  items: [
+                    const DropdownMenuItem<String?>(value: null, child: Text('Ingreso manual')),
+                    ...clients.map(
+                      (c) => DropdownMenuItem<String?>(
+                        value: c.id,
+                        child: Text(c.razonSocial, overflow: TextOverflow.ellipsis),
+                      ),
+                    ),
+                  ],
+                  onChanged: (v) {
+                    setState(() {
+                      _selectedClientId = v;
+                      _selectedTramoId = null;
+                      _tramoComisionFija = null;
+                      final cli = clients.where((c) => c.id == v).firstOrNull;
+                      if (cli != null && _clientPlantaCtrl.text.trim().isEmpty) {
+                        _clientPlantaCtrl.text = cli.razonSocial;
+                      }
+                    });
+                  },
+                ),
+              ),
+              const SizedBox(width: 10),
+              Expanded(
+                child: DropdownButtonFormField<String?>(
+                  initialValue: selectedClient?.tramosContratados.any((t) => t.id == _selectedTramoId) == true
+                      ? _selectedTramoId
+                      : null,
+                  dropdownColor: cardBg,
+                  style: TextStyle(color: titleColor, fontSize: 13),
+                  decoration: _deco(context, 'Tramo Contratado'),
+                  items: [
+                    const DropdownMenuItem<String?>(value: null, child: Text('Seleccionar tramo...')),
+                    ...(selectedClient?.tramosContratados ?? const <ContractedRouteTariff>[]).map(
+                      (t) => DropdownMenuItem<String?>(
+                        value: t.id,
+                        child: Text('${t.nombreTramo} (\$${_clp.format(t.tarifaFlete)})',
+                            overflow: TextOverflow.ellipsis),
+                      ),
+                    ),
+                  ],
+                  onChanged: (v) {
+                    if (v == null || selectedClient == null) return;
+                    final tramo = selectedClient.tramosContratados.where((t) => t.id == v).firstOrNull;
+                    if (tramo != null) _applyTramo(selectedClient, tramo);
+                  },
+                ),
+              ),
+            ],
+          ),
+
+          const SizedBox(height: 12),
+          Row(
+            children: [
+              Expanded(child: _txt(context, _originCtrl, 'Origen')),
+              const SizedBox(width: 10),
+              Expanded(child: _txt(context, _clientPlantaCtrl, 'Cliente / Planta *')),
+            ],
+          ),
+          const SizedBox(height: 10),
+          _txt(context, _destinationCtrl, 'Destino Final *'),
+
+          // Paradas intermedias dinámicas
+          const SizedBox(height: 8),
+          for (int i = 0; i < _paradaCtrls.length; i++) ...[
+            Padding(
+              padding: const EdgeInsets.only(bottom: 8),
+              child: Row(
+                children: [
+                  Expanded(child: _txt(context, _paradaCtrls[i], 'Parada Intermedia #${i + 1}')),
+                  IconButton(
+                    icon: Icon(Icons.close, size: 18, color: context.palette.dangerText),
+                    onPressed: () {
+                      setState(() {
+                        _paradaCtrls[i].dispose();
+                        _paradaCtrls.removeAt(i);
+                      });
+                    },
+                  ),
+                ],
+              ),
+            ),
+          ],
+          Align(
+            alignment: Alignment.centerLeft,
+            child: TextButton.icon(
+              onPressed: () => setState(() => _paradaCtrls.add(TextEditingController())),
+              icon: const Icon(Icons.add_location_alt_outlined, size: 16),
+              label: const Text('+ Agregar Parada Intermedia', style: TextStyle(fontSize: 12)),
+            ),
+          ),
+
+          // Contenedor / Guía / Tarifa
+          const SizedBox(height: 8),
+          Row(
+            children: [
+              if (_tipoOperacion == 'importacion') ...[
+                Expanded(
+                  child: _txt(
+                    context,
+                    _containerCtrl,
+                    'Contenedor ISO 6346 *',
+                    hint: 'ABCD1234567',
+                    uppercase: true,
+                  ),
+                ),
+                const SizedBox(width: 10),
+              ],
+              if (_tipoOperacion != 'exportacion') ...[
+                Expanded(
+                  child: _txt(
+                    context,
+                    _guideCtrl,
+                    _tipoOperacion == 'importacion' ? 'N° Guía *' : 'N° Guía / Documento *',
+                  ),
+                ),
+                const SizedBox(width: 10),
+              ],
+              Expanded(
+                child: _txt(context, _tarifaCtrl, 'Tarifa Flete (\$) *', isNumber: true),
+              ),
+            ],
+          ),
+
+          // Fecha/Hora y Asignación Conductor/Unidad/Rampla
+          const SizedBox(height: 14),
+          Row(
+            children: [
+              Expanded(
+                child: InkWell(
+                  borderRadius: BorderRadius.circular(10),
+                  onTap: () async {
+                    final date = await showDatePicker(
+                      context: context,
+                      initialDate: _fechaProgramada,
+                      firstDate: DateTime.now().subtract(const Duration(days: 7)),
+                      lastDate: DateTime.now().add(const Duration(days: 90)),
+                    );
+                    if (date == null || !context.mounted) return;
+                    final time = await showTimePicker(
+                      context: context,
+                      initialTime: TimeOfDay.fromDateTime(_fechaProgramada),
+                    );
+                    if (time != null) {
+                      setState(() {
+                        _fechaProgramada = DateTime(date.year, date.month, date.day, time.hour, time.minute);
+                      });
+                    }
+                  },
+                  child: InputDecorator(
+                    decoration: _deco(context, 'Fecha y Hora Programada'),
+                    child: Text(
+                      DateFormat('dd/MM/yyyy · HH:mm').format(_fechaProgramada),
+                      style: TextStyle(color: titleColor, fontSize: 13, fontWeight: FontWeight.w600),
+                    ),
+                  ),
+                ),
+              ),
+              const SizedBox(width: 10),
+              Expanded(
+                child: DropdownButtonFormField<String?>(
+                  initialValue: driverStatuses.any((d) => d.driver.uid == _selectedDriverId)
+                      ? _selectedDriverId
+                      : null,
+                  dropdownColor: cardBg,
+                  style: TextStyle(color: titleColor, fontSize: 13),
+                  decoration: _deco(context, 'Conductor *'),
+                  items: driverStatuses.map((st) {
+                    final suffix = st.bloqueadoPorAusencia
+                        ? ' [AUSENTE]'
+                        : st.bloqueadoPorNorma
+                            ? ' [BLOQ. ART.25]'
+                            : st.tieneAdvertencia
+                                ? ' [⚠ ART.25]'
+                                : '';
+                    return DropdownMenuItem<String?>(
+                      value: st.driver.uid,
+                      enabled: !st.bloqueado,
+                      child: Text(
+                        '${st.driver.nombre}$suffix',
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          color: st.bloqueado ? context.palette.textMuted : titleColor,
+                        ),
+                      ),
+                    );
+                  }).toList(),
+                  onChanged: (v) {
+                    if (v == null) return;
+                    final drv = driverStatuses.where((d) => d.driver.uid == v).firstOrNull?.driver;
+                    if (drv != null) _selectDriver(drv, vehicles, trips);
+                  },
+                ),
+              ),
+            ],
+          ),
+
+          const SizedBox(height: 12),
+          Row(
+            children: [
+              Expanded(
+                child: DropdownButtonFormField<String?>(
+                  initialValue: fleetStatuses.any((f) => f.vehicle.patente == _selectedTractorPlate)
+                      ? _selectedTractorPlate
+                      : null,
+                  dropdownColor: cardBg,
+                  style: TextStyle(color: titleColor, fontSize: 13),
+                  decoration: _deco(context, 'Unidad Asignada (Tracto) *'),
+                  items: fleetStatuses.map((f) {
+                    final tag = f.isHabitual
+                        ? ' ★ Habitual'
+                        : f.isEnRuta
+                            ? ' [En Ruta]'
+                            : f.isBlocked
+                                ? ' [En Taller]'
+                                : '';
+                    return DropdownMenuItem<String?>(
+                      value: f.vehicle.patente,
+                      enabled: !f.isBlocked,
+                      child: Text(
+                        '${f.vehicle.patente}$tag',
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(color: f.isBlocked ? context.palette.textMuted : titleColor),
+                      ),
+                    );
+                  }).toList(),
+                  onChanged: (v) => setState(() => _selectedTractorPlate = v),
+                ),
+              ),
+              const SizedBox(width: 10),
+              Expanded(
+                child: DropdownButtonFormField<String?>(
+                  initialValue: trailers.any((r) => r.patente == _selectedTrailerPlate)
+                      ? _selectedTrailerPlate
+                      : null,
+                  dropdownColor: cardBg,
+                  style: TextStyle(color: titleColor, fontSize: 13),
+                  decoration: _deco(context, 'Semirremolque / Rampla'),
+                  items: [
+                    const DropdownMenuItem<String?>(value: null, child: Text('Sin rampla asignada')),
+                    ...trailers.map((r) {
+                      final isLinked = _selectedTractorPlate != null &&
+                          r.tractoVinculadoPatente?.toUpperCase() == _selectedTractorPlate!.toUpperCase();
+                      final tag = isLinked
+                          ? ' ★ Vinculada'
+                          : (r.tractoVinculadoPatente == null ? ' · Pool' : '');
+                      return DropdownMenuItem<String?>(
+                        value: r.patente,
+                        child: Text(
+                          '${r.patente} (${r.subtipoRampla ?? 'Rampla'})$tag',
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                      );
+                    }),
+                  ],
+                  onChanged: (v) => setState(() => _selectedTrailerPlate = v),
+                ),
+              ),
+            ],
+          ),
+
+          // Vista previa y estampado de Comisión
+          const SizedBox(height: 16),
+          Container(
+            padding: const EdgeInsets.all(14),
+            decoration: BoxDecoration(
+              color: context.palette.bgSurfaceElevated,
+              borderRadius: BorderRadius.circular(12),
+              border: Border.all(color: cardBorder),
+            ),
+            child: Row(
+              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+              children: [
+                Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      'Comisión Estimada (Snapshot al Despachar)',
+                      style: TextStyle(color: context.palette.textSecondary, fontSize: 11.5),
+                    ),
+                    const SizedBox(height: 4),
+                    Text(
+                      '\$${_clp.format(preview.monto)}',
+                      style: TextStyle(
+                        color: titleColor,
+                        fontSize: 18,
+                        fontWeight: FontWeight.bold,
+                        fontFeatures: const [FontFeature.tabularFigures()],
+                      ),
+                    ),
+                  ],
+                ),
+                Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+                  decoration: BoxDecoration(
+                    color: context.palette.accentSoft,
+                    borderRadius: BorderRadius.circular(8),
+                  ),
+                  child: Text(
+                    preview.chipLabel,
+                    style: TextStyle(
+                      color: context.palette.accentText,
+                      fontSize: 11.5,
+                      fontWeight: FontWeight.bold,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+
+          const SizedBox(height: 18),
+          Row(
+            children: [
+              OutlinedButton.icon(
+                style: OutlinedButton.styleFrom(
+                  foregroundColor: titleColor,
+                  side: BorderSide(color: cardBorder),
+                  padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
+                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                ),
+                onPressed: _isSubmitting || _destinationCtrl.text.trim().isEmpty
+                    ? null
+                    : () => _submitDispatch(
+                          idEmpresa: idEmpresa,
+                          asDraft: true,
+                          config: config,
+                          driver: selectedDriverStatus?.driver,
+                          client: selectedClient,
+                        ),
+                icon: const Icon(Icons.save_as_outlined, size: 18),
+                label: const Text('Guardar Borrador'),
+              ),
+              const SizedBox(width: 12),
+              Expanded(
+                child: ElevatedButton.icon(
+                  style: ElevatedButton.styleFrom(
+                    backgroundColor: const Color(0xFFD97706),
+                    foregroundColor: Colors.white,
+                    padding: const EdgeInsets.symmetric(vertical: 14),
+                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                  ),
+                  onPressed: canDispatch
+                      ? () => _submitDispatch(
+                            idEmpresa: idEmpresa,
+                            asDraft: false,
+                            config: config,
+                            driver: selectedDriverStatus?.driver,
+                            client: selectedClient,
+                          )
+                      : null,
+                  icon: _isSubmitting
+                      ? const SizedBox(
+                          width: 16,
+                          height: 16,
+                          child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white),
+                        )
+                      : const Icon(Icons.send_rounded, size: 18),
+                  label: const Text(
+                    'Asignar y Enviar a Cabina',
+                    style: TextStyle(fontWeight: FontWeight.bold),
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildRightColumn({
+    required BuildContext context,
+    required Color cardBg,
+    required Color cardBorder,
+    required Color titleColor,
+    required List<TripModel> trips,
+    required List<UserModel> drivers,
+    required CompanyConfigModel? config,
+    required UserModel? selectedDriver,
+  }) {
+    final dayStart = DateTime(_fechaProgramada.year, _fechaProgramada.month, _fechaProgramada.day);
+    final dayEnd = dayStart.add(const Duration(days: 1));
+    final todayServices = trips.where((t) {
+      final refDate = t.fechaProgramada ?? t.startDate;
+      return !refDate.isBefore(dayStart) && refDate.isBefore(dayEnd);
+    }).toList()
+      ..sort((a, b) => (a.fechaProgramada ?? a.startDate).compareTo(b.fechaProgramada ?? b.startDate));
+
+    final driverNames = {for (final d in drivers) d.uid: d.nombre};
+    final nodes = <String>[
+      if (_originCtrl.text.trim().isNotEmpty) _originCtrl.text.trim() else 'Origen',
+      if (_clientPlantaCtrl.text.trim().isNotEmpty) _clientPlantaCtrl.text.trim() else 'Cliente / Planta',
+      ..._paradaCtrls.map((c) => c.text.trim()).where((s) => s.isNotEmpty),
+      if (_destinationCtrl.text.trim().isNotEmpty) _destinationCtrl.text.trim() else 'Destino Final',
+    ];
+
+    return Column(
+      children: [
+        // Tarjeta superior oscura: resumen visual del corredor
+        Container(
+          width: double.infinity,
+          padding: const EdgeInsets.all(18),
+          decoration: BoxDecoration(
+            color: const Color(0xFF141820),
+            borderRadius: BorderRadius.circular(16),
+            border: Border.all(color: const Color(0xFF232936)),
+          ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              const Row(
+                children: [
+                  Icon(Icons.alt_route_rounded, color: Color(0xFFF59E0B), size: 18),
+                  SizedBox(width: 8),
+                  Text(
+                    'Monitoreo y Corredor de Ruta',
+                    style: TextStyle(color: Colors.white, fontSize: 15, fontWeight: FontWeight.bold),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 12),
+              Wrap(
+                spacing: 6,
+                runSpacing: 6,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                children: [
+                  for (int i = 0; i < nodes.length; i++) ...[
+                    if (i > 0) const Icon(Icons.arrow_forward, size: 13, color: Colors.white38),
+                    Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 5),
+                      decoration: BoxDecoration(
+                        color: i == nodes.length - 1
+                            ? const Color(0xFFF59E0B).withValues(alpha: 0.2)
+                            : Colors.white.withValues(alpha: 0.08),
+                        borderRadius: BorderRadius.circular(8),
+                        border: Border.all(
+                          color: i == nodes.length - 1 ? const Color(0xFFF59E0B) : Colors.white12,
+                        ),
+                      ),
+                      child: Text(
+                        nodes[i],
+                        style: TextStyle(
+                          color: i == nodes.length - 1 ? const Color(0xFFFBBF24) : Colors.white,
+                          fontSize: 11.5,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                    ),
+                  ],
+                ],
+              ),
+              const SizedBox(height: 12),
+              Text(
+                'Unidad: ${_selectedTractorPlate ?? 'Por asignar'}'
+                '${_selectedTrailerPlate != null ? ' + $_selectedTrailerPlate' : ''}'
+                ' · Chofer: ${selectedDriver?.nombre ?? 'Por asignar'}',
+                style: const TextStyle(color: Colors.white70, fontSize: 11.5),
+              ),
+            ],
+          ),
+        ),
+        const SizedBox(height: 14),
+        // Tarjeta inferior: servicios cronológicos del día
+        Expanded(
+          child: Container(
+            width: double.infinity,
+            decoration: BoxDecoration(
+              color: cardBg,
+              borderRadius: BorderRadius.circular(16),
+              border: Border.all(color: cardBorder),
+            ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(16, 14, 16, 12),
+                  child: Row(
+                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                    children: [
+                      Text(
+                        'Servicios del ${DateFormat('dd/MM/yyyy').format(_fechaProgramada)}',
+                        style: TextStyle(color: titleColor, fontSize: 15, fontWeight: FontWeight.bold),
+                      ),
+                      Container(
+                        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                        decoration: BoxDecoration(
+                          color: context.palette.accentSoft,
+                          borderRadius: BorderRadius.circular(8),
+                        ),
+                        child: Text(
+                          '${todayServices.length}',
+                          style: TextStyle(
+                            color: context.palette.accentText,
+                            fontWeight: FontWeight.bold,
+                            fontSize: 12,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                Divider(color: cardBorder, height: 1),
+                Expanded(
+                  child: todayServices.isEmpty
+                      ? Center(
+                          child: Text(
+                            'Sin servicios programados para esta fecha.',
+                            style: TextStyle(color: context.palette.textMuted, fontSize: 13),
+                          ),
+                        )
+                      : ListView.separated(
+                          padding: const EdgeInsets.all(12),
+                          itemCount: todayServices.length,
+                          separatorBuilder: (_, _) => const SizedBox(height: 8),
+                          itemBuilder: (ctx, i) {
+                            final t = todayServices[i];
+                            final refTime = t.fechaProgramada ?? t.startDate;
+                            final fare = t.tarifaFlete ?? t.value;
+                            return Container(
+                              padding: const EdgeInsets.all(12),
+                              decoration: BoxDecoration(
+                                color: context.palette.bgSurfaceElevated,
+                                borderRadius: BorderRadius.circular(12),
+                                border: Border.all(color: cardBorder),
+                              ),
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Row(
+                                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                                    children: [
+                                      Text(
+                                        DateFormat('HH:mm').format(refTime),
+                                        style: TextStyle(
+                                          color: context.palette.accentText,
+                                          fontWeight: FontWeight.bold,
+                                          fontSize: 12,
+                                          fontFeatures: const [FontFeature.tabularFigures()],
+                                        ),
+                                      ),
+                                      Text(
+                                        t.status,
+                                        style: TextStyle(
+                                          color: context.palette.infoText,
+                                          fontSize: 11,
+                                          fontWeight: FontWeight.bold,
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                  const SizedBox(height: 4),
+                                  Text(
+                                    '${t.client} → ${t.destination}',
+                                    style: TextStyle(color: titleColor, fontWeight: FontWeight.bold, fontSize: 13),
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                  ),
+                                  const SizedBox(height: 4),
+                                  Row(
+                                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                                    children: [
+                                      Expanded(
+                                        child: Text(
+                                          '${t.vehicleId ?? 'Sin unidad'} · ${driverNames[t.idChofer] ?? 'Sin chofer'}',
+                                          style: TextStyle(color: context.palette.textSecondary, fontSize: 11.5),
+                                          overflow: TextOverflow.ellipsis,
+                                        ),
+                                      ),
+                                      Text(
+                                        '\$${_clp.format(fare)}',
+                                        style: TextStyle(
+                                          color: const Color(0xFF059669),
+                                          fontWeight: FontWeight.bold,
+                                          fontSize: 12,
+                                          fontFeatures: const [FontFeature.tabularFigures()],
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                ],
+                              ),
+                            );
+                          },
+                        ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _tabButton(BuildContext context, {required String label, required bool active, required VoidCallback onTap}) {
+    return InkWell(
+      borderRadius: BorderRadius.circular(10),
+      onTap: onTap,
+      child: Container(
+        padding: const EdgeInsets.symmetric(vertical: 8),
+        decoration: BoxDecoration(
+          color: active ? context.palette.accentSoft : context.palette.bgSurfaceElevated,
+          borderRadius: BorderRadius.circular(10),
+          border: Border.all(color: active ? const Color(0xFFD97706) : context.palette.borderSubtle),
+        ),
+        child: Center(
+          child: Text(
+            label,
+            style: TextStyle(
+              color: active ? context.palette.accentText : context.palette.textSecondary,
+              fontSize: 11.5,
+              fontWeight: FontWeight.bold,
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _opChip(String label, String value) {
+    final active = _tipoOperacion == value;
+    return ChoiceChip(
+      label: Text(
+        label,
+        style: TextStyle(
+          color: active ? const Color(0xFFD97706) : context.palette.textSecondary,
+          fontWeight: active ? FontWeight.bold : FontWeight.w500,
+          fontSize: 12,
+        ),
+      ),
+      selected: active,
+      selectedColor: context.palette.accentSoft,
+      backgroundColor: context.palette.bgSurfaceElevated,
+      side: BorderSide(color: active ? const Color(0xFFD97706) : context.palette.borderSubtle),
+      onSelected: (_) => setState(() => _tipoOperacion = value),
+    );
+  }
+
+  InputDecoration _deco(BuildContext context, String label, {String? hint}) {
+    return InputDecoration(
+      labelText: label,
+      hintText: hint,
+      labelStyle: TextStyle(color: context.palette.textSecondary, fontSize: 12),
+      filled: true,
+      fillColor: context.palette.bgSurfaceElevated,
+      border: OutlineInputBorder(
+        borderRadius: BorderRadius.circular(10),
+        borderSide: BorderSide(color: context.palette.borderSubtle),
+      ),
+      enabledBorder: OutlineInputBorder(
+        borderRadius: BorderRadius.circular(10),
+        borderSide: BorderSide(color: context.palette.borderSubtle),
+      ),
+      isDense: true,
+    );
+  }
+
+  Widget _txt(
+    BuildContext context,
+    TextEditingController ctrl,
+    String label, {
+    String? hint,
+    bool isNumber = false,
+    bool uppercase = false,
+  }) {
+    return TextField(
+      controller: ctrl,
+      keyboardType: isNumber ? const TextInputType.numberWithOptions(decimal: true) : TextInputType.text,
+      textCapitalization: uppercase ? TextCapitalization.characters : TextCapitalization.none,
+      style: TextStyle(color: context.palette.textPrimary, fontSize: 13),
+      decoration: _deco(context, label, hint: hint),
+      onChanged: (_) => setState(() {}),
+    );
+  }
+}
+

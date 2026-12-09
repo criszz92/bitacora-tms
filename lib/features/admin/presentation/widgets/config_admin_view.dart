@@ -10,6 +10,7 @@ import '../../domain/models/recurring_expense_model.dart';
 import '../../../auth/presentation/providers/auth_provider.dart';
 import '../../../trips/domain/models/vehicle_model.dart';
 import 'csv_importer_dialog.dart';
+import 'commission_rule_banner.dart';
 import '../../../../core/services/app_update_service.dart';
 import 'package:bitacora/core/theme/app_theme.dart';
 
@@ -472,6 +473,10 @@ class _ConfigAdminViewState extends ConsumerState<ConfigAdminView> {
                             _buildTextField(_sueldoMinimoCtrl, 'Sueldo Mínimo Nacional (CLP)', 'Ej: 539000'),
                             SizedBox(height: 16),
                             _buildTextField(_comisionCtrl, 'Comisión por Facturación (%)', 'Ej: 10.0'),
+                            const SizedBox(height: 10),
+                            CommissionRuleBanner(
+                              globalCompanyPercentage: double.tryParse(_comisionCtrl.text.replaceAll(',', '.')),
+                            ),
                             SizedBox(height: 16),
                             Row(
                               children: [

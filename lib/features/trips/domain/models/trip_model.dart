@@ -38,6 +38,20 @@ class TripModel {
   final double? lngInicioTramo;
   final double? kmTramo1;
   final double? kmTramo2;
+  // Snapshot histórico de comisión aplicada al despachar/cerrar el viaje
+  final String? comisionTipoAplicado;       // 'fijo_tramo' | 'porcentaje_conductor' | 'porcentaje_empresa' | 'sin_comision'
+  final double? comisionPorcentajeAplicado;
+  final double? comisionMontoCalculado;
+
+  // Campos de Despacho Central y Relevos
+  final String origenRegistro;              // 'web_despacho' | 'manual_app'
+  final String tipoOperacion;               // 'importacion' | 'exportacion' | 'carga_general'
+  final DateTime? fechaProgramada;
+  final double? tarifaFlete;
+  final String? patenteRemolque;
+  final bool requiereConfirmacionCambio;
+  final DateTime? cambioConfirmadoAt;
+  final List<Map<String, dynamic>>? tramosRelevo;
 
   bool get isOperativo => tipoMovimiento == 'operativo';
   bool get isRetiroAnticipado => tipoMovimiento == 'retiro_anticipado';
@@ -141,6 +155,17 @@ class TripModel {
     this.lngInicioTramo,
     this.kmTramo1,
     this.kmTramo2,
+    this.comisionTipoAplicado,
+    this.comisionPorcentajeAplicado,
+    this.comisionMontoCalculado,
+    this.origenRegistro = 'manual_app',
+    this.tipoOperacion = 'importacion',
+    this.fechaProgramada,
+    this.tarifaFlete,
+    this.patenteRemolque,
+    this.requiereConfirmacionCambio = false,
+    this.cambioConfirmadoAt,
+    this.tramosRelevo,
   });
 
   Map<String, dynamic> toMap() {
@@ -181,6 +206,17 @@ class TripModel {
       if (lngInicioTramo != null) 'lngInicioTramo': lngInicioTramo,
       if (kmTramo1 != null) 'kmTramo1': kmTramo1,
       if (kmTramo2 != null) 'kmTramo2': kmTramo2,
+      if (comisionTipoAplicado != null) 'comisionTipoAplicado': comisionTipoAplicado,
+      if (comisionPorcentajeAplicado != null) 'comisionPorcentajeAplicado': comisionPorcentajeAplicado,
+      if (comisionMontoCalculado != null) 'comisionMontoCalculado': comisionMontoCalculado,
+      'origenRegistro': origenRegistro,
+      'tipoOperacion': tipoOperacion,
+      if (fechaProgramada != null) 'fechaProgramada': fechaProgramada!.toIso8601String(),
+      if (tarifaFlete != null) 'tarifaFlete': tarifaFlete,
+      if (patenteRemolque != null) 'patenteRemolque': patenteRemolque,
+      'requiereConfirmacionCambio': requiereConfirmacionCambio,
+      if (cambioConfirmadoAt != null) 'cambioConfirmadoAt': cambioConfirmadoAt!.toIso8601String(),
+      if (tramosRelevo != null) 'tramosRelevo': tramosRelevo,
     };
   }
 
@@ -223,6 +259,25 @@ class TripModel {
       lngInicioTramo: (map['lngInicioTramo'] as num?)?.toDouble(),
       kmTramo1: (map['kmTramo1'] as num?)?.toDouble(),
       kmTramo2: (map['kmTramo2'] as num?)?.toDouble(),
+      comisionTipoAplicado: map['comisionTipoAplicado'] as String?,
+      comisionPorcentajeAplicado: (map['comisionPorcentajeAplicado'] as num?)?.toDouble(),
+      comisionMontoCalculado: (map['comisionMontoCalculado'] as num?)?.toDouble(),
+      origenRegistro: (map['origenRegistro'] as String?)?.trim().isNotEmpty == true
+          ? (map['origenRegistro'] as String).trim()
+          : 'manual_app',
+      tipoOperacion: (map['tipoOperacion'] as String?)?.trim().isNotEmpty == true
+          ? (map['tipoOperacion'] as String).trim()
+          : 'importacion',
+      fechaProgramada: TmsBackbone.parseNullableDate(map['fechaProgramada']),
+      tarifaFlete: (map['tarifaFlete'] as num?)?.toDouble(),
+      patenteRemolque: map['patenteRemolque'] as String?,
+      requiereConfirmacionCambio: map['requiereConfirmacionCambio'] as bool? ?? false,
+      cambioConfirmadoAt: TmsBackbone.parseNullableDate(map['cambioConfirmadoAt']),
+      tramosRelevo: map['tramosRelevo'] != null
+          ? List<Map<String, dynamic>>.from(
+              (map['tramosRelevo'] as List).whereType<Map>().map((m) => Map<String, dynamic>.from(m)),
+            )
+          : null,
     );
   }
 
@@ -259,6 +314,17 @@ class TripModel {
     String? geocercaDescarga,
     List<Map<String, dynamic>>? tramos,
     List<String>? paradasIntermedias,
+    String? comisionTipoAplicado,
+    double? comisionPorcentajeAplicado,
+    double? comisionMontoCalculado,
+    String? origenRegistro,
+    String? tipoOperacion,
+    DateTime? fechaProgramada,
+    double? tarifaFlete,
+    String? patenteRemolque,
+    bool? requiereConfirmacionCambio,
+    DateTime? cambioConfirmadoAt,
+    List<Map<String, dynamic>>? tramosRelevo,
   }) {
     return TripModel(
       id: id ?? this.id,
@@ -293,6 +359,22 @@ class TripModel {
       geocercaDescarga: geocercaDescarga ?? this.geocercaDescarga,
       tramos: tramos ?? this.tramos,
       paradasIntermedias: paradasIntermedias ?? this.paradasIntermedias,
+      odometroInicioTramo: odometroInicioTramo,
+      latInicioTramo: latInicioTramo,
+      lngInicioTramo: lngInicioTramo,
+      kmTramo1: kmTramo1,
+      kmTramo2: kmTramo2,
+      comisionTipoAplicado: comisionTipoAplicado ?? this.comisionTipoAplicado,
+      comisionPorcentajeAplicado: comisionPorcentajeAplicado ?? this.comisionPorcentajeAplicado,
+      comisionMontoCalculado: comisionMontoCalculado ?? this.comisionMontoCalculado,
+      origenRegistro: origenRegistro ?? this.origenRegistro,
+      tipoOperacion: tipoOperacion ?? this.tipoOperacion,
+      fechaProgramada: fechaProgramada ?? this.fechaProgramada,
+      tarifaFlete: tarifaFlete ?? this.tarifaFlete,
+      patenteRemolque: patenteRemolque ?? this.patenteRemolque,
+      requiereConfirmacionCambio: requiereConfirmacionCambio ?? this.requiereConfirmacionCambio,
+      cambioConfirmadoAt: cambioConfirmadoAt ?? this.cambioConfirmadoAt,
+      tramosRelevo: tramosRelevo ?? this.tramosRelevo,
     );
   }
 }

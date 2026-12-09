@@ -8,6 +8,7 @@ import '../../../trips/domain/models/vehicle_model.dart';
 import '../../domain/models/company_config_model.dart';
 import '../../../auth/presentation/providers/auth_provider.dart';
 import 'package:bitacora/core/theme/app_theme.dart';
+import 'commission_rule_banner.dart';
 
 class ConductoresView extends ConsumerStatefulWidget {
   const ConductoresView({super.key});
@@ -524,6 +525,8 @@ class _DriverEditFormState extends State<_DriverEditForm> {
   DateTime? _ausenciaDesde;
   DateTime? _ausenciaHasta;
   late TextEditingController _motivoAusenciaController;
+  late String _tipoComision;
+  late TextEditingController _comisionPersonalizadaController;
 
   @override
   void initState() {
@@ -542,6 +545,14 @@ class _DriverEditFormState extends State<_DriverEditForm> {
     _ausenciaDesde = c.ausenciaDesde;
     _ausenciaHasta = c.ausenciaHasta;
     _motivoAusenciaController = TextEditingController(text: c.motivoAusencia ?? '');
+    _tipoComision = const ['empresa', 'porcentaje_personalizado', 'sin_comision'].contains(c.tipoComision)
+        ? c.tipoComision
+        : 'empresa';
+    _comisionPersonalizadaController = TextEditingController(
+      text: c.porcentajeComisionPersonalizado != null
+          ? c.porcentajeComisionPersonalizado.toString()
+          : '',
+    );
     _sueldoController = TextEditingController(text: (c.sueldoBase ?? widget.config?.sueldoMinimo ?? 539000).toInt().toString());
     _viaticoLocalController = TextEditingController(text: (c.montoViaticoLocal ?? 6500).toInt().toString());
     _viaticoLargoController = TextEditingController(text: (c.montoViaticoLargo ?? 10000).toInt().toString());
@@ -570,6 +581,7 @@ class _DriverEditFormState extends State<_DriverEditForm> {
     _tasaAFPController.dispose();
     _tasaSaludController.dispose();
     _motivoAusenciaController.dispose();
+    _comisionPersonalizadaController.dispose();
     super.dispose();
   }
 
@@ -764,6 +776,62 @@ class _DriverEditFormState extends State<_DriverEditForm> {
           ],
 
           const SizedBox(height: 24),
+          _section('ESQUEMA DE COMISIÓN'),
+          DropdownButtonFormField<String>(
+            initialValue: _tipoComision,
+            dropdownColor: context.palette.bgSurface,
+            style: TextStyle(color: context.palette.textPrimary),
+            decoration: _fieldDeco('Regla de Comisión', Icons.percent_outlined),
+            items: const [
+              DropdownMenuItem(value: 'empresa', child: Text('Heredar regla de empresa')),
+              DropdownMenuItem(value: 'porcentaje_personalizado', child: Text('% Personalizado')),
+              DropdownMenuItem(value: 'sin_comision', child: Text('Sin comisión - Sueldo fijo')),
+            ],
+            onChanged: (val) {
+              if (val == null) return;
+              setState(() {
+                _tipoComision = val;
+                if (val != 'porcentaje_personalizado') {
+                  _comisionPersonalizadaController.clear();
+                }
+              });
+            },
+          ),
+          if (_tipoComision == 'porcentaje_personalizado') ...[
+            const SizedBox(height: 12),
+            TextFormField(
+              controller: _comisionPersonalizadaController,
+              style: TextStyle(color: context.palette.textPrimary, fontSize: 14),
+              decoration: _fieldDeco('Porcentaje Personalizado (%)', Icons.tune_outlined),
+              keyboardType: const TextInputType.numberWithOptions(decimal: true),
+              onChanged: (_) => setState(() {}),
+            ),
+          ],
+          const SizedBox(height: 10),
+          Builder(
+            builder: (context) {
+              final globalPct = widget.config?.porcentajeComision ?? 0.0;
+              final customPct = double.tryParse(_comisionPersonalizadaController.text.replaceAll(',', '.'));
+              final preview = switch (_tipoComision) {
+                'sin_comision' => 'Regla activa hoy: 0% (Sin comisión · Sueldo fijo)',
+                'porcentaje_personalizado' =>
+                  'Regla activa hoy: ${customPct != null ? '${customPct.toStringAsFixed(customPct % 1 == 0 ? 0 : 1)}%' : '—'} (Personalizado del conductor)',
+                _ => 'Regla activa hoy: ${globalPct.toStringAsFixed(globalPct % 1 == 0 ? 0 : 1)}% (Heredado de empresa)',
+              };
+              return Text(
+                preview,
+                style: TextStyle(
+                  color: context.palette.accentText,
+                  fontSize: 12,
+                  fontWeight: FontWeight.w600,
+                ),
+              );
+            },
+          ),
+          const SizedBox(height: 10),
+          CommissionRuleBanner(globalCompanyPercentage: widget.config?.porcentajeComision),
+
+          const SizedBox(height: 24),
           _section('CONFIGURACIÓN DE VIÁTICOS'),
           _input(r'Monto Local ($)', _viaticoLocalController, Icons.location_on_outlined),
           SizedBox(height: 16),
@@ -891,6 +959,10 @@ class _DriverEditFormState extends State<_DriverEditForm> {
         motivoAusencia: _estadoLaboral == 'activo'
             ? null
             : (_motivoAusenciaController.text.trim().isEmpty ? null : _motivoAusenciaController.text.trim()),
+        tipoComision: _tipoComision,
+        porcentajeComisionPersonalizado: _tipoComision == 'porcentaje_personalizado'
+            ? double.tryParse(_comisionPersonalizadaController.text.replaceAll(',', '.'))
+            : null,
       );
       widget.onSaved(updated);
     }

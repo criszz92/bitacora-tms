@@ -243,16 +243,6 @@ class _ClientesTarifarioViewState extends ConsumerState<ClientesTarifarioView> {
                         Expanded(
                           child: _field(
                             ctx,
-                            comisionCtrl,
-                            'Comisión Chofer (\$)',
-                            required: false,
-                            isNumber: true,
-                          ),
-                        ),
-                        const SizedBox(width: 10),
-                        Expanded(
-                          child: _field(
-                            ctx,
                             peajesCtrl,
                             'Peajes Est. (\$)',
                             required: false,
@@ -260,6 +250,18 @@ class _ClientesTarifarioViewState extends ConsumerState<ClientesTarifarioView> {
                           ),
                         ),
                       ],
+                    ),
+                    const SizedBox(height: 12),
+                    TextFormField(
+                      controller: comisionCtrl,
+                      keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                      style: TextStyle(color: ctx.palette.textPrimary, fontSize: 13.5),
+                      decoration: _inputDeco(ctx, 'Comisión Fija Tramo (\$) — Opcional').copyWith(
+                        helperText:
+                            'Déjalo vacío para aplicar el % del conductor o empresa. Si ingresas un monto, reemplaza cualquier %.',
+                        helperMaxLines: 2,
+                        helperStyle: TextStyle(color: ctx.palette.textSecondary, fontSize: 11),
+                      ),
                     ),
                   ],
                 ),

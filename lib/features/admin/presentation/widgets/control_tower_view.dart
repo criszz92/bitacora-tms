@@ -3,6 +3,7 @@ import '../providers/admin_provider.dart';
 import '../../../../core/utils/tms_backbone.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter_riverpod/legacy.dart';
 import 'package:flutter_map/flutter_map.dart';
 import 'package:latlong2/latlong.dart';
 import 'package:url_launcher/url_launcher.dart';
@@ -19,6 +20,8 @@ import 'package:bitacora/core/theme/app_theme.dart';
 export '../../domain/services/modogps_service.dart' show GpsUnit, modoGpsServiceProvider, singleVehicleGpsProvider, GpsGeofence;
 
 final gpsHarvestServiceProvider = Provider((ref) => GpsHarvestService());
+
+final selectedControlTowerPlateProvider = StateProvider<String?>((ref) => null);
 
 class RefreshTriggerNotifier extends Notifier<int> {
   @override
@@ -686,6 +689,17 @@ class _ControlTowerViewState extends ConsumerState<ControlTowerView> with Single
 
   @override
   Widget build(BuildContext context) {
+    ref.listen<String?>(selectedControlTowerPlateProvider, (prev, next) {
+      if (next == null || next.trim().isEmpty) return;
+      final targetNorm = next.trim().toUpperCase().replaceAll(RegExp(r'[^A-Z0-9]'), '');
+      final match = (_lastUnits ?? const <GpsUnit>[])
+          .where((u) => u.plate.toUpperCase().replaceAll(RegExp(r'[^A-Z0-9]'), '') == targetNorm)
+          .firstOrNull;
+      if (match != null && mounted) {
+        setState(() => _selectedPlate = match.plate);
+        _mapController.move(match.position, 14.5);
+      }
+    });
     final fleetAsync = ref.watch(fleetStreamProvider);
     final puntosInfraAsync = ref.watch(puntosInfraestructuraProvider);
     final puntosInfra = puntosInfraAsync.value ?? [];

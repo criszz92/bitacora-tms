@@ -7,6 +7,35 @@ import '../../features/trips/domain/models/vehicle_model.dart';
 import 'tms_backbone.dart';
 
 class ChileanFinancialCalculator {
+  /// Resuelve la comisión de un viaje aplicando la cascada unificada de 3 niveles + snapshot histórico:
+  /// 1) Snapshot estampado en el viaje (`trip.comisionMontoCalculado`)
+  /// 2) Monto fijo contratado en tramo (`tramoComisionFija > 0`)
+  /// 3) Regla individual del conductor (`sin_comision` o `porcentaje_personalizado`)
+  /// 4) Regla global de la empresa (`config.porcentajeComision`)
+  static double resolveTripCommission({
+    required TripModel trip,
+    required CompanyConfigModel config,
+    UserModel? driver,
+    double? tramoComisionFija,
+  }) {
+    if (!trip.isOperativo) return 0.0;
+    if (trip.comisionMontoCalculado != null) {
+      return trip.comisionMontoCalculado!;
+    }
+    if (tramoComisionFija != null && tramoComisionFija > 0) {
+      return tramoComisionFija;
+    }
+    if (driver?.tipoComision == 'sin_comision') {
+      return 0.0;
+    }
+    final commissionable = TmsBackbone.tripCommissionableAmount(trip);
+    if (driver?.tipoComision == 'porcentaje_personalizado' &&
+        driver?.porcentajeComisionPersonalizado != null) {
+      return commissionable * (driver!.porcentajeComisionPersonalizado! / 100);
+    }
+    return commissionable * (config.porcentajeComision / 100);
+  }
+
   /// Calcula el costo total para el empleador de un conductor específico en un mes.
   static double calculateMonthlyEmployerCost({
     required UserModel driver,
@@ -18,12 +47,11 @@ class ChileanFinancialCalculator {
     final sueldoBase = driver.sueldoBase ?? config.sueldoMinimo;
     final toggles = driver.configuracionPagos ?? {};
 
-    // 1. Comisión por Facturación
+    // 1. Comisión por Facturación (cascada 3 niveles + snapshot histórico)
     double comision = 0;
     for (final trip in monthlyTrips) {
       if (trip.idChofer == driver.uid && trip.isOperativo) {
-        final facturable = trip.value + (trip.extraCostos ?? 0) + (trip.sobreEstadia ?? 0);
-        comision += facturable * (config.porcentajeComision / 100);
+        comision += resolveTripCommission(trip: trip, config: config, driver: driver);
       }
     }
 
@@ -123,11 +151,11 @@ class ChileanFinancialCalculator {
     final sueldoBase = driver.sueldoBase ?? config.sueldoMinimo;
     final toggles = driver.configuracionPagos ?? {};
 
-    // 1. Comisión (incluye extraCostos y sobreEstadia)
+    // 1. Comisión (cascada 3 niveles + snapshot histórico)
     double comision = 0;
     for (final trip in monthlyTrips) {
       if (trip.idChofer == driver.uid) {
-        comision += TmsBackbone.tripCommissionableAmount(trip) * (config.porcentajeComision / 100);
+        comision += resolveTripCommission(trip: trip, config: config, driver: driver);
       }
     }
 
@@ -485,8 +513,7 @@ class ChileanFinancialCalculator {
         double totalComisiones = 0;
         for (final t in driverTrips) {
           if (t.isOperativo) {
-            final facturable = t.value + (t.extraCostos ?? 0) + (t.sobreEstadia ?? 0);
-            totalComisiones += facturable * (config.porcentajeComision / 100);
+            totalComisiones += resolveTripCommission(trip: t, config: config, driver: driver);
           }
         }
         
@@ -496,6 +523,7 @@ class ChileanFinancialCalculator {
       }
     }
 
+    final driverById = {for (final d in allDrivers) d.uid: d};
     final Map<String, List<Map<String, double>>> routeStats = {};
 
     for (final trip in allTrips) {
@@ -529,9 +557,12 @@ class ChileanFinancialCalculator {
         current = current.add(const Duration(days: 1));
       }
 
-      // B) Costo Variable (Comisión por Facturación - 0 si no es operativo)
-      final facturable = trip.isOperativo ? (trip.value + (trip.extraCostos ?? 0) + (trip.sobreEstadia ?? 0)) : 0.0;
-      double commissionCost = facturable * (config.porcentajeComision / 100);
+      // B) Costo Variable (Comisión por Facturación - cascada 3 niveles + snapshot histórico)
+      double commissionCost = resolveTripCommission(
+        trip: trip,
+        config: config,
+        driver: driverById[trip.idChofer],
+      );
 
       // C) Viáticos (0 si no es operativo)
       double viatico = tripViaticos[trip.id] ?? 0.0;
