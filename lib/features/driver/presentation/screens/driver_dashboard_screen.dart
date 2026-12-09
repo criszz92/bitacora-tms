@@ -501,7 +501,7 @@ class DriverDashboardScreen extends ConsumerWidget {
                     title: 'Carga de Combustible',
                     onTap: () {
                       context.pop();
-                      context.push('/add-expense?type=Combustible');
+                      _openExpenseGuarded(context, ref, 'Combustible');
                     },
                   ),
                   _buildDrawerItem(
@@ -510,7 +510,7 @@ class DriverDashboardScreen extends ConsumerWidget {
                     title: 'Peajes',
                     onTap: () {
                       context.pop();
-                      context.push('/add-expense?type=Peaje');
+                      _openExpenseGuarded(context, ref, 'Peaje');
                     },
                   ),
                   _buildDrawerItem(
@@ -3285,6 +3285,55 @@ class DriverDashboardScreen extends ConsumerWidget {
     );
   }
 
+  void _openExpenseGuarded(BuildContext context, WidgetRef ref, String type) {
+    final activeShift = ref.read(activeShiftProvider).value;
+    if (activeShift == null) {
+      showDialog(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          backgroundColor: const Color(0xFF161A22),
+          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+          title: const Row(
+            children: [
+              Icon(Icons.lock_clock_outlined, color: AppColors.primary),
+              SizedBox(width: 10),
+              Expanded(
+                child: Text(
+                  'Jornada cerrada',
+                  style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 16),
+                ),
+              ),
+            ],
+          ),
+          content: const Text(
+            'Jornada cerrada: debes iniciar tu jornada laboral antes de registrar combustible, peajes o gastos operativos (incluso si vas a cargar petróleo).',
+            style: TextStyle(color: Colors.white70, fontSize: 13.5, height: 1.4),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(ctx),
+              child: const Text('Cancelar', style: TextStyle(color: Colors.white60)),
+            ),
+            ElevatedButton.icon(
+              style: ElevatedButton.styleFrom(
+                backgroundColor: AppColors.primary,
+                foregroundColor: Colors.black,
+              ),
+              onPressed: () {
+                Navigator.pop(ctx);
+                _showSmartStartShiftSheet(context, ref);
+              },
+              icon: const Icon(Icons.play_arrow_rounded, size: 18),
+              label: const Text('Iniciar Jornada', style: TextStyle(fontWeight: FontWeight.bold)),
+            ),
+          ],
+        ),
+      );
+      return;
+    }
+    context.push('/add-expense?type=$type');
+  }
+
   Future<void> _showSmartStartShiftSheet(BuildContext context, WidgetRef ref) async {
     final user = ref.read(currentUserProfileProvider).value;
     if (user == null || user.idEmpresa.isEmpty) {
@@ -3329,133 +3378,177 @@ class DriverDashboardScreen extends ConsumerWidget {
     await showModalBottomSheet(
       context: context,
       isScrollControlled: true,
+      useSafeArea: true,
       backgroundColor: const Color(0xFF13161D),
       shape: const RoundedRectangleBorder(
         borderRadius: BorderRadius.vertical(top: Radius.circular(22)),
       ),
       builder: (ctx) => StatefulBuilder(
-        builder: (ctx, setModalState) => Padding(
-          padding: EdgeInsets.fromLTRB(20, 16, 20, MediaQuery.of(ctx).viewInsets.bottom + 24),
-          child: SingleChildScrollView(
-            child: Form(
-              key: formKey,
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Center(
-                    child: Container(
-                      width: 42,
-                      height: 4,
-                      decoration: BoxDecoration(
-                        color: Colors.white24,
-                        borderRadius: BorderRadius.circular(2),
+        builder: (ctx, setModalState) => ConstrainedBox(
+          constraints: BoxConstraints(
+            maxHeight: MediaQuery.of(ctx).size.height * 0.88,
+          ),
+          child: Form(
+            key: formKey,
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                // Encabezado compacto fijo
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(20, 14, 20, 10),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Center(
+                        child: Container(
+                          width: 42,
+                          height: 4,
+                          decoration: BoxDecoration(
+                            color: Colors.white24,
+                            borderRadius: BorderRadius.circular(2),
+                          ),
+                        ),
                       ),
-                    ),
-                  ),
-                  const SizedBox(height: 16),
-                  const Text(
-                    'Iniciar Jornada Laboral',
-                    style: TextStyle(color: Colors.white, fontSize: 18, fontWeight: FontWeight.w800),
-                  ),
-                  const SizedBox(height: 4),
-                  const Text(
-                    'Confirma el tractocamión real asignado hoy y tu odómetro inicial.',
-                    style: TextStyle(color: Colors.white60, fontSize: 12.5),
-                  ),
-                  const SizedBox(height: 16),
-                  SmartUnitSelector(
-                    vehicles: vehicles,
-                    habitualPlate: user.patenteAsignada,
-                    occupiedPlatesByDriver: occupied,
-                    selectedTractorPlate: selectedTractor?.patente,
-                    selectedTrailerPlate: selectedTrailer?.patente,
-                    onChanged: (tractor, trailer) {
-                      setModalState(() {
-                        selectedTractor = tractor;
-                        selectedTrailer = trailer;
-                        if (tractor != null && tractor.currentOdometer > 0) {
-                          odoCtrl.text = tractor.currentOdometer.round().toString();
-                        }
-                      });
-                    },
-                  ),
-                  const SizedBox(height: 14),
-                  TextFormField(
-                    controller: odoCtrl,
-                    keyboardType: TextInputType.number,
-                    style: const TextStyle(color: Colors.white, fontWeight: FontWeight.w600),
-                    decoration: InputDecoration(
-                      labelText: 'Odómetro Inicial (KM)',
-                      labelStyle: const TextStyle(color: Colors.white70),
-                      filled: true,
-                      fillColor: const Color(0xFF161A22),
-                      border: OutlineInputBorder(
-                        borderRadius: BorderRadius.circular(10),
-                        borderSide: BorderSide(color: Colors.white.withValues(alpha: 0.12)),
+                      const SizedBox(height: 14),
+                      const Text(
+                        'Iniciar Jornada Laboral',
+                        style: TextStyle(color: Colors.white, fontSize: 18, fontWeight: FontWeight.w800),
                       ),
-                    ),
-                    validator: (val) {
-                      final parsed = int.tryParse((val ?? '').replaceAll(RegExp(r'[^0-9]'), ''));
-                      if (parsed == null || parsed < 0) {
-                        return 'Ingresa el odómetro inicial';
-                      }
-                      return null;
-                    },
-                  ),
-                  const SizedBox(height: 18),
-                  SizedBox(
-                    width: double.infinity,
-                    height: 50,
-                    child: ElevatedButton.icon(
-                      style: ElevatedButton.styleFrom(
-                        backgroundColor: AppColors.primary,
-                        foregroundColor: Colors.black,
-                        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                      const SizedBox(height: 3),
+                      const Text(
+                        'Confirma el tractocamión real asignado hoy y tu odómetro inicial.',
+                        style: TextStyle(color: Colors.white60, fontSize: 12.5),
                       ),
-                      onPressed: saving || selectedTractor == null
-                          ? null
-                          : () async {
-                              if (!formKey.currentState!.validate()) return;
-                              setModalState(() => saving = true);
-                              try {
-                                final odo = int.tryParse(odoCtrl.text.replaceAll(RegExp(r'[^0-9]'), '')) ?? 0;
-                                final shift = ShiftModel(
-                                  id: 'JOR-${DateTime.now().millisecondsSinceEpoch}',
-                                  idEmpresa: user.idEmpresa,
-                                  idChofer: user.uid,
-                                  patenteCamion: selectedTractor!.patente,
-                                  startTime: DateTime.now(),
-                                  startOdometer: odo,
-                                  status: 'Activa',
-                                );
-                                await repo.startShift(shift);
-                                if (ctx.mounted) Navigator.pop(ctx);
-                              } catch (e) {
-                                if (ctx.mounted) {
-                                  ScaffoldMessenger.of(ctx).showSnackBar(
-                                    SnackBar(content: Text('Error: $e'), backgroundColor: Colors.red),
-                                  );
-                                }
-                              } finally {
-                                if (ctx.mounted) setModalState(() => saving = false);
+                    ],
+                  ),
+                ),
+                // Contenido desplazable
+                Flexible(
+                  child: SingleChildScrollView(
+                    padding: const EdgeInsets.fromLTRB(20, 4, 20, 16),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        SmartUnitSelector(
+                          vehicles: vehicles,
+                          habitualPlate: user.patenteAsignada,
+                          occupiedPlatesByDriver: occupied,
+                          selectedTractorPlate: selectedTractor?.patente,
+                          selectedTrailerPlate: selectedTrailer?.patente,
+                          onChanged: (tractor, trailer) {
+                            setModalState(() {
+                              selectedTractor = tractor;
+                              selectedTrailer = trailer;
+                              if (tractor != null && tractor.currentOdometer > 0) {
+                                odoCtrl.text = tractor.currentOdometer.round().toString();
                               }
-                            },
-                      icon: saving
-                          ? const SizedBox(
-                              width: 18,
-                              height: 18,
-                              child: CircularProgressIndicator(strokeWidth: 2, color: Colors.black),
-                            )
-                          : const Icon(Icons.play_arrow_rounded),
-                      label: Text(
-                        selectedTractor == null ? 'SELECCIONA UNA UNIDAD' : 'INICIAR JORNADA',
-                        style: const TextStyle(fontWeight: FontWeight.w800, letterSpacing: 0.6),
+                            });
+                          },
+                        ),
+                        const SizedBox(height: 14),
+                        TextFormField(
+                          controller: odoCtrl,
+                          keyboardType: TextInputType.number,
+                          style: const TextStyle(color: Colors.white, fontWeight: FontWeight.w600),
+                          decoration: InputDecoration(
+                            labelText: 'Odómetro Inicial (KM)',
+                            labelStyle: const TextStyle(color: Colors.white70),
+                            filled: true,
+                            fillColor: const Color(0xFF161A22),
+                            border: OutlineInputBorder(
+                              borderRadius: BorderRadius.circular(10),
+                              borderSide: BorderSide(color: Colors.white.withValues(alpha: 0.12)),
+                            ),
+                          ),
+                          validator: (val) {
+                            final parsed = int.tryParse((val ?? '').replaceAll(RegExp(r'[^0-9]'), ''));
+                            if (parsed == null || parsed < 0) {
+                              return 'Ingresa el odómetro inicial';
+                            }
+                            return null;
+                          },
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+                // Pie fijo con SafeArea y botón destacado despejado de la barra Android
+                SafeArea(
+                  top: false,
+                  child: Container(
+                    padding: EdgeInsets.fromLTRB(
+                      20,
+                      12,
+                      20,
+                      MediaQuery.of(ctx).viewInsets.bottom + 20,
+                    ),
+                    decoration: BoxDecoration(
+                      color: const Color(0xFF13161D),
+                      border: Border(
+                        top: BorderSide(color: Colors.white.withValues(alpha: 0.08)),
+                      ),
+                    ),
+                    child: SizedBox(
+                      width: double.infinity,
+                      height: 54,
+                      child: ElevatedButton.icon(
+                        style: ElevatedButton.styleFrom(
+                          backgroundColor: const Color(0xFFF59E0B),
+                          foregroundColor: const Color(0xFF090A0D),
+                          disabledBackgroundColor: Colors.white12,
+                          disabledForegroundColor: Colors.white38,
+                          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
+                          elevation: 0,
+                        ),
+                        onPressed: saving || selectedTractor == null
+                            ? null
+                            : () async {
+                                if (!formKey.currentState!.validate()) return;
+                                setModalState(() => saving = true);
+                                try {
+                                  final odo = int.tryParse(odoCtrl.text.replaceAll(RegExp(r'[^0-9]'), '')) ?? 0;
+                                  final shift = ShiftModel(
+                                    id: 'JOR-${DateTime.now().millisecondsSinceEpoch}',
+                                    idEmpresa: user.idEmpresa,
+                                    idChofer: user.uid,
+                                    patenteCamion: selectedTractor!.patente,
+                                    startTime: DateTime.now(),
+                                    startOdometer: odo,
+                                    status: 'Activa',
+                                  );
+                                  await repo.startShift(shift);
+                                  if (ctx.mounted) Navigator.pop(ctx);
+                                } catch (e) {
+                                  if (ctx.mounted) {
+                                    ScaffoldMessenger.of(ctx).showSnackBar(
+                                      SnackBar(content: Text('Error: $e'), backgroundColor: Colors.red),
+                                    );
+                                  }
+                                } finally {
+                                  if (ctx.mounted) setModalState(() => saving = false);
+                                }
+                              },
+                        icon: saving
+                            ? const SizedBox(
+                                width: 18,
+                                height: 18,
+                                child: CircularProgressIndicator(strokeWidth: 2, color: Colors.black),
+                              )
+                            : const Icon(Icons.play_arrow_rounded, size: 22),
+                        label: Text(
+                          selectedTractor == null ? 'SELECCIONA UNA UNIDAD' : 'INICIAR JORNADA',
+                          style: const TextStyle(
+                            fontSize: 15,
+                            fontWeight: FontWeight.w900,
+                            letterSpacing: 0.8,
+                          ),
+                        ),
                       ),
                     ),
                   ),
-                ],
-              ),
+                ),
+              ],
             ),
           ),
         ),

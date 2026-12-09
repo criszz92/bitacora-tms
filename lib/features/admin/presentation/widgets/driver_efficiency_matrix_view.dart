@@ -33,7 +33,9 @@ class _DriverEfficiencyMatrixViewState
     final fuelExpenses = (ref.watch(monthlyExpensesProvider).value ?? const <ExpenseModel>[])
         .where((e) => e.type.toLowerCase() == 'combustible' && e.isFullTank)
         .toList();
-    final vehicles = ref.watch(adminVehiclesProvider).value ?? const <VehicleModel>[];
+    final vehicles = (ref.watch(adminVehiclesProvider).value ?? const <VehicleModel>[])
+        .where((v) => v.isTractocamion)
+        .toList();
     final incidencias = ref.watch(adminIncidenciasProvider).value ?? const <IncidenciaModel>[];
     final periodoInicio = DateTime(selectedMonth.year, selectedMonth.month, 1);
     final periodoFin = DateTime(selectedMonth.year, selectedMonth.month + 1, 0, 23, 59, 59);

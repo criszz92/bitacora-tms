@@ -279,7 +279,11 @@ class _CotizadorScreenState extends ConsumerState<CotizadorScreen> {
           Text('Historial de Cotizaciones',
               style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold, color: context.palette.textPrimary)),
           const SizedBox(height: 16),
-          _buildHistorial(cotizacionesAsync, vehiclesAsync.value ?? [], choferesAsync.value ?? []),
+          _buildHistorial(
+            cotizacionesAsync,
+            (vehiclesAsync.value ?? []).where((v) => v.isTractocamion).toList(),
+            choferesAsync.value ?? [],
+          ),
         ],
       ),
     );
@@ -337,7 +341,9 @@ class _CotizadorScreenState extends ConsumerState<CotizadorScreen> {
           vehiclesAsync.when(
             loading: () => const LinearProgressIndicator(color: Colors.orange),
             error: (e, _) => Text('Error: $e', style: const TextStyle(color: Colors.red)),
-            data: (vehicles) => _buildDropdown<VehicleModel>(
+            data: (allVehicles) {
+              final vehicles = allVehicles.where((v) => v.isTractocamion).toList();
+              return _buildDropdown<VehicleModel>(
               label: 'Camión',
               icon: Icons.local_shipping_outlined,
               value: formState.vehicle,
@@ -346,7 +352,8 @@ class _CotizadorScreenState extends ConsumerState<CotizadorScreen> {
               onChanged: (v) {
                 ref.read(cotizadorFormProvider.notifier).updateField(vehicle: v);
               },
-            ),
+            );
+            },
           ),
           const SizedBox(height: 16),
 

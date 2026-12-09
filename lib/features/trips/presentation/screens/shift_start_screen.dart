@@ -137,7 +137,9 @@ class _ShiftStartScreenState extends ConsumerState<ShiftStartScreen> {
                           vehiclesAsync.when(
                             loading: () => const LinearProgressIndicator(color: AppColors.primary),
                             error: (e, _) => Text('Error al cargar camiones: $e', style: const TextStyle(color: AppColors.error)),
-                            data: (vehicles) => _buildPlateAutocomplete(vehicles),
+                            data: (vehicles) => _buildPlateAutocomplete(
+                              vehicles.where((v) => v.isTractocamion).toList(),
+                            ),
                           ),
                           const SizedBox(height: 20),
 

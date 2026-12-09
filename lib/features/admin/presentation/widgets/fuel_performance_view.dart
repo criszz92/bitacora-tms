@@ -24,7 +24,9 @@ class _FuelPerformanceViewState extends ConsumerState<FuelPerformanceView> {
     final expensesAsync = ref.watch(monthlyExpensesProvider);
     final configAsync = ref.watch(companyConfigProvider);
 
-    final vehicles = vehiclesAsync.value ?? [];
+    final allVehicles = vehiclesAsync.value ?? [];
+    final vehicles = allVehicles.where((v) => v.isTractocamion).toList();
+    final auxUnits = allVehicles.where((v) => v.tieneEquipoAuxiliar).toList();
     final allExpenses = expensesAsync.value ?? [];
     final config = configAsync.value;
     final dieselPrice = TmsBackbone.resolveDieselNetoPrice(
@@ -76,7 +78,7 @@ class _FuelPerformanceViewState extends ConsumerState<FuelPerformanceView> {
                   ),
                   child: DropdownButtonHideUnderline(
                     child: DropdownButton<String?>(
-                      value: _selectedVehicleId,
+                      value: vehicles.any((v) => v.id == _selectedVehicleId) ? _selectedVehicleId : null,
                       dropdownColor: context.palette.bgSurfaceElevated,
                       hint: Text('🌟 Toda la Flota (Consolidado)', style: TextStyle(color: context.palette.textPrimary)),
                       items: [
@@ -101,8 +103,8 @@ class _FuelPerformanceViewState extends ConsumerState<FuelPerformanceView> {
 
             // CONTENIDO PRINCIPAL
             Expanded(
-              child: (_selectedVehicleId == null || vehicles.isEmpty)
-                  ? _buildFleetSummaryView(vehicles, allExpenses, dieselPrice)
+              child: (_selectedVehicleId == null || !vehicles.any((v) => v.id == _selectedVehicleId))
+                  ? _buildFleetSummaryView(vehicles, auxUnits, allExpenses, dieselPrice)
                   : _buildSingleVehicleView(
                       vehicles.firstWhere((v) => v.id == _selectedVehicleId, orElse: () => vehicles.first),
                       allExpenses,
@@ -118,6 +120,7 @@ class _FuelPerformanceViewState extends ConsumerState<FuelPerformanceView> {
   /// VISTA 1: TODA LA FLOTA CONSOLIDADA
   Widget _buildFleetSummaryView(
     List<VehicleModel> vehicles,
+    List<VehicleModel> auxUnits,
     List<ExpenseModel> allExpenses,
     double dieselPrice,
   ) {
@@ -181,7 +184,7 @@ class _FuelPerformanceViewState extends ConsumerState<FuelPerformanceView> {
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 Text(
-                  'Estado del Estanque por Unidad & Auxiliares',
+                  'Estado del Estanque Principal por Unidad Motorizada',
                   style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold, color: context.palette.textPrimary),
                 ),
                 SizedBox(height: 16),
@@ -302,6 +305,164 @@ class _FuelPerformanceViewState extends ConsumerState<FuelPerformanceView> {
               ],
             ),
           ),
+
+          if (auxUnits.isNotEmpty) ...[
+            const SizedBox(height: 24),
+            Container(
+              padding: const EdgeInsets.all(24),
+              decoration: BoxDecoration(
+                color: context.palette.bgSurfaceElevated,
+                borderRadius: BorderRadius.circular(16),
+                border: Border.all(color: context.palette.borderSubtle),
+              ),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    children: [
+                      Icon(Icons.ac_unit, color: context.palette.infoText, size: 20),
+                      const SizedBox(width: 8),
+                      Text(
+                        'Equipos Auxiliares (Genset / Frío)',
+                        style: TextStyle(
+                          fontSize: 18,
+                          fontWeight: FontWeight.bold,
+                          color: context.palette.textPrimary,
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 4),
+                  Text(
+                    'Estanques independientes medidos por horómetro (sin afectar KPIs del estanque principal).',
+                    style: TextStyle(color: context.palette.textMuted, fontSize: 12),
+                  ),
+                  const SizedBox(height: 16),
+                  ListView.separated(
+                    shrinkWrap: true,
+                    physics: const NeverScrollableScrollPhysics(),
+                    itemCount: auxUnits.length,
+                    separatorBuilder: (context, index) => Divider(color: context.palette.borderSubtle),
+                    itemBuilder: (ctx, i) {
+                      final u = auxUnits[i];
+                      final uExpenses = allExpenses
+                          .where((e) => e.vehicleId == u.id || e.vehicleId == u.patente)
+                          .toList();
+                      final aux = FuelPerformanceService.calculateAuxiliaryTankMetrics(
+                        vehicle: u,
+                        vehicleExpenses: uExpenses,
+                      );
+                      final pctNorm = (aux.percentage / 100.0).clamp(0.0, 1.0);
+                      final barColor = aux.lowFuelAlert ? Colors.redAccent : context.palette.infoText;
+
+                      return Padding(
+                        padding: const EdgeInsets.symmetric(vertical: 10.0, horizontal: 6.0),
+                        child: Row(
+                          children: [
+                            Container(
+                              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                              decoration: BoxDecoration(
+                                color: context.palette.infoSoft,
+                                borderRadius: BorderRadius.circular(6),
+                                border: Border.all(color: context.palette.infoText.withValues(alpha: 0.35)),
+                              ),
+                              child: Text(
+                                u.patente,
+                                style: TextStyle(
+                                  fontWeight: FontWeight.bold,
+                                  color: context.palette.infoText,
+                                  fontSize: 13.5,
+                                ),
+                              ),
+                            ),
+                            const SizedBox(width: 14),
+                            Expanded(
+                              flex: 2,
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Text(
+                                    '${u.isSemirremolque ? (u.subtipoRampla ?? 'Rampla') : u.subtipoVehiculo} · ${u.tipoEquipoAuxiliar ?? u.identificadorAuxiliar ?? 'Auxiliar'}',
+                                    style: TextStyle(color: context.palette.textPrimary, fontWeight: FontWeight.w600, fontSize: 13),
+                                    overflow: TextOverflow.ellipsis,
+                                  ),
+                                  const SizedBox(height: 2),
+                                  Text(
+                                    'Consumo: ${u.consumoHoraAuxiliar.toStringAsFixed(1)} L/h · Horómetro: ${u.horometroActualAuxiliar != null ? '${u.horometroActualAuxiliar!.toStringAsFixed(1)} h' : 'Sin registro'}',
+                                    style: TextStyle(fontSize: 11.5, color: context.palette.textSecondary),
+                                  ),
+                                ],
+                              ),
+                            ),
+                            const SizedBox(width: 16),
+                            Expanded(
+                              flex: 3,
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Row(
+                                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                                    children: [
+                                      Text(
+                                        '${aux.currentLitros.toStringAsFixed(0)} / ${aux.capacityLitros.toStringAsFixed(0)} Lts',
+                                        style: TextStyle(
+                                          fontSize: 12,
+                                          fontWeight: FontWeight.bold,
+                                          color: context.palette.textPrimary,
+                                        ),
+                                      ),
+                                      Text(
+                                        '${aux.percentage.toStringAsFixed(0)}%',
+                                        style: TextStyle(fontSize: 12, color: context.palette.textSecondary),
+                                      ),
+                                    ],
+                                  ),
+                                  const SizedBox(height: 6),
+                                  ClipRRect(
+                                    borderRadius: BorderRadius.circular(6),
+                                    child: LinearProgressIndicator(
+                                      value: pctNorm,
+                                      minHeight: 8,
+                                      backgroundColor: context.palette.borderSubtle,
+                                      valueColor: AlwaysStoppedAnimation<Color>(barColor),
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                            const SizedBox(width: 24),
+                            Expanded(
+                              flex: 2,
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.end,
+                                children: [
+                                  Text(
+                                    '~${aux.autonomyHours.toStringAsFixed(0)} h',
+                                    style: TextStyle(
+                                      fontWeight: FontWeight.bold,
+                                      color: barColor,
+                                      fontSize: 15,
+                                    ),
+                                  ),
+                                  Text(
+                                    aux.lowFuelAlert ? 'Reserva baja' : 'Autonomía Est.',
+                                    style: TextStyle(
+                                      fontSize: 11,
+                                      color: aux.lowFuelAlert ? Colors.redAccent : Colors.grey,
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                          ],
+                        ),
+                      );
+                    },
+                  ),
+                ],
+              ),
+            ),
+          ],
         ],
       ),
     );

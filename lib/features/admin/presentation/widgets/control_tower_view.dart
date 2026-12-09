@@ -75,7 +75,7 @@ class ControlTowerView extends ConsumerStatefulWidget {
 class _ControlTowerViewState extends ConsumerState<ControlTowerView> with SingleTickerProviderStateMixin {
   double _estimateLitersForPlate(double km, String? plate) {
     if (km <= 0) return 0.0;
-    final vehicles = ref.read(adminVehiclesProvider).value ?? [];
+    final vehicles = (ref.read(adminVehiclesProvider).value ?? []).where((v) => v.isTractocamion).toList();
     final v = TmsBackbone.findVehicle(plate, vehicles);
     final eff = TmsBackbone.resolveVehicleEfficiency(v);
     return eff > 0 ? (km / eff) : 0.0;

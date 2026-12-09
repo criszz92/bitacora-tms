@@ -29,7 +29,7 @@ class KpiDashboardView extends ConsumerWidget {
     final selectedMonth = ref.watch(selectedMonthProvider);
     final monthKey = "${selectedMonth.year}-${selectedMonth.month.toString().padLeft(2, '0')}";
     final utmUsed = config?.getUtmForMonth(monthKey) ?? 65000.0;
-    final vehicles = vehiclesAsync.value ?? [];
+    final vehicles = (vehiclesAsync.value ?? []).where((v) => v.isTractocamion).toList();
     
     final summaryAsync = ref.watch(financialSummaryProvider);
     final summary = summaryAsync.value ?? {};

@@ -52,7 +52,7 @@ class _MonthlyReportsViewState extends ConsumerState<MonthlyReportsView> with Si
     final summaryAsync = ref.watch(financialSummaryProvider);
 
     final config = configAsync.value ?? CompanyConfigModel(idEmpresa: '');
-    final vehicles = vehiclesAsync.value ?? [];
+    final vehicles = (vehiclesAsync.value ?? []).where((v) => v.isTractocamion).toList();
     final trips = tripsAsync.value ?? [];
     final expenses = expensesAsync.value ?? [];
     final incidencias = incidenciasAsync.value ?? [];

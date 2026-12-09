@@ -92,11 +92,18 @@ class MantenimientoAdminView extends ConsumerWidget {
   }
 }
 
-class _FleetStatusTab extends ConsumerWidget {
+class _FleetStatusTab extends ConsumerStatefulWidget {
   const _FleetStatusTab();
 
   @override
-  Widget build(BuildContext context, WidgetRef ref) {
+  ConsumerState<_FleetStatusTab> createState() => _FleetStatusTabState();
+}
+
+class _FleetStatusTabState extends ConsumerState<_FleetStatusTab> {
+  String _unitFilter = 'todos'; // 'todos' | 'tractocamion' | 'semirremolque'
+
+  @override
+  Widget build(BuildContext context) {
     final vehiclesAsync = ref.watch(adminVehiclesProvider);
 
     return Padding(
@@ -116,10 +123,52 @@ class _FleetStatusTab extends ConsumerWidget {
       );
     }
 
-    return ListView.separated(
-      itemCount: vehicles.length,
-      separatorBuilder: (context, index) => const SizedBox(height: 16),
-      itemBuilder: (context, index) => _buildVehicleCard(context, ref, vehicles[index]),
+    final filtered = switch (_unitFilter) {
+      'tractocamion' => vehicles.where((v) => v.isTractocamion).toList(),
+      'semirremolque' => vehicles.where((v) => v.isSemirremolque).toList(),
+      _ => vehicles,
+    };
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Wrap(
+          spacing: 8,
+          runSpacing: 8,
+          children: [
+            ChoiceChip(
+              label: Text('Todos (${vehicles.length})'),
+              selected: _unitFilter == 'todos',
+              selectedColor: context.palette.accentSoft,
+              onSelected: (_) => setState(() => _unitFilter = 'todos'),
+            ),
+            ChoiceChip(
+              label: Text('Camiones (${vehicles.where((v) => v.isTractocamion).length})'),
+              selected: _unitFilter == 'tractocamion',
+              selectedColor: context.palette.accentSoft,
+              onSelected: (_) => setState(() => _unitFilter = 'tractocamion'),
+            ),
+            ChoiceChip(
+              label: Text('Semirremolques (${vehicles.where((v) => v.isSemirremolque).length})'),
+              selected: _unitFilter == 'semirremolque',
+              selectedColor: context.palette.infoSoft,
+              onSelected: (_) => setState(() => _unitFilter = 'semirremolque'),
+            ),
+          ],
+        ),
+        const SizedBox(height: 16),
+        Expanded(
+          child: filtered.isEmpty
+              ? const Center(
+                  child: Text('No hay unidades para este filtro', style: TextStyle(color: Colors.grey)),
+                )
+              : ListView.separated(
+                  itemCount: filtered.length,
+                  separatorBuilder: (context, index) => const SizedBox(height: 16),
+                  itemBuilder: (context, index) => _buildVehicleCard(context, ref, filtered[index]),
+                ),
+        ),
+      ],
     );
   }
 
@@ -209,16 +258,46 @@ class _FleetStatusTab extends ConsumerWidget {
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    Text(
-                      vehicle.patente,
-                      style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold, color: context.palette.textPrimary),
+                    Row(
+                      children: [
+                        Text(
+                          vehicle.patente,
+                          style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold, color: context.palette.textPrimary),
+                        ),
+                        const SizedBox(width: 8),
+                        Container(
+                          padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                          decoration: BoxDecoration(
+                            color: vehicle.isSemirremolque ? context.palette.infoSoft : context.palette.accentSoft,
+                            borderRadius: BorderRadius.circular(5),
+                          ),
+                          child: Text(
+                            vehicle.isSemirremolque ? 'RAMPLA' : 'TRACTO',
+                            style: TextStyle(
+                              fontSize: 9.5,
+                              fontWeight: FontWeight.w800,
+                              color: vehicle.isSemirremolque ? context.palette.infoText : context.palette.accentText,
+                            ),
+                          ),
+                        ),
+                      ],
                     ),
                     Text(
-                      '${vehicle.marca ?? ''} ${vehicle.modelo ?? ''}'.trim().isEmpty
-                          ? 'Vehículo sin datos'
-                          : '${vehicle.marca ?? ''} ${vehicle.modelo ?? ''}'.trim(),
+                      vehicle.isSemirremolque
+                          ? (vehicle.subtipoRampla ?? 'Semirremolque')
+                          : ('${vehicle.marca ?? ''} ${vehicle.modelo ?? ''}'.trim().isEmpty
+                              ? 'Vehículo sin datos'
+                              : '${vehicle.marca ?? ''} ${vehicle.modelo ?? ''}'.trim()),
                       style: TextStyle(fontSize: 12, color: Colors.grey[500]),
                     ),
+                    if (vehicle.isSemirremolque && vehicle.tieneEquipoAuxiliar)
+                      Padding(
+                        padding: const EdgeInsets.only(top: 3),
+                        child: Text(
+                          '❄️ ${vehicle.tipoEquipoAuxiliar ?? 'Auxiliar'} · Horómetro: ${vehicle.horometroActualAuxiliar != null ? '${vehicle.horometroActualAuxiliar!.toStringAsFixed(1)} h' : 'Sin registro'}',
+                          style: TextStyle(fontSize: 11, color: context.palette.infoText, fontWeight: FontWeight.w600),
+                        ),
+                      ),
                   ],
                 ),
               ),

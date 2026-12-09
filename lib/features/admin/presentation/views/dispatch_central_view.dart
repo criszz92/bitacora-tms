@@ -1,7 +1,11 @@
+import 'dart:math' as math;
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart' show rootBundle;
+import 'package:flutter_map/flutter_map.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:intl/intl.dart';
+import 'package:latlong2/latlong.dart';
 import 'package:uuid/uuid.dart';
 import 'package:bitacora/core/theme/app_theme.dart';
 import '../../../../core/utils/chilean_financial_calculator.dart';
@@ -17,8 +21,314 @@ import '../../../trips/presentation/providers/trip_provider.dart';
 import '../../domain/models/client_tariff_model.dart';
 import '../../domain/models/company_config_model.dart';
 import '../../domain/services/dispatch_availability_service.dart';
+import '../../domain/services/modogps_service.dart';
 import '../providers/admin_provider.dart';
 import '../widgets/control_tower_view.dart';
+
+/// Resultado de estimación automática de KM y tiempo en Despacho Central.
+class DispatchKmEstimate {
+  final double distanceKm;
+  final double durationMinutes;
+  final String source; // 'Tarifario' | 'Ruta Oficial' | 'Geocercas Est.' | 'Manual'
+  final int legsCount;
+  final List<String> missingNodes;
+
+  const DispatchKmEstimate({
+    required this.distanceKm,
+    required this.durationMinutes,
+    required this.source,
+    this.legsCount = 0,
+    this.missingNodes = const [],
+  });
+}
+
+/// Motor puro (testeable sin UI/Firebase) para cascada automática de KM:
+/// Nivel 1: Tarifario -> Nivel 2: Rutas Oficiales (directo/inverso) -> Nivel 3: Geocercas (Haversine x 1.25).
+class DispatchKmCascadeCalculator {
+  static String normalizePlace(String raw) {
+    return raw
+        .trim()
+        .toLowerCase()
+        .replaceAll('á', 'a')
+        .replaceAll('à', 'a')
+        .replaceAll('ä', 'a')
+        .replaceAll('é', 'e')
+        .replaceAll('è', 'e')
+        .replaceAll('ë', 'e')
+        .replaceAll('í', 'i')
+        .replaceAll('ì', 'i')
+        .replaceAll('ï', 'i')
+        .replaceAll('ó', 'o')
+        .replaceAll('ò', 'o')
+        .replaceAll('ö', 'o')
+        .replaceAll('ú', 'u')
+        .replaceAll('ù', 'u')
+        .replaceAll('ü', 'u')
+        .replaceAll('ñ', 'n')
+        .replaceAll(RegExp(r'[^a-z0-9\s]'), ' ')
+        .replaceAll(RegExp(r'\s+'), ' ')
+        .trim()
+        .toUpperCase();
+  }
+
+  /// Parsea `assets/data/clientes_geocercas.csv` (`cliente,latitud,longitud,confianza`).
+  static Map<String, ({double lat, double lng})> parseClientesGeocercasCsv(String rawCsv) {
+    final result = <String, ({double lat, double lng})>{};
+    final lines = rawCsv.split(RegExp(r'\r?\n'));
+    for (int i = 0; i < lines.length; i++) {
+      final line = lines[i].trim();
+      if (line.isEmpty) continue;
+      if (i == 0 && line.toLowerCase().startsWith('cliente')) continue;
+      final parts = line.split(',');
+      if (parts.length < 3) continue;
+      final name = normalizePlace(parts[0]);
+      final lat = double.tryParse(parts[1].trim());
+      final lng = double.tryParse(parts[2].trim());
+      if (name.isNotEmpty && lat != null && lng != null) {
+        result[name] = (lat: lat, lng: lng);
+      }
+    }
+    return result;
+  }
+
+  /// Construye la secuencia de nodos eliminando únicamente duplicados consecutivos
+  /// para preservar viajes ida y vuelta (`A -> B -> A`).
+  static List<String> buildLegNodes({
+    required String origin,
+    required String clientPlanta,
+    List<String> intermediateStops = const [],
+    required String destination,
+  }) {
+    final raw = <String>[origin, clientPlanta, ...intermediateStops, destination];
+    final nodes = <String>[];
+    for (final item in raw) {
+      final clean = item.trim();
+      if (clean.isEmpty) continue;
+      if (nodes.isEmpty || normalizePlace(nodes.last) != normalizePlace(clean)) {
+        nodes.add(clean);
+      }
+    }
+    return nodes;
+  }
+
+  static double haversineKm(double lat1, double lng1, double lat2, double lng2) {
+    const earthRadiusKm = 6371.0;
+    final dLat = (lat2 - lat1) * math.pi / 180.0;
+    final dLng = (lng2 - lng1) * math.pi / 180.0;
+    final a = math.sin(dLat / 2) * math.sin(dLat / 2) +
+        math.cos(lat1 * math.pi / 180.0) *
+            math.cos(lat2 * math.pi / 180.0) *
+            math.sin(dLng / 2) *
+            math.sin(dLng / 2);
+    final c = 2 * math.atan2(math.sqrt(a), math.sqrt(1 - a));
+    return earthRadiusKm * c;
+  }
+
+  static const Set<String> _stopWords = {'DE', 'LA', 'EL', 'LOS', 'LAS', 'EN', 'DEL', 'PLANTA', 'TERMINAL'};
+
+  /// Coincidencia flexible en 3 pasos:
+  /// (a) exacta normalizada, (b) contención mutua, (c) intersección de palabras clave.
+  static ({double lat, double lng})? findGeofenceCoord(
+    String place,
+    Map<String, ({double lat, double lng})> geofenceCoords,
+  ) {
+    final norm = normalizePlace(place);
+    if (norm.isEmpty || geofenceCoords.isEmpty) return null;
+
+    // Paso (a): exacta normalizada
+    if (geofenceCoords.containsKey(norm)) return geofenceCoords[norm];
+
+    // Alias portuario conocido (SVTI / San Vicente)
+    if (norm.contains('SAN VICENTE') || norm.contains('SVTI')) {
+      for (final alias in const ['PUERTO SAN VICENTE', 'PUERTO SVTI', 'SVTI']) {
+        if (geofenceCoords.containsKey(alias)) return geofenceCoords[alias];
+      }
+    }
+
+    // Paso (b): contención (a.contains(b) o b.contains(a))
+    for (final entry in geofenceCoords.entries) {
+      if (entry.key.contains(norm) || norm.contains(entry.key)) {
+        return entry.value;
+      }
+    }
+
+    // Paso (c): intersección de palabras clave significativas
+    final queryTokens = norm
+        .split(' ')
+        .where((t) => t.length >= 3 && !_stopWords.contains(t))
+        .toSet();
+    if (queryTokens.isEmpty) return null;
+
+    ({double lat, double lng})? bestMatch;
+    int bestScore = 0;
+
+    for (final entry in geofenceCoords.entries) {
+      final entryTokens = entry.key
+          .split(' ')
+          .where((t) => t.length >= 3 && !_stopWords.contains(t))
+          .toSet();
+      if (entryTokens.isEmpty) continue;
+      final shared = queryTokens.intersection(entryTokens).length;
+      if (shared == 0) continue;
+      final allQueryMatch = shared == queryTokens.length;
+      final allEntryMatch = shared == entryTokens.length;
+      if (allQueryMatch || allEntryMatch || shared >= 2) {
+        final score = shared * 10 + (allQueryMatch ? 5 : 0);
+        if (score > bestScore) {
+          bestScore = score;
+          bestMatch = entry.value;
+        }
+      }
+    }
+    return bestMatch;
+  }
+
+  /// Extrae puntos de polilínea para el mini mapa del corredor combinando rutas oficiales y geocercas.
+  static List<LatLng> buildCorridorPolylinePoints({
+    required List<String> nodes,
+    required List<Map<String, dynamic>> officialRoutes,
+    required Map<String, ({double lat, double lng})> geofenceCoords,
+  }) {
+    final polyline = <LatLng>[];
+    for (int i = 0; i < nodes.length - 1; i++) {
+      final a = normalizePlace(nodes[i]);
+      final b = normalizePlace(nodes[i + 1]);
+      if (a == b) continue;
+
+      List<LatLng>? officialSeg;
+      for (final r in officialRoutes) {
+        final rOrig = normalizePlace((r['originName'] ?? '').toString());
+        final rDest = normalizePlace((r['destinationName'] ?? '').toString());
+        final rawPts = (r['points'] as List?) ?? const [];
+        if (rawPts.length < 2) continue;
+        final isDirect = rOrig == a && rDest == b;
+        final isReverse = rOrig == b && rDest == a;
+        if (isDirect || isReverse) {
+          final parsed = rawPts
+              .whereType<Map>()
+              .map((m) {
+                final lat = (m['lat'] as num?)?.toDouble();
+                final lng = (m['lng'] as num?)?.toDouble();
+                return (lat != null && lng != null) ? LatLng(lat, lng) : null;
+              })
+              .whereType<LatLng>()
+              .toList();
+          if (parsed.length >= 2) {
+            officialSeg = isReverse ? parsed.reversed.toList() : parsed;
+            break;
+          }
+        }
+      }
+
+      if (officialSeg != null) {
+        polyline.addAll(officialSeg);
+      } else {
+        final coordA = findGeofenceCoord(nodes[i], geofenceCoords);
+        final coordB = findGeofenceCoord(nodes[i + 1], geofenceCoords);
+        if (coordA != null && coordB != null) {
+          polyline.add(LatLng(coordA.lat, coordA.lng));
+          polyline.add(LatLng(coordB.lat, coordB.lng));
+        }
+      }
+    }
+    return polyline;
+  }
+
+  static DispatchKmEstimate? computeCascade({
+    required double? tramoKmEstimados,
+    required List<String> nodes,
+    required List<Map<String, dynamic>> officialRoutes,
+    required Map<String, ({double lat, double lng})> geofenceCoords,
+    double roadFactor = 1.25,
+  }) {
+    // Nivel 1: Tarifario contratado
+    if (tramoKmEstimados != null && tramoKmEstimados > 0) {
+      return DispatchKmEstimate(
+        distanceKm: tramoKmEstimados,
+        durationMinutes: tramoKmEstimados, // ~60 km/h
+        source: 'Tarifario',
+        legsCount: nodes.length > 1 ? nodes.length - 1 : 1,
+      );
+    }
+
+    if (nodes.length < 2) return null;
+
+    double totalKm = 0.0;
+    double totalMins = 0.0;
+    int resolvedLegs = 0;
+    bool usedOfficial = false;
+    bool usedGeofence = false;
+    final missing = <String>{};
+
+    for (int i = 0; i < nodes.length - 1; i++) {
+      final rawA = nodes[i];
+      final rawB = nodes[i + 1];
+      final a = normalizePlace(rawA);
+      final b = normalizePlace(rawB);
+      if (a == b) continue;
+
+      // Nivel 2: Ruta Oficial (directa A->B o inversa B->A)
+      double? legKm;
+      double? legMins;
+      for (final r in officialRoutes) {
+        final rOrig = normalizePlace((r['originName'] ?? '').toString());
+        final rDest = normalizePlace((r['destinationName'] ?? '').toString());
+        final km = (r['distanceKm'] as num?)?.toDouble() ?? 0.0;
+        if (km <= 0) continue;
+        if ((rOrig == a && rDest == b) || (rOrig == b && rDest == a)) {
+          legKm = km;
+          final mins = (r['durationMinutes'] as num?)?.toDouble() ?? 0.0;
+          legMins = mins > 0 ? mins : km;
+          usedOfficial = true;
+          break;
+        }
+      }
+
+      // Nivel 3: Geocercas (Haversine x 1.25)
+      if (legKm == null) {
+        final coordA = findGeofenceCoord(rawA, geofenceCoords);
+        final coordB = findGeofenceCoord(rawB, geofenceCoords);
+        if (coordA == null) missing.add(rawA);
+        if (coordB == null) missing.add(rawB);
+        if (coordA != null && coordB != null) {
+          final rawKm = haversineKm(coordA.lat, coordA.lng, coordB.lat, coordB.lng);
+          if (rawKm > 0) {
+            legKm = rawKm * roadFactor;
+            legMins = legKm; // ~60 km/h
+            usedGeofence = true;
+          }
+        }
+      }
+
+      if (legKm != null && legKm > 0) {
+        totalKm += legKm;
+        totalMins += legMins ?? legKm;
+        resolvedLegs++;
+      }
+    }
+
+    if (totalKm <= 0) {
+      return DispatchKmEstimate(
+        distanceKm: 0.0,
+        durationMinutes: 0.0,
+        source: 'Manual',
+        legsCount: 0,
+        missingNodes: missing.toList(),
+      );
+    }
+
+    final source = usedGeofence
+        ? 'Geocercas Est.'
+        : (usedOfficial ? 'Ruta Oficial' : 'Manual');
+    return DispatchKmEstimate(
+      distanceKm: double.parse(totalKm.toStringAsFixed(1)),
+      durationMinutes: double.parse(totalMins.toStringAsFixed(0)),
+      source: source,
+      legsCount: resolvedLegs,
+      missingNodes: missing.toList(),
+    );
+  }
+}
 
 class DispatchCentralView extends ConsumerStatefulWidget {
   final VoidCallback? onOpenControlTower;
@@ -56,9 +366,16 @@ class _DispatchCentralViewState extends ConsumerState<DispatchCentralView> {
   final _kmEstimadosCtrl = TextEditingController();
   final _peajesEstCtrl = TextEditingController();
   final _dieselRefCtrl = TextEditingController();
+  final _horasAuxCtrl = TextEditingController();
   bool _dieselInitDone = false;
   List<Map<String, dynamic>> _officialRoutes = const [];
+  Map<String, ({double lat, double lng})> _geofenceCoords = const {};
+  List<String> _knownGeofenceNames = const [];
+  String _kmSourceLabel = 'Manual';
+  double? _estimatedDurationMinutes;
+  double? _selectedTramoKmEstimados;
   String? _loadedOfficialRoutesEmpresa;
+  bool _isRecalculatingKm = false;
   final List<TextEditingController> _paradaCtrls = [];
 
   bool _isSubmitting = false;
@@ -77,41 +394,183 @@ class _DispatchCentralViewState extends ConsumerState<DispatchCentralView> {
     _kmEstimadosCtrl.dispose();
     _peajesEstCtrl.dispose();
     _dieselRefCtrl.dispose();
+    _horasAuxCtrl.dispose();
     for (final c in _paradaCtrls) {
       c.dispose();
     }
     super.dispose();
   }
 
-  Future<void> _ensureOfficialRoutesLoaded(String idEmpresa) async {
-    if (_loadedOfficialRoutesEmpresa == idEmpresa || idEmpresa.isEmpty) return;
+  Future<void> _ensureOfficialRoutesLoaded(String idEmpresa, {bool forceReload = false}) async {
+    if (!forceReload && _loadedOfficialRoutesEmpresa == idEmpresa && _geofenceCoords.isNotEmpty) return;
+    if (idEmpresa.isEmpty) return;
     _loadedOfficialRoutesEmpresa = idEmpresa;
+
+    final coords = <String, ({double lat, double lng})>{};
+    final displayNames = <String>{};
+    List<Map<String, dynamic>> officialRoutes = _officialRoutes;
+
+    // 1) CSV local institucional (100% inmune a CORS y a errores de red en Web)
+    try {
+      final rawCsv = await rootBundle.loadString('assets/data/clientes_geocercas.csv');
+      final csvCoords = DispatchKmCascadeCalculator.parseClientesGeocercasCsv(rawCsv);
+      coords.addAll(csvCoords);
+      displayNames.addAll(csvCoords.keys);
+    } catch (_) {}
+
+    // Respaldo determinista portuario San Vicente / SVTI si no venía en CSV
+    coords.putIfAbsent('PUERTO SAN VICENTE', () => (lat: -36.7277, lng: -73.1286));
+    coords.putIfAbsent('PUERTO SVTI', () => (lat: -36.7277, lng: -73.1286));
+    displayNames.add('PUERTO SAN VICENTE');
+
+    // 2) Rutas Oficiales de la empresa en Firestore (try/catch independiente)
     try {
       final snap = await FirebaseFirestore.instance
           .collection('rutas_oficiales')
           .where('idEmpresa', isEqualTo: idEmpresa)
           .limit(60)
           .get();
-      if (!mounted) return;
-      setState(() {
-        _officialRoutes = snap.docs.map((d) => d.data()).toList();
-      });
+      officialRoutes = snap.docs.map((d) => d.data()).toList();
     } catch (_) {}
+
+    // 3) Infraestructura Vial en Firestore (try/catch independiente)
+    try {
+      final infraSnap = await FirebaseFirestore.instance.collection('infraestructura_vial').limit(200).get();
+      for (final doc in infraSnap.docs) {
+        final d = doc.data();
+        final name = (d['nombre'] ?? d['name'] ?? '').toString();
+        final lat = (d['lat'] as num?)?.toDouble() ?? (d['latitude'] as num?)?.toDouble();
+        final lng = (d['lng'] as num?)?.toDouble() ?? (d['longitude'] as num?)?.toDouble();
+        final key = DispatchKmCascadeCalculator.normalizePlace(name);
+        if (key.isNotEmpty && lat != null && lng != null) {
+          coords[key] = (lat: lat, lng: lng);
+          displayNames.add(key);
+        }
+      }
+    } catch (_) {}
+
+    // 4) Colección geocercas en Firestore (try/catch aislado para no abortar si no hay regla)
+    try {
+      final geosSnap = await FirebaseFirestore.instance.collection('geocercas').limit(200).get();
+      for (final doc in geosSnap.docs) {
+        final d = doc.data();
+        final name = (d['nombre'] ?? d['name'] ?? '').toString();
+        final lat = (d['lat'] as num?)?.toDouble() ?? (d['latitude'] as num?)?.toDouble();
+        final lng = (d['lng'] as num?)?.toDouble() ?? (d['longitude'] as num?)?.toDouble();
+        final key = DispatchKmCascadeCalculator.normalizePlace(name);
+        if (key.isNotEmpty && lat != null && lng != null) {
+          coords[key] = (lat: lat, lng: lng);
+          displayNames.add(key);
+        }
+      }
+    } catch (_) {}
+
+    // 5) ModoGPS API (try/catch independiente + timeout 5s para evitar bloqueo por CORS en navegador)
+    try {
+      final modoGeos = await ModoGpsService()
+          .fetchGeofences(idEmpresa: idEmpresa)
+          .timeout(const Duration(seconds: 5), onTimeout: () => <GpsGeofence>[]);
+      for (final g in modoGeos) {
+        final key = DispatchKmCascadeCalculator.normalizePlace(g.name);
+        if (key.isNotEmpty) {
+          coords[key] = (lat: g.center.latitude, lng: g.center.longitude);
+          displayNames.add(key);
+        }
+      }
+    } catch (_) {}
+
+    final sortedNames = displayNames.toList()..sort();
+    if (!mounted) return;
+    setState(() {
+      _officialRoutes = officialRoutes;
+      _geofenceCoords = coords;
+      _knownGeofenceNames = sortedNames;
+    });
   }
 
-  void _tryAutofillKmFromOfficialRoutes() {
-    final dest = _destinationCtrl.text.trim().toUpperCase();
-    final orig = _originCtrl.text.trim().toUpperCase();
-    if (dest.isEmpty || _officialRoutes.isEmpty) return;
-    for (final r in _officialRoutes) {
-      final rDest = (r['destinationName'] ?? '').toString().trim().toUpperCase();
-      final rOrig = (r['originName'] ?? '').toString().trim().toUpperCase();
-      final km = (r['distanceKm'] as num?)?.toDouble() ?? 0.0;
-      if (km <= 0) continue;
-      if (rDest == dest && (orig.isEmpty || rOrig == orig)) {
-        _kmEstimadosCtrl.text = km.toStringAsFixed(0);
+  DispatchKmEstimate? _recalculateKmCascade({double? overrideTramoKm}) {
+    final nodes = DispatchKmCascadeCalculator.buildLegNodes(
+      origin: _originCtrl.text,
+      clientPlanta: _clientPlantaCtrl.text,
+      intermediateStops: _paradaCtrls.map((c) => c.text).toList(),
+      destination: _destinationCtrl.text,
+    );
+    final estimate = DispatchKmCascadeCalculator.computeCascade(
+      tramoKmEstimados: overrideTramoKm ?? _selectedTramoKmEstimados,
+      nodes: nodes,
+      officialRoutes: _officialRoutes,
+      geofenceCoords: _geofenceCoords,
+    );
+    if (estimate != null && estimate.distanceKm > 0) {
+      _kmEstimadosCtrl.text = estimate.distanceKm.toStringAsFixed(0);
+      _kmSourceLabel = estimate.source;
+      _estimatedDurationMinutes = estimate.durationMinutes;
+    }
+    return estimate;
+  }
+
+  Future<void> _handleRecalculateKmPressed(String idEmpresa) async {
+    setState(() {
+      _isRecalculatingKm = true;
+      _kmSourceLabel = 'Calculando...';
+    });
+    try {
+      if (_geofenceCoords.isEmpty) {
+        await _ensureOfficialRoutesLoaded(idEmpresa, forceReload: true);
+      }
+      if (!mounted) return;
+
+      final nodes = DispatchKmCascadeCalculator.buildLegNodes(
+        origin: _originCtrl.text,
+        clientPlanta: _clientPlantaCtrl.text,
+        intermediateStops: _paradaCtrls.map((c) => c.text).toList(),
+        destination: _destinationCtrl.text,
+      );
+      if (nodes.length < 2) {
+        setState(() => _kmSourceLabel = 'Manual');
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('Ingresa al menos 2 paradas distintas (ej. Origen y Destino) para calcular KM.'),
+            backgroundColor: Colors.orange,
+          ),
+        );
         return;
       }
+
+      late final DispatchKmEstimate? estimate;
+      setState(() {
+        estimate = _recalculateKmCascade();
+        if (estimate == null || estimate!.distanceKm <= 0) {
+          _kmSourceLabel = 'Manual';
+        }
+      });
+
+      if (estimate != null && estimate!.distanceKm > 0) {
+        final legsText = estimate!.legsCount == 1 ? '1 pierna' : '${estimate!.legsCount} piernas';
+        final missingNote = estimate!.missingNodes.isNotEmpty
+            ? ' · Sin coord.: ${estimate!.missingNodes.join(', ')}'
+            : '';
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+              'KM recalculados desde ${estimate!.source}: ${estimate!.distanceKm.toStringAsFixed(0)} km ($legsText)$missingNote',
+            ),
+            backgroundColor: const Color(0xFF059669),
+          ),
+        );
+      } else {
+        final missing = estimate?.missingNodes ?? nodes;
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+              'No se encontraron coordenadas para: ${missing.join(', ')}. Puedes guardarlo en el tramo o elegir una geocerca conocida.',
+            ),
+            backgroundColor: Colors.orange.shade800,
+          ),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _isRecalculatingKm = false);
     }
   }
 
@@ -126,7 +585,8 @@ class _DispatchCentralViewState extends ConsumerState<DispatchCentralView> {
       _tarifaCtrl.text = tramo.tarifaFlete.toStringAsFixed(0);
       _peajesEstCtrl.text = tramo.peajesEstimados > 0 ? tramo.peajesEstimados.toStringAsFixed(0) : '';
       _tramoComisionFija = tramo.comisionConductor > 0 ? tramo.comisionConductor : null;
-      _tryAutofillKmFromOfficialRoutes();
+      _selectedTramoKmEstimados = tramo.kmEstimados;
+      _recalculateKmCascade(overrideTramoKm: tramo.kmEstimados);
     });
   }
 
@@ -176,6 +636,10 @@ class _DispatchCentralViewState extends ConsumerState<DispatchCentralView> {
       _pesoCargaCtrl.clear();
       _kmEstimadosCtrl.clear();
       _peajesEstCtrl.clear();
+      _horasAuxCtrl.clear();
+      _kmSourceLabel = 'Manual';
+      _estimatedDurationMinutes = null;
+      _selectedTramoKmEstimados = null;
       for (final c in _paradaCtrls) {
         c.dispose();
       }
@@ -954,13 +1418,13 @@ class _DispatchCentralViewState extends ConsumerState<DispatchCentralView> {
           const SizedBox(height: 12),
           Row(
             children: [
-              Expanded(child: _txt(context, _originCtrl, 'Origen')),
+              Expanded(child: _geoTxt(context, _originCtrl, 'Origen')),
               const SizedBox(width: 10),
-              Expanded(child: _txt(context, _clientPlantaCtrl, 'Cliente / Planta *')),
+              Expanded(child: _geoTxt(context, _clientPlantaCtrl, 'Cliente / Planta *')),
             ],
           ),
           const SizedBox(height: 10),
-          _txt(context, _destinationCtrl, 'Destino Final *'),
+          _geoTxt(context, _destinationCtrl, 'Destino Final *'),
 
           // Paradas intermedias dinámicas
           const SizedBox(height: 8),
@@ -1401,12 +1865,77 @@ class _DispatchCentralViewState extends ConsumerState<DispatchCentralView> {
           const SizedBox(height: 14),
           Row(
             children: [
-              Expanded(child: _txt(context, _kmEstimadosCtrl, 'KM Estimados', isNumber: true)),
+              Expanded(
+                child: TextField(
+                  controller: _kmEstimadosCtrl,
+                  keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                  style: TextStyle(color: titleColor, fontSize: 13),
+                  decoration: _deco(context, 'KM Estimados').copyWith(
+                    suffixText: _kmSourceLabel,
+                    suffixStyle: TextStyle(
+                      color: context.palette.infoText,
+                      fontSize: 10,
+                      fontWeight: FontWeight.w700,
+                    ),
+                  ),
+                  onChanged: (_) => setState(() {
+                    _kmSourceLabel = 'Manual';
+                    _estimatedDurationMinutes = null;
+                  }),
+                ),
+              ),
+              const SizedBox(width: 6),
+              Tooltip(
+                message: 'Recalcular KM (Tarifario → Ruta Oficial → Geocercas)',
+                child: OutlinedButton.icon(
+                  style: OutlinedButton.styleFrom(
+                    foregroundColor: context.palette.infoText,
+                    side: BorderSide(color: context.palette.infoText.withValues(alpha: 0.4)),
+                    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 14),
+                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                  ),
+                  onPressed: _isRecalculatingKm ? null : () => _handleRecalculateKmPressed(idEmpresa),
+                  icon: _isRecalculatingKm
+                      ? const SizedBox(
+                          width: 14,
+                          height: 14,
+                          child: CircularProgressIndicator(strokeWidth: 2),
+                        )
+                      : const Icon(Icons.route_outlined, size: 16),
+                  label: Text(
+                    _isRecalculatingKm ? 'Calculando...' : 'Recalcular KM',
+                    style: const TextStyle(fontSize: 11.5, fontWeight: FontWeight.w700),
+                  ),
+                ),
+              ),
               const SizedBox(width: 10),
               Expanded(child: _txt(context, _peajesEstCtrl, 'Peajes Est. (\$)', isNumber: true)),
               const SizedBox(width: 10),
               Expanded(child: _txt(context, _dieselRefCtrl, 'Diésel (\$/L)', isNumber: true)),
             ],
+          ),
+          Builder(
+            builder: (context) {
+              final selectedTrailer = trailers.where((r) => r.patente == _selectedTrailerPlate).firstOrNull;
+              if (selectedTrailer == null || !selectedTrailer.tieneEquipoAuxiliar) {
+                return const SizedBox.shrink();
+              }
+              return Padding(
+                padding: const EdgeInsets.only(top: 10),
+                child: Row(
+                  children: [
+                    Expanded(
+                      child: _txt(
+                        context,
+                        _horasAuxCtrl,
+                        'Horas Frío / Genset (Est.) · ${selectedTrailer.consumoHoraAuxiliar.toStringAsFixed(1)} L/h',
+                        isNumber: true,
+                      ),
+                    ),
+                  ],
+                ),
+              );
+            },
           ),
           const SizedBox(height: 12),
           Builder(
@@ -1416,11 +1945,16 @@ class _DispatchCentralViewState extends ConsumerState<DispatchCentralView> {
               final dieselPrice = double.tryParse(_dieselRefCtrl.text.replaceAll('.', '').replaceAll(',', '.')) ??
                   (config?.precioDieselNeto ?? 800.0);
               final selectedTruck = selectedUnitStatus?.vehicle;
+              final selectedTrailer = trailers.where((r) => r.patente == _selectedTrailerPlate).firstOrNull;
               final rend = (selectedTruck?.rendimientoKmPorLitro ?? 2.5).clamp(0.5, 20.0);
               final dieselEst = kmEst > 0 ? (kmEst / rend) * dieselPrice : 0.0;
+              final horasAux = double.tryParse(_horasAuxCtrl.text.replaceAll(',', '.')) ?? 0.0;
+              final dieselAuxEst = (selectedTrailer != null && selectedTrailer.tieneEquipoAuxiliar && horasAux > 0)
+                  ? horasAux * selectedTrailer.consumoHoraAuxiliar * dieselPrice
+                  : 0.0;
               final maintPerKm = selectedTruck?.costoMantenimientoPorKm ?? 49.0;
               final desgasteEst = kmEst > 0 ? kmEst * maintPerKm : 0.0;
-              final margenNeto = tarifa - dieselEst - peajes - preview.monto - desgasteEst;
+              final margenNeto = tarifa - dieselEst - dieselAuxEst - peajes - preview.monto - desgasteEst;
               final margenPct = tarifa > 0 ? (margenNeto / tarifa) * 100.0 : 0.0;
               final isHealthy = margenNeto > 0 && margenPct >= 10.0;
               final marginColor = isHealthy ? const Color(0xFF059669) : context.palette.dangerText;
@@ -1466,6 +2000,8 @@ class _DispatchCentralViewState extends ConsumerState<DispatchCentralView> {
                       children: [
                         _metricItem(context, 'Ingreso Flete', '\$${_clp.format(tarifa)}', titleColor),
                         _metricItem(context, 'Diésel Est.', '-\$${_clp.format(dieselEst)}', context.palette.textSecondary),
+                        if (dieselAuxEst > 0)
+                          _metricItem(context, 'Diésel Auxiliar', '-\$${_clp.format(dieselAuxEst)}', context.palette.infoText),
                         _metricItem(context, 'Peajes', '-\$${_clp.format(peajes)}', context.palette.textSecondary),
                         _metricItem(context, 'Comisión Chofer', '-\$${_clp.format(preview.monto)}', context.palette.textSecondary),
                         _metricItem(context, 'Desgaste Flota', '-\$${_clp.format(desgasteEst)}', context.palette.textSecondary),
@@ -1795,24 +2331,50 @@ class _DispatchCentralViewState extends ConsumerState<DispatchCentralView> {
     final driverNames = {for (final d in drivers) d.uid: d.nombre};
     final kmEst = double.tryParse(_kmEstimadosCtrl.text.replaceAll('.', '').replaceAll(',', '.')) ?? 0.0;
     final peajesEst = double.tryParse(_peajesEstCtrl.text.replaceAll('.', '').replaceAll(',', '.')) ?? 0.0;
-    final estMins = kmEst > 0 ? ((kmEst / 60.0) * 60.0).round() : 0;
+    final estMins = (_estimatedDurationMinutes != null && _estimatedDurationMinutes! > 0)
+        ? _estimatedDurationMinutes!.round()
+        : (kmEst > 0 ? ((kmEst / 60.0) * 60.0).round() : 0);
     final estTimeLabel = estMins >= 60
         ? '${estMins ~/ 60}h ${estMins % 60}m'
         : (estMins > 0 ? '${estMins}m' : '—');
 
-    final nodes = <String>[
-      if (_originCtrl.text.trim().isNotEmpty) _originCtrl.text.trim() else 'Origen',
-      if (_clientPlantaCtrl.text.trim().isNotEmpty) _clientPlantaCtrl.text.trim() else 'Cliente / Planta',
-      ..._paradaCtrls.map((c) => c.text.trim()).where((s) => s.isNotEmpty),
-      if (_destinationCtrl.text.trim().isNotEmpty) _destinationCtrl.text.trim() else 'Destino Final',
-    ];
+    final rawNodes = DispatchKmCascadeCalculator.buildLegNodes(
+      origin: _originCtrl.text,
+      clientPlanta: _clientPlantaCtrl.text,
+      intermediateStops: _paradaCtrls.map((c) => c.text).toList(),
+      destination: _destinationCtrl.text,
+    );
+    final displayNodes = rawNodes.isNotEmpty ? rawNodes : const ['Origen', 'Cliente / Planta', 'Destino Final'];
+    final resolvedStops = <({int number, String label, LatLng point})>[];
+    final missingNodes = <String>[];
+    for (int i = 0; i < rawNodes.length; i++) {
+      final coord = DispatchKmCascadeCalculator.findGeofenceCoord(rawNodes[i], _geofenceCoords);
+      if (coord != null) {
+        resolvedStops.add((number: i + 1, label: rawNodes[i], point: LatLng(coord.lat, coord.lng)));
+      } else {
+        missingNodes.add(rawNodes[i]);
+      }
+    }
+    final corridorPolyline = resolvedStops.length >= 2
+        ? DispatchKmCascadeCalculator.buildCorridorPolylinePoints(
+            nodes: rawNodes,
+            officialRoutes: _officialRoutes,
+            geofenceCoords: _geofenceCoords,
+          )
+        : const <LatLng>[];
+    final mapBoundsPoints = corridorPolyline.length >= 2
+        ? corridorPolyline
+        : resolvedStops.map((s) => s.point).toList();
+    final mapKey = ValueKey(
+      resolvedStops.map((s) => '${s.label}:${s.point.latitude.toStringAsFixed(3)},${s.point.longitude.toStringAsFixed(3)}').join('|'),
+    );
 
     return Column(
       children: [
-        // Tarjeta superior oscura: resumen visual del corredor + métricas estimadas
+        // Tarjeta superior oscura: panel vivo de monitoreo + mini mapa del corredor
         Container(
           width: double.infinity,
-          padding: const EdgeInsets.all(18),
+          padding: const EdgeInsets.all(16),
           decoration: BoxDecoration(
             color: const Color(0xFF141820),
             borderRadius: BorderRadius.circular(16),
@@ -1821,48 +2383,185 @@ class _DispatchCentralViewState extends ConsumerState<DispatchCentralView> {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              const Row(
+              Row(
                 children: [
-                  Icon(Icons.alt_route_rounded, color: Color(0xFFF59E0B), size: 18),
-                  SizedBox(width: 8),
-                  Text(
-                    'Monitoreo y Corredor de Ruta',
-                    style: TextStyle(color: Colors.white, fontSize: 15, fontWeight: FontWeight.bold),
+                  const Icon(Icons.alt_route_rounded, color: Color(0xFFF59E0B), size: 18),
+                  const SizedBox(width: 8),
+                  const Expanded(
+                    child: Text(
+                      'Monitoreo y Corredor de Ruta',
+                      style: TextStyle(color: Colors.white, fontSize: 15, fontWeight: FontWeight.bold),
+                      overflow: TextOverflow.ellipsis,
+                    ),
                   ),
+                  if (_selectedTractorPlate != null && _selectedTractorPlate!.trim().isNotEmpty)
+                    TextButton.icon(
+                      style: TextButton.styleFrom(
+                        foregroundColor: const Color(0xFFFBBF24),
+                        backgroundColor: const Color(0xFFF59E0B).withValues(alpha: 0.14),
+                        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                        minimumSize: Size.zero,
+                        tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+                      ),
+                      onPressed: () {
+                        ref.read(selectedControlTowerPlateProvider.notifier).state = _selectedTractorPlate;
+                        widget.onOpenControlTower?.call();
+                      },
+                      icon: const Icon(Icons.satellite_alt_outlined, size: 14),
+                      label: const Text('Ver unidad en Torre de Control', style: TextStyle(fontSize: 11, fontWeight: FontWeight.w700)),
+                    ),
                 ],
               ),
-              const SizedBox(height: 12),
+              const SizedBox(height: 10),
               Wrap(
                 spacing: 6,
                 runSpacing: 6,
                 crossAxisAlignment: WrapCrossAlignment.center,
                 children: [
-                  for (int i = 0; i < nodes.length; i++) ...[
+                  for (int i = 0; i < displayNodes.length; i++) ...[
                     if (i > 0) const Icon(Icons.arrow_forward, size: 13, color: Colors.white38),
-                    Container(
-                      padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 5),
-                      decoration: BoxDecoration(
-                        color: i == nodes.length - 1
-                            ? const Color(0xFFF59E0B).withValues(alpha: 0.2)
-                            : Colors.white.withValues(alpha: 0.08),
-                        borderRadius: BorderRadius.circular(8),
-                        border: Border.all(
-                          color: i == nodes.length - 1 ? const Color(0xFFF59E0B) : Colors.white12,
-                        ),
-                      ),
-                      child: Text(
-                        nodes[i],
-                        style: TextStyle(
-                          color: i == nodes.length - 1 ? const Color(0xFFFBBF24) : Colors.white,
-                          fontSize: 11.5,
-                          fontWeight: FontWeight.w600,
-                        ),
-                      ),
+                    Builder(
+                      builder: (_) {
+                        final label = displayNodes[i];
+                        final coord = rawNodes.isNotEmpty
+                            ? DispatchKmCascadeCalculator.findGeofenceCoord(label, _geofenceCoords)
+                            : null;
+                        final hasCoord = coord != null;
+                        final dotColor = hasCoord ? const Color(0xFF22C55E) : const Color(0xFFF59E0B);
+                        final tip = hasCoord
+                            ? 'Georreferenciado: ${coord.lat.toStringAsFixed(4)}, ${coord.lng.toStringAsFixed(4)}'
+                            : 'Sin geocerca/coordenadas encontradas';
+                        return Tooltip(
+                          message: tip,
+                          child: Container(
+                            padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 5),
+                            decoration: BoxDecoration(
+                              color: i == displayNodes.length - 1
+                                  ? const Color(0xFFF59E0B).withValues(alpha: 0.2)
+                                  : Colors.white.withValues(alpha: 0.08),
+                              borderRadius: BorderRadius.circular(8),
+                              border: Border.all(
+                                color: i == displayNodes.length - 1 ? const Color(0xFFF59E0B) : Colors.white12,
+                              ),
+                            ),
+                            child: Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                Container(
+                                  width: 7,
+                                  height: 7,
+                                  decoration: BoxDecoration(color: dotColor, shape: BoxShape.circle),
+                                ),
+                                const SizedBox(width: 6),
+                                Text(
+                                  label,
+                                  style: TextStyle(
+                                    color: i == displayNodes.length - 1 ? const Color(0xFFFBBF24) : Colors.white,
+                                    fontSize: 11.5,
+                                    fontWeight: FontWeight.w600,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                        );
+                      },
                     ),
                   ],
                 ],
               ),
-              const SizedBox(height: 12),
+              const SizedBox(height: 10),
+              // Mini mapa interactivo del corredor
+              if (resolvedStops.length >= 2 && mapBoundsPoints.length >= 2)
+                ClipRRect(
+                  borderRadius: BorderRadius.circular(12),
+                  child: SizedBox(
+                    height: 195,
+                    width: double.infinity,
+                    child: FlutterMap(
+                      key: mapKey,
+                      options: MapOptions(
+                        initialCameraFit: CameraFit.bounds(
+                          bounds: LatLngBounds.fromPoints(mapBoundsPoints),
+                          padding: const EdgeInsets.all(28),
+                        ),
+                        interactionOptions: const InteractionOptions(
+                          flags: InteractiveFlag.pinchZoom | InteractiveFlag.drag | InteractiveFlag.doubleTapZoom,
+                        ),
+                      ),
+                      children: [
+                        TileLayer(
+                          urlTemplate: 'https://tile.openstreetmap.org/{z}/{x}/{y}.png',
+                          userAgentPackageName: 'cl.bitacora.tms',
+                        ),
+                        if (corridorPolyline.length >= 2)
+                          PolylineLayer(
+                            polylines: [
+                              Polyline(
+                                points: corridorPolyline,
+                                color: const Color(0xFFF59E0B),
+                                strokeWidth: 4.0,
+                              ),
+                            ],
+                          ),
+                        MarkerLayer(
+                          markers: resolvedStops.map((stop) {
+                            return Marker(
+                              point: stop.point,
+                              width: 28,
+                              height: 28,
+                              child: Tooltip(
+                                message: '${stop.number}. ${stop.label}',
+                                child: Container(
+                                  decoration: BoxDecoration(
+                                    color: const Color(0xFF141820),
+                                    shape: BoxShape.circle,
+                                    border: Border.all(color: const Color(0xFFF59E0B), width: 2),
+                                  ),
+                                  alignment: Alignment.center,
+                                  child: Text(
+                                    '${stop.number}',
+                                    style: const TextStyle(
+                                      color: Colors.white,
+                                      fontSize: 11,
+                                      fontWeight: FontWeight.w800,
+                                    ),
+                                  ),
+                                ),
+                              ),
+                            );
+                          }).toList(),
+                        ),
+                      ],
+                    ),
+                  ),
+                )
+              else
+                Container(
+                  width: double.infinity,
+                  padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+                  decoration: BoxDecoration(
+                    color: Colors.white.withValues(alpha: 0.05),
+                    borderRadius: BorderRadius.circular(10),
+                    border: Border.all(color: Colors.white12),
+                  ),
+                  child: Row(
+                    children: [
+                      const Icon(Icons.map_outlined, color: Color(0xFFF59E0B), size: 16),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: Text(
+                          missingNodes.isNotEmpty
+                              ? 'Faltan coordenadas de geocerca para: ${missingNodes.join(', ')}. Selecciona una sugerencia o usa Recalcular KM.'
+                              : 'Ingresa al menos 2 paradas georreferenciadas para visualizar el corredor en el mapa.',
+                          style: const TextStyle(color: Colors.white70, fontSize: 11),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              const SizedBox(height: 10),
               Wrap(
                 spacing: 12,
                 runSpacing: 6,
@@ -1881,7 +2580,7 @@ class _DispatchCentralViewState extends ConsumerState<DispatchCentralView> {
                   ),
                 ],
               ),
-              const SizedBox(height: 6),
+              const SizedBox(height: 4),
               Text(
                 'Unidad: ${_selectedTractorPlate ?? 'Por asignar'}'
                 '${_selectedTrailerPlate != null ? ' + $_selectedTrailerPlate' : ''}'
@@ -2234,6 +2933,45 @@ class _DispatchCentralViewState extends ConsumerState<DispatchCentralView> {
         borderSide: BorderSide(color: context.palette.borderSubtle),
       ),
       isDense: true,
+    );
+  }
+
+  Widget _geoTxt(
+    BuildContext context,
+    TextEditingController ctrl,
+    String label,
+  ) {
+    if (_knownGeofenceNames.isEmpty) {
+      return _txt(context, ctrl, label);
+    }
+    return Autocomplete<String>(
+      initialValue: TextEditingValue(text: ctrl.text),
+      optionsBuilder: (textEditingValue) {
+        final q = DispatchKmCascadeCalculator.normalizePlace(textEditingValue.text);
+        if (q.isEmpty) return _knownGeofenceNames.take(12);
+        return _knownGeofenceNames.where((name) => name.contains(q)).take(12);
+      },
+      onSelected: (selection) {
+        ctrl.text = selection;
+        setState(() {});
+      },
+      fieldViewBuilder: (ctx, fieldCtrl, focusNode, onFieldSubmitted) {
+        if (fieldCtrl.text != ctrl.text && !focusNode.hasFocus) {
+          fieldCtrl.text = ctrl.text;
+        }
+        return TextField(
+          controller: fieldCtrl,
+          focusNode: focusNode,
+          style: TextStyle(color: ctx.palette.textPrimary, fontSize: 13),
+          decoration: _deco(ctx, label).copyWith(
+            suffixIcon: Icon(Icons.location_on_outlined, size: 15, color: ctx.palette.textMuted),
+          ),
+          onChanged: (val) {
+            ctrl.text = val;
+            setState(() {});
+          },
+        );
+      },
     );
   }
 

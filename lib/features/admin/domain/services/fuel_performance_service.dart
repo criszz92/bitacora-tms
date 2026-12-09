@@ -98,6 +98,63 @@ class FleetFuelSummary {
 }
 
 class FuelPerformanceService {
+  /// Calcula el estado del estanque auxiliar (Genset / Frío) en horas y litros,
+  /// incluso para semirremolques que no tienen calibración de estanque principal.
+  static ({
+    double capacityLitros,
+    double currentLitros,
+    double percentage,
+    double autonomyHours,
+    bool lowFuelAlert,
+  }) calculateAuxiliaryTankMetrics({
+    required VehicleModel vehicle,
+    required List<ExpenseModel> vehicleExpenses,
+  }) {
+    if (!vehicle.tieneEquipoAuxiliar) {
+      return (
+        capacityLitros: 0.0,
+        currentLitros: 0.0,
+        percentage: 0.0,
+        autonomyHours: 0.0,
+        lowFuelAlert: false,
+      );
+    }
+    final auxCap = (vehicle.capacidadEstanqueAuxiliar ?? 200.0) > 0
+        ? (vehicle.capacidadEstanqueAuxiliar ?? 200.0)
+        : 200.0;
+    final consumoHr = vehicle.consumoHoraAuxiliar > 0 ? vehicle.consumoHoraAuxiliar : 2.5;
+    final ultHorometro = vehicle.ultimoLlenadoHorometroAux ?? 0.0;
+    final curHorometro = vehicle.horometroActualAuxiliar ?? ultHorometro;
+    final horasUso = (curHorometro >= ultHorometro) ? (curHorometro - ultHorometro) : 0.0;
+    final baseFecha = vehicle.ultimoLlenadoFecha ?? DateTime(2020);
+
+    final auxExpenses = vehicleExpenses
+        .where((e) => e.type.toLowerCase() == 'combustible' && e.destinoCombustible == 'AUXILIAR')
+        .toList();
+    double auxCargas = 0.0;
+    for (final exp in auxExpenses) {
+      if (exp.date.isAfter(baseFecha) && !exp.isFullTank) {
+        auxCargas += (exp.litros ?? 0.0);
+      }
+    }
+
+    final auxConsumo = horasUso * consumoHr;
+    double auxCur = (auxCap + auxCargas) - auxConsumo;
+    if (auxCur < 0) auxCur = 0;
+    if (auxCur > auxCap) auxCur = auxCap;
+    final auxPct = auxCap > 0 ? (auxCur / auxCap) * 100.0 : 0.0;
+    final auxAutonomy = consumoHr > 0 ? (auxCur / consumoHr) : 0.0;
+    final auxLow = auxCur <= (auxCap * 0.2);
+
+    return (
+      capacityLitros: auxCap,
+      currentLitros: auxCur,
+      percentage: auxPct,
+      autonomyHours: auxAutonomy,
+      lowFuelAlert: auxLow,
+    );
+  }
+
   /// Calcula el estado dinámico del estanque de un camión en memoria (costo cero en Firebase)
   static TankState calculateVehicleTankState({
     required VehicleModel vehicle,
@@ -107,6 +164,10 @@ class FuelPerformanceService {
   }) {
     final capacity = vehicle.capacidadEstanqueLitros > 0 ? vehicle.capacidadEstanqueLitros : 600.0;
     final expectedRendimiento = vehicle.rendimientoKmPorLitro > 0 ? vehicle.rendimientoKmPorLitro : 2.5;
+    final auxMetrics = calculateAuxiliaryTankMetrics(
+      vehicle: vehicle,
+      vehicleExpenses: vehicleExpenses,
+    );
 
     // Si nunca se ha realizado una calibración "Full Tank"
     if (!vehicle.tanqueCalibrado || vehicle.ultimoLlenadoKm == null) {
@@ -123,7 +184,12 @@ class FuelPerformanceService {
         rendimientoEfectivo: expectedRendimiento,
         fuelValueClp: 0.0,
         hasAuxiliary: vehicle.tieneEquipoAuxiliar,
-        auxIdentifier: vehicle.identificadorAuxiliar,
+        auxIdentifier: vehicle.identificadorAuxiliar ?? vehicle.tipoEquipoAuxiliar,
+        auxCapacityLitros: auxMetrics.capacityLitros,
+        auxCurrentLitros: auxMetrics.currentLitros,
+        auxPercentage: auxMetrics.percentage,
+        auxAutonomyHours: auxMetrics.autonomyHours,
+        auxLowFuelAlert: auxMetrics.lowFuelAlert,
       );
     }
 
@@ -193,39 +259,7 @@ class FuelPerformanceService {
     final isLowFuel = litrosActuales <= vehicle.litrosReservaAlerta;
     final fuelValue = litrosActuales * currentDieselNeto;
 
-    // 3. Cálculo de Generador Auxiliar (Reefer / Thermo King)
-    bool auxLow = false;
-    double auxCap = vehicle.capacidadEstanqueAuxiliar ?? 200.0;
-    double auxCur = auxCap;
-    double auxPct = 100.0;
-    double auxAutonomy = 0.0;
-
-    if (vehicle.tieneEquipoAuxiliar) {
-      final consumoHr = vehicle.consumoHoraAuxiliar > 0 ? vehicle.consumoHoraAuxiliar : 2.5;
-      final ultHorometro = vehicle.ultimoLlenadoHorometroAux ?? 0.0;
-      final curHorometro = vehicle.horometroActualAuxiliar ?? ultHorometro;
-      final horasUso = (curHorometro >= ultHorometro) ? (curHorometro - ultHorometro) : 0.0;
-
-      // Cargas auxiliares
-      final auxExpenses = vehicleExpenses
-          .where((e) => e.type.toLowerCase() == 'combustible' && e.destinoCombustible == 'AUXILIAR')
-          .toList();
-      double auxCargas = 0.0;
-      for (final exp in auxExpenses) {
-        if (exp.date.isAfter(baseFecha) && !exp.isFullTank) {
-          auxCargas += (exp.litros ?? 0.0);
-        }
-      }
-
-      final auxConsumo = horasUso * consumoHr;
-      auxCur = (auxCap + auxCargas) - auxConsumo;
-      if (auxCur < 0) auxCur = 0;
-      if (auxCur > auxCap) auxCur = auxCap;
-      auxPct = auxCap > 0 ? (auxCur / auxCap) * 100.0 : 0.0;
-      auxAutonomy = consumoHr > 0 ? (auxCur / consumoHr) : 0.0;
-      auxLow = auxCur <= (auxCap * 0.2); // Alerta si queda menos del 20%
-    }
-
+    // 3. Generador Auxiliar (Reefer / Genset) calculado desde auxMetrics
     return TankState(
       vehicleId: vehicle.id,
       patente: vehicle.patente,
@@ -242,28 +276,30 @@ class FuelPerformanceService {
       onboardComputerL100km: lastComputerL100km,
       factorCorreccion: factorCorreccion,
       hasAuxiliary: vehicle.tieneEquipoAuxiliar,
-      auxIdentifier: vehicle.identificadorAuxiliar,
-      auxCapacityLitros: auxCap,
-      auxCurrentLitros: auxCur,
-      auxPercentage: auxPct,
-      auxAutonomyHours: auxAutonomy,
-      auxLowFuelAlert: auxLow,
+      auxIdentifier: vehicle.identificadorAuxiliar ?? vehicle.tipoEquipoAuxiliar,
+      auxCapacityLitros: auxMetrics.capacityLitros,
+      auxCurrentLitros: auxMetrics.currentLitros,
+      auxPercentage: auxMetrics.percentage,
+      auxAutonomyHours: auxMetrics.autonomyHours,
+      auxLowFuelAlert: auxMetrics.lowFuelAlert,
     );
   }
 
-  /// Calcula el consolidado macro de combustible para toda la flota
+  /// Calcula el consolidado macro de combustible EXCLUSIVAMENTE para unidades motorizadas (`isTractocamion`).
+  /// Los semirremolques nunca contaminan la capacidad, promedio ni déficit del estanque principal.
   static FleetFuelSummary calculateFleetSummary({
     required List<VehicleModel> vehicles,
     required List<ExpenseModel> allExpenses,
     required double currentDieselNeto,
   }) {
-    int totalVehicles = vehicles.length;
+    final motorized = vehicles.where((v) => v.isTractocamion).toList();
+    int totalVehicles = motorized.length;
     int calibratedCount = 0;
     double totalCap = 0;
     double totalCur = 0;
     int lowFuelAlerts = 0;
 
-    for (final v in vehicles) {
+    for (final v in motorized) {
       final vExpenses = allExpenses.where((e) => e.vehicleId == v.id || e.vehicleId == v.patente).toList();
       final state = calculateVehicleTankState(
         vehicle: v,
@@ -273,17 +309,11 @@ class FuelPerformanceService {
       );
 
       totalCap += state.capacityLitros;
-      if (state.hasAuxiliary) {
-        totalCap += state.auxCapacityLitros;
-      }
 
       if (state.isCalibrated) {
         calibratedCount++;
         totalCur += state.currentLitros;
-        if (state.hasAuxiliary) {
-          totalCur += state.auxCurrentLitros;
-        }
-        if (state.isLowFuelAlert || state.auxLowFuelAlert) {
+        if (state.isLowFuelAlert) {
           lowFuelAlerts++;
         }
       }

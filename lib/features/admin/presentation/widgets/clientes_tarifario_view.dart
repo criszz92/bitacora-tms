@@ -6,6 +6,7 @@ import 'package:uuid/uuid.dart';
 import 'package:bitacora/core/theme/app_theme.dart';
 import '../../../auth/presentation/providers/auth_provider.dart';
 import '../../../trips/domain/models/vehicle_spec_catalog.dart';
+import '../../../trips/presentation/widgets/axle_schematic_widget.dart';
 import '../../domain/models/client_tariff_model.dart';
 
 class ClientesTarifarioView extends ConsumerStatefulWidget {
@@ -182,6 +183,11 @@ class _ClientesTarifarioViewState extends ConsumerState<ClientesTarifarioView> {
     final comisionCtrl =
         TextEditingController(text: existing != null ? existing.comisionConductor.toStringAsFixed(0) : '');
     final peajesCtrl = TextEditingController(text: existing != null ? existing.peajesEstimados.toStringAsFixed(0) : '');
+    final kmEstimadosCtrl = TextEditingController(
+      text: (existing?.kmEstimados != null && existing!.kmEstimados! > 0)
+          ? existing.kmEstimados!.toStringAsFixed(0)
+          : '',
+    );
     String tipoOperacion = existing?.tipoOperacion ?? 'carga_general';
     String? traccionReq = VehicleSpecCatalog.traccionesRequeridas.contains(existing?.traccionRequerida)
         ? existing!.traccionRequerida
@@ -253,12 +259,22 @@ class _ClientesTarifarioViewState extends ConsumerState<ClientesTarifarioView> {
                             isNumber: true,
                           ),
                         ),
-                        const SizedBox(width: 10),
+                        const SizedBox(width: 8),
                         Expanded(
                           child: _field(
                             ctx,
                             peajesCtrl,
                             'Peajes Est. (\$)',
+                            required: false,
+                            isNumber: true,
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: _field(
+                            ctx,
+                            kmEstimadosCtrl,
+                            'KM Estimados (Total)',
                             required: false,
                             isNumber: true,
                           ),
@@ -300,14 +316,26 @@ class _ClientesTarifarioViewState extends ConsumerState<ClientesTarifarioView> {
                             children: [
                               Expanded(
                                 child: DropdownButtonFormField<String?>(
+                                  isExpanded: true,
                                   initialValue: traccionReq,
                                   dropdownColor: ctx.palette.bgSurface,
                                   style: TextStyle(color: ctx.palette.textPrimary, fontSize: 12.5),
                                   decoration: _inputDeco(ctx, 'Tracción Requerida'),
                                   items: [
                                     const DropdownMenuItem<String?>(value: null, child: Text('Cualquiera')),
-                                    ...VehicleSpecCatalog.traccionesRequeridas
-                                        .map((s) => DropdownMenuItem<String?>(value: s, child: Text(s))),
+                                    ...VehicleSpecCatalog.traccionesRequeridas.map((s) {
+                                      final code = s.contains('4x2') ? '4x2' : (s.contains('Solo 6x4') ? '6x4' : '6x2');
+                                      return DropdownMenuItem<String?>(
+                                        value: s,
+                                        child: Row(
+                                          children: [
+                                            TractorAxleSchematic(traccion: code, compact: true),
+                                            const SizedBox(width: 6),
+                                            Expanded(child: Text(s, overflow: TextOverflow.ellipsis)),
+                                          ],
+                                        ),
+                                      );
+                                    }),
                                   ],
                                   onChanged: (v) => setDialogState(() => traccionReq = v),
                                 ),
@@ -315,6 +343,7 @@ class _ClientesTarifarioViewState extends ConsumerState<ClientesTarifarioView> {
                               const SizedBox(width: 8),
                               Expanded(
                                 child: DropdownButtonFormField<String?>(
+                                  isExpanded: true,
                                   initialValue: subtipoRamplaReq,
                                   dropdownColor: ctx.palette.bgSurface,
                                   style: TextStyle(color: ctx.palette.textPrimary, fontSize: 12.5),
@@ -338,6 +367,7 @@ class _ClientesTarifarioViewState extends ConsumerState<ClientesTarifarioView> {
                             children: [
                               Expanded(
                                 child: DropdownButtonFormField<String?>(
+                                  isExpanded: true,
                                   initialValue: ejesRamplaReq,
                                   dropdownColor: ctx.palette.bgSurface,
                                   style: TextStyle(color: ctx.palette.textPrimary, fontSize: 12.5),
@@ -347,9 +377,17 @@ class _ClientesTarifarioViewState extends ConsumerState<ClientesTarifarioView> {
                                     ...VehicleSpecCatalog.configuracionesEjesMop.entries.map(
                                       (e) => DropdownMenuItem<String?>(
                                         value: e.key,
-                                        child: Text(
-                                          VehicleSpecCatalog.configuracionesEjesMopShort[e.key] ?? e.key,
-                                          overflow: TextOverflow.ellipsis,
+                                        child: Row(
+                                          children: [
+                                            TrailerAxleSchematic(mopCode: e.key, compact: true),
+                                            const SizedBox(width: 6),
+                                            Expanded(
+                                              child: Text(
+                                                VehicleSpecCatalog.configuracionesEjesMopShort[e.key] ?? e.key,
+                                                overflow: TextOverflow.ellipsis,
+                                              ),
+                                            ),
+                                          ],
                                         ),
                                       ),
                                     ),
@@ -360,6 +398,7 @@ class _ClientesTarifarioViewState extends ConsumerState<ClientesTarifarioView> {
                               const SizedBox(width: 8),
                               Expanded(
                                 child: DropdownButtonFormField<String?>(
+                                  isExpanded: true,
                                   initialValue: capContenedorReq,
                                   dropdownColor: ctx.palette.bgSurface,
                                   style: TextStyle(color: ctx.palette.textPrimary, fontSize: 12.5),
@@ -374,6 +413,72 @@ class _ClientesTarifarioViewState extends ConsumerState<ClientesTarifarioView> {
                               ),
                             ],
                           ),
+                          if (traccionReq != null || ejesRamplaReq != null || capContenedorReq != null) ...[
+                            const SizedBox(height: 10),
+                            Container(
+                              width: double.infinity,
+                              padding: const EdgeInsets.all(10),
+                              decoration: BoxDecoration(
+                                color: ctx.palette.bgSurfaceElevated,
+                                borderRadius: BorderRadius.circular(10),
+                                border: Border.all(color: ctx.palette.borderSubtle),
+                              ),
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Text(
+                                    'Vista Previa de Requisitos',
+                                    style: TextStyle(
+                                      color: ctx.palette.textPrimary,
+                                      fontSize: 11.5,
+                                      fontWeight: FontWeight.w700,
+                                    ),
+                                  ),
+                                  const SizedBox(height: 6),
+                                  Wrap(
+                                    spacing: 12,
+                                    runSpacing: 8,
+                                    crossAxisAlignment: WrapCrossAlignment.center,
+                                    children: [
+                                      if (traccionReq != null)
+                                        Column(
+                                          mainAxisSize: MainAxisSize.min,
+                                          children: [
+                                            TractorAxleSchematic(
+                                              traccion: traccionReq!.contains('4x2')
+                                                  ? '4x2'
+                                                  : (traccionReq!.contains('Solo 6x4') ? '6x4' : '6x2'),
+                                              compact: true,
+                                            ),
+                                            const SizedBox(height: 2),
+                                            Text(traccionReq!, style: TextStyle(color: ctx.palette.textSecondary, fontSize: 10)),
+                                          ],
+                                        ),
+                                      if (ejesRamplaReq != null)
+                                        Column(
+                                          mainAxisSize: MainAxisSize.min,
+                                          children: [
+                                            TrailerAxleSchematic(mopCode: ejesRamplaReq, compact: true),
+                                            const SizedBox(height: 2),
+                                            Text(
+                                              VehicleSpecCatalog.configuracionesEjesMopShort[ejesRamplaReq] ?? ejesRamplaReq!,
+                                              style: TextStyle(color: ctx.palette.textSecondary, fontSize: 10),
+                                            ),
+                                          ],
+                                        ),
+                                      if (capContenedorReq != null)
+                                        ContainerLoadSchematic(configurations: [capContenedorReq!]),
+                                    ],
+                                  ),
+                                  const SizedBox(height: 4),
+                                  Text(
+                                    'Despacho Central advertirá (sin bloquear) si la unidad asignada no cumple estos requisitos.',
+                                    style: TextStyle(color: ctx.palette.textMuted, fontSize: 10),
+                                  ),
+                                ],
+                              ),
+                            ),
+                          ],
                         ],
                       ),
                     ),
@@ -407,6 +512,7 @@ class _ClientesTarifarioViewState extends ConsumerState<ClientesTarifarioView> {
                   comisionConductor:
                       double.tryParse(comisionCtrl.text.replaceAll('.', '').replaceAll(',', '.')) ?? 0.0,
                   peajesEstimados: double.tryParse(peajesCtrl.text.replaceAll('.', '').replaceAll(',', '.')) ?? 0.0,
+                  kmEstimados: double.tryParse(kmEstimadosCtrl.text.replaceAll('.', '').replaceAll(',', '.')),
                   traccionRequerida: traccionReq,
                   subtipoRamplaRequerido: subtipoRamplaReq,
                   ejesRamplaRequeridos: ejesRamplaReq,
@@ -939,6 +1045,16 @@ class _ClientesTarifarioViewState extends ConsumerState<ClientesTarifarioView> {
                                         fontFeatures: const [FontFeature.tabularFigures()],
                                       ),
                                     ),
+                                    if (t.kmEstimados != null && t.kmEstimados! > 0)
+                                      Text(
+                                        'KM est.: ${t.kmEstimados!.toStringAsFixed(0)} km',
+                                        style: TextStyle(
+                                          color: context.palette.infoText,
+                                          fontWeight: FontWeight.w600,
+                                          fontSize: 12,
+                                          fontFeatures: const [FontFeature.tabularFigures()],
+                                        ),
+                                      ),
                                   ],
                                 ),
                                 if (t.traccionRequerida != null ||

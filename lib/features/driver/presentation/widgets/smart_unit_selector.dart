@@ -168,17 +168,33 @@ class SmartUnitSelector extends StatelessWidget {
         .where((t) => SmartUnitSelectorLogic.normalizePlate(t.patente) == normTrailer)
         .firstOrNull;
 
+    final availableCount = options.where((o) => o.isAvailable).length;
+
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        const Text(
-          'UNIDAD MOTORIZADA',
-          style: TextStyle(
-            color: AppColors.textMuted,
-            fontSize: 11,
-            fontWeight: FontWeight.w700,
-            letterSpacing: 1.0,
-          ),
+        Row(
+          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+          children: [
+            const Text(
+              'UNIDAD MOTORIZADA',
+              style: TextStyle(
+                color: AppColors.textMuted,
+                fontSize: 11,
+                fontWeight: FontWeight.w700,
+                letterSpacing: 1.0,
+              ),
+            ),
+            if (options.length > 1)
+              Text(
+                'Cambiar unidad ($availableCount disponibles)',
+                style: const TextStyle(
+                  color: AppColors.primary,
+                  fontSize: 11,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+          ],
         ),
         const SizedBox(height: 8),
         if (options.isEmpty)
@@ -201,9 +217,7 @@ class SmartUnitSelector extends StatelessWidget {
             final isSelected = normSelected.isNotEmpty &&
                 SmartUnitSelectorLogic.normalizePlate(v.patente) == normSelected;
             final badges = VehicleSpecCatalog.buildVehicleSpecBadges(v);
-            final title = '${v.marca} ${v.modelo}'.trim().isEmpty
-                ? v.patente
-                : '${v.marca} ${v.modelo} · ${v.patente}';
+            final brandModel = '${v.marca ?? ''} ${v.modelo ?? ''}'.trim();
 
             return Container(
               margin: const EdgeInsets.only(bottom: 8),
@@ -255,17 +269,27 @@ class SmartUnitSelector extends StatelessWidget {
                                 : Colors.redAccent,
                           ),
                           const SizedBox(width: 8),
-                          Expanded(
+                          Container(
+                            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                            decoration: BoxDecoration(
+                              color: isSelected
+                                  ? AppColors.primary
+                                  : Colors.white.withValues(alpha: 0.10),
+                              borderRadius: BorderRadius.circular(6),
+                            ),
                             child: Text(
-                              title,
+                              v.patente.toUpperCase(),
                               style: TextStyle(
-                                color: opt.isAvailable ? Colors.white : Colors.white54,
-                                fontSize: 13.5,
-                                fontWeight: FontWeight.w700,
+                                color: isSelected
+                                    ? Colors.black
+                                    : (opt.isAvailable ? Colors.white : Colors.white54),
+                                fontSize: 13,
+                                fontWeight: FontWeight.w900,
+                                letterSpacing: 0.8,
                               ),
-                              overflow: TextOverflow.ellipsis,
                             ),
                           ),
+                          const SizedBox(width: 8),
                           if (opt.isHabitual)
                             Container(
                               padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
@@ -285,6 +309,22 @@ class SmartUnitSelector extends StatelessWidget {
                             ),
                         ],
                       ),
+                      if (brandModel.isNotEmpty) ...[
+                        const SizedBox(height: 5),
+                        Padding(
+                          padding: const EdgeInsets.only(left: 26),
+                          child: Text(
+                            brandModel,
+                            style: TextStyle(
+                              color: opt.isAvailable ? Colors.white70 : Colors.white38,
+                              fontSize: 12.5,
+                              fontWeight: FontWeight.w600,
+                            ),
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                        ),
+                      ],
                       if (!opt.isAvailable && opt.blockReason != null) ...[
                         const SizedBox(height: 6),
                         Row(
@@ -338,8 +378,17 @@ class SmartUnitSelector extends StatelessWidget {
             );
           }),
 
+        if (options.length == 1)
+          const Padding(
+            padding: EdgeInsets.only(top: 2, bottom: 4),
+            child: Text(
+              '1 unidad motorizada registrada en la flota',
+              style: TextStyle(color: Colors.white54, fontSize: 11),
+            ),
+          ),
+
         // ── SELECTOR OPCIONAL DE SEMIRREMOLQUE / RAMPLA ──
-        if (showTrailerSelector && trailers.isNotEmpty) ...[
+        if (showTrailerSelector) ...[
           const SizedBox(height: 12),
           const Text(
             'SEMIRREMOLQUE / RAMPLA (OPCIONAL)',
@@ -352,6 +401,7 @@ class SmartUnitSelector extends StatelessWidget {
           ),
           const SizedBox(height: 8),
           DropdownButtonFormField<String?>(
+            isExpanded: true,
             initialValue: selectedTrailer?.patente,
             dropdownColor: const Color(0xFF1A1F2B),
             style: const TextStyle(color: Colors.white, fontSize: 13),
@@ -371,7 +421,11 @@ class SmartUnitSelector extends StatelessWidget {
             items: [
               const DropdownMenuItem<String?>(
                 value: null,
-                child: Text('Sin rampla seleccionada', style: TextStyle(color: Colors.white60)),
+                child: Text(
+                  'Sin semirremolque (Solo tracto / Tránsito)',
+                  style: TextStyle(color: Colors.white70),
+                  overflow: TextOverflow.ellipsis,
+                ),
               ),
               ...trailers.map((t) {
                 final linked = SmartUnitSelectorLogic.normalizePlate(t.tractoVinculadoPatente);

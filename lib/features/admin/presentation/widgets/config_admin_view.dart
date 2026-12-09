@@ -401,7 +401,7 @@ class _ConfigAdminViewState extends ConsumerState<ConfigAdminView> {
   Widget build(BuildContext context) {
     final configAsync = ref.watch(companyConfigProvider);
     final vehiclesAsync = ref.watch(adminVehiclesProvider);
-    final vehicles = vehiclesAsync.value ?? [];
+    final vehicles = (vehiclesAsync.value ?? []).where((v) => v.isTractocamion).toList();
 
     return configAsync.when(
       loading: () => Center(child: CircularProgressIndicator(color: context.palette.textPrimary)),

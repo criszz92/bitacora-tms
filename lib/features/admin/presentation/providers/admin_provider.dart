@@ -284,7 +284,7 @@ final unclosedCarryoverProvider = FutureProvider<double>((ref) async {
   final month = ref.watch(selectedMonthProvider);
   final cierresMap = ref.watch(cierresMensualesProvider).value ?? {};
   final choferes = ref.watch(choferesProvider).value ?? [];
-  final vehicles = ref.watch(adminVehiclesProvider).value ?? [];
+  final vehicles = (ref.watch(adminVehiclesProvider).value ?? []).where((v) => v.isTractocamion).toList();
 
   if (user == null || user.idEmpresa.isEmpty) {
     return config.remanenteCreditoFiscalAcumulado;
@@ -368,7 +368,7 @@ final threeMonthsWindowProvider = FutureProvider<
   final config = ref.watch(companyConfigProvider).value ?? CompanyConfigModel(idEmpresa: '');
   final cierresMap = ref.watch(cierresMensualesProvider).value ?? {};
   final choferes = ref.watch(choferesProvider).value ?? [];
-  final vehicles = ref.watch(adminVehiclesProvider).value ?? [];
+  final vehicles = (ref.watch(adminVehiclesProvider).value ?? []).where((v) => v.isTractocamion).toList();
 
   if (user == null || user.idEmpresa.isEmpty) {
     return (
@@ -448,7 +448,7 @@ final financialSummaryProvider = Provider<AsyncValue<Map<String, double>>>((ref)
   // Gatillamos la sincronización en segundo plano (si falta la UTM)
   ref.watch(utmSyncProvider);
 
-  final vehicles = ref.watch(adminVehiclesProvider).value ?? [];
+  final vehicles = (ref.watch(adminVehiclesProvider).value ?? []).where((v) => v.isTractocamion).toList();
   final cierresMap = ref.watch(cierresMensualesProvider).value ?? {};
   final carryoverAsync = ref.watch(unclosedCarryoverProvider);
 
@@ -556,7 +556,7 @@ final routeProfitabilityProvider = Provider<AsyncValue<List<RouteProfitability>>
     allExpenses: expenses,
     allDrivers: choferes,
     config: config,
-    vehicles: ref.watch(adminVehiclesProvider).value ?? [],
+    vehicles: (ref.watch(adminVehiclesProvider).value ?? []).where((v) => v.isTractocamion).toList(),
   );
   
   return AsyncValue.data(results);
@@ -598,7 +598,7 @@ final trendProvider = FutureProvider<List<TrendData>>((ref) async {
       monthlyTrips: trips, 
       directExpenses: expenses, 
       config: config,
-      vehicles: ref.read(adminVehiclesProvider).value ?? [],
+      vehicles: (ref.read(adminVehiclesProvider).value ?? []).where((v) => v.isTractocamion).toList(),
       customUtmValue: utmValue,
       customDieselValue: dieselValue,
     );

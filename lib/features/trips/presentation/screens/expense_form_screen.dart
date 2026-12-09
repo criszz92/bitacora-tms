@@ -3,10 +3,64 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import 'package:bitacora/features/trips/presentation/providers/trip_provider.dart';
 import 'package:bitacora/features/trips/domain/models/expense_model.dart';
+import 'package:bitacora/features/trips/domain/models/shift_model.dart';
+import 'package:bitacora/features/trips/domain/models/vehicle_model.dart';
 import 'package:bitacora/features/auth/presentation/providers/auth_provider.dart';
 import 'package:bitacora/features/admin/presentation/providers/admin_provider.dart';
 import 'package:bitacora/core/utils/number_utils.dart';
 import 'package:bitacora/core/theme/app_theme.dart';
+
+/// Lógica pura de bloqueo fail-closed y detección de estanque auxiliar en cabina.
+class ExpenseFuelGuardLogic {
+  static String _norm(String? p) =>
+      (p ?? '').trim().toUpperCase().replaceAll(RegExp(r'[^A-Z0-9]'), '');
+
+  /// Impide registrar gastos operativos si no hay jornada abierta (salvo edición histórica).
+  static bool canRegisterOperationalExpense({
+    required ShiftModel? activeShift,
+    bool isEditingHistorical = false,
+  }) {
+    return isEditingHistorical || activeShift != null;
+  }
+
+  /// Determina si existe una unidad activa (rampla o rígido/van frigorífico) con equipo auxiliar/Genset.
+  /// Un tractocamión nunca expone estanque auxiliar propio.
+  static VehicleModel? resolveActiveAuxiliaryUnit({
+    required List<VehicleModel> vehicles,
+    required VehicleModel? activeTractor,
+    String? activeTrailerPlate,
+  }) {
+    final normTrailer = _norm(activeTrailerPlate);
+    if (normTrailer.isNotEmpty) {
+      final trailer = vehicles
+          .where((v) => v.isSemirremolque && _norm(v.patente) == normTrailer)
+          .firstOrNull;
+      if (trailer != null && trailer.tieneEquipoAuxiliar) {
+        return trailer;
+      }
+    }
+
+    if (activeTractor != null) {
+      final normTractor = _norm(activeTractor.patente);
+      if (normTractor.isNotEmpty) {
+        final linkedTrailer = vehicles
+            .where((v) =>
+                v.isSemirremolque &&
+                _norm(v.tractoVinculadoPatente) == normTractor &&
+                v.tieneEquipoAuxiliar)
+            .firstOrNull;
+        if (linkedTrailer != null) return linkedTrailer;
+      }
+
+      if (activeTractor.tieneEquipoAuxiliar &&
+          activeTractor.subtipoVehiculo != 'Tractocamión') {
+        return activeTractor;
+      }
+    }
+
+    return null;
+  }
+}
 
 class ExpenseFormScreen extends ConsumerStatefulWidget {
   final String? initialType;
@@ -78,10 +132,19 @@ class _ExpenseFormScreenState extends ConsumerState<ExpenseFormScreen> {
           ? NumberUtils.tryParseDouble(_horometroController.text)
           : null;
 
-      // Buscar el vehículo correspondiente para vincular ID
-      final vehicles = ref.read(vehiclesProvider).value ?? [];
-      final matchedVehicle = vehicles.where((v) => v.patente == shift.patenteCamion).firstOrNull;
-      final vehicleDocId = matchedVehicle?.id ?? '';
+      // Buscar el vehículo motorizado correspondiente y la rampla auxiliar si aplica
+      final allVehicles = ref.read(vehiclesProvider).value ?? [];
+      final motorizedVehicles = allVehicles.where((v) => v.isTractocamion).toList();
+      final matchedVehicle = motorizedVehicles.where((v) => v.patente == shift.patenteCamion).firstOrNull;
+      final activeTrips = ref.read(activeTripsProvider).value ?? [];
+      final activeTrailerPlate = activeTrips.isNotEmpty ? activeTrips.first.patenteRemolque : null;
+      final auxUnit = ExpenseFuelGuardLogic.resolveActiveAuxiliaryUnit(
+        vehicles: allVehicles,
+        activeTractor: matchedVehicle,
+        activeTrailerPlate: activeTrailerPlate,
+      );
+      final isAuxFuel = _isCombustible && _destinoCombustible == 'AUXILIAR' && auxUnit != null;
+      final vehicleDocId = isAuxFuel ? auxUnit.id : (matchedVehicle?.id ?? shift.patenteCamion);
 
       // Cálculo automático de rendimiento de tramo si es Full Tank
       double? kmRecorridos;
@@ -154,8 +217,19 @@ class _ExpenseFormScreenState extends ConsumerState<ExpenseFormScreen> {
 
       await ref.read(tripRepositoryProvider).addExpense(newExpense);
 
-      // Si fue Full Tank o actualizó odómetro, actualizamos el vehículo en el repositorio
-      if (_isCombustible && matchedVehicle != null) {
+      // Si fue Full Tank o actualizó odómetro/horómetro, actualizamos el documento correspondiente en 'vehiculos'
+      if (isAuxFuel) {
+        final updatedAux = auxUnit.copyWith(
+          horometroActualAuxiliar: horoValue ?? auxUnit.horometroActualAuxiliar,
+          ultimoLlenadoHorometroAux: (_isFullTank && horoValue != null)
+              ? horoValue
+              : auxUnit.ultimoLlenadoHorometroAux,
+          ultimoLlenadoFecha: _isFullTank ? DateTime.now() : auxUnit.ultimoLlenadoFecha,
+        );
+        try {
+          await ref.read(adminRepositoryProvider).updateVehicle(updatedAux);
+        } catch (_) {}
+      } else if (_isCombustible && matchedVehicle != null) {
         final updatedVehicle = matchedVehicle.copyWith(
           currentOdometer: odoValue ?? matchedVehicle.currentOdometer,
           tanqueCalibrado: _isFullTank ? true : matchedVehicle.tanqueCalibrado,
@@ -163,10 +237,6 @@ class _ExpenseFormScreenState extends ConsumerState<ExpenseFormScreen> {
               ? odoValue
               : matchedVehicle.ultimoLlenadoKm,
           ultimoLlenadoFecha: _isFullTank ? DateTime.now() : matchedVehicle.ultimoLlenadoFecha,
-          horometroActualAuxiliar: horoValue ?? matchedVehicle.horometroActualAuxiliar,
-          ultimoLlenadoHorometroAux: (_isFullTank && _destinoCombustible == 'AUXILIAR' && horoValue != null)
-              ? horoValue
-              : matchedVehicle.ultimoLlenadoHorometroAux,
           ultimoRendimientoReal: rendimientoTramo ?? matchedVehicle.ultimoRendimientoReal,
           ultimoComputadorAbordoL100km: computerL100km ?? matchedVehicle.ultimoComputadorAbordoL100km,
           factorCorreccionComputador: (computerL100km != null && computerL100km > 0 && rendimientoTramo != null)
@@ -206,18 +276,92 @@ class _ExpenseFormScreenState extends ConsumerState<ExpenseFormScreen> {
   @override
   Widget build(BuildContext context) {
     final shift = ref.watch(activeShiftProvider).value;
-    final vehicles = ref.watch(vehiclesProvider).value ?? [];
-    final matchedVehicle = vehicles.where((v) => v.patente == shift?.patenteCamion).firstOrNull;
+    final allVehicles = ref.watch(vehiclesProvider).value ?? [];
+    final motorizedVehicles = allVehicles.where((v) => v.isTractocamion).toList();
+    final matchedVehicle = motorizedVehicles.where((v) => v.patente == shift?.patenteCamion).firstOrNull;
+    final activeTrips = ref.watch(activeTripsProvider).value ?? [];
+    final activeTrailerPlate = activeTrips.isNotEmpty ? activeTrips.first.patenteRemolque : null;
+    final auxUnit = ExpenseFuelGuardLogic.resolveActiveAuxiliaryUnit(
+      vehicles: allVehicles,
+      activeTractor: matchedVehicle,
+      activeTrailerPlate: activeTrailerPlate,
+    );
 
-    // Precargar odómetro sugerido si no lo ha ingresado
+    if (auxUnit == null && _destinoCombustible == 'AUXILIAR') {
+      _destinoCombustible = 'CAMION';
+    }
+
+    // Doble candado Fail-Closed: bloquear gastos operativos si la jornada está cerrada
+    if (!ExpenseFuelGuardLogic.canRegisterOperationalExpense(activeShift: shift)) {
+      return Scaffold(
+        backgroundColor: AppColors.background,
+        appBar: AppBar(
+          title: const Text('Registrar Gasto',
+              style: TextStyle(fontWeight: FontWeight.w700, letterSpacing: 0.3, color: AppColors.textPrimary)),
+          backgroundColor: AppColors.background.withValues(alpha: 0.85),
+          surfaceTintColor: Colors.transparent,
+          elevation: 0,
+        ),
+        body: SafeArea(
+          child: Center(
+            child: Padding(
+              padding: const EdgeInsets.all(28.0),
+              child: Container(
+                padding: const EdgeInsets.all(24),
+                decoration: BoxDecoration(
+                  color: const Color(0xFF161A22),
+                  borderRadius: BorderRadius.circular(18),
+                  border: Border.all(color: AppColors.primary.withValues(alpha: 0.35)),
+                ),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    const Icon(Icons.lock_clock_outlined, color: AppColors.primary, size: 48),
+                    const SizedBox(height: 16),
+                    const Text(
+                      'Jornada Cerrada',
+                      style: TextStyle(color: Colors.white, fontSize: 20, fontWeight: FontWeight.w800),
+                    ),
+                    const SizedBox(height: 10),
+                    const Text(
+                      'Debes iniciar tu jornada laboral antes de registrar combustible, peajes o gastos operativos (incluso si vas a cargar petróleo).',
+                      textAlign: TextAlign.center,
+                      style: TextStyle(color: Colors.white70, fontSize: 13.5, height: 1.45),
+                    ),
+                    const SizedBox(height: 22),
+                    SizedBox(
+                      width: double.infinity,
+                      height: 50,
+                      child: ElevatedButton.icon(
+                        style: ElevatedButton.styleFrom(
+                          backgroundColor: AppColors.primary,
+                          foregroundColor: Colors.black,
+                          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                        ),
+                        onPressed: () => context.pop(),
+                        icon: const Icon(Icons.arrow_back_rounded),
+                        label: const Text('Volver para Iniciar Jornada',
+                            style: TextStyle(fontWeight: FontWeight.w800)),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+    }
+
+    // Precargar odómetro y horómetro sugeridos
     if (_odometerController.text.isEmpty && matchedVehicle != null && matchedVehicle.currentOdometer > 0) {
       _odometerController.text = matchedVehicle.currentOdometer.toStringAsFixed(0);
     }
     if (_horometroController.text.isEmpty &&
-        matchedVehicle != null &&
-        matchedVehicle.horometroActualAuxiliar != null &&
-        matchedVehicle.horometroActualAuxiliar! > 0) {
-      _horometroController.text = matchedVehicle.horometroActualAuxiliar!.toStringAsFixed(1);
+        auxUnit != null &&
+        auxUnit.horometroActualAuxiliar != null &&
+        auxUnit.horometroActualAuxiliar! > 0) {
+      _horometroController.text = auxUnit.horometroActualAuxiliar!.toStringAsFixed(1);
     }
 
     return Scaffold(
@@ -328,8 +472,8 @@ class _ExpenseFormScreenState extends ConsumerState<ExpenseFormScreen> {
 
                 // SI ES COMBUSTIBLE: SELECCIÓN DE ESTANQUE DESTINO & FULL TANK
                 if (_isCombustible) ...[
-                  // Selector de Estanque (Camión vs Equipo Auxiliar/Thermo King)
-                  if (matchedVehicle != null && matchedVehicle.tieneEquipoAuxiliar) ...[
+                  // Selector de Estanque (Solo si la rampla o rígido frigorífico activo tiene equipo auxiliar)
+                  if (auxUnit != null) ...[
                     const Text(
                       'Estanque Destino',
                       style: TextStyle(fontSize: 15, fontWeight: FontWeight.bold, color: Colors.grey),
@@ -341,15 +485,15 @@ class _ExpenseFormScreenState extends ConsumerState<ExpenseFormScreen> {
                           child: GestureDetector(
                             onTap: () => setState(() => _destinoCombustible = 'CAMION'),
                             child: Container(
-                              padding: const EdgeInsets.symmetric(vertical: 14),
+                              padding: const EdgeInsets.symmetric(vertical: 14, horizontal: 8),
                               decoration: BoxDecoration(
                                 color: _destinoCombustible == 'CAMION'
-                                    ? Colors.white.withValues(alpha: 0.12)
+                                    ? AppColors.primary.withValues(alpha: 0.14)
                                     : const Color(0xFF161A22),
                                 borderRadius: BorderRadius.circular(12),
                                 border: Border.all(
                                   color: _destinoCombustible == 'CAMION'
-                                      ? Colors.white
+                                      ? AppColors.primary
                                       : Colors.white12,
                                   width: _destinoCombustible == 'CAMION' ? 2 : 1,
                                 ),
@@ -358,12 +502,14 @@ class _ExpenseFormScreenState extends ConsumerState<ExpenseFormScreen> {
                                 children: [
                                   Icon(
                                     Icons.local_shipping,
-                                    color: _destinoCombustible == 'CAMION' ? Colors.white : Colors.grey,
+                                    color: _destinoCombustible == 'CAMION' ? AppColors.primary : Colors.grey,
                                   ),
                                   const SizedBox(height: 6),
                                   Text(
-                                    'Camión (${matchedVehicle.patente})',
+                                    'Estanque Principal\n(Tracto: ${matchedVehicle?.patente ?? shift!.patenteCamion})',
+                                    textAlign: TextAlign.center,
                                     style: TextStyle(
+                                      fontSize: 12,
                                       fontWeight: FontWeight.bold,
                                       color: _destinoCombustible == 'CAMION' ? Colors.white : Colors.grey,
                                     ),
@@ -378,7 +524,7 @@ class _ExpenseFormScreenState extends ConsumerState<ExpenseFormScreen> {
                           child: GestureDetector(
                             onTap: () => setState(() => _destinoCombustible = 'AUXILIAR'),
                             child: Container(
-                              padding: const EdgeInsets.symmetric(vertical: 14),
+                              padding: const EdgeInsets.symmetric(vertical: 14, horizontal: 8),
                               decoration: BoxDecoration(
                                 color: _destinoCombustible == 'AUXILIAR'
                                     ? Colors.cyanAccent.withValues(alpha: 0.12)
@@ -401,8 +547,9 @@ class _ExpenseFormScreenState extends ConsumerState<ExpenseFormScreen> {
                                   ),
                                   const SizedBox(height: 6),
                                   Text(
-                                    matchedVehicle.identificadorAuxiliar ?? 'Thermo King / Reefer',
+                                    'Estanque Auxiliar / Genset\n(${auxUnit.patente})',
                                     style: TextStyle(
+                                      fontSize: 12,
                                       fontWeight: FontWeight.bold,
                                       color: _destinoCombustible == 'AUXILIAR'
                                           ? Colors.cyanAccent
@@ -694,19 +841,25 @@ class _ExpenseFormScreenState extends ConsumerState<ExpenseFormScreen> {
                 ),
                 const SizedBox(height: 32),
 
-                SizedBox(
-                  width: double.infinity,
-                  height: 64,
-                  child: ElevatedButton(
-                    onPressed: _submit,
-                    style: ElevatedButton.styleFrom(
-                      backgroundColor: AppColors.primary,
-                      foregroundColor: Colors.black,
-                      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
-                    ),
-                    child: const Text(
-                      'GUARDAR GASTO',
-                      style: TextStyle(fontSize: 18, fontWeight: FontWeight.w900, letterSpacing: 1.2),
+                SafeArea(
+                  top: false,
+                  child: Padding(
+                    padding: EdgeInsets.only(bottom: MediaQuery.of(context).viewPadding.bottom + 16),
+                    child: SizedBox(
+                      width: double.infinity,
+                      height: 60,
+                      child: ElevatedButton(
+                        onPressed: _submit,
+                        style: ElevatedButton.styleFrom(
+                          backgroundColor: AppColors.primary,
+                          foregroundColor: Colors.black,
+                          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+                        ),
+                        child: const Text(
+                          'GUARDAR GASTO',
+                          style: TextStyle(fontSize: 17, fontWeight: FontWeight.w900, letterSpacing: 1.2),
+                        ),
+                      ),
                     ),
                   ),
                 ),

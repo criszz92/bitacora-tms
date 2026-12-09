@@ -319,7 +319,7 @@ class _RetroTripFormScreenState extends ConsumerState<RetroTripFormScreen> {
     return StreamBuilder<List<VehicleModel>>(
       stream: ref.read(tripRepositoryProvider).watchVehicles(),
       builder: (context, snapshot) {
-        final vehicles = snapshot.data ?? [];
+        final vehicles = (snapshot.data ?? []).where((v) => v.isTractocamion).toList();
         return Autocomplete<String>(
           optionsBuilder: (TextEditingValue textValue) {
             if (textValue.text.isEmpty) return vehicles.map((v) => v.patente);

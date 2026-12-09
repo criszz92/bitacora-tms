@@ -309,6 +309,22 @@ class _FlotaAdminViewState extends ConsumerState<FlotaAdminView> {
                     ),
                   ],
                 ),
+                if (v.tieneEquipoAuxiliar) ...[
+                  const SizedBox(height: 4),
+                  Row(
+                    children: [
+                      Icon(Icons.ac_unit, size: 14, color: context.palette.infoText),
+                      const SizedBox(width: 6),
+                      Expanded(
+                        child: Text(
+                          'Aux: ${v.tipoEquipoAuxiliar ?? v.identificadorAuxiliar ?? 'Genset / Frío'} (${v.capacidadEstanqueAuxiliar?.toStringAsFixed(0) ?? '200'} L · ${v.consumoHoraAuxiliar.toStringAsFixed(1)} L/h)',
+                          style: TextStyle(color: context.palette.infoText, fontSize: 11.5, fontWeight: FontWeight.w600),
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                      ),
+                    ],
+                  ),
+                ],
               ] else ...[
                 if (v.marca != null || v.modelo != null || v.anio != null)
                   Text(
@@ -522,6 +538,21 @@ class _FlotaAdminViewState extends ConsumerState<FlotaAdminView> {
     final tempMaxCtrl = TextEditingController(text: existingSpecs['tempMaxC']?.toString() ?? '');
     bool equipoFrioPropio = existingSpecs['equipoFrioPropio'] == true;
     bool biTemperatura = existingSpecs['biTemperatura'] == true;
+
+    // Equipo auxiliar (Genset / Frío) en semirremolque
+    final auxIdCtrl = TextEditingController(text: ramplaAEditar?.identificadorAuxiliar ?? '');
+    final auxCapCtrl = TextEditingController(
+      text: (ramplaAEditar?.capacidadEstanqueAuxiliar ?? 200.0).toStringAsFixed(0),
+    );
+    final auxConsumoCtrl = TextEditingController(
+      text: (ramplaAEditar?.consumoHoraAuxiliar ?? 2.5).toString(),
+    );
+    final auxHorometroCtrl = TextEditingController(
+      text: ramplaAEditar?.horometroActualAuxiliar?.toStringAsFixed(1) ?? '',
+    );
+    final auxUltHorometroCtrl = TextEditingController(
+      text: ramplaAEditar?.ultimoLlenadoHorometroAux?.toStringAsFixed(1) ?? '',
+    );
 
     String tipoDescargaTolva = VehicleSpecCatalog.tiposDescargaTolva.contains(existingSpecs['tipoDescarga'])
         ? existingSpecs['tipoDescarga'].toString()
@@ -825,6 +856,62 @@ class _FlotaAdminViewState extends ConsumerState<FlotaAdminView> {
                       _compactSwitch(ctx, 'Extensible', extensible, (v) => setDialogState(() => extensible = v)),
                       _compactSwitch(ctx, 'Soporte Reefer / Genset', soporteGenset,
                           (v) => setDialogState(() => soporteGenset = v)),
+                      if (soporteGenset) ...[
+                        const SizedBox(height: 8),
+                        Container(
+                          padding: const EdgeInsets.all(10),
+                          decoration: BoxDecoration(
+                            color: ctx.palette.bgSurfaceElevated,
+                            borderRadius: BorderRadius.circular(10),
+                            border: Border.all(color: ctx.palette.infoText.withValues(alpha: 0.35)),
+                          ),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Row(
+                                children: [
+                                  Icon(Icons.ac_unit, size: 15, color: ctx.palette.infoText),
+                                  const SizedBox(width: 6),
+                                  Text(
+                                    'Equipo Auxiliar · Genset / Portacontenedor',
+                                    style: TextStyle(color: ctx.palette.infoText, fontSize: 11.5, fontWeight: FontWeight.w700),
+                                  ),
+                                ],
+                              ),
+                              const SizedBox(height: 8),
+                              _dialogField(auxIdCtrl, 'Código / N° Serie Genset', TextCapitalization.characters, false),
+                              const SizedBox(height: 8),
+                              Row(
+                                children: [
+                                  Expanded(
+                                    child: _dialogField(auxCapCtrl, 'Estanque Aux (Lts)', TextCapitalization.none, false,
+                                        inputType: TextInputType.number),
+                                  ),
+                                  const SizedBox(width: 8),
+                                  Expanded(
+                                    child: _dialogField(auxConsumoCtrl, 'Consumo (L/h)', TextCapitalization.none, false,
+                                        inputType: const TextInputType.numberWithOptions(decimal: true)),
+                                  ),
+                                ],
+                              ),
+                              const SizedBox(height: 8),
+                              Row(
+                                children: [
+                                  Expanded(
+                                    child: _dialogField(auxHorometroCtrl, 'Horómetro Actual (h)', TextCapitalization.none, false,
+                                        inputType: const TextInputType.numberWithOptions(decimal: true)),
+                                  ),
+                                  const SizedBox(width: 8),
+                                  Expanded(
+                                    child: _dialogField(auxUltHorometroCtrl, 'Horómetro Últ. Llenado', TextCapitalization.none, false,
+                                        inputType: const TextInputType.numberWithOptions(decimal: true)),
+                                  ),
+                                ],
+                              ),
+                            ],
+                          ),
+                        ),
+                      ],
                       _compactSwitch(ctx, 'Eje Retráctil', ejeRetractil, (v) => setDialogState(() => ejeRetractil = v)),
                     ] else if (selectedSubtipo == 'Plana / Abierta') ...[
                       Row(
@@ -972,6 +1059,62 @@ class _FlotaAdminViewState extends ConsumerState<FlotaAdminView> {
                       ),
                       _compactSwitch(ctx, 'Equipo Frío Propio', equipoFrioPropio,
                           (v) => setDialogState(() => equipoFrioPropio = v)),
+                      if (equipoFrioPropio) ...[
+                        const SizedBox(height: 8),
+                        Container(
+                          padding: const EdgeInsets.all(10),
+                          decoration: BoxDecoration(
+                            color: ctx.palette.bgSurfaceElevated,
+                            borderRadius: BorderRadius.circular(10),
+                            border: Border.all(color: ctx.palette.infoText.withValues(alpha: 0.35)),
+                          ),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Row(
+                                children: [
+                                  Icon(Icons.ac_unit, size: 15, color: ctx.palette.infoText),
+                                  const SizedBox(width: 6),
+                                  Text(
+                                    'Equipo Auxiliar · Equipo Frío / Reefer',
+                                    style: TextStyle(color: ctx.palette.infoText, fontSize: 11.5, fontWeight: FontWeight.w700),
+                                  ),
+                                ],
+                              ),
+                              const SizedBox(height: 8),
+                              _dialogField(auxIdCtrl, 'Código / N° Serie Equipo Frío', TextCapitalization.characters, false),
+                              const SizedBox(height: 8),
+                              Row(
+                                children: [
+                                  Expanded(
+                                    child: _dialogField(auxCapCtrl, 'Estanque Aux (Lts)', TextCapitalization.none, false,
+                                        inputType: TextInputType.number),
+                                  ),
+                                  const SizedBox(width: 8),
+                                  Expanded(
+                                    child: _dialogField(auxConsumoCtrl, 'Consumo (L/h)', TextCapitalization.none, false,
+                                        inputType: const TextInputType.numberWithOptions(decimal: true)),
+                                  ),
+                                ],
+                              ),
+                              const SizedBox(height: 8),
+                              Row(
+                                children: [
+                                  Expanded(
+                                    child: _dialogField(auxHorometroCtrl, 'Horómetro Actual (h)', TextCapitalization.none, false,
+                                        inputType: const TextInputType.numberWithOptions(decimal: true)),
+                                  ),
+                                  const SizedBox(width: 8),
+                                  Expanded(
+                                    child: _dialogField(auxUltHorometroCtrl, 'Horómetro Últ. Llenado', TextCapitalization.none, false,
+                                        inputType: const TextInputType.numberWithOptions(decimal: true)),
+                                  ),
+                                ],
+                              ),
+                            ],
+                          ),
+                        ),
+                      ],
                       _compactSwitch(ctx, 'Bi-Temperatura', biTemperatura,
                           (v) => setDialogState(() => biTemperatura = v)),
                       _compactSwitch(ctx, 'Rampa Hidráulica', rampaHidraulica,
@@ -1249,6 +1392,22 @@ class _FlotaAdminViewState extends ConsumerState<FlotaAdminView> {
                   specs['gruaAutocargable'] = gruaAutocargable;
                 }
 
+                final bool ramplaTieneAux = (selectedSubtipo == 'Portacontenedor' && soporteGenset) ||
+                    (selectedSubtipo == 'Frigorífico / Reefer' && equipoFrioPropio);
+                final String? ramplaTipoAux = ramplaTieneAux
+                    ? (selectedSubtipo == 'Portacontenedor'
+                        ? 'Genset / Portacontenedor'
+                        : 'Equipo Frío / Reefer')
+                    : null;
+                final double? ramplaCapAux =
+                    ramplaTieneAux ? (double.tryParse(auxCapCtrl.text.trim().replaceAll(',', '.')) ?? 200.0) : null;
+                final double ramplaConsumoAux =
+                    ramplaTieneAux ? (double.tryParse(auxConsumoCtrl.text.trim().replaceAll(',', '.')) ?? 2.5) : 2.5;
+                final double? ramplaHorometro =
+                    ramplaTieneAux ? double.tryParse(auxHorometroCtrl.text.trim().replaceAll(',', '.')) : null;
+                final double? ramplaUltHorometro =
+                    ramplaTieneAux ? double.tryParse(auxUltHorometroCtrl.text.trim().replaceAll(',', '.')) : null;
+
                 final model = ramplaAEditar == null
                     ? VehicleModel(
                         id: '${idEmpresa}_$pat',
@@ -1259,6 +1418,14 @@ class _FlotaAdminViewState extends ConsumerState<FlotaAdminView> {
                         subtipoRampla: selectedSubtipo,
                         tractoVinculadoPatente: selectedTracto,
                         estadoOperativo: selectedEstado,
+                        tieneEquipoAuxiliar: ramplaTieneAux,
+                        tipoEquipoAuxiliar: ramplaTipoAux,
+                        identificadorAuxiliar:
+                            ramplaTieneAux && auxIdCtrl.text.trim().isNotEmpty ? auxIdCtrl.text.trim() : null,
+                        capacidadEstanqueAuxiliar: ramplaCapAux,
+                        consumoHoraAuxiliar: ramplaConsumoAux,
+                        horometroActualAuxiliar: ramplaHorometro,
+                        ultimoLlenadoHorometroAux: ramplaUltHorometro,
                         cantidadEjes: ejes,
                         capacidadCargaTon: capTon,
                         taraKg: tara,
@@ -1275,6 +1442,14 @@ class _FlotaAdminViewState extends ConsumerState<FlotaAdminView> {
                         tractoVinculadoPatente: selectedTracto,
                         clearTractoVinculado: selectedTracto == null,
                         estadoOperativo: selectedEstado,
+                        tieneEquipoAuxiliar: ramplaTieneAux,
+                        tipoEquipoAuxiliar: ramplaTipoAux,
+                        identificadorAuxiliar:
+                            ramplaTieneAux && auxIdCtrl.text.trim().isNotEmpty ? auxIdCtrl.text.trim() : null,
+                        capacidadEstanqueAuxiliar: ramplaCapAux,
+                        consumoHoraAuxiliar: ramplaConsumoAux,
+                        horometroActualAuxiliar: ramplaHorometro,
+                        ultimoLlenadoHorometroAux: ramplaUltHorometro,
                         cantidadEjes: ejes,
                         capacidadCargaTon: capTon,
                         taraKg: tara,
@@ -1677,9 +1852,11 @@ class _FlotaAdminViewState extends ConsumerState<FlotaAdminView> {
 
                       SizedBox(height: 16),
 
-                      // SECCIÓN EQUIPO DE FRÍO AUXILIAR
-
-                      Container(
+                      // SECCIÓN EQUIPO DE FRÍO AUXILIAR (Solo Camión Rígido Frigorífico o Van Refrigerado/Congelado; nunca Tractocamión)
+                      if ((selectedSubtipoVehiculo == 'Camión Rígido' && carroceriaRigido == 'Frigorífico') ||
+                          (selectedSubtipoVehiculo == 'Furgón / Van Carga' &&
+                              (usoVan == 'Refrigerado' || usoVan == 'Congelado')))
+                        Container(
 
                         padding: const EdgeInsets.all(12),
 
@@ -2100,9 +2277,15 @@ class _FlotaAdminViewState extends ConsumerState<FlotaAdminView> {
 
               final ralentiAlerta = int.tryParse(ralentiAlertaCtrl.text.trim()) ?? 20;
 
-              final capAux = tieneAuxiliar ? double.tryParse(capAuxiliarCtrl.text.trim()) : null;
+              final bool allowMotorAux =
+                  (selectedSubtipoVehiculo == 'Camión Rígido' && carroceriaRigido == 'Frigorífico') ||
+                  (selectedSubtipoVehiculo == 'Furgón / Van Carga' &&
+                      (usoVan == 'Refrigerado' || usoVan == 'Congelado'));
+              final bool effectiveTieneAux = allowMotorAux && tieneAuxiliar;
 
-              final consumoAux = tieneAuxiliar ? (double.tryParse(consumoAuxCtrl.text.trim()) ?? 2.5) : 2.5;
+              final capAux = effectiveTieneAux ? double.tryParse(capAuxiliarCtrl.text.trim()) : null;
+
+              final consumoAux = effectiveTieneAux ? (double.tryParse(consumoAuxCtrl.text.trim()) ?? 2.5) : 2.5;
 
 
 
@@ -2175,9 +2358,9 @@ class _FlotaAdminViewState extends ConsumerState<FlotaAdminView> {
                       rendimientoKmPorLitro: rendKm,
                       costoMantenimientoPorKm: costoMaint,
                       capacidadEstanqueLitros: capEstanque,
-                      tieneEquipoAuxiliar: tieneAuxiliar,
-                      tipoEquipoAuxiliar: tieneAuxiliar ? 'Thermo King / Reefer' : null,
-                      identificadorAuxiliar: tieneAuxiliar ? idAuxiliarCtrl.text.trim() : null,
+                      tieneEquipoAuxiliar: effectiveTieneAux,
+                      tipoEquipoAuxiliar: effectiveTieneAux ? 'Thermo King / Reefer' : null,
+                      identificadorAuxiliar: effectiveTieneAux ? idAuxiliarCtrl.text.trim() : null,
                       capacidadEstanqueAuxiliar: capAux,
                       consumoHoraAuxiliar: consumoAux,
                       consumoRalentiLitrosHora: ralentiConsumo,
@@ -2201,10 +2384,10 @@ class _FlotaAdminViewState extends ConsumerState<FlotaAdminView> {
                       rendimientoKmPorLitro: rendKm,
                       costoMantenimientoPorKm: costoMaint,
                       capacidadEstanqueLitros: capEstanque,
-                      tieneEquipoAuxiliar: tieneAuxiliar,
-                      tipoEquipoAuxiliar: tieneAuxiliar ? 'Thermo King / Reefer' : vehiculoAEditar.tipoEquipoAuxiliar,
-                      identificadorAuxiliar: tieneAuxiliar ? idAuxiliarCtrl.text.trim() : vehiculoAEditar.identificadorAuxiliar,
-                      capacidadEstanqueAuxiliar: capAux ?? vehiculoAEditar.capacidadEstanqueAuxiliar,
+                      tieneEquipoAuxiliar: effectiveTieneAux,
+                      tipoEquipoAuxiliar: effectiveTieneAux ? 'Thermo King / Reefer' : null,
+                      identificadorAuxiliar: effectiveTieneAux ? idAuxiliarCtrl.text.trim() : null,
+                      capacidadEstanqueAuxiliar: effectiveTieneAux ? (capAux ?? vehiculoAEditar.capacidadEstanqueAuxiliar) : null,
                       consumoHoraAuxiliar: consumoAux,
                       consumoRalentiLitrosHora: ralentiConsumo,
                       maxMinutosRalentiAlerta: ralentiAlerta,
