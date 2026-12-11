@@ -4,6 +4,7 @@ import '../providers/admin_provider.dart';
 import '../../domain/models/liquidacion_model.dart';
 import 'package:intl/intl.dart';
 import 'package:bitacora/core/theme/app_theme.dart';
+import 'admin_responsive_header.dart';
 
 class LiquidacionesAdminView extends ConsumerStatefulWidget {
   const LiquidacionesAdminView({super.key});
@@ -138,36 +139,34 @@ class _LiquidacionesAdminViewState extends ConsumerState<LiquidacionesAdminView>
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Row(
-            mainAxisAlignment: MainAxisAlignment.spaceBetween,
-            children: [
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text('Liquidaciones Ziyu',
-                        style: TextStyle(fontSize: 28, fontWeight: FontWeight.bold, color: context.palette.textPrimary)),
-                    const SizedBox(height: 6),
-                    const Text('Gestiona la facturación y cobranza de los viajes conciliados.',
-                        style: TextStyle(color: Colors.grey, fontSize: 13)),
-                    const SizedBox(height: 8),
-                    Consumer(builder: (context, ref, _) {
-                       final liqs = ref.watch(liquidacionesProvider).value ?? [];
-                       return Text('Liquidaciones detectadas: ${liqs.length}', 
-                           style: TextStyle(color: context.palette.textMuted, fontSize: 10));
-                    }),
-                  ],
+          AdminResponsiveHeader(
+            title: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  'Liquidaciones Ziyu',
+                  style: TextStyle(fontSize: 28, fontWeight: FontWeight.bold, color: context.palette.textPrimary),
                 ),
-              ),
-              const SizedBox(width: 16),
-              Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  _buildMonthSelector(ref),
-                  const SizedBox(width: 12),
-                  _buildVehicleSelector(ref),
-                ],
-              ),
+                const SizedBox(height: 6),
+                const Text(
+                  'Gestiona la facturación y cobranza de los viajes conciliados.',
+                  style: TextStyle(color: Colors.grey, fontSize: 13),
+                ),
+                const SizedBox(height: 8),
+                Consumer(
+                  builder: (context, ref, _) {
+                    final liqs = ref.watch(liquidacionesProvider).value ?? [];
+                    return Text(
+                      'Liquidaciones detectadas: ${liqs.length}',
+                      style: TextStyle(color: context.palette.textMuted, fontSize: 10),
+                    );
+                  },
+                ),
+              ],
+            ),
+            actions: [
+              _buildMonthSelector(ref),
+              _buildVehicleSelector(ref),
             ],
           ),
           const SizedBox(height: 32),
@@ -247,7 +246,17 @@ class _LiquidacionesAdminViewState extends ConsumerState<LiquidacionesAdminView>
         child: DropdownButton<String?>(
           value: selectedVehicleId,
           dropdownColor: context.palette.bgSurfaceElevated,
-          icon: Icon(Icons.local_shipping, color: Colors.orange, size: 20),
+          icon: Padding(
+            padding: const EdgeInsets.only(left: 6),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                const Icon(Icons.local_shipping, color: Colors.orange, size: 18),
+                const SizedBox(width: 4),
+                Icon(Icons.keyboard_arrow_down_rounded, color: context.palette.textSecondary, size: 18),
+              ],
+            ),
+          ),
           hint: Text('Toda la Flota', style: TextStyle(color: context.palette.textPrimary, fontSize: 13)),
           items: [
             DropdownMenuItem(value: null, child: Text('Toda la Flota', style: TextStyle(color: context.palette.textPrimary, fontWeight: FontWeight.bold))),

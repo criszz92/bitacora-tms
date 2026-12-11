@@ -1,6 +1,7 @@
 import 'package:cloud_firestore/cloud_firestore.dart';
 
 import 'package:flutter/material.dart';
+import 'admin_responsive_header.dart';
 
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
@@ -90,7 +91,7 @@ void showCreateIncidenciaDialog(BuildContext context, WidgetRef ref, List<Vehicl
 
           child: Container(
 
-            width: 500,
+            width: adminResponsiveDialogWidth(context, 500),
 
             constraints: const BoxConstraints(maxHeight: 750),
 

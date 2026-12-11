@@ -26,7 +26,9 @@ import '../../domain/models/company_config_model.dart';
 import '../../domain/services/dispatch_availability_service.dart';
 import '../../domain/services/modogps_service.dart';
 import '../providers/admin_provider.dart';
+import '../providers/dispatch_draft_provider.dart';
 import '../widgets/control_tower_view.dart';
+import '../widgets/admin_responsive_header.dart';
 
 /// Resultado cacheable de una consulta OSRM real por carretera.
 class OsrmRouteResult {
@@ -496,24 +498,212 @@ class _DispatchCentralViewState extends ConsumerState<DispatchCentralView> {
   final List<TextEditingController> _paradaCtrls = [];
 
   bool _isSubmitting = false;
+  bool _hasCustomDate = false;
+  bool _hasCustomDiesel = false;
+  bool _isHydratingDraft = false;
+  bool _userTouchedForm = false;
+  bool _pendingRouteRestore = false;
+  int _formVersion = 0;
+  String? _hydratedUserKey;
+  String _draftEmpresaId = '';
+  String _draftUid = '';
+  DispatchDraftNotifier? _draftNotifier;
   final _clp = NumberFormat('#,##0', 'es_CL');
   static final RegExp _iso6346Regex = RegExp(r'^[A-Z]{4}\d{7}$');
 
   @override
+  void initState() {
+    super.initState();
+    _draftNotifier = ref.read(dispatchDraftProvider.notifier);
+    for (final c in [
+      _originCtrl,
+      _clientPlantaCtrl,
+      _destinationCtrl,
+      _containerCtrl,
+      _guideCtrl,
+      _tarifaCtrl,
+      _pesoCargaCtrl,
+      _kmEstimadosCtrl,
+      _peajesEstCtrl,
+      _dieselRefCtrl,
+      _horasAuxCtrl,
+    ]) {
+      c.addListener(_onFormControllerChanged);
+    }
+  }
+
+  void _onFormControllerChanged() {
+    if (_isHydratingDraft) return;
+    _userTouchedForm = true;
+    _syncDraftToProvider();
+  }
+
+  DispatchDraftState _buildCurrentDraftState() {
+    return DispatchDraftState(
+      tipoOperacion: _tipoOperacion,
+      selectedClientId: _selectedClientId,
+      selectedTariffId: _selectedTramoId,
+      origin: _originCtrl.text,
+      client: _clientPlantaCtrl.text,
+      destination: _destinationCtrl.text,
+      intermediateStops: _paradaCtrls.map((c) => c.text).toList(),
+      containerNumber: _containerCtrl.text,
+      guideNumber: _guideCtrl.text,
+      tarifaFlete: _tarifaCtrl.text,
+      pesoCargaTon: _pesoCargaCtrl.text,
+      fechaProgramadaIso: _hasCustomDate ? _fechaProgramada.toIso8601String() : null,
+      hasCustomDate: _hasCustomDate,
+      selectedDriverId: _selectedDriverId,
+      selectedTractorPlate: _selectedTractorPlate,
+      selectedTrailerPlate: _selectedTrailerPlate,
+      kmEstimados: _kmEstimadosCtrl.text,
+      kmSource: _kmSourceLabel,
+      manualKmCoordsKey: _manualKmCoordsKey,
+      peajesEstimados: _peajesEstCtrl.text,
+      precioDiesel: _hasCustomDiesel ? _dieselRefCtrl.text : null,
+      horasFrioGenset: _horasAuxCtrl.text,
+    );
+  }
+
+  void _syncDraftToProvider() {
+    if (_isHydratingDraft || _draftEmpresaId.isEmpty || _draftUid.isEmpty) return;
+    _draftNotifier?.updateDraft(
+      _buildCurrentDraftState(),
+      idEmpresa: _draftEmpresaId,
+      uid: _draftUid,
+    );
+  }
+
+  void _ensureDraftHydrated({
+    required String idEmpresa,
+    required String uid,
+    required CompanyConfigModel? config,
+  }) {
+    final userKey = DispatchDraftNotifier.storageKeyFor(idEmpresa, uid);
+    _draftEmpresaId = idEmpresa;
+    _draftUid = uid;
+    _draftNotifier ??= ref.read(dispatchDraftProvider.notifier);
+
+    if (_hydratedUserKey == userKey) return;
+    _hydratedUserKey = userKey;
+    _userTouchedForm = false;
+
+    final inMemory = ref.read(dispatchDraftProvider);
+    if (inMemory.hasUserData) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted || _userTouchedForm) return;
+        _applyDraftToControllers(inMemory, config: config);
+      });
+      return;
+    }
+
+    Future.microtask(() async {
+      final hydrated = await _draftNotifier!.ensureHydrated(
+        idEmpresa: idEmpresa,
+        uid: uid,
+      );
+      if (!mounted || _userTouchedForm || _hydratedUserKey != userKey) return;
+      if (hydrated.hasUserData) {
+        _applyDraftToControllers(hydrated, config: config);
+      }
+    });
+  }
+
+  void _applyDraftToControllers(
+    DispatchDraftState draft, {
+    CompanyConfigModel? config,
+  }) {
+    _isHydratingDraft = true;
+    try {
+      setState(() {
+        _tipoOperacion = draft.tipoOperacion;
+        _selectedClientId = draft.selectedClientId;
+        _selectedTramoId = draft.selectedTariffId;
+        _selectedDriverId = draft.selectedDriverId;
+        _selectedTractorPlate = draft.selectedTractorPlate;
+        _selectedTrailerPlate = draft.selectedTrailerPlate;
+        _originCtrl.text = draft.origin;
+        _clientPlantaCtrl.text = draft.client;
+        _destinationCtrl.text = draft.destination;
+        _containerCtrl.text = draft.containerNumber;
+        _guideCtrl.text = draft.guideNumber;
+        _tarifaCtrl.text = draft.tarifaFlete;
+        _pesoCargaCtrl.text = draft.pesoCargaTon;
+        _kmEstimadosCtrl.text = draft.kmEstimados;
+        _kmSourceLabel = draft.kmSource;
+        _manualKmCoordsKey = draft.manualKmCoordsKey;
+        _peajesEstCtrl.text = draft.peajesEstimados;
+        _horasAuxCtrl.text = draft.horasFrioGenset;
+
+        if (draft.hasCustomDate && draft.fechaProgramadaIso != null) {
+          final parsed = DateTime.tryParse(draft.fechaProgramadaIso!);
+          if (parsed != null) {
+            _fechaProgramada = parsed;
+            _hasCustomDate = true;
+          }
+        }
+        if (draft.precioDiesel != null && draft.precioDiesel!.trim().isNotEmpty) {
+          _dieselRefCtrl.text = draft.precioDiesel!;
+          _dieselInitDone = true;
+          _hasCustomDiesel = true;
+        } else if (config != null && !_dieselInitDone) {
+          _dieselRefCtrl.text = config.precioDieselNeto.toStringAsFixed(0);
+          _dieselInitDone = true;
+        }
+
+        for (final c in _paradaCtrls) {
+          c.removeListener(_onFormControllerChanged);
+          c.dispose();
+        }
+        _paradaCtrls.clear();
+        for (final stop in draft.intermediateStops) {
+          final ctrl = TextEditingController(text: stop);
+          ctrl.addListener(_onFormControllerChanged);
+          _paradaCtrls.add(ctrl);
+        }
+        _formVersion++;
+      });
+    } finally {
+      _isHydratingDraft = false;
+    }
+
+    final nodes = DispatchKmCascadeCalculator.buildLegNodes(
+      origin: _originCtrl.text,
+      clientPlanta: _clientPlantaCtrl.text,
+      intermediateStops: _paradaCtrls.map((c) => c.text).toList(),
+      destination: _destinationCtrl.text,
+    );
+    if (nodes.length >= 2) {
+      if (_geofenceCoords.isNotEmpty) {
+        _onRouteStopsChanged(immediate: true);
+      } else {
+        _pendingRouteRestore = true;
+      }
+    }
+  }
+
+  @override
   void dispose() {
+    _draftNotifier?.flushPendingSave();
     _routeDebounceTimer?.cancel();
-    _originCtrl.dispose();
-    _clientPlantaCtrl.dispose();
-    _destinationCtrl.dispose();
-    _containerCtrl.dispose();
-    _guideCtrl.dispose();
-    _tarifaCtrl.dispose();
-    _pesoCargaCtrl.dispose();
-    _kmEstimadosCtrl.dispose();
-    _peajesEstCtrl.dispose();
-    _dieselRefCtrl.dispose();
-    _horasAuxCtrl.dispose();
+    for (final c in [
+      _originCtrl,
+      _clientPlantaCtrl,
+      _destinationCtrl,
+      _containerCtrl,
+      _guideCtrl,
+      _tarifaCtrl,
+      _pesoCargaCtrl,
+      _kmEstimadosCtrl,
+      _peajesEstCtrl,
+      _dieselRefCtrl,
+      _horasAuxCtrl,
+    ]) {
+      c.removeListener(_onFormControllerChanged);
+      c.dispose();
+    }
     for (final c in _paradaCtrls) {
+      c.removeListener(_onFormControllerChanged);
       c.dispose();
     }
     super.dispose();
@@ -604,6 +794,10 @@ class _DispatchCentralViewState extends ConsumerState<DispatchCentralView> {
       _geofenceCoords = coords;
       _knownGeofenceNames = sortedNames;
     });
+    if (_pendingRouteRestore) {
+      _pendingRouteRestore = false;
+      _onRouteStopsChanged(immediate: true);
+    }
   }
 
   DispatchKmEstimate? _recalculateKmCascade({double? overrideTramoKm}) {
@@ -888,8 +1082,10 @@ class _DispatchCentralViewState extends ConsumerState<DispatchCentralView> {
       _selectedTramoKmEstimados = tramo.kmEstimados;
       _manualKmCoordsKey = null;
       _lastRoutedCoordsKey = null;
+      _formVersion++;
       _onRouteStopsChanged(immediate: true, fromTramoSelection: true);
     });
+    _syncDraftToProvider();
   }
 
   void _selectDriver(
@@ -918,36 +1114,110 @@ class _DispatchCentralViewState extends ConsumerState<DispatchCentralView> {
       _selectedDriverId = driver.uid;
       if (chosenPlate != null) _selectedTractorPlate = chosenPlate;
       if (linkedTrailer != null) _selectedTrailerPlate = linkedTrailer.patente;
+      _formVersion++;
     });
+    _syncDraftToProvider();
   }
 
-  void _resetForm() {
-    setState(() {
-      _selectedClientId = null;
-      _selectedTramoId = null;
-      _selectedDriverId = null;
-      _selectedTractorPlate = null;
-      _selectedTrailerPlate = null;
-      _tramoComisionFija = null;
-      _originCtrl.clear();
-      _clientPlantaCtrl.clear();
-      _destinationCtrl.clear();
-      _containerCtrl.clear();
-      _guideCtrl.clear();
-      _tarifaCtrl.clear();
-      _pesoCargaCtrl.clear();
-      _kmEstimadosCtrl.clear();
-      _peajesEstCtrl.clear();
-      _horasAuxCtrl.clear();
-      _kmSourceLabel = 'Manual';
-      _estimatedDurationMinutes = null;
-      _selectedTramoKmEstimados = null;
-      for (final c in _paradaCtrls) {
-        c.dispose();
-      }
-      _paradaCtrls.clear();
-      _fechaProgramada = DateTime.now();
-    });
+  void _resetForm({CompanyConfigModel? config, bool showFeedback = false}) {
+    _isHydratingDraft = true;
+    try {
+      setState(() {
+        _tipoOperacion = 'importacion';
+        _selectedClientId = null;
+        _selectedTramoId = null;
+        _selectedDriverId = null;
+        _selectedTractorPlate = null;
+        _selectedTrailerPlate = null;
+        _tramoComisionFija = null;
+        _originCtrl.clear();
+        _clientPlantaCtrl.clear();
+        _destinationCtrl.clear();
+        _containerCtrl.clear();
+        _guideCtrl.clear();
+        _tarifaCtrl.clear();
+        _pesoCargaCtrl.clear();
+        _kmEstimadosCtrl.clear();
+        _peajesEstCtrl.clear();
+        _horasAuxCtrl.clear();
+        _kmSourceLabel = 'Manual';
+        _estimatedDurationMinutes = null;
+        _selectedTramoKmEstimados = null;
+        _osrmActivePoints = const [];
+        _osrmActiveKey = null;
+        _lastRoutedCoordsKey = null;
+        _manualKmCoordsKey = null;
+        _pendingRouteRestore = false;
+        _hasCustomDate = false;
+        _hasCustomDiesel = false;
+        if (config != null) {
+          _dieselRefCtrl.text = config.precioDieselNeto.toStringAsFixed(0);
+          _dieselInitDone = true;
+        } else {
+          _dieselRefCtrl.clear();
+          _dieselInitDone = false;
+        }
+        for (final c in _paradaCtrls) {
+          c.removeListener(_onFormControllerChanged);
+          c.dispose();
+        }
+        _paradaCtrls.clear();
+        _fechaProgramada = DateTime.now();
+        _formVersion++;
+      });
+    } finally {
+      _isHydratingDraft = false;
+    }
+    unawaited(
+      _draftNotifier?.clearDraft(
+            idEmpresa: _draftEmpresaId,
+            uid: _draftUid,
+          ) ??
+          Future.value(),
+    );
+    if (showFeedback && mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Formulario limpiado'),
+          duration: Duration(seconds: 2),
+        ),
+      );
+    }
+  }
+
+  Future<void> _confirmAndClearForm(BuildContext context, CompanyConfigModel? config) async {
+    final confirm = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        backgroundColor: ctx.palette.bgSurface,
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
+        title: Text(
+          '¿Limpiar formulario?',
+          style: TextStyle(color: ctx.palette.textPrimary, fontWeight: FontWeight.bold),
+        ),
+        content: Text(
+          'Se borrarán los datos no enviados de esta asignación.',
+          style: TextStyle(color: ctx.palette.textSecondary, fontSize: 13),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: const Text('Cancelar'),
+          ),
+          ElevatedButton(
+            style: ElevatedButton.styleFrom(
+              backgroundColor: ctx.palette.dangerText,
+              foregroundColor: Colors.white,
+            ),
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const Text('Limpiar'),
+          ),
+        ],
+      ),
+    );
+    if (confirm == true) {
+      _resetForm(config: config, showFeedback: true);
+    }
   }
 
   ({String tipo, double? porcentaje, double monto, String chipLabel}) _computeCommissionPreview({
@@ -1088,7 +1358,7 @@ class _DispatchCentralViewState extends ConsumerState<DispatchCentralView> {
             backgroundColor: const Color(0xFF059669),
           ),
         );
-        _resetForm();
+        _resetForm(config: config, showFeedback: false);
       }
     } catch (e) {
       if (mounted) {
@@ -1120,8 +1390,15 @@ class _DispatchCentralViewState extends ConsumerState<DispatchCentralView> {
     final exigirArt25BisEstricto = config?.extras['exigirArt25BisEstricto'] as bool? ?? false;
     if (!_dieselInitDone && config != null) {
       _dieselInitDone = true;
+      _isHydratingDraft = true;
       _dieselRefCtrl.text = config.precioDieselNeto.toStringAsFixed(0);
+      _isHydratingDraft = false;
     }
+    _ensureDraftHydrated(
+      idEmpresa: user.idEmpresa,
+      uid: user.uid,
+      config: config,
+    );
     _ensureOfficialRoutesLoaded(user.idEmpresa);
 
     final clientsStream = FirebaseFirestore.instance
@@ -1188,8 +1465,6 @@ class _DispatchCentralViewState extends ConsumerState<DispatchCentralView> {
                   final selectedClient =
                       clients.where((c) => c.id == _selectedClientId).firstOrNull;
 
-                  final isWide = MediaQuery.of(context).size.width >= 1180;
-
                   final leftCol = _buildLeftColumn(
                     context: context,
                     cardBg: cardBg,
@@ -1229,27 +1504,47 @@ class _DispatchCentralViewState extends ConsumerState<DispatchCentralView> {
                     selectedDriver: selectedDriver,
                   );
 
-                  if (!isWide) {
-                    return ListView(
-                      children: [
-                        SizedBox(height: 460, child: leftCol),
-                        const SizedBox(height: 16),
-                        centerCol,
-                        const SizedBox(height: 16),
-                        SizedBox(height: 520, child: rightCol),
-                      ],
-                    );
-                  }
-
-                  return Row(
-                    crossAxisAlignment: CrossAxisAlignment.stretch,
-                    children: [
-                      SizedBox(width: 315, child: leftCol),
-                      const SizedBox(width: 16),
-                      Expanded(flex: 5, child: centerCol),
-                      const SizedBox(width: 16),
-                      Expanded(flex: 4, child: rightCol),
-                    ],
+                  return LayoutBuilder(
+                    builder: (context, constraints) {
+                      final w = constraints.maxWidth;
+                      if (w < 820) {
+                        return ListView(
+                          children: [
+                            SizedBox(height: 440, child: leftCol),
+                            const SizedBox(height: 16),
+                            centerCol,
+                            const SizedBox(height: 16),
+                            SizedBox(height: 540, child: rightCol),
+                          ],
+                        );
+                      }
+                      if (w < 1180) {
+                        return ListView(
+                          children: [
+                            Row(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                SizedBox(width: 310, height: 640, child: leftCol),
+                                const SizedBox(width: 16),
+                                Expanded(child: centerCol),
+                              ],
+                            ),
+                            const SizedBox(height: 16),
+                            SizedBox(height: 560, child: rightCol),
+                          ],
+                        );
+                      }
+                      return Row(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          SizedBox(width: 315, child: leftCol),
+                          const SizedBox(width: 16),
+                          Expanded(flex: 5, child: centerCol),
+                          const SizedBox(width: 16),
+                          Expanded(flex: 4, child: rightCol),
+                        ],
+                      );
+                    },
                   );
                 },
               );
@@ -1369,7 +1664,13 @@ class _DispatchCentralViewState extends ConsumerState<DispatchCentralView> {
       borderRadius: BorderRadius.circular(12),
       onTap: unit.isBlocked
           ? null
-          : () => setState(() => _selectedTractorPlate = unit.vehicle.patente),
+          : () {
+              setState(() {
+                _selectedTractorPlate = unit.vehicle.patente;
+                _formVersion++;
+              });
+              _syncDraftToProvider();
+            },
       child: Container(
         padding: const EdgeInsets.all(12),
         decoration: BoxDecoration(
@@ -1602,6 +1903,9 @@ class _DispatchCentralViewState extends ConsumerState<DispatchCentralView> {
       selectedUnitStatus: selectedUnitStatus,
     );
 
+    final draftState = ref.watch(dispatchDraftProvider);
+    final hasDraftData = draftState.hasUserData;
+
     return Container(
       decoration: BoxDecoration(
         color: cardBg,
@@ -1611,9 +1915,54 @@ class _DispatchCentralViewState extends ConsumerState<DispatchCentralView> {
       child: ListView(
         padding: const EdgeInsets.all(20),
         children: [
-          Text(
-            'Nueva Asignación de Servicio',
-            style: TextStyle(color: titleColor, fontSize: 20, fontWeight: FontWeight.bold),
+          Wrap(
+            spacing: 10,
+            runSpacing: 8,
+            alignment: WrapAlignment.spaceBetween,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            children: [
+              Wrap(
+                spacing: 8,
+                runSpacing: 6,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                children: [
+                  Text(
+                    'Nueva Asignación de Servicio',
+                    style: TextStyle(color: titleColor, fontSize: 20, fontWeight: FontWeight.bold),
+                  ),
+                  if (hasDraftData)
+                    Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 3),
+                      decoration: BoxDecoration(
+                        color: context.palette.accentSoft,
+                        borderRadius: BorderRadius.circular(999),
+                        border: Border.all(color: context.palette.accentText.withValues(alpha: 0.35)),
+                      ),
+                      child: Text(
+                        'Borrador en curso',
+                        style: TextStyle(
+                          color: context.palette.accentText,
+                          fontSize: 11,
+                          fontWeight: FontWeight.w700,
+                        ),
+                      ),
+                    ),
+                ],
+              ),
+              OutlinedButton.icon(
+                style: OutlinedButton.styleFrom(
+                  foregroundColor: hasDraftData ? context.palette.textSecondary : context.palette.textMuted,
+                  side: BorderSide(color: cardBorder),
+                  padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                  minimumSize: Size.zero,
+                  tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(9)),
+                ),
+                onPressed: hasDraftData ? () => _confirmAndClearForm(context, config) : null,
+                icon: const Icon(Icons.cleaning_services_outlined, size: 15),
+                label: const Text('Limpiar', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600)),
+              ),
+            ],
           ),
           const SizedBox(height: 4),
           Text(
@@ -1662,6 +2011,7 @@ class _DispatchCentralViewState extends ConsumerState<DispatchCentralView> {
             children: [
               Expanded(
                 child: DropdownButtonFormField<String?>(
+                  key: ValueKey('client_dd_$_formVersion'),
                   initialValue: clients.any((c) => c.id == _selectedClientId) ? _selectedClientId : null,
                   dropdownColor: cardBg,
                   style: TextStyle(color: titleColor, fontSize: 13),
@@ -1685,12 +2035,14 @@ class _DispatchCentralViewState extends ConsumerState<DispatchCentralView> {
                         _clientPlantaCtrl.text = cli.razonSocial;
                       }
                     });
+                    _syncDraftToProvider();
                   },
                 ),
               ),
               const SizedBox(width: 10),
               Expanded(
                 child: DropdownButtonFormField<String?>(
+                  key: ValueKey('tramo_dd_${_selectedClientId}_$_formVersion'),
                   initialValue: selectedClient?.tramosContratados.any((t) => t.id == _selectedTramoId) == true
                       ? _selectedTramoId
                       : null,
@@ -1740,10 +2092,12 @@ class _DispatchCentralViewState extends ConsumerState<DispatchCentralView> {
                     icon: Icon(Icons.close, size: 18, color: context.palette.dangerText),
                     onPressed: () {
                       setState(() {
+                        _paradaCtrls[i].removeListener(_onFormControllerChanged);
                         _paradaCtrls[i].dispose();
                         _paradaCtrls.removeAt(i);
                         _onRouteStopsChanged(immediate: true);
                       });
+                      _syncDraftToProvider();
                     },
                   ),
                 ],
@@ -1753,7 +2107,14 @@ class _DispatchCentralViewState extends ConsumerState<DispatchCentralView> {
           Align(
             alignment: Alignment.centerLeft,
             child: TextButton.icon(
-              onPressed: () => setState(() => _paradaCtrls.add(TextEditingController())),
+              onPressed: () {
+                setState(() {
+                  final ctrl = TextEditingController();
+                  ctrl.addListener(_onFormControllerChanged);
+                  _paradaCtrls.add(ctrl);
+                });
+                _syncDraftToProvider();
+              },
               icon: const Icon(Icons.add_location_alt_outlined, size: 16),
               label: const Text('+ Agregar Parada Intermedia', style: TextStyle(fontSize: 12)),
             ),
@@ -1761,37 +2122,24 @@ class _DispatchCentralViewState extends ConsumerState<DispatchCentralView> {
 
           // Contenedor / Guía / Tarifa
           const SizedBox(height: 8),
-          Row(
+          AdminResponsiveFormRow(
             children: [
-              if (_tipoOperacion == 'importacion') ...[
-                Expanded(
-                  child: _txt(
-                    context,
-                    _containerCtrl,
-                    'Contenedor ISO 6346 *',
-                    hint: 'ABCD1234567',
-                    uppercase: true,
-                  ),
+              if (_tipoOperacion == 'importacion')
+                _txt(
+                  context,
+                  _containerCtrl,
+                  'Contenedor ISO 6346 *',
+                  hint: 'ABCD1234567',
+                  uppercase: true,
                 ),
-                const SizedBox(width: 10),
-              ],
-              if (_tipoOperacion != 'exportacion') ...[
-                Expanded(
-                  child: _txt(
-                    context,
-                    _guideCtrl,
-                    _tipoOperacion == 'importacion' ? 'N° Guía *' : 'N° Guía / Documento *',
-                  ),
+              if (_tipoOperacion != 'exportacion')
+                _txt(
+                  context,
+                  _guideCtrl,
+                  _tipoOperacion == 'importacion' ? 'N° Guía *' : 'N° Guía / Documento *',
                 ),
-                const SizedBox(width: 10),
-              ],
-              Expanded(
-                child: _txt(context, _tarifaCtrl, 'Tarifa Flete (\$) *', isNumber: true),
-              ),
-              const SizedBox(width: 10),
-              Expanded(
-                child: _txt(context, _pesoCargaCtrl, 'Peso Est. Carga (Ton)', isNumber: true),
-              ),
+              _txt(context, _tarifaCtrl, 'Tarifa Flete (\$) *', isNumber: true),
+              _txt(context, _pesoCargaCtrl, 'Peso Est. Carga (Ton)', isNumber: true),
             ],
           ),
 
@@ -1817,7 +2165,9 @@ class _DispatchCentralViewState extends ConsumerState<DispatchCentralView> {
                     if (time != null) {
                       setState(() {
                         _fechaProgramada = DateTime(date.year, date.month, date.day, time.hour, time.minute);
+                        _hasCustomDate = true;
                       });
+                      _syncDraftToProvider();
                     }
                   },
                   child: InputDecorator(
@@ -1832,6 +2182,7 @@ class _DispatchCentralViewState extends ConsumerState<DispatchCentralView> {
               const SizedBox(width: 10),
               Expanded(
                 child: DropdownButtonFormField<String?>(
+                  key: ValueKey('driver_dd_$_formVersion'),
                   initialValue: driverStatuses.any((d) => d.driver.uid == _selectedDriverId)
                       ? _selectedDriverId
                       : null,
@@ -1873,6 +2224,7 @@ class _DispatchCentralViewState extends ConsumerState<DispatchCentralView> {
             children: [
               Expanded(
                 child: DropdownButtonFormField<String?>(
+                  key: ValueKey('tractor_dd_$_formVersion'),
                   initialValue: fleetStatuses.any((f) => f.vehicle.patente == _selectedTractorPlate)
                       ? _selectedTractorPlate
                       : null,
@@ -1897,12 +2249,16 @@ class _DispatchCentralViewState extends ConsumerState<DispatchCentralView> {
                       ),
                     );
                   }).toList(),
-                  onChanged: (v) => setState(() => _selectedTractorPlate = v),
+                  onChanged: (v) {
+                    setState(() => _selectedTractorPlate = v);
+                    _syncDraftToProvider();
+                  },
                 ),
               ),
               const SizedBox(width: 10),
               Expanded(
                 child: DropdownButtonFormField<String?>(
+                  key: ValueKey('trailer_dd_$_formVersion'),
                   isExpanded: true,
                   initialValue: trailers.any((r) => r.patente == _selectedTrailerPlate)
                       ? _selectedTrailerPlate
@@ -1998,7 +2354,10 @@ class _DispatchCentralViewState extends ConsumerState<DispatchCentralView> {
                       );
                     }),
                   ],
-                  onChanged: (v) => setState(() => _selectedTrailerPlate = v),
+                  onChanged: (v) {
+                    setState(() => _selectedTrailerPlate = v);
+                    _syncDraftToProvider();
+                  },
                 ),
               ),
             ],
@@ -2166,30 +2525,27 @@ class _DispatchCentralViewState extends ConsumerState<DispatchCentralView> {
 
           // Vista previa y estampado de Comisión + Rentabilidad Proyectada
           const SizedBox(height: 14),
-          Row(
-            children: [
-              Expanded(
-                child: TextField(
-                  controller: _kmEstimadosCtrl,
-                  keyboardType: const TextInputType.numberWithOptions(decimal: true),
-                  style: TextStyle(color: titleColor, fontSize: 13),
-                  decoration: _deco(context, 'KM Estimados').copyWith(
-                    suffixText: _isRecalculatingKm ? 'Recalculando ruta...' : _kmSourceLabel,
-                    suffixStyle: TextStyle(
-                      color: _isRecalculatingKm ? context.palette.accentText : context.palette.infoText,
-                      fontSize: 10,
-                      fontWeight: FontWeight.w700,
-                    ),
+          LayoutBuilder(
+            builder: (context, c) {
+              final kmField = TextField(
+                controller: _kmEstimadosCtrl,
+                keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                style: TextStyle(color: titleColor, fontSize: 13),
+                decoration: _deco(context, 'KM Estimados').copyWith(
+                  suffixText: _isRecalculatingKm ? 'Recalculando ruta...' : _kmSourceLabel,
+                  suffixStyle: TextStyle(
+                    color: _isRecalculatingKm ? context.palette.accentText : context.palette.infoText,
+                    fontSize: 10,
+                    fontWeight: FontWeight.w700,
                   ),
-                  onChanged: (_) => setState(() {
-                    _kmSourceLabel = 'Manual';
-                    _manualKmCoordsKey = _lastRoutedCoordsKey;
-                    _estimatedDurationMinutes = null;
-                  }),
                 ),
-              ),
-              const SizedBox(width: 6),
-              Tooltip(
+                onChanged: (_) => setState(() {
+                  _kmSourceLabel = 'Manual';
+                  _manualKmCoordsKey = _lastRoutedCoordsKey;
+                  _estimatedDurationMinutes = null;
+                }),
+              );
+              final recalcBtn = Tooltip(
                 message: 'Recalcular KM (Tarifario → Ruta Oficial → Geocercas)',
                 child: OutlinedButton.icon(
                   style: OutlinedButton.styleFrom(
@@ -2211,12 +2567,54 @@ class _DispatchCentralViewState extends ConsumerState<DispatchCentralView> {
                     style: const TextStyle(fontSize: 11.5, fontWeight: FontWeight.w700),
                   ),
                 ),
-              ),
-              const SizedBox(width: 10),
-              Expanded(child: _txt(context, _peajesEstCtrl, 'Peajes Est. (\$)', isNumber: true)),
-              const SizedBox(width: 10),
-              Expanded(child: _txt(context, _dieselRefCtrl, 'Diésel (\$/L)', isNumber: true)),
-            ],
+              );
+              final peajesField = _txt(context, _peajesEstCtrl, 'Peajes Est. (\$)', isNumber: true);
+              final dieselField = TextField(
+                controller: _dieselRefCtrl,
+                keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                style: TextStyle(color: titleColor, fontSize: 13),
+                decoration: _deco(context, 'Diésel (\$/L)'),
+                onChanged: (_) {
+                  _hasCustomDiesel = true;
+                  setState(() {});
+                  _syncDraftToProvider();
+                },
+              );
+
+              if (c.maxWidth < 720) {
+                return Column(
+                  children: [
+                    Row(
+                      children: [
+                        Expanded(child: kmField),
+                        const SizedBox(width: 8),
+                        recalcBtn,
+                      ],
+                    ),
+                    const SizedBox(height: 10),
+                    Row(
+                      children: [
+                        Expanded(child: peajesField),
+                        const SizedBox(width: 10),
+                        Expanded(child: dieselField),
+                      ],
+                    ),
+                  ],
+                );
+              }
+
+              return Row(
+                children: [
+                  Expanded(child: kmField),
+                  const SizedBox(width: 6),
+                  recalcBtn,
+                  const SizedBox(width: 10),
+                  Expanded(child: peajesField),
+                  const SizedBox(width: 10),
+                  Expanded(child: dieselField),
+                ],
+              );
+            },
           ),
           Builder(
             builder: (context) {
@@ -2544,7 +2942,10 @@ class _DispatchCentralViewState extends ConsumerState<DispatchCentralView> {
             backgroundColor: ctx.palette.bgSurface,
             shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(18)),
             child: ConstrainedBox(
-              constraints: const BoxConstraints(maxWidth: 680, maxHeight: 740),
+              constraints: BoxConstraints(
+                maxWidth: adminResponsiveDialogWidth(ctx, 680),
+                maxHeight: 740,
+              ),
               child: Column(
                 mainAxisSize: MainAxisSize.min,
                 children: [
@@ -3083,11 +3484,12 @@ class _DispatchCentralViewState extends ConsumerState<DispatchCentralView> {
           shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
           title: Text('Registrar Relevo en Ruta', style: TextStyle(color: ctx.palette.textPrimary, fontWeight: FontWeight.bold)),
           content: SizedBox(
-            width: 440,
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
+            width: adminResponsiveDialogWidth(ctx, 440),
+            child: SingleChildScrollView(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
                 Text(
                   'Conductor A actual: ${conductorA?.nombre ?? 'Sin asignar'} (${trip.vehicleId ?? 'Sin unidad'})',
                   style: TextStyle(color: ctx.palette.textSecondary, fontSize: 12.5),
@@ -3120,6 +3522,7 @@ class _DispatchCentralViewState extends ConsumerState<DispatchCentralView> {
                 const SizedBox(height: 12),
                 _txt(ctx, kmACtrl, 'KM Recorridos por Conductor A hasta posta *', isNumber: true),
               ],
+            ),
             ),
           ),
           actions: [
@@ -3578,138 +3981,188 @@ class _DispatchCentralViewState extends ConsumerState<DispatchCentralView> {
                             final fare = t.tarifaFlete ?? t.value;
                             final conflicts = conflictsByTrip[t.id] ?? const <String>[];
                             final sLow = t.status.toLowerCase();
-                            final canRelay = sLow == 'en ruta' ||
-                                sLow == 'en tránsito' ||
-                                sLow == 'en transito' ||
-                                sLow == 'programado' ||
-                                sLow == 'asignado';
+                            final isCancelled = sLow == 'cancelado';
+                            final isDarkTheme = Theme.of(context).brightness == Brightness.dark;
+                            final canRelay = !isCancelled &&
+                                (sLow == 'en ruta' ||
+                                    sLow == 'en tránsito' ||
+                                    sLow == 'en transito' ||
+                                    sLow == 'programado' ||
+                                    sLow == 'asignado');
 
-                            return Container(
-                              padding: const EdgeInsets.all(12),
-                              decoration: BoxDecoration(
-                                color: context.palette.bgSurfaceElevated,
-                                borderRadius: BorderRadius.circular(12),
-                                border: Border.all(
-                                  color: conflicts.isNotEmpty ? const Color(0xFFD97706) : cardBorder,
-                                  width: conflicts.isNotEmpty ? 1.4 : 1.0,
+                            return Opacity(
+                              opacity: isCancelled ? 0.72 : 1.0,
+                              child: Container(
+                                padding: const EdgeInsets.all(12),
+                                decoration: BoxDecoration(
+                                  color: context.palette.bgSurfaceElevated,
+                                  borderRadius: BorderRadius.circular(12),
+                                  border: Border.all(
+                                    color: !isCancelled && conflicts.isNotEmpty
+                                        ? const Color(0xFFD97706)
+                                        : cardBorder,
+                                    width: !isCancelled && conflicts.isNotEmpty ? 1.4 : 1.0,
+                                  ),
                                 ),
-                              ),
-                              child: Column(
-                                crossAxisAlignment: CrossAxisAlignment.start,
-                                children: [
-                                  Row(
-                                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                                    children: [
-                                      Text(
-                                        DateFormat('HH:mm').format(refTime),
-                                        style: TextStyle(
-                                          color: context.palette.accentText,
-                                          fontWeight: FontWeight.bold,
-                                          fontSize: 12,
-                                          fontFeatures: const [FontFeature.tabularFigures()],
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Row(
+                                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                                      children: [
+                                        Text(
+                                          DateFormat('HH:mm').format(refTime),
+                                          style: TextStyle(
+                                            color: isCancelled
+                                                ? context.palette.textSecondary
+                                                : context.palette.accentText,
+                                            fontWeight: FontWeight.bold,
+                                            fontSize: 12,
+                                            fontFeatures: const [FontFeature.tabularFigures()],
+                                          ),
+                                        ),
+                                        Row(
+                                          children: [
+                                            if (!isCancelled && t.requiereConfirmacionCambio)
+                                              Padding(
+                                                padding: const EdgeInsets.only(right: 6),
+                                                child: Icon(
+                                                  Icons.notifications_active_outlined,
+                                                  size: 14,
+                                                  color: context.palette.accentText,
+                                                ),
+                                              ),
+                                            if (isCancelled)
+                                              Container(
+                                                padding: const EdgeInsets.symmetric(
+                                                  horizontal: 7,
+                                                  vertical: 2,
+                                                ),
+                                                decoration: BoxDecoration(
+                                                  color: isDarkTheme
+                                                      ? context.palette.dangerSoft
+                                                      : const Color(0xFFFEE2E2),
+                                                  borderRadius: BorderRadius.circular(6),
+                                                  border: Border.all(
+                                                    color: (isDarkTheme
+                                                            ? context.palette.dangerText
+                                                            : const Color(0xFFB91C1C))
+                                                        .withValues(alpha: 0.28),
+                                                  ),
+                                                ),
+                                                child: Text(
+                                                  t.status,
+                                                  style: TextStyle(
+                                                    color: isDarkTheme
+                                                        ? context.palette.dangerText
+                                                        : const Color(0xFFB91C1C),
+                                                    fontSize: 11,
+                                                    fontWeight: FontWeight.bold,
+                                                  ),
+                                                ),
+                                              )
+                                            else
+                                              Text(
+                                                t.status,
+                                                style: TextStyle(
+                                                  color: context.palette.infoText,
+                                                  fontSize: 11,
+                                                  fontWeight: FontWeight.bold,
+                                                ),
+                                              ),
+                                          ],
+                                        ),
+                                      ],
+                                    ),
+                                    if (!isCancelled && conflicts.isNotEmpty) ...[
+                                      const SizedBox(height: 4),
+                                      Container(
+                                        padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
+                                        decoration: BoxDecoration(
+                                          color: context.palette.accentSoft,
+                                          borderRadius: BorderRadius.circular(6),
+                                        ),
+                                        child: Text(
+                                          '⚠ ${conflicts.toSet().join(' · ')}',
+                                          style: TextStyle(
+                                            color: context.palette.accentText,
+                                            fontSize: 10.5,
+                                            fontWeight: FontWeight.bold,
+                                          ),
                                         ),
                                       ),
-                                      Row(
-                                        children: [
-                                          if (t.requiereConfirmacionCambio)
-                                            Padding(
-                                              padding: const EdgeInsets.only(right: 6),
-                                              child: Icon(
-                                                Icons.notifications_active_outlined,
-                                                size: 14,
-                                                color: context.palette.accentText,
-                                              ),
-                                            ),
-                                          Text(
-                                            t.status,
-                                            style: TextStyle(
-                                              color: context.palette.infoText,
-                                              fontSize: 11,
-                                              fontWeight: FontWeight.bold,
-                                            ),
+                                    ],
+                                    const SizedBox(height: 4),
+                                    Text(
+                                      '${t.client} → ${t.destination}',
+                                      style: TextStyle(
+                                        color: isCancelled
+                                            ? context.palette.textSecondary
+                                            : titleColor,
+                                        fontWeight: FontWeight.bold,
+                                        fontSize: 13,
+                                      ),
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                    ),
+                                    const SizedBox(height: 4),
+                                    Row(
+                                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                                      children: [
+                                        Expanded(
+                                          child: Text(
+                                            '${t.vehicleId ?? 'Sin unidad'} · ${driverNames[t.idChofer] ?? 'Sin chofer'}',
+                                            style: TextStyle(color: context.palette.textSecondary, fontSize: 11.5),
+                                            overflow: TextOverflow.ellipsis,
                                           ),
+                                        ),
+                                        Text(
+                                          '\$${_clp.format(fare)}',
+                                          style: TextStyle(
+                                            color: isCancelled
+                                                ? context.palette.textSecondary
+                                                : const Color(0xFF059669),
+                                            fontWeight: FontWeight.bold,
+                                            fontSize: 12,
+                                            fontFeatures: const [FontFeature.tabularFigures()],
+                                          ),
+                                        ),
+                                      ],
+                                    ),
+                                    if (!isCancelled) ...[
+                                      const SizedBox(height: 6),
+                                      Row(
+                                        mainAxisAlignment: MainAxisAlignment.end,
+                                        children: [
+                                          TextButton.icon(
+                                            style: TextButton.styleFrom(
+                                              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+                                              minimumSize: Size.zero,
+                                              tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                                            ),
+                                            onPressed: () => _showLiveEditDialog(context, t, drivers, vehicles, config),
+                                            icon: const Icon(Icons.edit_outlined, size: 13),
+                                            label: const Text('Editar', style: TextStyle(fontSize: 11)),
+                                          ),
+                                          if (canRelay) ...[
+                                            const SizedBox(width: 4),
+                                            TextButton.icon(
+                                              style: TextButton.styleFrom(
+                                                foregroundColor: context.palette.accentText,
+                                                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+                                                minimumSize: Size.zero,
+                                                tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                                              ),
+                                              onPressed: () => _showRelayDialog(context, t, drivers, vehicles),
+                                              icon: const Icon(Icons.swap_horiz_rounded, size: 14),
+                                              label: const Text('Registrar Relevo', style: TextStyle(fontSize: 11)),
+                                            ),
+                                          ],
                                         ],
                                       ),
                                     ],
-                                  ),
-                                  if (conflicts.isNotEmpty) ...[
-                                    const SizedBox(height: 4),
-                                    Container(
-                                      padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
-                                      decoration: BoxDecoration(
-                                        color: context.palette.accentSoft,
-                                        borderRadius: BorderRadius.circular(6),
-                                      ),
-                                      child: Text(
-                                        '⚠ ${conflicts.toSet().join(' · ')}',
-                                        style: TextStyle(
-                                          color: context.palette.accentText,
-                                          fontSize: 10.5,
-                                          fontWeight: FontWeight.bold,
-                                        ),
-                                      ),
-                                    ),
                                   ],
-                                  const SizedBox(height: 4),
-                                  Text(
-                                    '${t.client} → ${t.destination}',
-                                    style: TextStyle(color: titleColor, fontWeight: FontWeight.bold, fontSize: 13),
-                                    maxLines: 1,
-                                    overflow: TextOverflow.ellipsis,
-                                  ),
-                                  const SizedBox(height: 4),
-                                  Row(
-                                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                                    children: [
-                                      Expanded(
-                                        child: Text(
-                                          '${t.vehicleId ?? 'Sin unidad'} · ${driverNames[t.idChofer] ?? 'Sin chofer'}',
-                                          style: TextStyle(color: context.palette.textSecondary, fontSize: 11.5),
-                                          overflow: TextOverflow.ellipsis,
-                                        ),
-                                      ),
-                                      Text(
-                                        '\$${_clp.format(fare)}',
-                                        style: const TextStyle(
-                                          color: Color(0xFF059669),
-                                          fontWeight: FontWeight.bold,
-                                          fontSize: 12,
-                                          fontFeatures: [FontFeature.tabularFigures()],
-                                        ),
-                                      ),
-                                    ],
-                                  ),
-                                  const SizedBox(height: 6),
-                                  Row(
-                                    mainAxisAlignment: MainAxisAlignment.end,
-                                    children: [
-                                      TextButton.icon(
-                                        style: TextButton.styleFrom(
-                                          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
-                                          minimumSize: Size.zero,
-                                          tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                                        ),
-                                        onPressed: () => _showLiveEditDialog(context, t, drivers, vehicles, config),
-                                        icon: const Icon(Icons.edit_outlined, size: 13),
-                                        label: const Text('Editar', style: TextStyle(fontSize: 11)),
-                                      ),
-                                      if (canRelay) ...[
-                                        const SizedBox(width: 4),
-                                        TextButton.icon(
-                                          style: TextButton.styleFrom(
-                                            foregroundColor: context.palette.accentText,
-                                            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
-                                            minimumSize: Size.zero,
-                                            tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                                          ),
-                                          onPressed: () => _showRelayDialog(context, t, drivers, vehicles),
-                                          icon: const Icon(Icons.swap_horiz_rounded, size: 14),
-                                          label: const Text('Registrar Relevo', style: TextStyle(fontSize: 11)),
-                                        ),
-                                      ],
-                                    ],
-                                  ),
-                                ],
+                                ),
                               ),
                             );
                           },
@@ -3802,7 +4255,10 @@ class _DispatchCentralViewState extends ConsumerState<DispatchCentralView> {
       selectedColor: context.palette.accentSoft,
       backgroundColor: context.palette.bgSurfaceElevated,
       side: BorderSide(color: active ? const Color(0xFFD97706) : context.palette.borderSubtle),
-      onSelected: (_) => setState(() => _tipoOperacion = value),
+      onSelected: (_) {
+        setState(() => _tipoOperacion = value);
+        _syncDraftToProvider();
+      },
     );
   }
 

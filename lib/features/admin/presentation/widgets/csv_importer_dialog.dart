@@ -8,6 +8,7 @@ import '../../domain/models/infraestructura_vial_model.dart';
 import '../../domain/services/modogps_service.dart';
 import '../../../auth/presentation/providers/auth_provider.dart';
 import 'package:bitacora/core/theme/app_theme.dart';
+import 'admin_responsive_header.dart';
 
 /// Diálogo y Asistente de Carga Masiva CSV para:
 /// 1. Peajes con tarifas por ejes
@@ -54,7 +55,7 @@ class _CsvImporterDialogState extends ConsumerState<CsvImporterDialog> with Sing
       backgroundColor: context.palette.bgSurface,
       shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
       child: Container(
-        width: 820,
+        width: adminResponsiveDialogWidth(context, 820),
         height: 640,
         padding: EdgeInsets.all(24),
         child: Column(

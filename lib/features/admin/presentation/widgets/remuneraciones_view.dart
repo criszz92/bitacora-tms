@@ -7,6 +7,7 @@ import '../../../auth/domain/models/user_model.dart';
 import '../../../../core/utils/chilean_financial_calculator.dart';
 import '../../../../core/utils/pdf_generator.dart';
 import 'package:bitacora/core/theme/app_theme.dart';
+import 'admin_responsive_header.dart';
 
 class RemuneracionesView extends ConsumerStatefulWidget {
   const RemuneracionesView({super.key});
@@ -27,25 +28,26 @@ class _RemuneracionesViewState extends ConsumerState<RemuneracionesView> {
     final currency = NumberFormat.currency(locale: 'es_CL', symbol: '\$', decimalDigits: 0);
 
     return Padding(
-      padding: EdgeInsets.all(40),
+      padding: EdgeInsets.all(MediaQuery.sizeOf(context).width < 1100 ? 20 : 40),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Row(
-            mainAxisAlignment: MainAxisAlignment.spaceBetween,
-            children: [
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text('Remuneraciones',
-                        style: TextStyle(fontSize: 28, fontWeight: FontWeight.bold, color: context.palette.textPrimary)),
-                    SizedBox(height: 6),
-                    Text('Liquidaciones de Sueldo (Nómina Mensual).',
-                        style: TextStyle(color: Colors.grey, fontSize: 13)),
-                  ],
+          AdminResponsiveHeader(
+            title: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  'Remuneraciones',
+                  style: TextStyle(fontSize: 28, fontWeight: FontWeight.bold, color: context.palette.textPrimary),
                 ),
-              ),
+                const SizedBox(height: 6),
+                const Text(
+                  'Liquidaciones de Sueldo (Nómina Mensual).',
+                  style: TextStyle(color: Colors.grey, fontSize: 13),
+                ),
+              ],
+            ),
+            actions: [
               _buildMonthSelector(ref),
             ],
           ),

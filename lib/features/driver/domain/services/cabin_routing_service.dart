@@ -5,6 +5,7 @@ import 'package:http/http.dart' as http;
 import 'package:latlong2/latlong.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import '../../../admin/domain/services/modogps_service.dart';
+import '../../../trips/domain/models/trip_model.dart';
 
 class ResolvedStopGeofence {
   final String name;
@@ -819,6 +820,221 @@ class CabinRoutingService {
       'createdAt': FieldValue.serverTimestamp(),
       'active': true,
     });
+  }
+}
+
+/// Segmento operativo derivado desde la fuente única del viaje (`TripModel`).
+class CabinMissionSegment {
+  final String tipo; // 'posicionamiento_vacio' | 'intermedio' | 'cargado' | 'directo'
+  final String badgeLabel; // 'T1: Vacío' | 'Intermedio' | 'T2: Cargado' | 'Ruta Directa'
+  final String destino;
+  final String estado; // 'completado' | 'en_ruta' | 'pendiente'
+
+  const CabinMissionSegment({
+    required this.tipo,
+    required this.badgeLabel,
+    required this.destino,
+    required this.estado,
+  });
+
+  bool get isDone => estado == 'completado';
+  bool get isCurrent => estado == 'en_ruta';
+}
+
+/// Fuente única de verdad para segmentos de ruta, etiquetas de geocerca e hitos
+/// compartida entre `DriverDashboardScreen` y `CabinNavigatorScreen`.
+class CabinMissionSegments {
+  /// Formatea un nombre de geocerca técnico (ej. `FIORDO_AUSTRAL_SUCURSAL`)
+  /// a una etiqueta legible (`FIORDO AUSTRAL SUCURSAL`).
+  static String formatGeofenceLabel(String raw) {
+    return raw.replaceAll('_', ' ').replaceAll(RegExp(r'\s+'), ' ').trim();
+  }
+
+  /// Unifica el texto del hito mostrado entre el Dashboard y el Navegador.
+  static String normalizeHitoLabel(String? raw) {
+    final cleaned = (raw ?? '').trim();
+    return cleaned.isEmpty ? 'En Ruta a Origen' : cleaned;
+  }
+
+  /// Resuelve el destino final canónico del viaje (`puntoDescarga` o `destination`).
+  static String resolveFinalDestination({
+    required String destination,
+    String? puntoDescarga,
+  }) {
+    final desc = (puntoDescarga ?? '').trim();
+    if (desc.isNotEmpty) return desc;
+    return destination.trim();
+  }
+
+  static bool isBaseOrHomeLabel(String text) {
+    final up = CabinRoutingService.normalizePlaceQuery(text).toUpperCase();
+    return up.isEmpty ||
+        up == 'BASE' ||
+        up == 'CASA' ||
+        up.contains('BASE') ||
+        up.contains('CASA');
+  }
+
+  static bool isHitoInTramoT2(String? hito) {
+    final h = (hito ?? '').toLowerCase();
+    return h.contains('en tránsito a destino') ||
+        h.contains('en transito a destino') ||
+        h.contains('en ruta a destino') ||
+        h.contains('rumbo a puerto') ||
+        h.contains('en destino') ||
+        h.contains('finalizado');
+  }
+
+  static bool isHitoInFaena(String? hito) {
+    final h = (hito ?? '').toLowerCase();
+    return h.contains('en faena') ||
+        h.contains('en planta') ||
+        h.contains('en carga') ||
+        h.contains('en origen') ||
+        h.contains('cargando');
+  }
+
+  /// Verifica si el nombre de la geocerca satelital actual coincide con el cliente/planta de carga.
+  static bool geofenceMatchesTarget(String? geofenceName, String? targetName) {
+    final g = CabinRoutingService.normalizePlaceQuery(
+      formatGeofenceLabel(geofenceName ?? ''),
+    ).toUpperCase();
+    final t = CabinRoutingService.normalizePlaceQuery(
+      formatGeofenceLabel(targetName ?? ''),
+    ).toUpperCase();
+    if (g.isEmpty || t.isEmpty) return false;
+    if (g == t || g.contains(t) || t.contains(g)) return true;
+    final gWords = g.split(' ').where((w) => w.length >= 3).toSet();
+    final tWords = t.split(' ').where((w) => w.length >= 3).toSet();
+    if (gWords.isEmpty || tWords.isEmpty) return false;
+    return tWords.every(gWords.contains) || gWords.every(tWords.contains);
+  }
+
+  /// Cola ordenada y deduplicada de paradas de cliente/carga (sin incluir el destino final).
+  static List<String> buildOrderedClientStops({
+    required String client,
+    required String finalDestination,
+    List<String> paradasIntermedias = const [],
+  }) {
+    final destNorm = CabinRoutingService.normalizePlaceQuery(finalDestination).toUpperCase();
+    final result = <String>[];
+    final seen = <String>{};
+
+    void tryAdd(String raw) {
+      final cleaned = raw.trim();
+      if (cleaned.isEmpty || isBaseOrHomeLabel(cleaned)) return;
+      final norm = CabinRoutingService.normalizePlaceQuery(cleaned).toUpperCase();
+      if (norm.isEmpty || norm == destNorm || seen.contains(norm)) return;
+      seen.add(norm);
+      result.add(cleaned);
+    }
+
+    tryAdd(client);
+    for (final stop in paradasIntermedias) {
+      tryAdd(stop);
+    }
+    return result;
+  }
+
+  /// Construye la lista canónica de segmentos a partir de `TripModel`.
+  /// Siempre refleja los nombres más recientes de `client`, `paradasIntermedias`
+  /// y `puntoDescarga ?? destination`, sin quedar pegado a `tramos` obsoletos.
+  static List<CabinMissionSegment> buildFromTrip(TripModel trip) {
+    return buildSegments(
+      origin: trip.origin,
+      client: trip.client,
+      destination: trip.destination,
+      puntoDescarga: trip.puntoDescarga,
+      paradasIntermedias: trip.paradasIntermedias ?? const [],
+      hitoActual: trip.hitoActual,
+      persistedTramos: trip.tramos,
+    );
+  }
+
+  static List<CabinMissionSegment> buildSegments({
+    required String origin,
+    required String client,
+    required String destination,
+    String? puntoDescarga,
+    List<String> paradasIntermedias = const [],
+    String? hitoActual,
+    List<Map<String, dynamic>>? persistedTramos,
+  }) {
+    final finalDest = resolveFinalDestination(
+      destination: destination,
+      puntoDescarga: puntoDescarga,
+    );
+    final clientStops = buildOrderedClientStops(
+      client: client,
+      finalDestination: finalDest,
+      paradasIntermedias: paradasIntermedias,
+    );
+
+    if (clientStops.isEmpty && finalDest.isEmpty) {
+      return const [];
+    }
+
+    final inT2 = isHitoInTramoT2(hitoActual);
+    final isFinalized = (hitoActual ?? '').toLowerCase().contains('finalizado');
+
+    if (clientStops.isEmpty) {
+      return [
+        CabinMissionSegment(
+          tipo: 'directo',
+          badgeLabel: 'Ruta Directa',
+          destino: finalDest,
+          estado: isFinalized ? 'completado' : 'en_ruta',
+        ),
+      ];
+    }
+
+    final segments = <CabinMissionSegment>[];
+    for (int i = 0; i < clientStops.length; i++) {
+      final persistedDone = persistedTramos != null &&
+          i < persistedTramos.length &&
+          persistedTramos[i]['estado'] == 'completado';
+      final isDone = inT2 || persistedDone;
+      final isCurrent = !inT2 && !isDone && (i == 0 || segments.every((s) => s.isDone));
+      segments.add(
+        CabinMissionSegment(
+          tipo: i == 0 ? 'posicionamiento_vacio' : 'intermedio',
+          badgeLabel: i == 0 ? 'T1: Vacío' : 'Intermedio',
+          destino: clientStops[i],
+          estado: isDone ? 'completado' : (isCurrent ? 'en_ruta' : 'pendiente'),
+        ),
+      );
+    }
+
+    if (finalDest.isNotEmpty) {
+      segments.add(
+        CabinMissionSegment(
+          tipo: 'cargado',
+          badgeLabel: 'T2: Cargado',
+          destino: finalDest,
+          estado: isFinalized ? 'completado' : (inT2 ? 'en_ruta' : 'pendiente'),
+        ),
+      );
+    }
+
+    return segments;
+  }
+
+  /// Firma determinista de ruta para detectar ediciones en vivo desde Despacho Web.
+  static String routeSignatureFromTrip(TripModel trip) {
+    final finalDest = resolveFinalDestination(
+      destination: trip.destination,
+      puntoDescarga: trip.puntoDescarga,
+    );
+    final stops = (trip.paradasIntermedias ?? const <String>[])
+        .map((s) => CabinRoutingService.normalizePlaceQuery(s).toUpperCase())
+        .where((s) => s.isNotEmpty)
+        .join(',');
+    return [
+      CabinRoutingService.normalizePlaceQuery(trip.origin).toUpperCase(),
+      CabinRoutingService.normalizePlaceQuery(trip.client).toUpperCase(),
+      CabinRoutingService.normalizePlaceQuery(finalDest).toUpperCase(),
+      stops,
+    ].join('|');
   }
 }
 

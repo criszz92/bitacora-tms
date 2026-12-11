@@ -5,6 +5,7 @@ import '../widgets/end_shift_dialog.dart';
 import '../widgets/smart_unit_selector.dart';
 import '../../../trips/domain/services/container_validator.dart';
 import 'cabin_navigator_screen.dart';
+import '../../domain/services/cabin_routing_service.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import '../../../trips/presentation/providers/trip_provider.dart';
@@ -556,13 +557,19 @@ class DriverDashboardScreen extends ConsumerWidget {
                 const SizedBox(height: 12),
                 SizedBox(
                   width: double.infinity,
-                  height: 44,
                   child: ElevatedButton.icon(
                     style: ElevatedButton.styleFrom(
                       backgroundColor: AppColors.primary,
                       foregroundColor: const Color(0xFF090A0D),
+                      minimumSize: const Size(double.infinity, 48),
+                      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
                       shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
                       elevation: 0,
+                      textStyle: const TextStyle(
+                        fontWeight: FontWeight.w900,
+                        fontSize: 13.5,
+                        height: 1.15,
+                      ),
                     ),
                     onPressed: () async {
                       if (isClosed) {
@@ -598,7 +605,12 @@ class DriverDashboardScreen extends ConsumerWidget {
                     ),
                     label: Text(
                       isClosed ? 'Iniciar Jornada y Tomar Servicio' : 'Comenzar Viaje',
-                      style: const TextStyle(fontWeight: FontWeight.w900, fontSize: 13),
+                      textAlign: TextAlign.center,
+                      style: const TextStyle(
+                        fontWeight: FontWeight.w900,
+                        fontSize: 13.5,
+                        height: 1.15,
+                      ),
                     ),
                   ),
                 ),
@@ -2141,107 +2153,110 @@ class DriverDashboardScreen extends ConsumerWidget {
               ),
             ],
 
-            // ── MISIÓN SEGMENTADA (BARRA DE TRAMOS EN SEGUNDO PLANO) ──
-            if (trip.tramos != null && trip.tramos!.isNotEmpty) ...[
-              Container(
-                margin: const EdgeInsets.only(bottom: 12),
-                padding: const EdgeInsets.all(12),
-                decoration: BoxDecoration(
-                  color: const Color(0xFF0F172A).withValues(alpha: 0.6),
-                  borderRadius: BorderRadius.circular(12),
-                  border: Border.all(color: Colors.cyanAccent.withValues(alpha: 0.3)),
-                ),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Row(
-                      children: [
-                        const Icon(Icons.alt_route, color: Colors.cyanAccent, size: 16),
-                        const SizedBox(width: 6),
-                        const Expanded(
-                          child: Text(
-                            'Misión Segmentada (Navegador Silencioso)',
-                            style: TextStyle(color: Colors.cyanAccent, fontWeight: FontWeight.bold, fontSize: 11.5),
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                          ),
-                        ),
-                        const SizedBox(width: 8),
-                        Text(
-                          'Tramo ${trip.tramoActualIndex + 1} de ${trip.tramos!.length}',
-                          style: const TextStyle(color: Colors.white54, fontSize: 10, fontWeight: FontWeight.bold),
-                        ),
-                      ],
-                    ),
-                    const SizedBox(height: 10),
-                    Row(
-                      children: [
-                        for (int i = 0; i < trip.tramos!.length; i++) ...[
-                          Expanded(
-                            child: Builder(
-                              builder: (ctx) {
-                                final tr = trip.tramos![i];
-                                final isDone = tr['estado'] == 'completado';
-                                final isCurrent = tr['estado'] == 'en_ruta';
-                                final color = isDone
-                                    ? Colors.greenAccent
-                                    : (isCurrent ? Colors.cyanAccent : Colors.white24);
+            // ── TRAMOS DE RUTA (FUENTE ÚNICA COMPARTIDA CON NAVEGADOR) ──
+            Builder(
+              builder: (ctx) {
+                final missionSegments = CabinMissionSegments.buildFromTrip(trip);
+                if (missionSegments.isEmpty) return const SizedBox.shrink();
+                final activeIdx = missionSegments.indexWhere((s) => s.isCurrent);
+                final displayTramoNum = activeIdx >= 0 ? activeIdx + 1 : missionSegments.length;
 
-                                return Container(
-                                  padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
-                                  decoration: BoxDecoration(
-                                    color: color.withValues(alpha: 0.12),
-                                    borderRadius: BorderRadius.circular(8),
-                                    border: Border.all(color: color.withValues(alpha: 0.5)),
-                                  ),
-                                  child: Column(
-                                    crossAxisAlignment: CrossAxisAlignment.start,
-                                    children: [
-                                      Row(
-                                        children: [
-                                          Icon(
-                                            isDone
-                                                ? Icons.check_circle
-                                                : (isCurrent ? Icons.play_arrow : Icons.radio_button_unchecked),
-                                            size: 12,
-                                            color: color,
-                                          ),
-                                          const SizedBox(width: 4),
-                                          Expanded(
-                                            child: Text(
-                                              tr['tipo'] == 'posicionamiento_vacio'
-                                                  ? 'T1: Vacío'
-                                                  : (tr['tipo'] == 'cargado' ? 'T2: Cargado' : 'Intermedio'),
-                                              style: TextStyle(fontSize: 10, fontWeight: FontWeight.bold, color: color),
-                                              overflow: TextOverflow.ellipsis,
-                                            ),
-                                          ),
-                                        ],
-                                      ),
-                                      const SizedBox(height: 2),
-                                      Text(
-                                        tr['destino'] ?? '',
-                                        style: const TextStyle(fontSize: 11, color: Colors.white, fontWeight: FontWeight.w600),
-                                        overflow: TextOverflow.ellipsis,
-                                      ),
-                                    ],
-                                  ),
-                                );
-                              },
+                return Container(
+                  margin: const EdgeInsets.only(bottom: 12),
+                  padding: const EdgeInsets.all(12),
+                  decoration: BoxDecoration(
+                    color: const Color(0xFF0F172A).withValues(alpha: 0.6),
+                    borderRadius: BorderRadius.circular(12),
+                    border: Border.all(color: Colors.cyanAccent.withValues(alpha: 0.3)),
+                  ),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Row(
+                        children: [
+                          const Icon(Icons.alt_route, color: Colors.cyanAccent, size: 16),
+                          const SizedBox(width: 6),
+                          const Expanded(
+                            child: Text(
+                              'Tramos de Ruta',
+                              style: TextStyle(color: Colors.cyanAccent, fontWeight: FontWeight.bold, fontSize: 12),
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
                             ),
                           ),
-                          if (i < trip.tramos!.length - 1)
-                            const Padding(
-                              padding: EdgeInsets.symmetric(horizontal: 4.0),
-                              child: Icon(Icons.arrow_forward_ios, size: 10, color: Colors.white24),
-                            ),
+                          const SizedBox(width: 8),
+                          Text(
+                            'Tramo $displayTramoNum de ${missionSegments.length}',
+                            style: const TextStyle(color: Colors.white54, fontSize: 10.5, fontWeight: FontWeight.bold),
+                          ),
                         ],
-                      ],
-                    ),
-                  ],
-                ),
-              ),
-            ],
+                      ),
+                      const SizedBox(height: 10),
+                      Row(
+                        children: [
+                          for (int i = 0; i < missionSegments.length; i++) ...[
+                            Expanded(
+                              child: Builder(
+                                builder: (_) {
+                                  final seg = missionSegments[i];
+                                  final color = seg.isDone
+                                      ? Colors.greenAccent
+                                      : (seg.isCurrent ? Colors.cyanAccent : Colors.white24);
+
+                                  return Container(
+                                    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
+                                    decoration: BoxDecoration(
+                                      color: color.withValues(alpha: 0.12),
+                                      borderRadius: BorderRadius.circular(8),
+                                      border: Border.all(color: color.withValues(alpha: 0.5)),
+                                    ),
+                                    child: Column(
+                                      crossAxisAlignment: CrossAxisAlignment.start,
+                                      children: [
+                                        Row(
+                                          children: [
+                                            Icon(
+                                              seg.isDone
+                                                  ? Icons.check_circle
+                                                  : (seg.isCurrent ? Icons.play_arrow : Icons.radio_button_unchecked),
+                                              size: 12,
+                                              color: color,
+                                            ),
+                                            const SizedBox(width: 4),
+                                            Expanded(
+                                              child: Text(
+                                                seg.badgeLabel,
+                                                style: TextStyle(fontSize: 10, fontWeight: FontWeight.bold, color: color),
+                                                overflow: TextOverflow.ellipsis,
+                                              ),
+                                            ),
+                                          ],
+                                        ),
+                                        const SizedBox(height: 2),
+                                        Text(
+                                          CabinMissionSegments.formatGeofenceLabel(seg.destino),
+                                          style: const TextStyle(fontSize: 11, color: Colors.white, fontWeight: FontWeight.w600),
+                                          overflow: TextOverflow.ellipsis,
+                                        ),
+                                      ],
+                                    ),
+                                  );
+                                },
+                              ),
+                            ),
+                            if (i < missionSegments.length - 1)
+                              const Padding(
+                                padding: EdgeInsets.symmetric(horizontal: 4.0),
+                                child: Icon(Icons.arrow_forward_ios, size: 10, color: Colors.white24),
+                              ),
+                          ],
+                        ],
+                      ),
+                    ],
+                  ),
+                );
+              },
+            ),
 
             // ── MONITOREO DE RUTA EN VIVO (Alertas de Romanas, Restricciones y Peajes) ──
             Builder(
@@ -2336,23 +2351,28 @@ class DriverDashboardScreen extends ConsumerWidget {
                 }
 
                 final inGeofence = unit.currentGeofence != null && unit.currentGeofence!.isNotEmpty;
+                final readableGeofence = inGeofence
+                    ? CabinMissionSegments.formatGeofenceLabel(unit.currentGeofence!)
+                    : '';
                 final isIdle = unit.isRalenti;
 
                 final Color pillColor;
-                final String pillText;
+                final String? geofencePart;
+                final String engineStatusPart;
                 if (isIdle) {
                   pillColor = Colors.amberAccent;
-                  pillText = inGeofence
-                      ? 'Motor en Ralentí • En ${unit.currentGeofence}'
+                  geofencePart = inGeofence ? 'En $readableGeofence' : null;
+                  engineStatusPart = inGeofence
+                      ? 'Motor en Ralentí'
                       : 'Motor Encendido Detenido • Ralentí (0 km/h)';
                 } else if (inGeofence) {
                   pillColor = Colors.greenAccent;
-                  pillText = unit.isEngineOff
-                      ? 'En ${unit.currentGeofence} • Motor Apagado'
-                      : 'Geocerca GPS: ${unit.currentGeofence}';
+                  geofencePart = 'En $readableGeofence';
+                  engineStatusPart = unit.isEngineOff ? 'Motor Apagado' : 'Motor Encendido';
                 } else {
                   pillColor = const Color(0xFF93C5FD);
-                  pillText = unit.speed > 2.0
+                  geofencePart = null;
+                  engineStatusPart = unit.speed > 2.0
                       ? 'GPS Conectado • En Ruta (${unit.speed.toStringAsFixed(0)} km/h)'
                       : 'GPS Conectado • Detenido (Motor Apagado)';
                 }
@@ -2369,13 +2389,31 @@ class DriverDashboardScreen extends ConsumerWidget {
                     children: [
                       _PulsingStatusDot(color: pillColor),
                       const SizedBox(width: 8),
-                      Flexible(
-                        child: Text(
-                          pillText,
-                          style: TextStyle(color: pillColor, fontSize: 11.5, fontWeight: FontWeight.bold),
-                          overflow: TextOverflow.ellipsis,
+                      if (geofencePart != null) ...[
+                        Expanded(
+                          child: Text(
+                            geofencePart,
+                            style: TextStyle(color: pillColor, fontSize: 11.5, fontWeight: FontWeight.bold),
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                          ),
                         ),
-                      ),
+                        const SizedBox(width: 6),
+                        Text(
+                          '• $engineStatusPart',
+                          style: TextStyle(color: pillColor, fontSize: 11.5, fontWeight: FontWeight.w700),
+                          maxLines: 1,
+                          softWrap: false,
+                        ),
+                      ] else
+                        Flexible(
+                          child: Text(
+                            engineStatusPart,
+                            style: TextStyle(color: pillColor, fontSize: 11.5, fontWeight: FontWeight.bold),
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                        ),
                     ],
                   ),
                 );
@@ -2466,86 +2504,108 @@ class DriverDashboardScreen extends ConsumerWidget {
             const SizedBox(height: 10),
 
             // Hito Operativo Actual y Avance Rápido (1 solo toque)
-            Container(
-              padding: const EdgeInsets.all(10),
-              decoration: BoxDecoration(
-                color: Colors.white.withValues(alpha: 0.04),
-                borderRadius: BorderRadius.circular(10),
-                border: Border.all(color: Colors.white12),
-              ),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Row(
+            Builder(
+              builder: (context) {
+                final normalizedHito = CabinMissionSegments.normalizeHitoLabel(trip.hitoActual);
+                final hitoLow = normalizedHito.toLowerCase();
+                final isInitialStage =
+                    hitoLow == 'inicio' || hitoLow.contains('en ruta a origen') || hitoLow.contains('tránsito inicial');
+                final gpsUnitNow = ref.watch(singleVehicleGpsProvider(targetPlate)).value;
+                final alreadyInsideLoadingPlant = isInitialStage &&
+                    CabinMissionSegments.geofenceMatchesTarget(gpsUnitNow?.currentGeofence, trip.client);
+                final effectiveNextHito = alreadyInsideLoadingPlant ? 'En Planta / Carga' : nextHito;
+
+                return Container(
+                  padding: const EdgeInsets.all(10),
+                  decoration: BoxDecoration(
+                    color: Colors.white.withValues(alpha: 0.04),
+                    borderRadius: BorderRadius.circular(10),
+                    border: Border.all(color: Colors.white12),
+                  ),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      const Icon(Icons.flag_rounded, size: 15, color: Colors.amber),
-                      const SizedBox(width: 6),
-                      Expanded(
-                        child: Text(
-                          'Hito: ${trip.hitoActual ?? "En Tránsito Inicial"}',
-                          style: const TextStyle(color: Colors.white, fontSize: 12, fontWeight: FontWeight.bold),
-                          overflow: TextOverflow.ellipsis,
-                        ),
+                      Row(
+                        children: [
+                          const Icon(Icons.flag_rounded, size: 15, color: Colors.amber),
+                          const SizedBox(width: 6),
+                          Expanded(
+                            child: Text(
+                              'Hito: $normalizedHito',
+                              style: const TextStyle(color: Colors.white, fontSize: 12, fontWeight: FontWeight.bold),
+                              overflow: TextOverflow.ellipsis,
+                            ),
+                          ),
+                          if (trip.hitos != null && trip.hitos!.isNotEmpty)
+                            Text('${trip.hitos!.length} reg.', style: const TextStyle(color: Colors.white38, fontSize: 10)),
+                        ],
                       ),
-                      if (trip.hitos != null && trip.hitos!.isNotEmpty)
-                        Text('${trip.hitos!.length} reg.', style: const TextStyle(color: Colors.white38, fontSize: 10)),
+                      const SizedBox(height: 8),
+                      Row(
+                        children: [
+                          Expanded(
+                            child: ElevatedButton.icon(
+                              style: ElevatedButton.styleFrom(
+                                backgroundColor: const Color(0xFFF59E0B),
+                                foregroundColor: Colors.black,
+                                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+                                elevation: 0,
+                              ),
+                              onPressed: () async {
+                                final liveTrip = ref.read(activeTripProvider(trip.id)) ?? trip;
+                                final dynamicNext = alreadyInsideLoadingPlant
+                                    ? 'En Planta / Carga'
+                                    : _getNextHito(liveTrip.hitoActual);
+                                await ref.read(tripRepositoryProvider).registrarHito(liveTrip.id, dynamicNext);
+                                if (context.mounted) {
+                                  ScaffoldMessenger.of(context).showSnackBar(
+                                    SnackBar(
+                                      content: Text('✓ Hito avanzado a: "$dynamicNext"'),
+                                      duration: const Duration(seconds: 2),
+                                      backgroundColor: const Color(0xFF1E3A8A),
+                                    ),
+                                  );
+                                }
+                              },
+                              icon: Icon(
+                                alreadyInsideLoadingPlant
+                                    ? Icons.location_on_rounded
+                                    : Icons.fast_forward_rounded,
+                                size: 15,
+                              ),
+                              label: Text(
+                                alreadyInsideLoadingPlant
+                                    ? 'Confirmar: En Planta / Carga'
+                                    : 'Avanzar: $effectiveNextHito',
+                                style: const TextStyle(fontSize: 11.5, fontWeight: FontWeight.bold),
+                                overflow: TextOverflow.ellipsis,
+                              ),
+                            ),
+                          ),
+                          const SizedBox(width: 6),
+                          IconButton(
+                            style: IconButton.styleFrom(
+                              backgroundColor: Colors.white.withValues(alpha: 0.08),
+                              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+                              padding: const EdgeInsets.all(8),
+                              minimumSize: const Size(36, 36),
+                            ),
+                            icon: const Icon(Icons.more_horiz, size: 18, color: Colors.white70),
+                            tooltip: 'Ver lista completa de hitos',
+                            onPressed: () => _showChangeHitoModal(context, ref, trip),
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 4),
+                      const Text(
+                        '🤖 ModoGPS detecta paradas automáticamente por satélite.',
+                        style: TextStyle(color: Colors.white38, fontSize: 9.5),
+                      ),
                     ],
                   ),
-                  const SizedBox(height: 8),
-                  Row(
-                    children: [
-                      Expanded(
-                        child: ElevatedButton.icon(
-                          style: ElevatedButton.styleFrom(
-                            backgroundColor: const Color(0xFFF59E0B),
-                            foregroundColor: Colors.black,
-                            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
-                            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
-                            elevation: 0,
-                          ),
-                          onPressed: () async {
-                            final liveTrip = ref.read(activeTripProvider(trip.id)) ?? trip;
-                            final dynamicNext = _getNextHito(liveTrip.hitoActual);
-                            await ref.read(tripRepositoryProvider).registrarHito(liveTrip.id, dynamicNext);
-                            if (context.mounted) {
-                              ScaffoldMessenger.of(context).showSnackBar(
-                                SnackBar(
-                                  content: Text('✓ Hito avanzado a: "$dynamicNext"'),
-                                  duration: const Duration(seconds: 2),
-                                  backgroundColor: const Color(0xFF1E3A8A),
-                                ),
-                              );
-                            }
-                          },
-                          icon: const Icon(Icons.fast_forward_rounded, size: 15),
-                          label: Text(
-                            'Avanzar: $nextHito',
-                            style: const TextStyle(fontSize: 11.5, fontWeight: FontWeight.bold),
-                            overflow: TextOverflow.ellipsis,
-                          ),
-                        ),
-                      ),
-                      const SizedBox(width: 6),
-                      IconButton(
-                        style: IconButton.styleFrom(
-                          backgroundColor: Colors.white.withValues(alpha: 0.08),
-                          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
-                          padding: const EdgeInsets.all(8),
-                          minimumSize: const Size(36, 36),
-                        ),
-                        icon: const Icon(Icons.more_horiz, size: 18, color: Colors.white70),
-                        tooltip: 'Ver lista completa de hitos',
-                        onPressed: () => _showChangeHitoModal(context, ref, trip),
-                      ),
-                    ],
-                  ),
-                  const SizedBox(height: 4),
-                  const Text(
-                    '🤖 ModoGPS detecta paradas automáticamente por satélite.',
-                    style: TextStyle(color: Colors.white38, fontSize: 9.5),
-                  ),
-                ],
-              ),
+                );
+              },
             ),
             const SizedBox(height: 12),
 
@@ -2632,13 +2692,16 @@ class DriverDashboardScreen extends ConsumerWidget {
                               vehicleId: trip.vehicleId ?? targetPlate,
                               originName: trip.origin,
                               clientName: trip.client,
-                              destinationName: trip.destination,
+                              destinationName: CabinMissionSegments.resolveFinalDestination(
+                                destination: trip.destination,
+                                puntoDescarga: trip.puntoDescarga,
+                              ),
                               waypoints: (trip.paradasIntermedias ?? const <String>[])
                                   .map((s) => s.trim())
                                   .where((s) => s.isNotEmpty)
                                   .map((s) => CabinWaypoint(name: s))
                                   .toList(),
-                              initialStatusLabel: trip.hitoActual ?? 'En Tránsito',
+                              initialStatusLabel: CabinMissionSegments.normalizeHitoLabel(trip.hitoActual),
                               onAdvanceMilestone: () async {
                                 final liveTrip = ref.read(activeTripProvider(trip.id)) ?? trip;
                                 final dynamicNext = _getNextHito(liveTrip.hitoActual);

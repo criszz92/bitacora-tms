@@ -4,6 +4,7 @@ import 'package:fl_chart/fl_chart.dart';
 import '../providers/admin_provider.dart';
 import 'package:intl/intl.dart';
 import 'package:bitacora/core/theme/app_theme.dart';
+import 'admin_responsive_header.dart';
 
 
 class AnalyticsView extends ConsumerWidget {
@@ -12,7 +13,7 @@ class AnalyticsView extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     return SingleChildScrollView(
-      padding: EdgeInsets.all(40),
+      padding: EdgeInsets.all(MediaQuery.sizeOf(context).width < 1100 ? 20 : 40),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
@@ -93,20 +94,22 @@ class AnalyticsView extends ConsumerWidget {
     final now = DateTime.now();
     final isCurrentMonth = selected.year == now.year && selected.month == now.month;
 
-    return Row(
-      children: [
-        Expanded(
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text('Analítica Financiera',
-                  style: TextStyle(fontSize: 28, fontWeight: FontWeight.bold, color: context.palette.textPrimary)),
-              SizedBox(height: 2),
-              Text('Análisis detallado para toma de decisiones',
-                  style: TextStyle(color: Colors.grey, fontSize: 14)),
-            ],
+    return AdminResponsiveHeader(
+      title: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            'Analítica Financiera',
+            style: TextStyle(fontSize: 28, fontWeight: FontWeight.bold, color: context.palette.textPrimary),
           ),
-        ),
+          const SizedBox(height: 2),
+          const Text(
+            'Análisis detallado para toma de decisiones',
+            style: TextStyle(color: Colors.grey, fontSize: 14),
+          ),
+        ],
+      ),
+      actions: [
         Container(
           decoration: BoxDecoration(
             color: context.palette.bgSurface,

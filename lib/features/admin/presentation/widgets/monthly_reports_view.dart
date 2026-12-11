@@ -15,6 +15,7 @@ import '../../../../core/utils/tms_backbone.dart';
 import 'monthly_report_exporter.dart';
 import 'create_incidencia_dialog.dart';
 import 'package:bitacora/core/theme/app_theme.dart';
+import 'admin_responsive_header.dart';
 
 class MonthlyReportsView extends ConsumerStatefulWidget {
   const MonthlyReportsView({super.key});
@@ -126,103 +127,120 @@ class _MonthlyReportsViewState extends ConsumerState<MonthlyReportsView> with Si
     return Scaffold(
       backgroundColor: context.palette.bgSurfaceElevated,
       body: Padding(
-        padding: EdgeInsets.symmetric(horizontal: 32, vertical: 24),
+        padding: EdgeInsets.symmetric(
+          horizontal: MediaQuery.sizeOf(context).width < 1100 ? 18 : 32,
+          vertical: 20,
+        ),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             // ─── ENCABEZADO SUPERIOR Y SELECTORES ───
-            Row(
-              mainAxisAlignment: MainAxisAlignment.spaceBetween,
-              children: [
-                Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text('Informes & Auditoría Mensual',
-                        style: TextStyle(color: context.palette.textPrimary, fontSize: 24, fontWeight: FontWeight.bold)),
-                    SizedBox(height: 4),
-                    Text('Periodo: $monthName | Fuente de Verdad SII y Conciliación Bancaria',
-                        style: TextStyle(color: Colors.grey, fontSize: 13)),
-                  ],
-                ),
-                Row(
-                  children: [
-                    // Selector de Vehículo
-                    Container(
-                      padding: EdgeInsets.symmetric(horizontal: 12),
-                      decoration: BoxDecoration(
-                        color: context.palette.borderSubtle.withValues(alpha: 0.45),
-                        borderRadius: BorderRadius.circular(10),
-                        border: Border.all(color: context.palette.borderSubtle),
-                      ),
-                      child: DropdownButtonHideUnderline(
-                        child: DropdownButton<String?>(
-                          value: filterVehicleId,
-                          dropdownColor: context.palette.bgSurfaceElevated,
-                          icon: Icon(Icons.local_shipping, color: Colors.orange, size: 18),
-                          items: [
-                            DropdownMenuItem(value: null, child: Text('Toda la Flota', style: TextStyle(color: context.palette.textPrimary, fontWeight: FontWeight.bold))),
-                            ...vehicles.map((v) => DropdownMenuItem(value: v.id, child: Text(v.patente, style: TextStyle(color: context.palette.textPrimary)))),
+            AdminResponsiveHeader(
+              title: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    'Informes & Auditoría Mensual',
+                    style: TextStyle(color: context.palette.textPrimary, fontSize: 24, fontWeight: FontWeight.bold),
+                  ),
+                  const SizedBox(height: 4),
+                  Text(
+                    'Periodo: $monthName | Fuente de Verdad SII y Conciliación Bancaria',
+                    style: const TextStyle(color: Colors.grey, fontSize: 13),
+                  ),
+                ],
+              ),
+              actions: [
+                // Selector de Vehículo
+                Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 12),
+                  decoration: BoxDecoration(
+                    color: context.palette.borderSubtle.withValues(alpha: 0.45),
+                    borderRadius: BorderRadius.circular(10),
+                    border: Border.all(color: context.palette.borderSubtle),
+                  ),
+                  child: DropdownButtonHideUnderline(
+                    child: DropdownButton<String?>(
+                      value: filterVehicleId,
+                      dropdownColor: context.palette.bgSurfaceElevated,
+                      icon: Padding(
+                        padding: const EdgeInsets.only(left: 6),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            const Icon(Icons.local_shipping, color: Colors.orange, size: 16),
+                            const SizedBox(width: 4),
+                            Icon(Icons.keyboard_arrow_down_rounded, color: context.palette.textSecondary, size: 18),
                           ],
-                          onChanged: (val) => ref.read(selectedVehicleProvider.notifier).setVehicle(val),
                         ),
                       ),
+                      items: [
+                        DropdownMenuItem(
+                          value: null,
+                          child: Text(
+                            'Toda la Flota',
+                            style: TextStyle(color: context.palette.textPrimary, fontWeight: FontWeight.bold, fontSize: 13),
+                          ),
+                        ),
+                        ...vehicles.map(
+                          (v) => DropdownMenuItem(
+                            value: v.id,
+                            child: Text(v.patente, style: TextStyle(color: context.palette.textPrimary, fontSize: 13)),
+                          ),
+                        ),
+                      ],
+                      onChanged: (val) => ref.read(selectedVehicleProvider.notifier).setVehicle(val),
                     ),
-                    SizedBox(width: 12),
-
-                    // Selector de Mes
-                    _buildMonthSelector(ref, selectedMonth),
-                    SizedBox(width: 16),
-
-                    // Botón Exportar PDF
-                    ElevatedButton.icon(
-                      style: ElevatedButton.styleFrom(
-                        backgroundColor: Colors.redAccent,
-                        foregroundColor: Colors.white,
-                        padding: EdgeInsets.symmetric(horizontal: 16, vertical: 14),
-                        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
-                      ),
-                      icon: Icon(Icons.picture_as_pdf, size: 18),
-                      label: Text('Exportar PDF', style: TextStyle(fontWeight: FontWeight.bold)),
-                      onPressed: () => MonthlyReportExporter.exportMonthlyReportPdf(
-                        selectedMonth: selectedMonth,
-                        config: config,
-                        summary: summary,
-                        monthlyTrips: trips,
-                        monthlyExpenses: expenses,
-                        vehicles: vehicles,
-                        incidencias: incidencias,
-                        drivers: drivers,
-                        routeStats: routeStats,
-                        vehicleStats: vehicleStats,
-                        history3Months: history3Months,
-                      ),
-                    ),
-                    SizedBox(width: 10),
-
-                    // Botón Exportar Excel
-                    ElevatedButton.icon(
-                      style: ElevatedButton.styleFrom(
-                        backgroundColor: Colors.green,
-                        foregroundColor: Colors.white,
-                        padding: EdgeInsets.symmetric(horizontal: 16, vertical: 14),
-                        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
-                      ),
-                      icon: Icon(Icons.table_view, size: 18),
-                      label: Text('Exportar Excel', style: TextStyle(fontWeight: FontWeight.bold)),
-                      onPressed: () => MonthlyReportExporter.exportMonthlyReportExcel(
-                        selectedMonth: selectedMonth,
-                        config: config,
-                        summary: summary,
-                        monthlyTrips: trips,
-                        monthlyExpenses: expenses,
-                        vehicles: vehicles,
-                        incidencias: incidencias,
-                        drivers: drivers,
-                        routeStats: routeStats,
-                        vehicleStats: vehicleStats,
-                      ),
-                    ),
-                  ],
+                  ),
+                ),
+                // Selector de Mes
+                _buildMonthSelector(ref, selectedMonth),
+                // Botón Exportar PDF
+                ElevatedButton.icon(
+                  style: ElevatedButton.styleFrom(
+                    backgroundColor: Colors.redAccent,
+                    foregroundColor: Colors.white,
+                    padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
+                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                  ),
+                  icon: const Icon(Icons.picture_as_pdf, size: 18),
+                  label: const Text('Exportar PDF', style: TextStyle(fontWeight: FontWeight.bold)),
+                  onPressed: () => MonthlyReportExporter.exportMonthlyReportPdf(
+                    selectedMonth: selectedMonth,
+                    config: config,
+                    summary: summary,
+                    monthlyTrips: trips,
+                    monthlyExpenses: expenses,
+                    vehicles: vehicles,
+                    incidencias: incidencias,
+                    drivers: drivers,
+                    routeStats: routeStats,
+                    vehicleStats: vehicleStats,
+                    history3Months: history3Months,
+                  ),
+                ),
+                // Botón Exportar Excel
+                ElevatedButton.icon(
+                  style: ElevatedButton.styleFrom(
+                    backgroundColor: Colors.green,
+                    foregroundColor: Colors.white,
+                    padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
+                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                  ),
+                  icon: const Icon(Icons.table_view, size: 18),
+                  label: const Text('Exportar Excel', style: TextStyle(fontWeight: FontWeight.bold)),
+                  onPressed: () => MonthlyReportExporter.exportMonthlyReportExcel(
+                    selectedMonth: selectedMonth,
+                    config: config,
+                    summary: summary,
+                    monthlyTrips: trips,
+                    monthlyExpenses: expenses,
+                    vehicles: vehicles,
+                    incidencias: incidencias,
+                    drivers: drivers,
+                    routeStats: routeStats,
+                    vehicleStats: vehicleStats,
+                  ),
                 ),
               ],
             ),

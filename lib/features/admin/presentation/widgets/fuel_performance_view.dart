@@ -7,6 +7,7 @@ import 'package:bitacora/features/admin/domain/services/fuel_performance_service
 import 'package:bitacora/core/utils/number_utils.dart';
 import 'package:bitacora/core/utils/tms_backbone.dart';
 import 'package:bitacora/core/theme/app_theme.dart';
+import 'admin_responsive_header.dart';
 
 class FuelPerformanceView extends ConsumerStatefulWidget {
   const FuelPerformanceView({super.key});
@@ -40,37 +41,38 @@ class _FuelPerformanceViewState extends ConsumerState<FuelPerformanceView> {
     return Scaffold(
       backgroundColor: context.palette.bgSurfaceElevated,
       body: Padding(
-        padding: EdgeInsets.all(32.0),
+        padding: EdgeInsets.all(MediaQuery.sizeOf(context).width < 1100 ? 20.0 : 32.0),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             // HEADER & SELECTOR DE UNIDAD / FLOTA
-            Row(
-              mainAxisAlignment: MainAxisAlignment.spaceBetween,
-              children: [
-                Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Row(
-                      children: [
-                        Icon(Icons.local_gas_station, color: context.palette.successText, size: 28),
-                        SizedBox(width: 12),
-                        Text(
+            AdminResponsiveHeader(
+              title: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    children: [
+                      Icon(Icons.local_gas_station, color: context.palette.successText, size: 28),
+                      const SizedBox(width: 12),
+                      Expanded(
+                        child: Text(
                           'Rendimiento & Estanque Digital',
                           style: TextStyle(fontSize: 26, fontWeight: FontWeight.bold, color: context.palette.textPrimary),
                         ),
-                      ],
-                    ),
-                    SizedBox(height: 4),
-                    Text(
-                      'Monitoreo quirúrgico de combustible, autonomía y equipos de refrigeración auxiliar.',
-                      style: TextStyle(color: Colors.grey, fontSize: 13),
-                    ),
-                  ],
-                ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 4),
+                  const Text(
+                    'Monitoreo quirúrgico de combustible, autonomía y equipos de refrigeración auxiliar.',
+                    style: TextStyle(color: Colors.grey, fontSize: 13),
+                  ),
+                ],
+              ),
+              actions: [
                 // Selector Unidad vs Flota
                 Container(
-                  padding: EdgeInsets.symmetric(horizontal: 16, vertical: 4),
+                  padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 4),
                   decoration: BoxDecoration(
                     color: context.palette.bgSurfaceElevated,
                     borderRadius: BorderRadius.circular(12),
@@ -84,12 +86,20 @@ class _FuelPerformanceViewState extends ConsumerState<FuelPerformanceView> {
                       items: [
                         DropdownMenuItem<String?>(
                           value: null,
-                          child: Text('🌟 Toda la Flota (Consolidado)', style: TextStyle(color: context.palette.textPrimary, fontWeight: FontWeight.bold)),
+                          child: Text(
+                            '🌟 Toda la Flota (Consolidado)',
+                            style: TextStyle(color: context.palette.textPrimary, fontWeight: FontWeight.bold),
+                          ),
                         ),
-                        ...vehicles.map((v) => DropdownMenuItem<String?>(
-                              value: v.id,
-                              child: Text('${v.patente} · ${v.marca ?? ''} ${v.modelo ?? ''}', style: TextStyle(color: context.palette.textPrimary)),
-                            )),
+                        ...vehicles.map(
+                          (v) => DropdownMenuItem<String?>(
+                            value: v.id,
+                            child: Text(
+                              '${v.patente} · ${v.marca ?? ''} ${v.modelo ?? ''}',
+                              style: TextStyle(color: context.palette.textPrimary),
+                            ),
+                          ),
+                        ),
                       ],
                       onChanged: (val) {
                         setState(() => _selectedVehicleId = val);
@@ -1081,7 +1091,7 @@ class _FuelPerformanceViewState extends ConsumerState<FuelPerformanceView> {
             ],
           ),
           content: SizedBox(
-            width: 450,
+            width: adminResponsiveDialogWidth(ctx, 450),
             child: SingleChildScrollView(
               child: Column(
                 mainAxisSize: MainAxisSize.min,

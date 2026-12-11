@@ -110,47 +110,37 @@ class _DriverEfficiencyMatrixViewState
 
   Widget _buildHeader(bool isMobile) {
     return Row(
-      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+      crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Row(
-              children: [
-                Container(
-                  padding: EdgeInsets.all(8),
-                  decoration: BoxDecoration(
-                    color: AppColors.primary.withValues(alpha: 0.15),
-                    borderRadius: BorderRadius.circular(10),
-                    border: Border.all(
-                        color: AppColors.primary.withValues(alpha: 0.3)),
-                  ),
-                  child: Icon(Icons.workspace_premium,
-                      color: AppColors.primary, size: 22),
+        Container(
+          padding: const EdgeInsets.all(8),
+          decoration: BoxDecoration(
+            color: AppColors.primary.withValues(alpha: 0.15),
+            borderRadius: BorderRadius.circular(10),
+            border: Border.all(color: AppColors.primary.withValues(alpha: 0.3)),
+          ),
+          child: const Icon(Icons.workspace_premium, color: AppColors.primary, size: 22),
+        ),
+        const SizedBox(width: 12),
+        Expanded(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                'RANKING & MATRIZ DE EFICIENCIA',
+                style: TextStyle(
+                  color: context.palette.textPrimary,
+                  fontSize: 18,
+                  fontWeight: FontWeight.w900,
+                  letterSpacing: 1.2,
                 ),
-                SizedBox(width: 12),
-                Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      'RANKING & MATRIZ DE EFICIENCIA',
-                      style: TextStyle(
-                        color: context.palette.textPrimary,
-                        fontSize: 18,
-                        fontWeight: FontWeight.w900,
-                        letterSpacing: 1.2,
-                      ),
-                    ),
-                    Text(
-                      'Monitoreo objetivo de consistencia operativa, cuidado de flota y combustible.',
-                      style: TextStyle(
-                          color: context.palette.textSecondary, fontSize: 12),
-                    ),
-                  ],
-                ),
-              ],
-            ),
-          ],
+              ),
+              Text(
+                'Monitoreo objetivo de consistencia operativa, cuidado de flota y combustible.',
+                style: TextStyle(color: context.palette.textSecondary, fontSize: 12),
+              ),
+            ],
+          ),
         ),
       ],
     );

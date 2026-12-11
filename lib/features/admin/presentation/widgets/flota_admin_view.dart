@@ -10,6 +10,7 @@ import 'package:bitacora/features/trips/domain/models/vehicle_model.dart';
 import 'package:bitacora/features/trips/domain/models/vehicle_spec_catalog.dart';
 import 'package:bitacora/features/trips/presentation/widgets/axle_schematic_widget.dart';
 import 'package:bitacora/core/theme/app_theme.dart';
+import 'admin_responsive_header.dart';
 
 
 
@@ -35,74 +36,64 @@ class _FlotaAdminViewState extends ConsumerState<FlotaAdminView> {
     final semirremolques = allVehicles.where((v) => v.isSemirremolque).toList();
 
     return Padding(
-      padding: const EdgeInsets.all(32),
+      padding: EdgeInsets.all(MediaQuery.sizeOf(context).width < 1100 ? 20 : 32),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Wrap(
-            spacing: 16,
-            runSpacing: 12,
-            alignment: WrapAlignment.spaceBetween,
-            crossAxisAlignment: WrapCrossAlignment.center,
-            children: [
-              Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    'Gestión de Flota',
-                    style: TextStyle(
-                      fontSize: 28,
-                      fontWeight: FontWeight.bold,
-                      color: context.palette.textPrimary,
-                    ),
+          AdminResponsiveHeader(
+            title: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  'Gestión de Flota',
+                  style: TextStyle(
+                    fontSize: 28,
+                    fontWeight: FontWeight.bold,
+                    color: context.palette.textPrimary,
                   ),
-                  const SizedBox(height: 4),
-                  Text(
-                    'Tractocamiones, semirremolques/ramplas, vinculaciones y estado operativo.',
-                    style: TextStyle(color: context.palette.textSecondary, fontSize: 13),
-                  ),
-                ],
+                ),
+                const SizedBox(height: 4),
+                Text(
+                  'Tractocamiones, semirremolques/ramplas, vinculaciones y estado operativo.',
+                  style: TextStyle(color: context.palette.textSecondary, fontSize: 13),
+                ),
+              ],
+            ),
+            actions: [
+              OutlinedButton.icon(
+                style: OutlinedButton.styleFrom(
+                  foregroundColor: context.palette.textPrimary,
+                  backgroundColor: context.palette.bgSurface,
+                  side: BorderSide(color: context.palette.borderSubtle),
+                  padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
+                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                ),
+                onPressed: user == null
+                    ? null
+                    : () => _showSemirremolqueDialog(
+                          context,
+                          ref,
+                          user.idEmpresa,
+                          tractocamiones,
+                        ),
+                icon: const Icon(Icons.rv_hookup_outlined, size: 18),
+                label: const Text(
+                  '+ Agregar Semirremolque',
+                  style: TextStyle(fontWeight: FontWeight.w600),
+                ),
               ),
-              Wrap(
-                spacing: 10,
-                runSpacing: 8,
-                children: [
-                  OutlinedButton.icon(
-                    style: OutlinedButton.styleFrom(
-                      foregroundColor: context.palette.textPrimary,
-                      backgroundColor: context.palette.bgSurface,
-                      side: BorderSide(color: context.palette.borderSubtle),
-                      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
-                      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-                    ),
-                    onPressed: user == null
-                        ? null
-                        : () => _showSemirremolqueDialog(
-                              context,
-                              ref,
-                              user.idEmpresa,
-                              tractocamiones,
-                            ),
-                    icon: const Icon(Icons.rv_hookup_outlined, size: 18),
-                    label: const Text(
-                      '+ Agregar Semirremolque',
-                      style: TextStyle(fontWeight: FontWeight.w600),
-                    ),
-                  ),
-                  ElevatedButton.icon(
-                    style: ElevatedButton.styleFrom(
-                      backgroundColor: context.palette.accent,
-                      foregroundColor: Theme.of(context).brightness == Brightness.dark
-                          ? const Color(0xFF090A0D)
-                          : Colors.white,
-                      padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 14),
-                      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-                    ),
-                    onPressed: user == null ? null : () => _showAddDialog(context, ref, user.idEmpresa),
-                    icon: const Icon(Icons.add, size: 18),
-                    label: const Text('Agregar Camión', style: TextStyle(fontWeight: FontWeight.bold)),
-                  ),
-                ],
+              ElevatedButton.icon(
+                style: ElevatedButton.styleFrom(
+                  backgroundColor: context.palette.accent,
+                  foregroundColor: Theme.of(context).brightness == Brightness.dark
+                      ? const Color(0xFF090A0D)
+                      : Colors.white,
+                  padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 14),
+                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                ),
+                onPressed: user == null ? null : () => _showAddDialog(context, ref, user.idEmpresa),
+                icon: const Icon(Icons.add, size: 18),
+                label: const Text('Agregar Camión', style: TextStyle(fontWeight: FontWeight.bold)),
               ),
             ],
           ),
@@ -602,7 +593,7 @@ class _FlotaAdminViewState extends ConsumerState<FlotaAdminView> {
             style: TextStyle(color: ctx.palette.textPrimary, fontWeight: FontWeight.bold),
           ),
           content: SizedBox(
-            width: 520,
+            width: adminResponsiveDialogWidth(ctx, 520),
             child: Form(
               key: formKey,
               child: SingleChildScrollView(
@@ -1657,7 +1648,7 @@ class _FlotaAdminViewState extends ConsumerState<FlotaAdminView> {
 
         content: SizedBox(
 
-          width: 440,
+          width: adminResponsiveDialogWidth(ctx, 480),
 
           child: StatefulBuilder(
 

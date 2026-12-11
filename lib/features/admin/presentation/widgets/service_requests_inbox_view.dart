@@ -6,6 +6,7 @@ import '../../domain/models/service_request_model.dart';
 import '../providers/admin_provider.dart';
 import '../../../auth/presentation/providers/auth_provider.dart';
 import 'package:bitacora/core/theme/app_theme.dart';
+import 'admin_responsive_header.dart';
 
 // ── PROVIDERS ───────────────────────────────────────────────────────────────
 
@@ -270,7 +271,7 @@ class ServiceRequestsInboxView extends ConsumerWidget {
           backgroundColor: context.palette.bgSurface,
           title: Text('Asignar Conductor', style: TextStyle(color: context.palette.textPrimary)),
           content: SizedBox(
-            width: 400,
+            width: adminResponsiveDialogWidth(context, 400),
             child: Column(
               mainAxisSize: MainAxisSize.min,
               children: [

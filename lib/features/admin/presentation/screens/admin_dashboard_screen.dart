@@ -40,6 +40,8 @@ class _AdminDashboardScreenState extends ConsumerState<AdminDashboardScreen> {
   bool _anchorDialogVisible = false;
   bool _runningStartupRecalc = false;
   StreamSubscription<CierreRecalcStatus>? _cierreStatusSub;
+  final ScrollController _sidebarScrollController = ScrollController();
+  final ScrollController _drawerScrollController = ScrollController();
 
   @override
   void initState() {
@@ -84,6 +86,8 @@ class _AdminDashboardScreenState extends ConsumerState<AdminDashboardScreen> {
   @override
   void dispose() {
     _cierreStatusSub?.cancel();
+    _sidebarScrollController.dispose();
+    _drawerScrollController.dispose();
     super.dispose();
   }
 
@@ -272,35 +276,92 @@ class _AdminDashboardScreenState extends ConsumerState<AdminDashboardScreen> {
         .expand((v) => v.getExpiringDocuments(30).map((d) => (vehicle: v, doc: d)))
         .toList();
 
-    return LayoutBuilder(
-      builder: (context, constraints) {
-        final isMobile = constraints.maxWidth < 900;
+    const moduleTitles = [
+      'Dashboard',
+      'Despacho Central',
+      'Torre de Control',
+      'Solicitudes IA',
+      'Avisos Masivos',
+      'Clientes & Tarifario',
+      'Cotizador',
+      'Ziyu / Proformas',
+      'Viáticos',
+      'Flota',
+      'Conductores',
+      'Mantenimiento',
+      'Liquidaciones',
+      'Remuneraciones',
+      'Rendimiento & Diésel',
+      'Analítica',
+      'Matriz Eficiencia',
+      'Informes Mensuales',
+      'Configuración',
+    ];
+    final currentTitle = moduleTitles[_selectedIndex.clamp(0, moduleTitles.length - 1)];
+    final isCompactShell = MediaQuery.sizeOf(context).width < 1280;
 
-        return Scaffold(
-          appBar: isMobile
-              ? AppBar(
-                  title: Text('Panel de Administración'),
-                  backgroundColor: context.palette.bgSidebar,
-                  elevation: 0,
-                )
-              : null,
-          drawer: isMobile ? Drawer(child: _buildSidebar(pendientesCount, isDrawer: true)) : null,
-          body: Row(
-            children: [
-              if (!isMobile) _buildSidebar(pendientesCount),
-              Expanded(
-                child: Column(
-                  children: [
-                    if (expiringAlerts.isNotEmpty)
-                      _FleetDocumentAlertBanner(alerts: expiringAlerts),
-                    Expanded(child: _buildMainContent()),
-                  ],
-                ),
+    return Scaffold(
+      appBar: isCompactShell
+          ? AppBar(
+              toolbarHeight: 48,
+              backgroundColor: context.palette.bgSidebar,
+              foregroundColor: context.palette.textPrimary,
+              surfaceTintColor: Colors.transparent,
+              elevation: 0,
+              bottom: PreferredSize(
+                preferredSize: const Size.fromHeight(1),
+                child: Divider(height: 1, color: context.palette.borderSubtle),
               ),
-            ],
+              title: Row(
+                children: [
+                  Text(
+                    'HEIRLOG TMS',
+                    style: TextStyle(
+                      color: context.palette.accentText,
+                      fontSize: 13,
+                      fontWeight: FontWeight.w800,
+                      letterSpacing: 0.6,
+                    ),
+                  ),
+                  Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 8),
+                    child: Text('·', style: TextStyle(color: context.palette.textMuted)),
+                  ),
+                  Expanded(
+                    child: Text(
+                      currentTitle,
+                      style: TextStyle(
+                        color: context.palette.textPrimary,
+                        fontSize: 14,
+                        fontWeight: FontWeight.w600,
+                      ),
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                  ),
+                ],
+              ),
+            )
+          : null,
+      drawer: isCompactShell
+          ? Drawer(
+              backgroundColor: context.palette.bgSidebar,
+              child: _buildSidebar(pendientesCount, isDrawer: true),
+            )
+          : null,
+      body: Row(
+        children: [
+          if (!isCompactShell) _buildSidebar(pendientesCount),
+          Expanded(
+            child: Column(
+              children: [
+                if (expiringAlerts.isNotEmpty)
+                  _FleetDocumentAlertBanner(alerts: expiringAlerts),
+                Expanded(child: _buildMainContent()),
+              ],
+            ),
           ),
-        );
-      },
+        ],
+      ),
     );
   }
 
@@ -327,6 +388,8 @@ class _AdminDashboardScreenState extends ConsumerState<AdminDashboardScreen> {
       (Icons.settings_outlined, 'Configuración', 0),
     ];
 
+    final scrollController = isDrawer ? _drawerScrollController : _sidebarScrollController;
+
     return Container(
       width: isDrawer ? null : 240,
       color: context.palette.bgSidebar,
@@ -335,19 +398,37 @@ class _AdminDashboardScreenState extends ConsumerState<AdminDashboardScreen> {
         children: [
           if (isDrawer)
             Padding(
-              padding: EdgeInsets.all(24.0),
-              child: Text('MENÚ PRINCIPAL', style: TextStyle(color: context.palette.textPrimary, fontWeight: FontWeight.bold)),
+              padding: const EdgeInsets.fromLTRB(20, 20, 20, 8),
+              child: Text(
+                'MENÚ PRINCIPAL',
+                style: TextStyle(
+                  color: context.palette.textPrimary,
+                  fontWeight: FontWeight.bold,
+                  fontSize: 14,
+                ),
+              ),
             ),
-          const Padding(
-            padding: EdgeInsets.fromLTRB(20, 28, 20, 12),
-            child: Text('NAVEGACIÓN',
-                style: TextStyle(color: Colors.grey, fontSize: 11, fontWeight: FontWeight.bold, letterSpacing: 1.2)),
+          Padding(
+            padding: EdgeInsets.fromLTRB(20, isDrawer ? 8 : 24, 20, 10),
+            child: const Text(
+              'NAVEGACIÓN',
+              style: TextStyle(
+                color: Colors.grey,
+                fontSize: 11,
+                fontWeight: FontWeight.bold,
+                letterSpacing: 1.2,
+              ),
+            ),
           ),
           Expanded(
-            child: ListView.builder(
-              padding: EdgeInsets.zero,
-              itemCount: items.length,
-              itemBuilder: (context, index) {
+            child: Scrollbar(
+              controller: scrollController,
+              thumbVisibility: true,
+              child: ListView.builder(
+                controller: scrollController,
+                padding: const EdgeInsets.only(right: 4, bottom: 8),
+                itemCount: items.length,
+                itemBuilder: (context, index) {
                 final item = items[index];
                 final isSelected = _selectedIndex == index;
 
@@ -391,6 +472,7 @@ class _AdminDashboardScreenState extends ConsumerState<AdminDashboardScreen> {
                   ),
                 );
               },
+              ),
             ),
           ),
           Divider(color: context.palette.borderSubtle, height: 1),

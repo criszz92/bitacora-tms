@@ -17,6 +17,7 @@ import '../providers/admin_provider.dart';
 import '../../../auth/presentation/providers/auth_provider.dart';
 
 import 'package:bitacora/core/theme/app_theme.dart';
+import 'admin_responsive_header.dart';
 
 
 
@@ -389,71 +390,40 @@ class _ZiyuConciliationViewState extends ConsumerState<ZiyuConciliationView> {
     
 
     return Padding(
-
-      padding: EdgeInsets.all(48.0),
-
+      padding: EdgeInsets.all(MediaQuery.sizeOf(context).width < 1100 ? 20.0 : 40.0),
       child: Column(
-
         crossAxisAlignment: CrossAxisAlignment.start,
-
         children: [
-
-          Row(
-
-            mainAxisAlignment: MainAxisAlignment.spaceBetween,
-
-            children: [
-
-              Column(
-
-                crossAxisAlignment: CrossAxisAlignment.start,
-
-                children: [
-
-                  Text('Conciliación Ziyu / Proformas',
-
-                      style: TextStyle(fontSize: 28, fontWeight: FontWeight.bold, color: context.palette.textPrimary)),
-
-                  SizedBox(height: 6),
-
-                  Text(
-
-                    'Sube el Excel o Proforma y el sistema cruzará inteligentemente\nla información con los viajes registrados por tus conductores.',
-
-                    style: TextStyle(color: Colors.grey, fontSize: 14),
-
-                  ),
-
-                ],
-
-              ),
-
-              if (state.results != null)
-
-                ElevatedButton.icon(
-
-                  style: ElevatedButton.styleFrom(
-
-                    backgroundColor: context.palette.bgSurfaceElevated,
-
-                    foregroundColor: Colors.white,
-
-                    side: const BorderSide(color: Color(0xFFE0E0E0)),
-
-                    padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 12),
-
-                  ),
-
-                  onPressed: () => ref.read(ziyuConciliationProvider.notifier).clear(),
-
-                  icon: const Icon(Icons.refresh, size: 18),
-
-                  label: const Text('Nueva Conciliación'),
-
+          AdminResponsiveHeader(
+            title: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  'Conciliación Ziyu / Proformas',
+                  style: TextStyle(fontSize: 28, fontWeight: FontWeight.bold, color: context.palette.textPrimary),
                 ),
-
+                const SizedBox(height: 6),
+                const Text(
+                  'Sube el Excel o Proforma y el sistema cruzará inteligentemente la información con los viajes registrados por tus conductores.',
+                  style: TextStyle(color: Colors.grey, fontSize: 14),
+                ),
+              ],
+            ),
+            actions: [
+              if (state.results != null)
+                ElevatedButton.icon(
+                  style: ElevatedButton.styleFrom(
+                    backgroundColor: context.palette.accent,
+                    foregroundColor: Theme.of(context).brightness == Brightness.dark
+                        ? const Color(0xFF090A0D)
+                        : Colors.white,
+                    padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 12),
+                  ),
+                  onPressed: () => ref.read(ziyuConciliationProvider.notifier).clear(),
+                  icon: const Icon(Icons.refresh, size: 18),
+                  label: const Text('Nueva Conciliación', style: TextStyle(fontWeight: FontWeight.bold)),
+                ),
             ],
-
           ),
 
           const SizedBox(height: 40),

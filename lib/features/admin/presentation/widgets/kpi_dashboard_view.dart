@@ -3,6 +3,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../providers/admin_provider.dart';
 import 'package:intl/intl.dart';
 import '../../../../core/theme/app_theme.dart';
+import 'admin_responsive_header.dart';
 import '../../../auth/presentation/providers/auth_provider.dart';
 import '../../../trips/domain/models/trip_model.dart';
 import '../../../trips/domain/models/expense_model.dart';
@@ -51,8 +52,9 @@ class KpiDashboardView extends ConsumerWidget {
     final expenses = (expensesAsync.value ?? []).where((e) => matchesVehicle(e.vehicleId)).toList();
     final allMonthlyTrips = tripsAsync.value ?? [];
 
+    final screenWidth = MediaQuery.sizeOf(context).width;
     return SingleChildScrollView(
-      padding: const EdgeInsets.all(40),
+      padding: EdgeInsets.all(screenWidth < 1100 ? 20 : 40),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
@@ -121,24 +123,34 @@ class KpiDashboardView extends ConsumerWidget {
     final secondaryBorder = dark ? AppColors.surfaceBorder : AppLightColors.surfaceBorder;
     final secondaryFg = AppTheme.primaryText(context);
 
-    return Row(
-      children: [
-        Expanded(
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text('Dashboard Ejecutivo',
-                  style: TextStyle(fontSize: 28, fontWeight: FontWeight.bold, color: AppTheme.primaryText(context))),
-              SizedBox(height: 2),
-              Text('Módulo de Análisis Tributario F29 Activo',
-                  style: TextStyle(color: dark ? AppColors.primary : AppLightColors.primary, fontSize: 11, fontWeight: FontWeight.bold)),
-            ],
+    return AdminResponsiveHeader(
+      title: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            'Dashboard Ejecutivo',
+            style: TextStyle(
+              fontSize: 28,
+              fontWeight: FontWeight.bold,
+              color: AppTheme.primaryText(context),
+            ),
           ),
-        ),
+          const SizedBox(height: 2),
+          Text(
+            'Módulo de Análisis Tributario F29 Activo',
+            style: TextStyle(
+              color: dark ? AppColors.primary : AppLightColors.primary,
+              fontSize: 11,
+              fontWeight: FontWeight.bold,
+            ),
+          ),
+        ],
+      ),
+      actions: [
         ElevatedButton.icon(
           onPressed: () => _showAddTripDialog(context, ref, vehicles),
-          icon: Icon(Icons.add_rounded, size: 18),
-          label: Text('Registrar Viaje', style: TextStyle(fontWeight: FontWeight.w700)),
+          icon: const Icon(Icons.add_rounded, size: 18),
+          label: const Text('Registrar Viaje', style: TextStyle(fontWeight: FontWeight.w700)),
           style: ElevatedButton.styleFrom(
             backgroundColor: AppColors.primary,
             foregroundColor: context.palette.bgCanvas,
@@ -147,7 +159,6 @@ class KpiDashboardView extends ConsumerWidget {
             padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 14),
           ),
         ),
-        const SizedBox(width: 8),
         ElevatedButton.icon(
           onPressed: () => _showAddExpenseDialog(context, ref, vehicles),
           icon: const Icon(Icons.receipt_long_outlined, size: 17),
@@ -161,21 +172,22 @@ class KpiDashboardView extends ConsumerWidget {
             padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
           ),
         ),
-        const SizedBox(width: 8),
         // ─── BOTÓN APLICAR GASTOS FIJOS ───────────────────────────
         Builder(
           builder: (context) {
             final config = ref.watch(companyConfigProvider).value;
             final gastosFijos = config?.gastosRecurrentes.where((g) => g.activo).toList() ?? [];
             final yaAplicados = ref.watch(gastosFijosAplicadosProvider);
-            
+
             if (gastosFijos.isEmpty) return const SizedBox.shrink();
-            
+
             return ElevatedButton.icon(
               onPressed: yaAplicados ? null : () => _showApplyRecurringExpensesDialog(context, ref, gastosFijos, vehicles),
               icon: Icon(yaAplicados ? Icons.check_circle_outline : Icons.repeat, size: 17),
-              label: Text(yaAplicados ? 'Gastos Fijos ✓' : 'Aplicar Gastos Fijos',
-                  style: const TextStyle(fontWeight: FontWeight.w600)),
+              label: Text(
+                yaAplicados ? 'Gastos Fijos ✓' : 'Aplicar Gastos Fijos',
+                style: const TextStyle(fontWeight: FontWeight.w600),
+              ),
               style: ElevatedButton.styleFrom(
                 backgroundColor: secondaryBg,
                 foregroundColor: yaAplicados ? AppColors.success : secondaryFg,
@@ -189,11 +201,8 @@ class KpiDashboardView extends ConsumerWidget {
             );
           },
         ),
-        const SizedBox(width: 12),
         _buildThemeToggle(context),
-        const SizedBox(width: 12),
         _buildVehicleSelector(context, ref, vehicles),
-        const SizedBox(width: 12),
         _buildMonthSelector(context, ref, selected, isCurrentMonth, months),
       ],
     );
@@ -677,17 +686,38 @@ class KpiDashboardView extends ConsumerWidget {
   Widget _buildVehicleSelector(BuildContext context, WidgetRef ref, List<VehicleModel> vehicles) {
     final dark = AppTheme.isDark(context);
     return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 14),
+      padding: const EdgeInsets.symmetric(horizontal: 12),
       decoration: AppTheme.panelDecoration(context, radius: 10),
       child: DropdownButtonHideUnderline(
         child: DropdownButton<String?>(
           value: ref.watch(selectedVehicleProvider),
           dropdownColor: dark ? AppColors.surfaceElevated : AppLightColors.surface,
-          icon: Icon(Icons.local_shipping, color: dark ? AppColors.primary : AppLightColors.primary, size: 18),
+          icon: Padding(
+            padding: const EdgeInsets.only(left: 6),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Icon(Icons.local_shipping, color: dark ? AppColors.primary : AppLightColors.primary, size: 16),
+                const SizedBox(width: 4),
+                Icon(Icons.keyboard_arrow_down_rounded, color: AppTheme.secondaryText(context), size: 18),
+              ],
+            ),
+          ),
           hint: Text('Toda la Flota', style: TextStyle(color: AppTheme.primaryText(context), fontSize: 13)),
           items: [
-            DropdownMenuItem(value: null, child: Text('Toda la Flota', style: TextStyle(color: AppTheme.primaryText(context), fontWeight: FontWeight.bold))),
-            ...vehicles.map((v) => DropdownMenuItem(value: v.id, child: Text(v.patente, style: TextStyle(color: AppTheme.primaryText(context))))),
+            DropdownMenuItem(
+              value: null,
+              child: Text(
+                'Toda la Flota',
+                style: TextStyle(color: AppTheme.primaryText(context), fontWeight: FontWeight.bold, fontSize: 13),
+              ),
+            ),
+            ...vehicles.map(
+              (v) => DropdownMenuItem(
+                value: v.id,
+                child: Text(v.patente, style: TextStyle(color: AppTheme.primaryText(context), fontSize: 13)),
+              ),
+            ),
           ],
           onChanged: (val) => ref.read(selectedVehicleProvider.notifier).setVehicle(val),
         ),
@@ -700,6 +730,7 @@ class KpiDashboardView extends ConsumerWidget {
     return Container(
       decoration: AppTheme.panelDecoration(context, radius: 10),
       child: Row(
+        mainAxisSize: MainAxisSize.min,
         children: [
           IconButton(icon: Icon(Icons.chevron_left, color: AppTheme.secondaryText(context), size: 18), onPressed: () => ref.read(selectedMonthProvider.notifier).setMonth(DateTime(selected.year, selected.month - 1, 1))),
           Text('${months[selected.month]} ${selected.year}', style: TextStyle(color: AppTheme.primaryText(context), fontWeight: FontWeight.bold, fontSize: 13)),
@@ -862,7 +893,7 @@ class KpiDashboardView extends ConsumerWidget {
       backgroundColor: context.palette.bgSurface,
       shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(24)),
       child: Container(
-        width: 450,
+        width: adminResponsiveDialogWidth(ctx, 450),
         constraints: const BoxConstraints(maxHeight: 750),
         padding: EdgeInsets.all(24),
         child: StatefulBuilder(builder: (context, setDialogState) => Column(
@@ -984,7 +1015,7 @@ class KpiDashboardView extends ConsumerWidget {
       backgroundColor: context.palette.bgSurface,
       shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(24)),
       child: Container(
-        width: 450,
+        width: adminResponsiveDialogWidth(ctx, 450),
         constraints: const BoxConstraints(maxHeight: 750),
         padding: EdgeInsets.all(24),
         child: StatefulBuilder(builder: (context, setDialogState) => Column(
@@ -1112,7 +1143,7 @@ class KpiDashboardView extends ConsumerWidget {
       backgroundColor: context.palette.bgSurface,
       shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(24)),
       child: Container(
-        width: 950,
+        width: adminResponsiveDialogWidth(ctx, 950),
         constraints: const BoxConstraints(maxHeight: 780),
         padding: EdgeInsets.all(24),
         child: StatefulBuilder(builder: (context, setDialogState) => Column(
@@ -1523,7 +1554,7 @@ class KpiDashboardView extends ConsumerWidget {
       backgroundColor: context.palette.bgSurface,
       shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(24)),
       child: Container(
-        width: 450,
+        width: adminResponsiveDialogWidth(ctx, 450),
         constraints: const BoxConstraints(maxHeight: 750),
         padding: EdgeInsets.all(24),
         child: StatefulBuilder(builder: (context, setDialogState) => Column(
@@ -1649,7 +1680,7 @@ class KpiDashboardView extends ConsumerWidget {
           backgroundColor: context.palette.bgSurface,
           shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(24)),
           child: Container(
-            width: 500,
+            width: adminResponsiveDialogWidth(ctx, 500),
             constraints: const BoxConstraints(maxHeight: 600),
             padding: EdgeInsets.all(32),
             child: Column(

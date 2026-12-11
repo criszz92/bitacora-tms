@@ -16,6 +16,7 @@ import '../../../trips/domain/services/route_mission_service.dart';
 import 'route_elevation_profile_widget.dart';
 import 'route_comparator_widget.dart';
 import 'package:bitacora/core/theme/app_theme.dart';
+import 'admin_responsive_header.dart';
 
 export '../../domain/services/modogps_service.dart' show GpsUnit, modoGpsServiceProvider, singleVehicleGpsProvider, GpsGeofence;
 
@@ -344,7 +345,7 @@ class _ControlTowerViewState extends ConsumerState<ControlTowerView> with Single
                 ],
               ),
               content: SizedBox(
-                width: 500,
+                width: adminResponsiveDialogWidth(context, 500),
                 child: Column(
                   mainAxisSize: MainAxisSize.min,
                   crossAxisAlignment: CrossAxisAlignment.start,
@@ -2990,7 +2991,7 @@ class _ControlTowerViewState extends ConsumerState<ControlTowerView> with Single
           ],
         ),
         content: SizedBox(
-          width: 420,
+          width: adminResponsiveDialogWidth(ctx, 420),
           child: Column(
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.start,
@@ -3130,7 +3131,7 @@ class _ControlTowerViewState extends ConsumerState<ControlTowerView> with Single
           backgroundColor: context.palette.bgSurface,
           shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
           child: Container(
-            width: 520,
+            width: adminResponsiveDialogWidth(ctx, 520),
             constraints: const BoxConstraints(maxHeight: 720),
             padding: EdgeInsets.all(24),
             child: Column(

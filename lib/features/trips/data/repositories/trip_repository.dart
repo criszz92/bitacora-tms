@@ -625,6 +625,59 @@ class TripRepository {
           .where((s) => s.isNotEmpty)
           .toList();
     }
+
+    // Sincronizar la lista persistida `tramos` cuando cambia la ruta/destino desde Web
+    final routeFieldsChanged = updates.containsKey('origin') ||
+        updates.containsKey('client') ||
+        updates.containsKey('destination') ||
+        updates.containsKey('puntoDescarga') ||
+        updates.containsKey('paradasIntermedias');
+    if (routeFieldsChanged) {
+      final docSnap = await _firestore.collection('viajes').doc(tripId).get();
+      if (docSnap.exists && docSnap.data() != null) {
+        final existingTrip = TripModel.fromMap(docSnap.data()!, docSnap.id);
+        final mergedOrigin = (updates['origin'] as String?) ?? existingTrip.origin;
+        final mergedClient = (updates['client'] as String?) ?? existingTrip.client;
+        final mergedDest = (updates['puntoDescarga'] as String?) ??
+            (updates['destination'] as String?) ??
+            existingTrip.puntoDescarga ??
+            existingTrip.destination;
+        final mergedParadas = (updates['paradasIntermedias'] as List<String>?) ??
+            (existingTrip.paradasIntermedias ?? const <String>[]);
+
+        final freshLegs = RouteMissionService.buildMissionLegs(
+          origin: mergedOrigin,
+          client: mergedClient,
+          puntoDescarga: mergedDest,
+          paradasIntermedias: mergedParadas,
+        );
+
+        final oldTramos = existingTrip.tramos;
+        if (oldTramos != null && oldTramos.isNotEmpty) {
+          final rebuilt = <Map<String, dynamic>>[];
+          for (int i = 0; i < freshLegs.length; i++) {
+            final leg = Map<String, dynamic>.from(freshLegs[i]);
+            if (i < oldTramos.length && oldTramos[i]['estado'] == 'completado') {
+              leg['estado'] = 'completado';
+              leg['horaInicio'] = oldTramos[i]['horaInicio'];
+              leg['horaFin'] = oldTramos[i]['horaFin'];
+              leg['kmGps'] = oldTramos[i]['kmGps'];
+            }
+            rebuilt.add(leg);
+          }
+          if (!rebuilt.any((t) => t['estado'] == 'en_ruta')) {
+            final firstPending = rebuilt.indexWhere((t) => t['estado'] == 'pendiente');
+            if (firstPending != -1) {
+              rebuilt[firstPending]['estado'] = 'en_ruta';
+              rebuilt[firstPending]['horaInicio'] ??= DateTime.now().toIso8601String();
+            }
+          }
+          updates['tramos'] = rebuilt;
+        } else if (freshLegs.isNotEmpty) {
+          updates['tramos'] = freshLegs;
+        }
+      }
+    }
     if (idChofer != null) {
       updates['idChofer'] = idChofer.trim();
     }

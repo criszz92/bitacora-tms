@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:intl/intl.dart';
 import '../../../../core/theme/app_theme.dart';
+import 'admin_responsive_header.dart';
 import '../../../auth/presentation/providers/auth_provider.dart';
 import '../../../chat/data/repositories/fleet_chat_repository.dart';
 import '../../../chat/domain/models/fleet_message_model.dart';
@@ -82,31 +83,31 @@ class _FleetAnnouncementsAdminViewState extends ConsumerState<FleetAnnouncements
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             // Cabecera
-            Row(
-              mainAxisAlignment: MainAxisAlignment.spaceBetween,
-              children: [
-                Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      '📢 Despacho & Avisos Masivos a la Flota',
-                      style: TextStyle(fontSize: 22, fontWeight: FontWeight.bold, color: context.palette.textPrimary),
-                    ),
-                    SizedBox(height: 4),
-                    Text(
-                      'Emite directrices operacionales y consulta qué choferes han confirmado lectura en cabina.',
-                      style: TextStyle(color: context.palette.textMuted, fontSize: 13),
-                    ),
-                  ],
-                ),
+            AdminResponsiveHeader(
+              title: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    '📢 Despacho & Avisos Masivos a la Flota',
+                    style: TextStyle(fontSize: 22, fontWeight: FontWeight.bold, color: context.palette.textPrimary),
+                  ),
+                  const SizedBox(height: 4),
+                  Text(
+                    'Emite directrices operacionales y consulta qué choferes han confirmado lectura en cabina.',
+                    style: TextStyle(color: context.palette.textMuted, fontSize: 13),
+                  ),
+                ],
+              ),
+              actions: [
                 Container(
-                  padding: EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+                  padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
                   decoration: BoxDecoration(
                     color: context.palette.bgSurfaceElevated,
                     borderRadius: BorderRadius.circular(10),
                     border: Border.all(color: context.palette.borderSubtle),
                   ),
                   child: Row(
+                    mainAxisSize: MainAxisSize.min,
                     children: [
                       const Icon(Icons.business_rounded, color: AppColors.primary, size: 18),
                       const SizedBox(width: 8),

@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:math' as math;
+import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:geolocator/geolocator.dart';
@@ -130,6 +131,12 @@ class _CabinNavigatorScreenState extends ConsumerState<CabinNavigatorScreen>
   bool _showDirectFallbackBanner = false;
   DateTime? _offRouteSince;
   String? _lastSyncedHito;
+  StreamSubscription<DocumentSnapshot<Map<String, dynamic>>>? _tripDocSub;
+  TripModel? _streamTrip;
+  late String _liveClientName;
+  late String _liveDestinationName;
+  late List<CabinWaypoint> _liveSourceWaypoints;
+  String? _lastRouteSignature;
 
   String get _effectiveEmpresaId {
     if (widget.idEmpresa.isNotEmpty) return widget.idEmpresa;
@@ -146,24 +153,108 @@ class _CabinNavigatorScreenState extends ConsumerState<CabinNavigatorScreen>
       vsync: this,
       duration: const Duration(milliseconds: 650),
     )..addListener(_onPuckAnimTick);
+    _liveClientName = widget.clientName;
+    _liveDestinationName = widget.destinationName;
+    _liveSourceWaypoints = List<CabinWaypoint>.from(widget.waypoints);
     _waypoints = List<CabinWaypoint>.from(widget.waypoints);
     _activeRoutePoints = List<ll.LatLng>.from(widget.activeRoutePoints ?? const []);
     _futureRoutePoints = List<ll.LatLng>.from(widget.futureRoutePoints ?? const []);
     if (_futureRoutePoints.length > 2) {
       _futureRouteSegments = [List<ll.LatLng>.from(_futureRoutePoints)];
     }
-    _lastSyncedHito = widget.initialStatusLabel;
+    _lastSyncedHito = CabinMissionSegments.normalizeHitoLabel(widget.initialStatusLabel);
     if (_isHitoInFaena(widget.initialStatusLabel)) {
       _isInsideClientGeofence = true;
     }
     LocationService.setCabinForeground(true);
+    _startTripLiveListener();
     _initLocationAndRoute();
+  }
+
+  void _startTripLiveListener() {
+    if (widget.tripId.trim().isEmpty) return;
+    _tripDocSub?.cancel();
+    _tripDocSub = FirebaseFirestore.instance
+        .collection('viajes')
+        .doc(widget.tripId)
+        .snapshots()
+        .listen((snap) {
+      if (!mounted || !snap.exists || snap.data() == null) return;
+      final trip = TripModel.fromMap(snap.data()!, snap.id);
+      final resolvedDest = CabinMissionSegments.resolveFinalDestination(
+        destination: trip.destination,
+        puntoDescarga: trip.puntoDescarga,
+      );
+      final newSig = CabinMissionSegments.routeSignatureFromTrip(trip);
+      final newWaypoints = (trip.paradasIntermedias ?? const <String>[])
+          .map((s) => s.trim())
+          .where((s) => s.isNotEmpty)
+          .map((s) => CabinWaypoint(name: s))
+          .toList();
+
+      final isFirstSync = _lastRouteSignature == null;
+      final routeChanged = !isFirstSync && newSig != _lastRouteSignature;
+      final hitoChanged = trip.hitoActual != null &&
+          trip.hitoActual!.trim().isNotEmpty &&
+          trip.hitoActual != _lastSyncedHito;
+
+      _streamTrip = trip;
+      _lastRouteSignature = newSig;
+
+      if (isFirstSync) {
+        setState(() {
+          _liveClientName = trip.client;
+          _liveDestinationName = resolvedDest.isNotEmpty ? resolvedDest : widget.destinationName;
+          if (newWaypoints.isNotEmpty) {
+            _liveSourceWaypoints = newWaypoints;
+          }
+          if (trip.hitoActual != null && trip.hitoActual!.trim().isNotEmpty) {
+            _lastSyncedHito = trip.hitoActual;
+          }
+        });
+        return;
+      }
+
+      if (routeChanged) {
+        setState(() {
+          _liveClientName = trip.client;
+          _liveDestinationName = resolvedDest;
+          _liveSourceWaypoints = newWaypoints;
+          _futureLegRouteCache.clear();
+          _activeRoutePoints = [];
+          _futureRoutePoints = [];
+          _futureRouteSegments = [];
+          _clientStops = [];
+          _destinationStop = null;
+          _clientGeofences = [];
+          _destinationGeofence = null;
+          _activeStopIndex = 0;
+          if (trip.hitoActual != null && trip.hitoActual!.trim().isNotEmpty) {
+            _lastSyncedHito = trip.hitoActual;
+          }
+        });
+        unawaited(_autoBuildTripRoute(hitoOverride: trip.hitoActual));
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('Ruta actualizada desde Despacho Central'),
+            backgroundColor: Color(0xFF1E3A8A),
+            duration: Duration(seconds: 3),
+          ),
+        );
+      } else if (hitoChanged) {
+        setState(() {
+          _lastSyncedHito = trip.hitoActual;
+        });
+        unawaited(_autoBuildTripRoute(hitoOverride: trip.hitoActual));
+      }
+    });
   }
 
   @override
   void dispose() {
     _puckAnimController.removeListener(_onPuckAnimTick);
     _puckAnimController.dispose();
+    _tripDocSub?.cancel();
     _posSub?.cancel();
     _directFallbackTimer?.cancel();
     LocationService.setCabinForeground(false);
@@ -486,9 +577,9 @@ class _CabinNavigatorScreenState extends ConsumerState<CabinNavigatorScreen>
     } else if (_activeRoutePoints.isNotEmpty) {
       targetPos = _activeRoutePoints.last;
     } else {
-      final fallbackName = widget.destinationName.trim().isNotEmpty
-          ? widget.destinationName.trim()
-          : widget.clientName.trim();
+      final fallbackName = _liveDestinationName.trim().isNotEmpty
+          ? _liveDestinationName.trim()
+          : _liveClientName.trim();
       if (fallbackName.isNotEmpty) {
         setState(() {
           _isGeocodingStops = true;
@@ -599,48 +690,31 @@ class _CabinNavigatorScreenState extends ConsumerState<CabinNavigatorScreen>
   bool _isValidCoord(ll.LatLng p) =>
       p.latitude != 0 && p.longitude != 0 && !p.latitude.isNaN && !p.longitude.isNaN;
 
-  /// Punto de carga inicial: usa exclusivamente `widget.clientName`.
-  /// `widget.originName` es solo documental y JAMÁS debe agregarse como parada o waypoint.
+  /// Punto de carga inicial: usa exclusivamente `_liveClientName` (fuente única).
+  /// `originName` es solo documental y JAMÁS debe agregarse como parada o waypoint.
   String get _loadingStopName {
-    final client = CabinRoutingService.normalizePlaceQuery(widget.clientName);
-    final dest = CabinRoutingService.normalizePlaceQuery(widget.destinationName);
-    if (client.isNotEmpty &&
-        !CabinRoutingService.isBaseOrHomeQuery(client) &&
-        client.toUpperCase() != dest.toUpperCase()) {
-      return client;
-    }
-    return '';
+    final stops = CabinMissionSegments.buildOrderedClientStops(
+      client: _liveClientName,
+      finalDestination: _liveDestinationName,
+      paradasIntermedias: _liveSourceWaypoints.map((w) => w.name).toList(),
+    );
+    return stops.isNotEmpty ? stops.first : '';
   }
 
   bool get _hasClientStop => _clientStops.isNotEmpty || _loadingStopName.isNotEmpty;
 
   List<String> _buildOrderedClientNames() {
-    final destUpper = CabinRoutingService.normalizePlaceQuery(widget.destinationName).toUpperCase();
-    final seen = <String>{};
-    final result = <String>[];
-
-    void addCandidate(String raw) {
-      final cleaned = CabinRoutingService.normalizePlaceQuery(raw);
-      if (cleaned.isEmpty) return;
-      final upper = cleaned.toUpperCase();
-      if (CabinRoutingService.isBaseOrHomeQuery(cleaned)) return;
-      if (upper == destUpper ||
-          upper == 'RETIRO ANTICIPADO' ||
-          upper == 'MANTENIMIENTO' ||
-          upper == 'MOVIMIENTO INTERNO') {
-        return;
-      }
-      if (seen.add(upper)) {
-        result.add(cleaned);
-      }
-    }
-
-    // Secuencia estricta de paradas: primero clientName, luego waypoints (Paradas Intermedias #1, #2...)
-    addCandidate(widget.clientName);
-    for (final wp in widget.waypoints) {
-      addCandidate(wp.name);
-    }
-    return result;
+    final rawStops = CabinMissionSegments.buildOrderedClientStops(
+      client: _liveClientName,
+      finalDestination: _liveDestinationName,
+      paradasIntermedias: _liveSourceWaypoints.map((w) => w.name).toList(),
+    );
+    return rawStops.where((s) {
+      final upper = CabinRoutingService.normalizePlaceQuery(s).toUpperCase();
+      return upper != 'RETIRO ANTICIPADO' &&
+          upper != 'MANTENIMIENTO' &&
+          upper != 'MOVIMIENTO INTERNO';
+    }).toList();
   }
 
   bool canAutoAdvanceToFaena(double distanceToLoadingClientMeters) =>
@@ -689,7 +763,7 @@ class _CabinNavigatorScreenState extends ConsumerState<CabinNavigatorScreen>
     );
     if (!mounted) return;
 
-    final presetValidWaypoints = widget.waypoints.where((w) => _isValidCoord(w.position)).toList();
+    final presetValidWaypoints = _liveSourceWaypoints.where((w) => _isValidCoord(w.position)).toList();
 
     final activeHito = hitoOverride ?? _lastSyncedHito ?? widget.initialStatusLabel;
     final clientNames = _buildOrderedClientNames();
@@ -729,7 +803,7 @@ class _CabinNavigatorScreenState extends ConsumerState<CabinNavigatorScreen>
 
     CabinWaypoint? resolvedDest;
     ResolvedStopGeofence? resolvedDestGeo;
-    final destText = widget.destinationName.trim();
+    final destText = _liveDestinationName.trim();
     if (destText.isNotEmpty) {
       if (!mounted) return;
       setState(() => _geocodingStatus = 'Resolviendo destino: $destText');
@@ -1067,8 +1141,62 @@ class _CabinNavigatorScreenState extends ConsumerState<CabinNavigatorScreen>
     _moveCameraToTruck();
   }
 
+  double? _distanceToActiveClientMeters() {
+    if (_clientStops.isEmpty || !_isValidCoord(_truckPosition)) return null;
+    final target = _clientStops[_activeStopIndex.clamp(0, _clientStops.length - 1)].position;
+    if (!_isValidCoord(target)) return null;
+    return Geolocator.distanceBetween(
+      _truckPosition.latitude,
+      _truckPosition.longitude,
+      target.latitude,
+      target.longitude,
+    );
+  }
+
+  Future<void> _jumpDirectlyToT2() async {
+    if (_isAdvancingMilestone) return;
+    setState(() => _isAdvancingMilestone = true);
+    try {
+      await ref.read(tripRepositoryProvider).registrarHito(
+            widget.tripId,
+            'En Tránsito a Destino',
+          );
+      if (!mounted) return;
+      setState(() {
+        _lastSyncedHito = 'En Tránsito a Destino';
+        _isInsideClientGeofence = false;
+        _clientEntryCandidateAt = null;
+        _clientExitCandidateAt = null;
+      });
+      await _autoBuildTripRoute(hitoOverride: 'En Tránsito a Destino');
+    } finally {
+      if (mounted) {
+        setState(() => _isAdvancingMilestone = false);
+      }
+    }
+  }
+
   void _fitOverview() {
     setState(() => _followTruck = false);
+    final distToClient = _distanceToActiveClientMeters();
+    final isNearT1 = _hasClientStop &&
+        !_isHitoInTramoT2(_lastSyncedHito ?? widget.initialStatusLabel) &&
+        ((distToClient != null && distToClient < 200.0) || _isInsideClientGeofence);
+    if (isNearT1 && _isValidCoord(_displayTruckPosition)) {
+      // Evitar zoom extremo sobre un trazo de 0.0 km cuando ya está dentro de la planta
+      _mapController?.animateCamera(
+        CameraUpdate.newCameraPosition(
+          CameraPosition(
+            target: _toMl(_displayTruckPosition),
+            zoom: 15.5,
+            tilt: 0.0,
+            bearing: 0.0,
+          ),
+        ),
+      );
+      return;
+    }
+
     final allPts = <ll.LatLng>[
       if (_isValidCoord(_truckPosition)) _truckPosition,
       ..._waypoints.map((w) => w.position).where(_isValidCoord),
@@ -1087,13 +1215,14 @@ class _CabinNavigatorScreenState extends ConsumerState<CabinNavigatorScreen>
       if (p.longitude < minLng) minLng = p.longitude;
       if (p.longitude > maxLng) maxLng = p.longitude;
     }
-    if ((maxLat - minLat).abs() < 0.002) {
-      minLat -= 0.005;
-      maxLat += 0.005;
+    // Garantizar un margen mínimo para que el auto-encuadre no supere zoom ~16.0
+    if ((maxLat - minLat).abs() < 0.006) {
+      minLat -= 0.006;
+      maxLat += 0.006;
     }
-    if ((maxLng - minLng).abs() < 0.002) {
-      minLng -= 0.005;
-      maxLng += 0.005;
+    if ((maxLng - minLng).abs() < 0.006) {
+      minLng -= 0.006;
+      maxLng += 0.006;
     }
     _mapController?.animateCamera(
       CameraUpdate.newLatLngBounds(
@@ -1219,8 +1348,10 @@ class _CabinNavigatorScreenState extends ConsumerState<CabinNavigatorScreen>
 
   @override
   Widget build(BuildContext context) {
-    final liveTrip = ref.watch(activeTripProvider(widget.tripId));
-    final currentHitoLabel = liveTrip?.hitoActual ?? _lastSyncedHito ?? widget.initialStatusLabel;
+    final liveTrip = _streamTrip ?? ref.watch(activeTripProvider(widget.tripId));
+    final currentHitoLabel = CabinMissionSegments.normalizeHitoLabel(
+      liveTrip?.hitoActual ?? _lastSyncedHito ?? widget.initialStatusLabel,
+    );
     final hasClientStop = _hasClientStop;
     final isT2Active = hasClientStop && _isHitoInTramoT2(currentHitoLabel);
     final hasMoreClientStops =
@@ -1228,6 +1359,10 @@ class _CabinNavigatorScreenState extends ConsumerState<CabinNavigatorScreen>
     final activeClientLabel = _clientStops.isNotEmpty
         ? _clientStops[_activeStopIndex.clamp(0, _clientStops.length - 1)].name
         : _loadingStopName;
+    final distToActiveClient = !isT2Active ? _distanceToActiveClientMeters() : null;
+    final isNearT1Plant = !isT2Active &&
+        hasClientStop &&
+        ((distToActiveClient != null && distToActiveClient < 200.0) || _isInsideClientGeofence);
 
     ref.listen<TripModel?>(activeTripProvider(widget.tripId), (prev, next) {
       if (next == null) return;
@@ -1238,16 +1373,15 @@ class _CabinNavigatorScreenState extends ConsumerState<CabinNavigatorScreen>
       }
     });
 
+    final liveDestText = _liveDestinationName.trim();
     final currentTarget = hasClientStop
-        ? (isT2Active ? widget.destinationName.trim() : activeClientLabel)
+        ? (isT2Active ? liveDestText : activeClientLabel)
         : (_waypoints.isNotEmpty
             ? _waypoints[_currentWaypointIndex.clamp(0, _waypoints.length - 1)].name
-            : widget.destinationName.trim());
+            : liveDestText);
     final hudHeaderTitle = hasClientStop
-        ? (isT2Active
-            ? 'Destino: ${widget.destinationName.trim()}'
-            : 'Hacia: $activeClientLabel')
-        : 'Destino: ${widget.destinationName.trim()}';
+        ? (isT2Active ? 'Destino: $liveDestText' : 'Hacia: $activeClientLabel')
+        : 'Destino: $liveDestText';
 
     return Scaffold(
       backgroundColor: const Color(0xFF0E131B),
@@ -1590,7 +1724,7 @@ class _CabinNavigatorScreenState extends ConsumerState<CabinNavigatorScreen>
                                     ),
                                   ),
                                   child: Text(
-                                    'T2: Cargado (${widget.destinationName.trim()})',
+                                    'T2: Cargado ($liveDestText)',
                                     style: TextStyle(
                                       color: isT2Active ? const Color(0xFFFFB74D) : Colors.white70,
                                       fontSize: 11,
@@ -1611,7 +1745,7 @@ class _CabinNavigatorScreenState extends ConsumerState<CabinNavigatorScreen>
                               border: Border.all(color: const Color(0xFFFF9800)),
                             ),
                             child: Text(
-                              'Ruta Directa: ${widget.destinationName.trim()}',
+                              'Ruta Directa: $liveDestText',
                               style: const TextStyle(
                                 color: Color(0xFFFFB74D),
                                 fontSize: 11,
@@ -1621,6 +1755,42 @@ class _CabinNavigatorScreenState extends ConsumerState<CabinNavigatorScreen>
                             ),
                           ),
                   ),
+                  if (isNearT1Plant && liveDestText.isNotEmpty) ...[
+                    const SizedBox(height: 6),
+                    InkWell(
+                      onTap: _isAdvancingMilestone ? null : _jumpDirectlyToT2,
+                      borderRadius: BorderRadius.circular(10),
+                      child: Container(
+                        width: double.infinity,
+                        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                        decoration: BoxDecoration(
+                          color: const Color(0xFF14532D).withValues(alpha: 0.92),
+                          borderRadius: BorderRadius.circular(10),
+                          border: Border.all(color: const Color(0xFF4ADE80).withValues(alpha: 0.7)),
+                        ),
+                        child: Row(
+                          children: [
+                            const Icon(Icons.check_circle_rounded, color: Color(0xFF4ADE80), size: 16),
+                            const SizedBox(width: 8),
+                            Expanded(
+                              child: Text(
+                                'Ya estás en ${CabinMissionSegments.formatGeofenceLabel(activeClientLabel)} · Ir a T2 ($liveDestText)',
+                                style: const TextStyle(
+                                  color: Colors.white,
+                                  fontSize: 11.5,
+                                  fontWeight: FontWeight.bold,
+                                ),
+                                maxLines: 2,
+                                overflow: TextOverflow.ellipsis,
+                              ),
+                            ),
+                            const SizedBox(width: 6),
+                            const Icon(Icons.arrow_forward_rounded, color: Color(0xFF4ADE80), size: 16),
+                          ],
+                        ),
+                      ),
+                    ),
+                  ],
                 ],
               ),
             ),
@@ -1687,6 +1857,8 @@ class _CabinNavigatorScreenState extends ConsumerState<CabinNavigatorScreen>
                     const SizedBox(height: 12),
                     SingleChildScrollView(
                       scrollDirection: Axis.horizontal,
+                      physics: const BouncingScrollPhysics(),
+                      padding: const EdgeInsets.only(right: 28),
                       child: Row(
                         children: [
                           Container(
@@ -1765,7 +1937,7 @@ class _CabinNavigatorScreenState extends ConsumerState<CabinNavigatorScreen>
                               ),
                             ),
                           ],
-                          if (widget.destinationName.trim().isNotEmpty) ...[
+                          if (liveDestText.isNotEmpty) ...[
                             const Padding(
                               padding: EdgeInsets.symmetric(horizontal: 4),
                               child: Icon(Icons.arrow_forward, color: Colors.white38, size: 14),
@@ -1784,7 +1956,7 @@ class _CabinNavigatorScreenState extends ConsumerState<CabinNavigatorScreen>
                                 ),
                               ),
                               child: Text(
-                                widget.destinationName.trim(),
+                                liveDestText,
                                 style: TextStyle(
                                   color: (!hasClientStop || isT2Active)
                                       ? const Color(0xFFFFB74D)

@@ -7,6 +7,7 @@ import '../../../trips/presentation/providers/trip_provider.dart';
 import '../../../auth/domain/models/user_model.dart';
 import '../../../../core/utils/tms_backbone.dart';
 import 'package:bitacora/core/theme/app_theme.dart';
+import 'admin_responsive_header.dart';
 
 /// Vista del Admin para gestionar rendiciones de viáticos.
 /// Muestra las pendientes primero, permite marcarlas como pagadas.
@@ -185,7 +186,7 @@ class ViaticosAdminView extends ConsumerWidget {
           backgroundColor: context.palette.bgSurfaceElevated,
           title: Text('Rendición: $choferName', style: TextStyle(color: context.palette.textPrimary, fontSize: 18)),
           content: SizedBox(
-            width: 500, // Fijar un ancho para evitar el gris de layout
+            width: adminResponsiveDialogWidth(ctx, 500),
             child: FutureBuilder<List<TripModel>>(
               future: ref.read(adminRepositoryProvider).getTripsForViatico(v.idEmpresa, v.idChofer, v.fechaInicio, v.fechaFin),
               builder: (c, snap) {

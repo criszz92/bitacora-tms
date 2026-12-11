@@ -4,6 +4,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:intl/intl.dart';
 import 'package:uuid/uuid.dart';
 import 'package:bitacora/core/theme/app_theme.dart';
+import 'admin_responsive_header.dart';
 import '../../../auth/presentation/providers/auth_provider.dart';
 import '../../../trips/domain/models/vehicle_spec_catalog.dart';
 import '../../../trips/presentation/widgets/axle_schematic_widget.dart';
@@ -214,7 +215,7 @@ class _ClientesTarifarioViewState extends ConsumerState<ClientesTarifarioView> {
             style: TextStyle(color: ctx.palette.textPrimary, fontWeight: FontWeight.bold),
           ),
           content: SizedBox(
-            width: 480,
+            width: adminResponsiveDialogWidth(ctx, 520),
             child: Form(
               key: formKey,
               child: SingleChildScrollView(
@@ -248,36 +249,28 @@ class _ClientesTarifarioViewState extends ConsumerState<ClientesTarifarioView> {
                     const SizedBox(height: 12),
                     _field(ctx, destinoCtrl, 'Destino Final *', required: true),
                     const SizedBox(height: 12),
-                    Row(
+                    AdminResponsiveFormRow(
                       children: [
-                        Expanded(
-                          child: _field(
-                            ctx,
-                            tarifaCtrl,
-                            'Tarifa Flete (\$)',
-                            required: true,
-                            isNumber: true,
-                          ),
+                        _field(
+                          ctx,
+                          tarifaCtrl,
+                          'Tarifa Flete (\$)',
+                          required: true,
+                          isNumber: true,
                         ),
-                        const SizedBox(width: 8),
-                        Expanded(
-                          child: _field(
-                            ctx,
-                            peajesCtrl,
-                            'Peajes Est. (\$)',
-                            required: false,
-                            isNumber: true,
-                          ),
+                        _field(
+                          ctx,
+                          peajesCtrl,
+                          'Peajes Est. (\$)',
+                          required: false,
+                          isNumber: true,
                         ),
-                        const SizedBox(width: 8),
-                        Expanded(
-                          child: _field(
-                            ctx,
-                            kmEstimadosCtrl,
-                            'KM Estimados (Total)',
-                            required: false,
-                            isNumber: true,
-                          ),
+                        _field(
+                          ctx,
+                          kmEstimadosCtrl,
+                          'KM Estimados (Total)',
+                          required: false,
+                          isNumber: true,
                         ),
                       ],
                     ),
