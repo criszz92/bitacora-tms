@@ -9,7 +9,6 @@ import '../../domain/services/container_validator.dart';
 import '../../domain/services/route_mission_service.dart';
 import 'package:intl/intl.dart';
 import '../../domain/services/route_tariff_baseline_service.dart';
-import '../../../admin/presentation/providers/admin_provider.dart';
 import '../../../auth/presentation/providers/auth_provider.dart';
 import '../providers/trip_draft_provider.dart';
 import '../../../../core/theme/app_theme.dart';
@@ -1005,7 +1004,7 @@ class _TripFormScreenState extends ConsumerState<TripFormScreen> {
   // ─── Campo valor CLP con Detección Antifraude y Sugerencia Histórica ────────
 
   Widget _buildValueField() {
-    final baseline = ref.watch(routeTariffBaselineProvider).value ?? const {};
+    final baseline = ref.watch(driverRouteTariffBaselineProvider).value ?? const {};
     final destination = _destCtrl.text.isNotEmpty 
         ? _destCtrl.text 
         : _puntoDescargaCtrl.text;

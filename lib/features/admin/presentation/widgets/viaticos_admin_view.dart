@@ -6,6 +6,7 @@ import '../../../trips/domain/models/trip_model.dart';
 import '../../../trips/presentation/providers/trip_provider.dart';
 import '../../../auth/domain/models/user_model.dart';
 import '../../../../core/utils/tms_backbone.dart';
+import '../../../../core/utils/app_logger.dart';
 import 'package:bitacora/core/theme/app_theme.dart';
 import 'admin_responsive_header.dart';
 
@@ -380,23 +381,33 @@ class ViaticosAdminView extends ConsumerWidget {
     );
 
     if (confirm == true) {
-      // Calcular el monto total a pagar
-      double montoTotal = 0;
+      // Calcular el monto total a pagar (SEC-033: abortar si falla el cálculo, jamás marcar pagado en $0)
+      double montoTotal;
       try {
         final trips = await ref.read(adminRepositoryProvider).getTripsForViatico(v.idEmpresa, v.idChofer, v.fechaInicio, v.fechaFin);
         final config = ref.read(companyConfigProvider).value;
+        if (config == null) {
+          throw StateError('Configuración de empresa no disponible');
+        }
         final choferes = ref.read(choferesProvider).value ?? [];
         final chofer = choferes.firstWhere((c) => c.uid == v.idChofer, orElse: () => UserModel(uid: '', email: '', nombre: '', rol: '', idEmpresa: ''));
-        
-        if (config != null) {
-          montoTotal = TmsBackbone.calculateTripsViaticos(
-            trips: trips,
-            driver: chofer,
-            config: config,
-          ).total;
-        }
+
+        montoTotal = TmsBackbone.calculateTripsViaticos(
+          trips: trips,
+          driver: chofer,
+          config: config,
+        ).total;
       } catch (e) {
-        debugPrint('Error calculando viático: $e');
+        AppLogger.e('Error calculando viático', e);
+        if (context.mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(
+              content: Text('No se pudo calcular el monto del viático. No se marcó como pagado.'),
+              backgroundColor: Colors.redAccent,
+            ),
+          );
+        }
+        return;
       }
 
       await ref.read(adminRepositoryProvider).markViaticoPaid(v.id, montoTotal);

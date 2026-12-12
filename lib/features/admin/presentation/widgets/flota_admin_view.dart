@@ -12,6 +12,14 @@ import 'package:bitacora/features/trips/presentation/widgets/axle_schematic_widg
 import 'package:bitacora/core/theme/app_theme.dart';
 import 'admin_responsive_header.dart';
 
+/// Valida que una patente contenga únicamente caracteres seguros (`A-Z`, `0-9`, `-`)
+/// sin separadores de ruta (`/`) antes de formar IDs de documento `${idEmpresa}_$pat` (`SEC-033`).
+bool isValidVehiclePlateId(String raw) {
+  final normalized = raw.trim().toUpperCase();
+  if (normalized.isEmpty) return false;
+  return RegExp(r'^[A-Z0-9-]+$').hasMatch(normalized);
+}
+
 
 
 /// Vista de gestión de flota para el Admin.
@@ -1289,6 +1297,19 @@ class _FlotaAdminViewState extends ConsumerState<FlotaAdminView> {
               onPressed: () async {
                 if (!formKey.currentState!.validate()) return;
                 final pat = patenteCtrl.text.trim().toUpperCase();
+                if (idEmpresa.trim().isEmpty || !isValidVehiclePlateId(pat)) {
+                  if (ctx.mounted) {
+                    ScaffoldMessenger.of(ctx).showSnackBar(
+                      const SnackBar(
+                        content: Text(
+                          'Patente inválida. Usa únicamente letras, números y guiones (ej: JH-BZ-64).',
+                        ),
+                        backgroundColor: Colors.redAccent,
+                      ),
+                    );
+                  }
+                  return;
+                }
                 final anio = int.tryParse(anioCtrl.text.trim());
                 final ejes = int.tryParse(ejesCtrl.text.trim());
                 final capTon = double.tryParse(capTonCtrl.text.trim().replaceAll(',', '.'));

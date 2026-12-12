@@ -1,7 +1,8 @@
 import '../../features/driver/presentation/screens/driver_profile_screen.dart';
 import '../../features/chat/presentation/screens/fleet_chat_screen.dart';
 import 'package:firebase_auth/firebase_auth.dart';
-import 'package:flutter/foundation.dart' show ChangeNotifier, kIsWeb;
+import 'package:flutter/foundation.dart' show kIsWeb;
+import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import '../../features/driver/presentation/screens/driver_dashboard_screen.dart';
@@ -20,6 +21,7 @@ typedef _RouterNavKey = ({
   bool authLoading,
   String? uid,
   bool profileLoading,
+  bool profileError,
   bool profileExists,
   String? idEmpresa,
   String? rol,
@@ -34,6 +36,7 @@ _RouterNavKey _buildRouterNavKey(
     authLoading: authState.isLoading,
     uid: authState.value?.uid,
     profileLoading: userProfileAsync.isLoading,
+    profileError: userProfileAsync.hasError,
     profileExists: profile != null,
     idEmpresa: profile?.idEmpresa,
     rol: profile?.rol,
@@ -95,19 +98,30 @@ final appRouterProvider = Provider<GoRouter>((ref) {
       if (isAuth) {
         // Esperamos a que el perfil se descargue de Firestore
         if (userProfileAsync.isLoading) return null;
-        
+
+        // SEC-017 / ARQ-006: ante error de red o lectura, NUNCA redirigir a /register-profile
+        if (userProfileAsync.hasError) {
+          return state.matchedLocation == '/profile-error'
+              ? null
+              : '/profile-error';
+        }
+
         final user = userProfileAsync.value;
         final isRegisteringProfile = state.matchedLocation == '/register-profile';
+        final hasCompleteProfile =
+            user != null && user.idEmpresa.trim().isNotEmpty;
 
-        // Si está autenticado pero NO tiene documento en Firestore, lo obligamos a crear su perfil
-        if (user == null) {
+        // Si está autenticado pero NO tiene documento completo con idEmpresa en Firestore
+        if (!hasCompleteProfile) {
           if (!isRegisteringProfile) return '/register-profile';
           return null; // Si ya está en la pantalla de registro, lo dejamos ahí
         }
 
-        // Si TIENE perfil pero intenta ir a la pantalla de registro, lo sacamos de ahí
-        if (isRegisteringProfile) {
-          return (user.rol == 'ADMIN' || user.rol == 'SUPER_ADMIN') ? '/admin' : '/driver';
+        // Si TIENE perfil completo pero intenta ir a /register-profile o /profile-error
+        if (isRegisteringProfile || state.matchedLocation == '/profile-error') {
+          return (user.rol == 'ADMIN' || user.rol == 'SUPER_ADMIN')
+              ? (kIsWeb ? '/admin' : '/driver')
+              : '/driver';
         }
 
         final isDriverPath = state.matchedLocation.startsWith('/driver') || 
@@ -143,6 +157,10 @@ final appRouterProvider = Provider<GoRouter>((ref) {
       GoRoute(
         path: '/register-profile',
         builder: (context, state) => const RegisterProfileScreen(),
+      ),
+      GoRoute(
+        path: '/profile-error',
+        builder: (context, state) => const _ProfileLoadErrorScreen(),
       ),
       GoRoute(
         path: '/driver',
@@ -187,8 +205,12 @@ final appRouterProvider = Provider<GoRouter>((ref) {
       GoRoute(
         path: '/monthly-summary',
         builder: (context, state) {
-          final userId = state.uri.queryParameters['userId'];
-          return MonthlySummaryScreen(userId: userId);
+          final currentUser = ref.read(currentUserProfileProvider).value;
+          final isAdmin =
+              currentUser?.rol == 'ADMIN' || currentUser?.rol == 'SUPER_ADMIN';
+          final queryUserId = state.uri.queryParameters['userId'];
+          final effectiveUserId = isAdmin ? queryUserId : currentUser?.uid;
+          return MonthlySummaryScreen(userId: effectiveUserId);
         },
       ),
     ],
@@ -201,3 +223,81 @@ final appRouterProvider = Provider<GoRouter>((ref) {
 
   return router;
 });
+
+/// Pantalla de recuperación ante errores de red/lectura del perfil (`SEC-017`, `ARQ-006`).
+class _ProfileLoadErrorScreen extends ConsumerWidget {
+  const _ProfileLoadErrorScreen();
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    return Scaffold(
+      backgroundColor: const Color(0xFF121212),
+      body: SafeArea(
+        child: Center(
+          child: Padding(
+            padding: const EdgeInsets.all(28),
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 420),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  const Icon(
+                    Icons.wifi_off_rounded,
+                    size: 64,
+                    color: Colors.amberAccent,
+                  ),
+                  const SizedBox(height: 20),
+                  const Text(
+                    'No pudimos cargar tu perfil',
+                    textAlign: TextAlign.center,
+                    style: TextStyle(
+                      fontSize: 22,
+                      fontWeight: FontWeight.bold,
+                      color: Colors.white,
+                    ),
+                  ),
+                  const SizedBox(height: 10),
+                  const Text(
+                    'Verifica tu conexión a internet e intenta nuevamente. Tu cuenta sigue intacta.',
+                    textAlign: TextAlign.center,
+                    style: TextStyle(color: Colors.grey, fontSize: 14, height: 1.45),
+                  ),
+                  const SizedBox(height: 28),
+                  SizedBox(
+                    width: double.infinity,
+                    height: 50,
+                    child: ElevatedButton.icon(
+                      style: ElevatedButton.styleFrom(
+                        backgroundColor: Colors.white,
+                        foregroundColor: Colors.black,
+                      ),
+                      onPressed: () {
+                        ref.invalidate(currentUserProfileProvider);
+                      },
+                      icon: const Icon(Icons.refresh_rounded),
+                      label: const Text(
+                        'REINTENTAR',
+                        style: TextStyle(fontWeight: FontWeight.bold),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(height: 12),
+                  TextButton.icon(
+                    onPressed: () async {
+                      await ref.read(authServiceProvider).signOut();
+                    },
+                    icon: const Icon(Icons.logout_rounded, color: Colors.redAccent),
+                    label: const Text(
+                      'Cerrar sesión',
+                      style: TextStyle(color: Colors.redAccent),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}

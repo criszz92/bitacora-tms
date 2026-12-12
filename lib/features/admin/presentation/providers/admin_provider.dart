@@ -10,6 +10,7 @@ import '../../../trips/domain/models/shift_model.dart';
 import '../../../trips/domain/models/vehicle_model.dart';
 import '../../../trips/domain/models/viatico_model.dart';
 import '../../../auth/domain/models/user_model.dart';
+import '../../../auth/domain/models/invitation_model.dart';
 import '../../domain/models/liquidacion_model.dart';
 import '../../domain/models/client_tariff_model.dart';
 import '../../domain/models/company_config_model.dart';
@@ -218,15 +219,29 @@ final allTripsProvider = StreamProvider.autoDispose<List<TripModel>>((ref) {
 
 /// Línea base histórica acotada (últimos 90 días, máx. 200 viajes) de tarifas por ruta
 /// (ORIGEN ➔ CLIENTE ➔ DESTINO) para detección de fraude.
+/// Para choferes (no ADMIN/SUPER_ADMIN), filtra estrictamente por `idChofer == uid`.
 final routeTariffBaselineProvider =
     FutureProvider.autoDispose<Map<String, RouteTariffStats>>((ref) async {
-  final idEmpresa = ref.watch(
-    currentUserProfileProvider.select((u) => u.value?.idEmpresa ?? ''),
+  final scope = ref.watch(
+    currentUserProfileProvider.select(
+      (u) => (
+        idEmpresa: u.value?.idEmpresa ?? '',
+        uid: u.value?.uid ?? '',
+        rol: u.value?.rol ?? '',
+      ),
+    ),
   );
-  if (idEmpresa.isEmpty) return const <String, RouteTariffStats>{};
+  if (scope.idEmpresa.isEmpty) return const <String, RouteTariffStats>{};
+  final isAdmin = scope.rol == 'ADMIN' || scope.rol == 'SUPER_ADMIN';
+  if (!isAdmin && scope.uid.isEmpty) return const <String, RouteTariffStats>{};
   final trips = await ref
       .read(adminRepositoryProvider)
-      .getRecentTripsForBaseline(idEmpresa, days: 90, limit: 200);
+      .getRecentTripsForBaseline(
+        scope.idEmpresa,
+        driverUid: isAdmin ? null : scope.uid,
+        days: 90,
+        limit: 200,
+      );
   return RouteTariffBaselineService.buildRouteBaseline(trips);
 });
 
@@ -249,6 +264,16 @@ final choferesProvider = StreamProvider<List<UserModel>>((ref) {
   }
   if (userScope.idEmpresa.isEmpty) return Stream.value(const <UserModel>[]);
   return ref.read(adminRepositoryProvider).watchChoferes(userScope.idEmpresa);
+});
+
+/// Invitaciones recientes de la empresa (usa índice `invitaciones: idEmpresa ASC, creadaEn DESC`).
+final companyInvitationsProvider =
+    StreamProvider.autoDispose<List<InvitationModel>>((ref) {
+  final idEmpresa = ref.watch(
+    currentUserProfileProvider.select((u) => u.value?.idEmpresa ?? ''),
+  );
+  if (idEmpresa.isEmpty) return Stream.value(const <InvitationModel>[]);
+  return ref.read(authRepositoryProvider).watchInvitationCodes(idEmpresa);
 });
 
 final adminVehiclesProvider = StreamProvider<List<VehicleModel>>((ref) {

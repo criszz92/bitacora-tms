@@ -1,6 +1,7 @@
 import 'dart:convert';
 import 'dart:math' as math;
 import 'package:cloud_firestore/cloud_firestore.dart';
+import 'package:firebase_auth/firebase_auth.dart';
 import 'package:http/http.dart' as http;
 import 'package:latlong2/latlong.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -76,9 +77,21 @@ class CabinRoutingService {
   static bool _purgedV2Cache = false;
 
   final FirebaseFirestore _firestore;
+  final String? Function() _currentUidResolver;
 
-  CabinRoutingService({FirebaseFirestore? firestore})
-      : _firestore = firestore ?? FirebaseFirestore.instance;
+  CabinRoutingService({
+    FirebaseFirestore? firestore,
+    String? Function()? currentUidResolver,
+  })  : _firestore = firestore ?? FirebaseFirestore.instance,
+        _currentUidResolver = currentUidResolver ?? _defaultCurrentUid;
+
+  static String? _defaultCurrentUid() {
+    try {
+      return FirebaseAuth.instance.currentUser?.uid;
+    } catch (_) {
+      return null;
+    }
+  }
 
   static void clearCacheForTesting() {
     _routeCache.clear();
@@ -90,10 +103,37 @@ class CabinRoutingService {
         '${destination.latitude.toStringAsFixed(4)},${destination.longitude.toStringAsFixed(4)}';
   }
 
-  static String buildRouteKey(String origin, String destination) {
-    final o = origin.trim().toUpperCase().replaceAll(RegExp(r'[^A-Z0-9]+'), '_');
-    final d = destination.trim().toUpperCase().replaceAll(RegExp(r'[^A-Z0-9]+'), '_');
-    return '${o}__$d';
+  /// Construye un ID de documento determinista aislado por tenant (`SEC-006`):
+  /// `${idEmpresaSanitizado}_${ORIGIN}__${DEST}` sin caracteres `/`.
+  static String buildRouteKey(
+    String idEmpresa,
+    String origin,
+    String destination,
+  ) {
+    final emp = idEmpresa
+        .trim()
+        .replaceAll('/', '_')
+        .replaceAll(RegExp(r'[^a-zA-Z0-9_-]+'), '_')
+        .replaceAll(RegExp(r'_+'), '_')
+        .replaceAll(RegExp(r'^_|_$'), '');
+    if (emp.isEmpty) {
+      throw ArgumentError.value(
+        idEmpresa,
+        'idEmpresa',
+        'idEmpresa no puede estar vacío al construir una clave de ruta.',
+      );
+    }
+    final o = origin
+        .trim()
+        .toUpperCase()
+        .replaceAll('/', '_')
+        .replaceAll(RegExp(r'[^A-Z0-9]+'), '_');
+    final d = destination
+        .trim()
+        .toUpperCase()
+        .replaceAll('/', '_')
+        .replaceAll(RegExp(r'[^A-Z0-9]+'), '_');
+    return '${emp}_${o}__$d';
   }
 
   Future<CabinRouteResult?> fetchRoute({
@@ -103,42 +143,44 @@ class CabinRoutingService {
     required LatLng destination,
     String idEmpresa = '',
   }) async {
-    final coordKey = _coordCacheKey(origin, destination);
+    final cleanEmpresa = idEmpresa.trim();
+    final coordKey = '$cleanEmpresa|${_coordCacheKey(origin, destination)}';
     final cached = _routeCache[coordKey];
     if (cached != null && DateTime.now().difference(cached.cachedAt) < _cacheTtl) {
       return cached.result;
     }
 
-    final key = buildRouteKey(originName, destinationName);
     CabinRouteResult? officialFallback;
-    try {
-      final doc = await _firestore.collection('rutas_oficiales').doc(key).get();
-      if (doc.exists) {
-        final data = doc.data() ?? {};
-        // Migración silenciosa de rutas legacy sin idEmpresa
-        if (idEmpresa.isNotEmpty &&
-            (data['idEmpresa'] == null || data['idEmpresa'].toString().trim().isEmpty)) {
-          doc.reference.set({'idEmpresa': idEmpresa}, SetOptions(merge: true)).catchError((_) {});
+    if (cleanEmpresa.isNotEmpty) {
+      try {
+        final key = buildRouteKey(cleanEmpresa, originName, destinationName);
+        final doc = await _firestore.collection('rutas_oficiales').doc(key).get();
+        if (doc.exists) {
+          final data = doc.data() ?? {};
+          final docEmpresa = (data['idEmpresa'] ?? '').toString().trim();
+          // SEC-006: nunca apropiarse ni consumir rutas de otro tenant o sin idEmpresa
+          if (docEmpresa == cleanEmpresa) {
+            final rawPts = (data['points'] as List?) ?? [];
+            final pts = rawPts
+                .whereType<Map>()
+                .map((p) => LatLng((p['lat'] as num).toDouble(), (p['lng'] as num).toDouble()))
+                .toList();
+            if (pts.length >= 2) {
+              officialFallback = CabinRouteResult(
+                points: pts,
+                steps: const [],
+                totalDistanceKm: (data['distanceKm'] as num?)?.toDouble() ?? 0,
+                durationMinutes: (data['durationMinutes'] as num?)?.toDouble() ?? 0,
+                isOfficial: true,
+              );
+              _routeCache[coordKey] = (result: officialFallback, cachedAt: DateTime.now());
+              return officialFallback;
+            }
+          }
         }
-        final rawPts = (data['points'] as List?) ?? [];
-        final pts = rawPts
-            .whereType<Map>()
-            .map((p) => LatLng((p['lat'] as num).toDouble(), (p['lng'] as num).toDouble()))
-            .toList();
-        if (pts.length >= 2) {
-          officialFallback = CabinRouteResult(
-            points: pts,
-            steps: const [],
-            totalDistanceKm: (data['distanceKm'] as num?)?.toDouble() ?? 0,
-            durationMinutes: (data['durationMinutes'] as num?)?.toDouble() ?? 0,
-            isOfficial: true,
-          );
-          _routeCache[coordKey] = (result: officialFallback, cachedAt: DateTime.now());
-          return officialFallback;
-        }
+      } catch (_) {
+        // Fallback a OSRM si falla lectura de Firestore
       }
-    } catch (_) {
-      // Fallback a OSRM si falla lectura de Firestore
     }
 
     final osrmResult = await _fetchFromOsrm(origin, destination);
@@ -663,15 +705,19 @@ class CabinRoutingService {
     return null;
   }
 
-  Future<List<Map<String, dynamic>>> listOfficialRoutes({required String idEmpresa}) async {
+  Future<List<Map<String, dynamic>>> listOfficialRoutes({
+    required String idEmpresa,
+    String? idChofer,
+  }) async {
     final Map<String, Map<String, dynamic>> dedup = {};
-    if (idEmpresa.isEmpty) return [];
+    final cleanEmpresa = idEmpresa.trim();
+    if (cleanEmpresa.isEmpty) return [];
 
-    // 1) Rutas oficiales de la empresa actual
+    // 1) Rutas oficiales estrictamente de la empresa actual (SEC-006: sin migración oportunista de docs ajenos/legacy)
     try {
       final snap = await _firestore
           .collection('rutas_oficiales')
-          .where('idEmpresa', isEqualTo: idEmpresa)
+          .where('idEmpresa', isEqualTo: cleanEmpresa)
           .limit(30)
           .get();
       for (final d in snap.docs) {
@@ -684,54 +730,41 @@ class CabinRoutingService {
       }
     } catch (_) {}
 
-    // 2) Lectura acotada para recuperar rutas_oficiales legacy sin idEmpresa y migrarlas en segundo plano
-    try {
-      final legacySnap = await _firestore.collection('rutas_oficiales').limit(100).get();
-      for (final d in legacySnap.docs) {
-        final data = d.data();
-        final existingEmp = data['idEmpresa']?.toString().trim() ?? '';
-        if (existingEmp.isEmpty) {
-          d.reference.set({'idEmpresa': idEmpresa}, SetOptions(merge: true)).catchError((_) {});
-          final origin = (data['originName'] ?? '').toString();
-          final client = (data['clientName'] ?? '').toString();
-          final dest = (data['destinationName'] ?? '').toString();
+    // 2) Complementar con viajes históricos del propio conductor (compatible con B02B isOwner())
+    final effectiveUid = (idChofer ?? _currentUidResolver() ?? '').trim();
+    if (effectiveUid.isNotEmpty) {
+      try {
+        final tripsSnap = await _firestore
+            .collection('viajes')
+            .where('idEmpresa', isEqualTo: cleanEmpresa)
+            .where('idChofer', isEqualTo: effectiveUid)
+            .orderBy('startDate', descending: true)
+            .limit(80)
+            .get();
+        for (final doc in tripsSnap.docs) {
+          final t = doc.data();
+          final origin = (t['origin'] ?? '').toString().trim();
+          final client = (t['client'] ?? '').toString().trim();
+          final dest = (t['destination'] ?? '').toString().trim();
+          if (origin.isEmpty || dest.isEmpty) continue;
           final key = buildFullRouteKey(origin, client, dest);
-          dedup.putIfAbsent(key, () => {'id': d.id, 'idEmpresa': idEmpresa, 'tripCount': 1, ...data});
+          if (dedup.containsKey(key)) {
+            dedup[key]!['tripCount'] = ((dedup[key]!['tripCount'] as int?) ?? 1) + 1;
+          } else {
+            dedup[key] = {
+              'id': doc.id,
+              'idEmpresa': cleanEmpresa,
+              'originName': origin,
+              'clientName': client,
+              'destinationName': dest,
+              'distanceKm': (t['totalKm'] as num?)?.toDouble() ?? 0,
+              'tripCount': 1,
+              'points': const [],
+            };
+          }
         }
-      }
-    } catch (_) {}
-
-    // Complementar con viajes históricos de la empresa, deduplicando por Origen -> Cliente -> Destino
-    try {
-      final tripsSnap = await _firestore
-          .collection('viajes')
-          .where('idEmpresa', isEqualTo: idEmpresa)
-          .orderBy('startDate', descending: true)
-          .limit(80)
-          .get();
-      for (final doc in tripsSnap.docs) {
-        final t = doc.data();
-        final origin = (t['origin'] ?? '').toString().trim();
-        final client = (t['client'] ?? '').toString().trim();
-        final dest = (t['destination'] ?? '').toString().trim();
-        if (origin.isEmpty || dest.isEmpty) continue;
-        final key = buildFullRouteKey(origin, client, dest);
-        if (dedup.containsKey(key)) {
-          dedup[key]!['tripCount'] = ((dedup[key]!['tripCount'] as int?) ?? 1) + 1;
-        } else {
-          dedup[key] = {
-            'id': doc.id,
-            'idEmpresa': idEmpresa,
-            'originName': origin,
-            'clientName': client,
-            'destinationName': dest,
-            'distanceKm': (t['totalKm'] as num?)?.toDouble() ?? 0,
-            'tripCount': 1,
-            'points': const [],
-          };
-        }
-      }
-    } catch (_) {}
+      } catch (_) {}
+    }
 
     return dedup.values.toList();
   }
@@ -789,19 +822,41 @@ class CabinRoutingService {
     }
   }
 
-  Future<void> reportIncident({
+  /// Registra una incidencia vial en `incidencias_ruta` exigiendo `idEmpresa` e `idChofer` (`SEC-006`).
+  /// Aborta sin escribir si cualquiera de los dos es nulo o vacío.
+  Future<bool> reportIncident({
     required String tripId,
     required String type,
     required LatLng position,
     String? idEmpresa,
+    String? idChofer,
   }) async {
+    final resolvedChofer = (idChofer ?? _currentUidResolver() ?? '').trim();
+    if (resolvedChofer.isEmpty) return false;
+
+    var resolvedEmpresa = (idEmpresa ?? '').trim();
+    if (resolvedEmpresa.isEmpty) {
+      try {
+        final userDoc = await _firestore
+            .collection('usuarios')
+            .doc(resolvedChofer)
+            .get();
+        resolvedEmpresa = (userDoc.data()?['idEmpresa'] ?? '').toString().trim();
+      } catch (_) {}
+    }
+    if (resolvedEmpresa.isEmpty) return false;
+
     await _firestore.collection('incidencias_ruta').add({
+      'idEmpresa': resolvedEmpresa,
+      'idChofer': resolvedChofer,
+      if (tripId.trim().isNotEmpty) 'tripId': tripId.trim(),
       'type': type,
       'lat': position.latitude,
       'lng': position.longitude,
       'createdAt': FieldValue.serverTimestamp(),
       'active': true,
     });
+    return true;
   }
 }
 

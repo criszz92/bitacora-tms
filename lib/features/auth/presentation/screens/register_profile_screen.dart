@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import '../../domain/models/invitation_model.dart';
 import '../providers/auth_provider.dart';
 
 /// Pantalla de registro de perfil. Se muestra cuando un usuario tiene cuenta en
@@ -33,7 +34,8 @@ class _RegisterProfileScreenState
   bool _isLoading = false;
   String? _errorMessage;
   bool _codigoValidado = false;
-  String? _empresaDelCodigo; // nombre de empresa que retorna la validación
+  InvitationModel? _validatedInvitation;
+  String? _empresaDisplayName; // nombre amigable (nunca idEmpresa crudo)
 
   @override
   void dispose() {
@@ -59,9 +61,9 @@ class _RegisterProfileScreenState
         nombreEmpresa: _empresaCtrl.text.trim(),
       );
       // El StreamProvider de Firestore detecta el nuevo documento y el router
-      // redirige automáticamente a /admin.
-    } catch (e) {
-      setState(() => _errorMessage = e.toString());
+      // redirige automáticamente al panel correspondiente.
+    } catch (_) {
+      setState(() => _errorMessage = 'No pudimos crear tu empresa en este momento. Verifica tu conexión e intenta nuevamente.');
     } finally {
       if (mounted) setState(() => _isLoading = false);
     }
@@ -70,28 +72,36 @@ class _RegisterProfileScreenState
   // ─── FLUJO CHOFER — Paso 1: Validar código ────────────────────────────────
 
   Future<void> _validarCodigo() async {
-    final codigo = _codigoCtrl.text.trim();
+    final codigo = _codigoCtrl.text.trim().toUpperCase();
     if (codigo.isEmpty) {
       setState(() => _errorMessage = 'Ingresa el código de invitación.');
       return;
     }
+    _codigoCtrl.text = codigo;
     setState(() { _isLoading = true; _errorMessage = null; });
 
     try {
-      final invitation = await ref
-          .read(authRepositoryProvider)
-          .validateInvitationCode(codigo);
+      final repo = ref.read(authRepositoryProvider);
+      final invitation = await repo.validateInvitationCode(codigo);
 
       if (invitation == null) {
-        setState(() => _errorMessage = 'Código inválido o ya fue utilizado.');
+        setState(() {
+          _codigoValidado = false;
+          _validatedInvitation = null;
+          _empresaDisplayName = null;
+          _errorMessage = 'Código inválido, expirado o ya utilizado.';
+        });
       } else {
+        final friendlyName = await repo.getCompanyDisplayName(invitation.idEmpresa);
+        if (!mounted) return;
         setState(() {
           _codigoValidado = true;
-          _empresaDelCodigo = invitation.idEmpresa;
+          _validatedInvitation = invitation;
+          _empresaDisplayName = friendlyName;
         });
       }
-    } catch (e) {
-      setState(() => _errorMessage = e.toString());
+    } catch (_) {
+      setState(() => _errorMessage = 'No se pudo validar el código. Verifica tu conexión e intenta nuevamente.');
     } finally {
       if (mounted) setState(() => _isLoading = false);
     }
@@ -105,25 +115,32 @@ class _RegisterProfileScreenState
 
     try {
       final authUser = ref.read(authStateProvider).value;
-      if (authUser == null) throw Exception('No hay sesión activa.');
+      if (authUser == null) throw StateError('No hay sesión activa.');
 
-      final invitation = await ref
-          .read(authRepositoryProvider)
-          .validateInvitationCode(_codigoCtrl.text.trim());
+      final repo = ref.read(authRepositoryProvider);
+      final invitation = _validatedInvitation ??
+          await repo.validateInvitationCode(_codigoCtrl.text.trim().toUpperCase());
 
       if (invitation == null) {
-        setState(() => _errorMessage = 'El código ya fue utilizado. Pide uno nuevo al administrador.');
+        setState(() => _errorMessage = 'El código ya fue utilizado o expiró. Pide uno nuevo al administrador.');
         return;
       }
 
-      await ref.read(authRepositoryProvider).createChoferProfile(
+      await repo.createChoferProfile(
         authUser: authUser,
         nombre: _nombreCtrl.text.trim(),
         invitation: invitation,
       );
       // El router detecta el nuevo perfil y redirige a /driver automáticamente.
-    } catch (e) {
-      setState(() => _errorMessage = e.toString());
+    } on StateError catch (e) {
+      setState(() {
+        _codigoValidado = false;
+        _validatedInvitation = null;
+        _empresaDisplayName = null;
+        _errorMessage = e.message;
+      });
+    } catch (_) {
+      setState(() => _errorMessage = 'No se pudo completar el registro. Verifica el código o solicita uno nuevo.');
     } finally {
       if (mounted) setState(() => _isLoading = false);
     }
@@ -152,7 +169,8 @@ class _RegisterProfileScreenState
                   _flow = _RegistrationFlow.choosingRole;
                   _errorMessage = null;
                   _codigoValidado = false;
-                  _empresaDelCodigo = null;
+                  _validatedInvitation = null;
+                  _empresaDisplayName = null;
                 }),
               )
             : null,
@@ -380,7 +398,7 @@ class _RegisterProfileScreenState
                   ),
                   decoration: InputDecoration(
                     labelText: 'Código de Invitación',
-                    hintText: 'BIT-XXXX',
+                    hintText: 'BIT-XXXX-XXXX-XXXX',
                     filled: true,
                     fillColor: const Color(0xFF1E1E1E),
                     border: OutlineInputBorder(
@@ -425,7 +443,7 @@ class _RegisterProfileScreenState
             ],
           ),
 
-          if (_codigoValidado && _empresaDelCodigo != null) ...[
+          if (_codigoValidado) ...[
             const SizedBox(height: 8),
             Container(
               padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
@@ -436,11 +454,13 @@ class _RegisterProfileScreenState
               ),
               child: Row(
                 children: [
-                  const Icon(Icons.business, size: 16, color: Color(0xFFFFFFFF)),
+                  const Icon(Icons.verified_user_outlined, size: 16, color: Color(0xFFFFFFFF)),
                   const SizedBox(width: 8),
                   Expanded(
                     child: Text(
-                      'Empresa vinculada: $_empresaDelCodigo',
+                      _empresaDisplayName != null
+                          ? 'Invitación confirmada · $_empresaDisplayName'
+                          : 'Código de invitación verificado · Listo para vincularte a tu empresa',
                       style: const TextStyle(
                           color: Color(0xFFFFFFFF), fontSize: 13),
                     ),

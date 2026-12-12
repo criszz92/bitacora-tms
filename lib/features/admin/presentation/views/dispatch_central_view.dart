@@ -589,15 +589,7 @@ class _DispatchCentralViewState extends ConsumerState<DispatchCentralView> {
     _hydratedUserKey = userKey;
     _userTouchedForm = false;
 
-    final inMemory = ref.read(dispatchDraftProvider);
-    if (inMemory.hasUserData) {
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (!mounted || _userTouchedForm) return;
-        _applyDraftToControllers(inMemory, config: config);
-      });
-      return;
-    }
-
+    // SEC-015: delegar siempre a ensureHydrated(idEmpresa, uid) para detectar keyChanged al cambiar de cuenta/empresa
     Future.microtask(() async {
       final hydrated = await _draftNotifier!.ensureHydrated(
         idEmpresa: idEmpresa,

@@ -1,8 +1,10 @@
 import 'package:intl/intl.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import '../providers/admin_provider.dart';
+import '../../../auth/domain/models/invitation_model.dart';
 import '../../../auth/domain/models/user_model.dart';
 import '../../../trips/domain/models/vehicle_model.dart';
 import '../../domain/models/company_config_model.dart';
@@ -49,6 +51,7 @@ class _ConductoresViewState extends ConsumerState<ConductoresView> {
                     _buildHeader(isMobile),
                     SizedBox(height: 32),
                     _buildToggleAndConfig(configAsync, isMobile),
+                    _buildPendingInvitationsSection(),
                     SizedBox(height: 24),
                     Expanded(
                       child: choferesAsync.when(
@@ -91,6 +94,7 @@ class _ConductoresViewState extends ConsumerState<ConductoresView> {
         _buildHeader(true),
         SizedBox(height: 24),
         _buildToggleAndConfig(configAsync, true),
+        _buildPendingInvitationsSection(),
         SizedBox(height: 16),
         Expanded(
           child: choferesAsync.when(
@@ -121,8 +125,8 @@ class _ConductoresViewState extends ConsumerState<ConductoresView> {
 
   Widget _buildCodeBanner() {
     return Container(
-      margin: EdgeInsets.only(top: 20),
-      padding: EdgeInsets.all(16),
+      margin: const EdgeInsets.only(top: 16),
+      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
       decoration: BoxDecoration(
         color: Colors.green.withValues(alpha: 0.1),
         borderRadius: BorderRadius.circular(12),
@@ -130,14 +134,144 @@ class _ConductoresViewState extends ConsumerState<ConductoresView> {
       ),
       child: Row(
         children: [
-          Icon(Icons.qr_code, color: Colors.green),
-          SizedBox(width: 12),
-          Text('Código de invitación: $_lastGeneratedCode', 
-              style: TextStyle(color: context.palette.textPrimary, fontWeight: FontWeight.bold)),
-          const Spacer(),
+          const Icon(Icons.qr_code, color: Colors.green),
+          const SizedBox(width: 12),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                SelectableText(
+                  'Código de invitación: $_lastGeneratedCode',
+                  style: TextStyle(
+                    color: context.palette.textPrimary,
+                    fontWeight: FontWeight.bold,
+                  ),
+                ),
+                const SizedBox(height: 2),
+                const Text(
+                  'Válido por 48 horas · Uso único',
+                  style: TextStyle(color: Colors.grey, fontSize: 11),
+                ),
+              ],
+            ),
+          ),
+          IconButton(
+            tooltip: 'Copiar código',
+            icon: const Icon(Icons.copy_rounded, size: 18, color: Colors.green),
+            onPressed: () {
+              final code = _lastGeneratedCode;
+              if (code == null) return;
+              Clipboard.setData(ClipboardData(text: code));
+              ScaffoldMessenger.of(context).showSnackBar(
+                const SnackBar(content: Text('Código copiado al portapapeles')),
+              );
+            },
+          ),
           IconButton(
             icon: const Icon(Icons.close, size: 16, color: Colors.grey),
             onPressed: () => setState(() => _lastGeneratedCode = null),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildPendingInvitationsSection() {
+    final invitationsAsync = ref.watch(companyInvitationsProvider);
+    final pending = (invitationsAsync.value ?? const <InvitationModel>[])
+        .where((inv) => inv.isValidForRedemption())
+        .toList();
+    if (pending.isEmpty) return const SizedBox.shrink();
+
+    return Container(
+      margin: const EdgeInsets.only(top: 14),
+      padding: const EdgeInsets.all(12),
+      decoration: BoxDecoration(
+        color: context.palette.bgSurface,
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: context.palette.borderSubtle),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              const Icon(Icons.vpn_key_outlined, size: 15, color: Colors.amber),
+              const SizedBox(width: 8),
+              Text(
+                'Invitaciones pendientes (${pending.length})',
+                style: TextStyle(
+                  color: context.palette.textPrimary,
+                  fontSize: 12.5,
+                  fontWeight: FontWeight.w700,
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 8),
+          ConstrainedBox(
+            constraints: const BoxConstraints(maxHeight: 130),
+            child: ListView.separated(
+              shrinkWrap: true,
+              itemCount: pending.length,
+              separatorBuilder: (_, _) => Divider(
+                height: 1,
+                color: context.palette.borderSubtle,
+              ),
+              itemBuilder: (context, index) {
+                final inv = pending[index];
+                final expText = inv.expiresAt != null
+                    ? 'Vence ${DateFormat('dd/MM HH:mm').format(inv.expiresAt!)}'
+                    : 'Sin vencimiento (legacy)';
+                return Padding(
+                  padding: const EdgeInsets.symmetric(vertical: 6),
+                  child: Row(
+                    children: [
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            SelectableText(
+                              inv.codigo,
+                              style: TextStyle(
+                                color: context.palette.textPrimary,
+                                fontWeight: FontWeight.w700,
+                                fontSize: 12.5,
+                                letterSpacing: 0.8,
+                              ),
+                            ),
+                            Text(
+                              expText,
+                              style: const TextStyle(color: Colors.grey, fontSize: 11),
+                            ),
+                          ],
+                        ),
+                      ),
+                      IconButton(
+                        tooltip: 'Copiar código',
+                        visualDensity: VisualDensity.compact,
+                        icon: const Icon(Icons.copy_rounded, size: 16, color: Colors.grey),
+                        onPressed: () {
+                          Clipboard.setData(ClipboardData(text: inv.codigo));
+                          ScaffoldMessenger.of(context).showSnackBar(
+                            const SnackBar(content: Text('Código copiado')),
+                          );
+                        },
+                      ),
+                      TextButton.icon(
+                        style: TextButton.styleFrom(
+                          foregroundColor: Colors.redAccent,
+                          visualDensity: VisualDensity.compact,
+                        ),
+                        onPressed: () => _revocarCodigo(inv),
+                        icon: const Icon(Icons.block, size: 15),
+                        label: const Text('Revocar', style: TextStyle(fontSize: 12)),
+                      ),
+                    ],
+                  ),
+                );
+              },
+            ),
           ),
         ],
       ),
@@ -472,15 +606,45 @@ class _ConductoresViewState extends ConsumerState<ConductoresView> {
 
   Future<void> _generarCodigo() async {
     final user = ref.read(currentUserProfileProvider).value;
-    if (user == null) return;
+    if (user == null || user.idEmpresa.isEmpty) return;
     setState(() => _isGeneratingCode = true);
     try {
       final code = await ref.read(authRepositoryProvider).generateInvitationCode(user.idEmpresa);
-      setState(() => _lastGeneratedCode = code);
-    } catch (e) {
-      if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Error: $e')));
+      if (mounted) setState(() => _lastGeneratedCode = code);
+    } catch (_) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('No se pudo generar el código de invitación.'),
+            backgroundColor: Colors.red,
+          ),
+        );
+      }
     } finally {
-      setState(() => _isGeneratingCode = false);
+      if (mounted) setState(() => _isGeneratingCode = false);
+    }
+  }
+
+  Future<void> _revocarCodigo(InvitationModel inv) async {
+    try {
+      await ref.read(authRepositoryProvider).revokeInvitationCode(inv.id);
+      if (mounted) {
+        if (_lastGeneratedCode == inv.codigo) {
+          setState(() => _lastGeneratedCode = null);
+        }
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Invitación ${inv.codigo} revocada.')),
+        );
+      }
+    } catch (_) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('No se pudo revocar la invitación.'),
+            backgroundColor: Colors.red,
+          ),
+        );
+      }
     }
   }
 }

@@ -598,6 +598,18 @@ void showCreateIncidenciaDialog(BuildContext context, WidgetRef ref, List<Vehicl
                         onPressed: () async {
 
                           final user = ref.read(currentUserProfileProvider).value;
+                          final idEmpresa = (user?.idEmpresa ?? '').trim();
+                          if (idEmpresa.isEmpty) {
+                            if (context.mounted) {
+                              ScaffoldMessenger.of(context).showSnackBar(
+                                const SnackBar(
+                                  content: Text('No se pudo identificar tu empresa. Recarga la sesión e intenta nuevamente.'),
+                                  backgroundColor: Colors.redAccent,
+                                ),
+                              );
+                            }
+                            return;
+                          }
 
                           final cleanCost = costoCtrl.text.replaceAll('.', '').replaceAll(',', '.').trim();
 
@@ -611,7 +623,7 @@ void showCreateIncidenciaDialog(BuildContext context, WidgetRef ref, List<Vehicl
 
                             id: docRef.id,
 
-                            idEmpresa: user?.idEmpresa ?? '',
+                            idEmpresa: idEmpresa,
 
                             vehicleId: veh.id,
 

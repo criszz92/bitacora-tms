@@ -5,6 +5,7 @@ import 'package:flutter/services.dart' show rootBundle;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:latlong2/latlong.dart';
+import '../../../../core/utils/app_logger.dart';
 import 'wialon_caller.dart';
 
 final modoGpsServiceProvider = Provider<ModoGpsService>((ref) => ModoGpsService());
@@ -317,6 +318,8 @@ class ModoGpsService {
   final FirebaseFirestore _firestore;
   final DateTime Function() _now;
   String? _cachedEid;
+  String? _cachedToken;
+  String? _cachedTokenEmpresa;
   DateTime? _lastLoginTime;
   String? _cachedHost;
   DateTime? _cachedHostAt;
@@ -326,6 +329,20 @@ class ModoGpsService {
     DateTime Function()? now,
   })  : _firestore = firestore ?? FirebaseFirestore.instance,
         _now = now ?? DateTime.now;
+
+  /// Limpia todas las cachés de sesión en memoria al cerrar sesión o cambiar de tenant (`SEC-015`).
+  void resetSession() {
+    _cachedEid = null;
+    _cachedToken = null;
+    _cachedTokenEmpresa = null;
+    _lastLoginTime = null;
+    _cachedHost = null;
+    _cachedHostAt = null;
+    _cachedFleet = null;
+    _lastFleetFetch = null;
+    _cachedGeofences = null;
+    _lastGeofencesFetch = null;
+  }
 
   /// Extrae el token limpio si el usuario pegó la URL completa de ModoGPS o solo el token
   static String extractToken(String rawInput) {
@@ -363,25 +380,31 @@ class ModoGpsService {
       }, SetOptions(merge: true));
     } catch (e) {
       if (idEmpresa == null || idEmpresa.isEmpty) rethrow;
-      debugPrint('[ModoGPS] No se pudo actualizar secrets/modogps (respaldo): $e');
+      AppLogger.e('[ModoGPS] No se pudo actualizar respaldo de configuración', e);
     }
 
-    // Resetear sesión y host en caché para forzar re-autenticación inmediata
-    _cachedEid = null;
-    _lastLoginTime = null;
-    _cachedHost = null;
-    _cachedHostAt = null;
+    // Resetear sesión y cachés para forzar re-autenticación inmediata
+    resetSession();
   }
 
   Future<String?> _getToken({String? idEmpresa}) async {
+    final normalizedEmpresa = (idEmpresa ?? '').trim();
+    if (_cachedToken != null &&
+        _cachedToken!.isNotEmpty &&
+        _cachedTokenEmpresa == normalizedEmpresa) {
+      return _cachedToken;
+    }
+
     // 1. Intentar desde la configuración de la empresa
-    if (idEmpresa != null && idEmpresa.isNotEmpty) {
+    if (normalizedEmpresa.isNotEmpty) {
       try {
-        final doc = await _firestore.collection('config_empresas').doc(idEmpresa).get();
+        final doc = await _firestore.collection('config_empresas').doc(normalizedEmpresa).get();
         if (doc.exists && doc.data() != null) {
           final token = doc.data()!['modogps_token'] as String?;
           if (token != null && token.trim().isNotEmpty) {
-            return token.trim();
+            _cachedToken = token.trim();
+            _cachedTokenEmpresa = normalizedEmpresa;
+            return _cachedToken;
           }
         }
       } catch (_) {}
@@ -393,11 +416,13 @@ class ModoGpsService {
       if (doc.exists && doc.data() != null) {
         final token = doc.data()!['token'] as String?;
         if (token != null && token.trim().isNotEmpty) {
-          return token.trim();
+          _cachedToken = token.trim();
+          _cachedTokenEmpresa = normalizedEmpresa;
+          return _cachedToken;
         }
       }
     } catch (e) {
-      debugPrint("ModoGPS: No se pudo leer token de secrets/modogps: $e");
+      AppLogger.e('[ModoGPS] No se pudo leer configuración de conexión', e);
     }
 
     return null;
@@ -424,7 +449,7 @@ class ModoGpsService {
     } catch (e) {
       // Caché negativo (ej. permission-denied en cuentas chofer):
       // cachea _defaultHost igualmente por 2 h para evitar lecturas rechazadas cada 8 s.
-      debugPrint('[ModoGPS] Fallback host en caché negativo (2h): $e');
+      AppLogger.d('[ModoGPS] Fallback host en caché negativo (2h)');
     }
 
     _cachedHost = resolvedHost;
@@ -444,7 +469,7 @@ class ModoGpsService {
 
     final token = await _getToken(idEmpresa: idEmpresa);
     if (token == null || token.isEmpty) {
-      debugPrint('[ModoGPS] Sin token configurado en Firestore para esta empresa.');
+      AppLogger.d('[ModoGPS] Sin credencial configurada en Firestore para esta empresa.');
       return null;
     }
 
@@ -563,10 +588,10 @@ class ModoGpsService {
 
       _cachedGeofences = geofences;
       _lastGeofencesFetch = DateTime.now();
-      debugPrint('[ModoGPS] Geocercas totales unificadas (ModoGPS + Clientes TMS): ${geofences.length}');
+      AppLogger.d('[ModoGPS] Geocercas totales unificadas cargadas: ${geofences.length}');
       return geofences;
     } catch (e) {
-      debugPrint('[ModoGPS] Error cargando geocercas: $e');
+      AppLogger.e('[ModoGPS] Error cargando geocercas', e);
       return _cachedGeofences ?? [];
     }
   }
@@ -618,7 +643,7 @@ class ModoGpsService {
       }
       return list;
     } catch (e) {
-      debugPrint('[ModoGPS] Error cargando clientes locales CSV: $e');
+      AppLogger.e('[ModoGPS] Error cargando clientes locales CSV', e);
       return [];
     }
   }
@@ -784,7 +809,7 @@ class ModoGpsService {
       _lastFleetFetch = DateTime.now();
       return units;
     } catch (e) {
-      debugPrint("ModoGPS fetchFleetData error: $e");
+      AppLogger.e('[ModoGPS] fetchFleetData error', e);
       rethrow;
     }
   }
@@ -841,7 +866,7 @@ class ModoGpsService {
         }
       }
       if (matchedItem == null) {
-        debugPrint('[ModoGPS] Patente "$cleanTarget" no encontrada en Wialon (${items.length} unidades).');
+        AppLogger.d('[ModoGPS] Unidad solicitada no encontrada en Wialon (${items.length} unidades).');
         return null;
       }
 
@@ -1164,11 +1189,7 @@ class ModoGpsService {
           engineOnAtStart: engineOnAtStart,
           startGeofenceName: startGeofenceName,
         );
-        debugPrint('[ModoGPS] Inicio de jornada detectado: '
-            'primer GPS=${firstGpsTime.toIso8601String()}, '
-            'primer movimiento=${firstMotionTime?.toIso8601String() ?? "N/A"}, '
-            'motor=${engineOnAtStart ? "ENCENDIDO" : "APAGADO"}, '
-            'geocerca=${startGeofenceName ?? "Fuera de zona"}}');
+        AppLogger.d('[ModoGPS] Inicio de jornada detectado (motor=${engineOnAtStart ? "ON" : "OFF"}).');
       }
 
       // Construir el objeto de término de jornada si hay puntos telemétricos
@@ -1193,11 +1214,7 @@ class ModoGpsService {
           isStopped: lastPoint.speed < 3.0,
           totalDuration: duration,
         );
-        debugPrint('[ModoGPS] Término de jornada detectado: '
-            'último GPS=${lastPoint.timestamp.toIso8601String()}, '
-            'geocerca=${endZone ?? "Fuera de zona"}, '
-            'detenido=${lastPoint.speed < 3.0}, '
-            'duración=${duration.inHours}h ${duration.inMinutes % 60}m');
+        AppLogger.d('[ModoGPS] Término de jornada detectado (duración=${duration.inHours}h ${duration.inMinutes % 60}m).');
       }
 
       final idleMinutes = (idleSeconds / 60).round();
@@ -1222,7 +1239,7 @@ class ModoGpsService {
         idleFuelLiters: idleFuelLiters,
       );
     } catch (e) {
-      debugPrint('[ModoGPS] Error fetchTripInterval: $e');
+      AppLogger.e('[ModoGPS] Error fetchTripInterval', e);
       // Reset sesión por si Wialon la invalidó durante la consulta histórica
       // Así el próximo fetchFleetData (vista en vivo) re-autentica limpiamente
       _cachedEid = null;
@@ -1281,7 +1298,7 @@ class ModoGpsService {
       );
       return trip?.totalDistanceKm;
     } catch (e) {
-      debugPrint('[ModoGPS] Error getGpsDistanceForInterval: $e');
+      AppLogger.e('[ModoGPS] Error getGpsDistanceForInterval', e);
       return null;
     }
   }

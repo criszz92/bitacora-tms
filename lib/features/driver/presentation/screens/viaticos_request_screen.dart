@@ -4,7 +4,6 @@ import '../../../trips/domain/models/viatico_model.dart';
 import '../../../trips/domain/services/pdf_service.dart';
 import '../../../trips/presentation/providers/trip_provider.dart';
 import '../../../auth/presentation/providers/auth_provider.dart';
-import 'package:bitacora/features/admin/presentation/providers/admin_provider.dart';
 import 'package:bitacora/features/admin/domain/models/company_config_model.dart';
 import 'package:bitacora/core/theme/app_theme.dart';
 import '../widgets/viaticos_calendar_picker_modal.dart';
@@ -41,7 +40,7 @@ class _ViaticosRequestScreenState extends ConsumerState<ViaticosRequestScreen> {
 
     try {
       final user = ref.read(currentUserProfileProvider).value;
-      final config = ref.read(companyConfigProvider).value ?? CompanyConfigModel(idEmpresa: user?.idEmpresa ?? '');
+      final config = ref.read(driverCompanyConfigProvider).value ?? CompanyConfigModel(idEmpresa: user?.idEmpresa ?? '');
       if (user == null) throw Exception('No hay usuario activo');
 
       final existingViaticos = ref.read(viaticosProvider).value ?? [];
@@ -401,7 +400,7 @@ class _ViaticosRequestScreenState extends ConsumerState<ViaticosRequestScreen> {
     setState(() => _isGenerating = true);
     try {
       final user = ref.read(currentUserProfileProvider).value;
-      final config = ref.read(companyConfigProvider).value ?? CompanyConfigModel(idEmpresa: user?.idEmpresa ?? '');
+      final config = ref.read(driverCompanyConfigProvider).value ?? CompanyConfigModel(idEmpresa: user?.idEmpresa ?? '');
       if (user == null) throw Exception('No hay usuario activo');
 
       final trips = await ref.read(tripRepositoryProvider).getTripsByDateRange(

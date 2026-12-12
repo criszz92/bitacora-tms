@@ -11,6 +11,7 @@ import 'features/trips/domain/services/fuzzy_search_service.dart';
 import 'features/trips/domain/services/distance_service.dart';
 import 'core/services/push_notification_service.dart';
 import 'core/services/location_service.dart';
+import 'features/auth/presentation/providers/auth_provider.dart';
 
 void main() async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -40,13 +41,19 @@ void main() async {
   await AppTheme.themeNotifier.load();
 
   runApp(
-    ProviderScope(
-      overrides: [
-        // Inyectamos las instancias ya inicializadas en el árbol de providers.
-        fuzzySearchProvider.overrideWithValue(fuzzyService),
-        distanceServiceProvider.overrideWithValue(distanceService),
-      ],
-      child: const BitacoraApp(),
+    ValueListenableBuilder<int>(
+      valueListenable: appSessionEpoch,
+      builder: (context, epoch, _) {
+        return ProviderScope(
+          key: ValueKey<int>(epoch),
+          overrides: [
+            // Inyectamos las instancias ya inicializadas en el árbol de providers.
+            fuzzySearchProvider.overrideWithValue(fuzzyService),
+            distanceServiceProvider.overrideWithValue(distanceService),
+          ],
+          child: const BitacoraApp(),
+        );
+      },
     ),
   );
 }

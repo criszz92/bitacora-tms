@@ -51,16 +51,22 @@ class AdminRepository {
 
   /// Obtiene viajes recientes de los últimos [days] días acotados a [limit] documentos
   /// para construir la línea base de tarifas sin suscripción ilimitada.
-  /// Usa el índice compuesto `viajes (idEmpresa ASC, startDate DESC)`.
+  /// Si [driverUid] está presente (rol CHOFER), filtra además por `idChofer` usando
+  /// `viajes (idEmpresa ASC, idChofer ASC, startDate DESC)`.
   Future<List<TripModel>> getRecentTripsForBaseline(
     String idEmpresa, {
+    String? driverUid,
     int days = 90,
     int limit = 200,
   }) async {
     final cutoffIso = DateTime.now().subtract(Duration(days: days)).toIso8601String();
-    final snap = await _db
+    Query<Map<String, dynamic>> query = _db
         .collection('viajes')
-        .where('idEmpresa', isEqualTo: idEmpresa)
+        .where('idEmpresa', isEqualTo: idEmpresa);
+    if (driverUid != null && driverUid.isNotEmpty) {
+      query = query.where('idChofer', isEqualTo: driverUid);
+    }
+    final snap = await query
         .where('startDate', isGreaterThanOrEqualTo: cutoffIso)
         .orderBy('startDate', descending: true)
         .limit(limit)
