@@ -358,30 +358,23 @@ class ModoGpsService {
     return trimmed;
   }
 
-  /// Guarda el token en la configuración de la empresa o en secrets para multitenancy
+  /// Guarda el token exclusivamente en `config_empresas/{idEmpresa}` (`SEC-018`).
+  /// Nunca escribe en el documento global `secrets/modogps`.
   Future<void> saveToken(String rawInput, {String? idEmpresa}) async {
     final cleanToken = extractToken(rawInput);
     if (cleanToken.isEmpty) {
       throw Exception('El token ingresado no es válido');
     }
 
-    if (idEmpresa != null && idEmpresa.isNotEmpty) {
-      await _firestore.collection('config_empresas').doc(idEmpresa).set({
-        'modogps_token': cleanToken,
-        'modogps_updated_at': DateTime.now().toIso8601String(),
-      }, SetOptions(merge: true));
+    final normalizedEmpresa = (idEmpresa ?? '').trim();
+    if (normalizedEmpresa.isEmpty) {
+      throw Exception('No se pudo identificar la empresa para guardar el token de ModoGPS.');
     }
 
-    // Actualizar también en secrets/modogps como respaldo (best-effort si ya se guardó en config_empresas)
-    try {
-      await _firestore.collection('secrets').doc('modogps').set({
-        'token': cleanToken,
-        'updated_at': DateTime.now().toIso8601String(),
-      }, SetOptions(merge: true));
-    } catch (e) {
-      if (idEmpresa == null || idEmpresa.isEmpty) rethrow;
-      AppLogger.e('[ModoGPS] No se pudo actualizar respaldo de configuración', e);
-    }
+    await _firestore.collection('config_empresas').doc(normalizedEmpresa).set({
+      'modogps_token': cleanToken,
+      'modogps_updated_at': DateTime.now().toIso8601String(),
+    }, SetOptions(merge: true));
 
     // Resetear sesión y cachés para forzar re-autenticación inmediata
     resetSession();

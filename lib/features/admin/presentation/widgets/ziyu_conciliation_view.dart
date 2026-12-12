@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'package:flutter/material.dart';
 
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -22,6 +23,8 @@ import 'admin_responsive_header.dart';
 
 
 class ZiyuConciliationView extends ConsumerStatefulWidget {
+  static const int maxZiyuFileBytes = 5 * 1024 * 1024; // 5 MB (SEC-028)
+  static const int maxZiyuRows = 2000; // 2.000 filas máximo (SEC-028)
 
   const ZiyuConciliationView({super.key});
 
@@ -127,11 +130,32 @@ class _ZiyuConciliationViewState extends ConsumerState<ZiyuConciliationView> {
 
         if (bytes == null) throw Exception('No se pudo leer el archivo (bytes null).');
 
+        if (bytes.length > ZiyuConciliationView.maxZiyuFileBytes) {
+          throw Exception('El archivo supera el límite máximo permitido de 5 MB.');
+        }
 
+        if (fileName.toLowerCase().endsWith('.csv')) {
+          final csvLines = const LineSplitter()
+              .convert(utf8.decode(bytes, allowMalformed: true))
+              .where((line) => line.trim().isNotEmpty)
+              .length;
+          final dataRows = csvLines > 0 ? csvLines - 1 : 0;
+          if (dataRows > ZiyuConciliationView.maxZiyuRows) {
+            throw Exception(
+              'El archivo CSV contiene $dataRows filas y supera el máximo permitido de ${ZiyuConciliationView.maxZiyuRows} filas.',
+            );
+          }
+        }
 
         // 1. Parsear archivo (Excel o CSV)
 
         final ziyuRecords = ZiyuService.parseFile(bytes, fileName);
+
+        if (ziyuRecords.length > ZiyuConciliationView.maxZiyuRows) {
+          throw Exception(
+            'El archivo contiene ${ziyuRecords.length} registros y supera el máximo permitido de ${ZiyuConciliationView.maxZiyuRows} filas.',
+          );
+        }
 
 
 

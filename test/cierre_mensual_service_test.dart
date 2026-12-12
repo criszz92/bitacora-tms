@@ -181,7 +181,7 @@ void main() {
       expect(cierres['2026-11']!.nuevoRemanenteFavor, closeTo(0.0, 0.01));
       // Lock limpiado al terminar y sin meses huérfanos
       expect(cierres.keys.toSet(), equals({'2026-09', '2026-10', '2026-11'}));
-      final lockSnap = await db.collection('cierres_mensuales').doc('_lock_$empId').get();
+      final lockSnap = await db.collection(CierreMensualService.lockCollection).doc(empId).get();
       expect(lockSnap.exists, isFalse);
     });
 
@@ -263,7 +263,7 @@ void main() {
           nowProvider: () => clock.now(),
         );
         final lockRef = db
-            .collection('cierres_mensuales')
+            .collection(CierreMensualService.lockCollection)
             .doc(CierreMensualService.lockDocIdFor(empId));
 
         String? initialUpdatedAt;
@@ -318,7 +318,7 @@ void main() {
         nowProvider: () => DateTime(2026, 12, 1, 10, 0),
       );
       await db
-          .collection('cierres_mensuales')
+          .collection(CierreMensualService.lockCollection)
           .doc(CierreMensualService.lockDocIdFor(empId))
           .set({
         'idEmpresa': empId,
@@ -343,7 +343,7 @@ void main() {
       await seedEmpresa(db: db);
       final now = DateTime(2026, 12, 1, 10, 0);
       await db
-          .collection('cierres_mensuales')
+          .collection(CierreMensualService.lockCollection)
           .doc(CierreMensualService.lockDocIdFor(empId))
           .set({
         'idEmpresa': empId,

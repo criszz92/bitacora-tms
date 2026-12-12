@@ -142,16 +142,59 @@
   <script>
     window.wialonJsonp = function(url) {
       return new Promise(function(resolve, reject) {
+        var ALLOWED_EXACT_HOSTS = [
+          'hst-api.wialon.com',
+          'hst-api.wialon.us',
+          'monitoreo.modogps.cl'
+        ];
+        var ALLOWED_HOST_SUFFIXES = [
+          '.wialon.com',
+          '.wialon.us',
+          '.modogps.cl'
+        ];
+
+        function isAllowedWialonHost(hostname) {
+          var host = String(hostname || '').toLowerCase();
+          if (ALLOWED_EXACT_HOSTS.indexOf(host) !== -1) return true;
+          for (var i = 0; i < ALLOWED_HOST_SUFFIXES.length; i++) {
+            var suffix = ALLOWED_HOST_SUFFIXES[i];
+            if (host.length > suffix.length && host.slice(-suffix.length) === suffix) {
+              return true;
+            }
+          }
+          return false;
+        }
+
+        var parsed;
+        try {
+          parsed = new URL(url);
+        } catch (_) {
+          reject(new Error('URL inválida para ModoGPS/Wialon'));
+          return;
+        }
+
+        if (parsed.protocol !== 'https:' || !isAllowedWialonHost(parsed.hostname)) {
+          reject(new Error('Host o protocolo no permitido para ModoGPS/Wialon'));
+          return;
+        }
+
         var callbackName = '__wialon_cb_' + Date.now() + '_' + Math.floor(Math.random() * 1000000);
         var script = document.createElement('script');
+        var settled = false;
         var timer = setTimeout(function() {
           cleanup();
           reject(new Error('Tiempo de espera agotado al conectar con ModoGPS'));
         }, 15000);
 
         function cleanup() {
+          if (settled) return;
+          settled = true;
           clearTimeout(timer);
-          delete window[callbackName];
+          try {
+            delete window[callbackName];
+          } catch (_) {
+            window[callbackName] = undefined;
+          }
           if (script.parentNode) script.parentNode.removeChild(script);
         }
 
@@ -160,13 +203,13 @@
           resolve(JSON.stringify(data));
         };
 
-        script.onerror = function(err) {
+        script.onerror = function() {
           cleanup();
           reject(new Error('Error de red al consultar ModoGPS'));
         };
 
-        var sep = url.indexOf('?') >= 0 ? '&' : '?';
-        script.src = url + sep + 'callback=' + callbackName;
+        parsed.searchParams.set('callback', callbackName);
+        script.src = parsed.toString();
         document.body.appendChild(script);
       });
     };

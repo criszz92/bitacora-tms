@@ -10,6 +10,7 @@ import 'package:latlong2/latlong.dart';
 import 'package:url_launcher/url_launcher.dart';
 import '../../../auth/presentation/providers/auth_provider.dart';
 import '../../domain/services/modogps_service.dart';
+import '../../domain/services/wialon_caller.dart';
 import '../../domain/models/infraestructura_vial_model.dart';
 import '../../data/repositories/infraestructura_repository.dart';
 import '../../../trips/domain/services/route_mission_service.dart';
@@ -19,6 +20,65 @@ import 'package:bitacora/core/theme/app_theme.dart';
 import 'admin_responsive_header.dart';
 
 export '../../domain/services/modogps_service.dart' show GpsUnit, modoGpsServiceProvider, singleVehicleGpsProvider, GpsGeofence;
+
+/// Clave en `sessionStorage` para el parámetro anti-CSRF `state` de OAuth ModoGPS (`SEC-018`).
+const String kModoGpsOAuthStateKey = 'heirlog_modogps_oauth_state';
+
+/// Genera un token anti-CSRF `state` criptográficamente seguro (128 bits hex).
+String generateModoGpsOAuthState([math.Random? random]) {
+  final rng = random ?? math.Random.secure();
+  return List<String>.generate(
+    16,
+    (_) => rng.nextInt(256).toRadixString(16).padLeft(2, '0'),
+  ).join();
+}
+
+/// Extrae y valida `access_token` + `state` desde un callback OAuth (`SEC-018`).
+({String? token, bool hadCallbackParams, bool stateValid}) validateModoGpsOAuthCallback({
+  required Uri callbackUri,
+  required String? expectedState,
+}) {
+  String? token = callbackUri.queryParameters['access_token'];
+  String? returnedState = callbackUri.queryParameters['state'];
+
+  if (callbackUri.fragment.isNotEmpty) {
+    final rawFragment = callbackUri.fragment.contains('?')
+        ? callbackUri.fragment.split('?').last
+        : callbackUri.fragment;
+    Map<String, String> fragParams = const {};
+    try {
+      fragParams = Uri.splitQueryString(rawFragment);
+    } catch (_) {}
+
+    token ??= fragParams['access_token'] ??
+        RegExp(r'access_token=([a-fA-F0-9]+)').firstMatch(callbackUri.fragment)?.group(1);
+    returnedState ??= fragParams['state'] ??
+        RegExp(r'(?:^|[&?])state=([^&#]+)').firstMatch(callbackUri.fragment)?.group(1);
+  }
+
+  final cleanToken = token?.trim();
+  final cleanState = returnedState?.trim();
+  final cleanExpected = expectedState?.trim();
+
+  final hasToken = cleanToken != null && cleanToken.isNotEmpty;
+  final hasState = cleanState != null && cleanState.isNotEmpty;
+  final hadCallbackParams = hasToken || hasState;
+
+  if (!hasToken) {
+    return (token: null, hadCallbackParams: hadCallbackParams, stateValid: false);
+  }
+
+  final isValid = cleanExpected != null &&
+      cleanExpected.isNotEmpty &&
+      hasState &&
+      cleanState == cleanExpected;
+
+  return (
+    token: isValid ? cleanToken : null,
+    hadCallbackParams: true,
+    stateValid: isValid,
+  );
+}
 
 final selectedControlTowerPlateProvider = StateProvider<String?>((ref) => null);
 
@@ -137,26 +197,51 @@ class _ControlTowerViewState extends ConsumerState<ControlTowerView> with Single
   void _checkUrlForToken() {
     try {
       final uri = Uri.base;
-      String? token = uri.queryParameters['access_token'];
-      if (token == null && uri.fragment.contains('access_token=')) {
-        final match = RegExp(r'access_token=([a-fA-F0-9]+)').firstMatch(uri.fragment);
-        token = match?.group(1);
+      final hasQueryCallback =
+          uri.queryParameters.containsKey('access_token') ||
+          uri.queryParameters.containsKey('state');
+      final hasFragmentCallback =
+          uri.fragment.contains('access_token=') ||
+          uri.fragment.contains('state=');
+      if (!hasQueryCallback && !hasFragmentCallback) return;
+
+      // SEC-018: limpiar query/hash del historial del navegador inmediatamente (tanto en éxito como en rechazo)
+      clearCurrentBrowserUrlQueryAndFragment();
+
+      final expectedState = consumeOAuthSessionState(kModoGpsOAuthStateKey);
+      final validation = validateModoGpsOAuthCallback(
+        callbackUri: uri,
+        expectedState: expectedState,
+      );
+
+      if (!validation.stateValid || validation.token == null) {
+        AppLogger.d('[ModoGPS] Callback OAuth descartado por state anti-CSRF inválido o ausente.');
+        if (mounted && validation.hadCallbackParams) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(
+              content: Text('⚠️ Enlace ModoGPS rechazado: validación de seguridad (state) inválida o expirada.'),
+              backgroundColor: Colors.orange,
+            ),
+          );
+        }
+        return;
       }
-      if (token != null && token.isNotEmpty) {
-        final service = ref.read(modoGpsServiceProvider);
-        final userProfile = ref.read(currentUserProfileProvider).value;
-        service.saveToken(token, idEmpresa: userProfile?.idEmpresa).then((_) {
-          ref.read(refreshTriggerProvider.notifier).trigger();
-          if (mounted) {
-            ScaffoldMessenger.of(context).showSnackBar(
-              const SnackBar(
-                content: Text('✅ ModoGPS vinculado automáticamente desde el enlace.'),
-                backgroundColor: Colors.green,
-              ),
-            );
-          }
-        });
-      }
+
+      final service = ref.read(modoGpsServiceProvider);
+      final userProfile = ref.read(currentUserProfileProvider).value;
+      service.saveToken(validation.token!, idEmpresa: userProfile?.idEmpresa).then((_) {
+        ref.read(refreshTriggerProvider.notifier).trigger();
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(
+              content: Text('✅ ModoGPS vinculado automáticamente desde el enlace.'),
+              backgroundColor: Colors.green,
+            ),
+          );
+        }
+      }).catchError((Object e) {
+        AppLogger.e('[ModoGPS] Error al guardar token desde callback OAuth', e);
+      });
     } catch (_) {}
   }
 
@@ -301,6 +386,7 @@ class _ControlTowerViewState extends ConsumerState<ControlTowerView> with Single
     final messenger = ScaffoldMessenger.of(parentContext);
     final nav = Navigator.of(parentContext, rootNavigator: true);
     bool isSaving = false;
+    bool obscureToken = true;
     // 0 = Wialon/ModoGPS, 1 = Proveedor Genérico
     int selectedProvider = 0;
 
@@ -435,9 +521,14 @@ class _ControlTowerViewState extends ConsumerState<ControlTowerView> with Single
                           width: double.infinity,
                           child: ElevatedButton.icon(
                             onPressed: () async {
-                              const url = 'https://monitoreo.modogps.cl/login.html?client_id=BitacoraTMS&access_type=-1&duration=0&response_type=token';
-                              if (await canLaunchUrl(Uri.parse(url))) {
-                                await launchUrl(Uri.parse(url), mode: LaunchMode.externalApplication);
+                              // TODO(B11): migrar OAuth/JSONP Wialon a proxy server-side con duración limitada y permisos de solo lectura
+                              final oauthState = generateModoGpsOAuthState();
+                              saveOAuthSessionState(kModoGpsOAuthStateKey, oauthState);
+                              final authUri = Uri.parse(
+                                'https://monitoreo.modogps.cl/login.html?client_id=BitacoraTMS&access_type=-1&duration=0&response_type=token&state=${Uri.encodeQueryComponent(oauthState)}',
+                              );
+                              if (await canLaunchUrl(authUri)) {
+                                await launchUrl(authUri, mode: LaunchMode.externalApplication);
                               }
                             },
                             style: ElevatedButton.styleFrom(
@@ -458,14 +549,24 @@ class _ControlTowerViewState extends ConsumerState<ControlTowerView> with Single
                         description: 'Tras autorizar, el navegador te redirigirá a una URL. Copia esa URL completa (o solo el token) y pégala aquí:',
                         child: TextField(
                           controller: textController,
+                          obscureText: obscureToken,
                           style: TextStyle(color: context.palette.textPrimary, fontSize: 12),
-                          maxLines: 2,
+                          maxLines: obscureToken ? 1 : 2,
                           decoration: InputDecoration(
                             hintText: 'https://monitoreo.modogps.cl/login.html?access_token=... (o solo el token)',
                             hintStyle: TextStyle(color: context.palette.textMuted, fontSize: 10),
                             filled: true,
                             fillColor: Colors.black38,
                             contentPadding: EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+                            suffixIcon: IconButton(
+                              tooltip: obscureToken ? 'Mostrar token' : 'Ocultar token',
+                              icon: Icon(
+                                obscureToken ? Icons.visibility_outlined : Icons.visibility_off_outlined,
+                                size: 18,
+                                color: context.palette.textMuted,
+                              ),
+                              onPressed: () => setDialogState(() => obscureToken = !obscureToken),
+                            ),
                             border: OutlineInputBorder(borderRadius: BorderRadius.circular(8), borderSide: BorderSide(color: context.palette.borderSubtle)),
                             focusedBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(8), borderSide: BorderSide(color: Colors.blueAccent)),
                           ),
@@ -507,14 +608,24 @@ class _ControlTowerViewState extends ConsumerState<ControlTowerView> with Single
                         description: 'Copia el token generado y pégalo en el campo. Si tu proveedor es compatible con Wialon SDK, también puedes pegar la URL de autorización completa.',
                         child: TextField(
                           controller: textController,
+                          obscureText: obscureToken,
                           style: TextStyle(color: context.palette.textPrimary, fontSize: 12),
-                          maxLines: 2,
+                          maxLines: obscureToken ? 1 : 2,
                           decoration: InputDecoration(
                             hintText: 'Token de API o URL de autorización de tu proveedor GPS',
                             hintStyle: TextStyle(color: context.palette.textMuted, fontSize: 10),
                             filled: true,
                             fillColor: Colors.black38,
                             contentPadding: EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+                            suffixIcon: IconButton(
+                              tooltip: obscureToken ? 'Mostrar token' : 'Ocultar token',
+                              icon: Icon(
+                                obscureToken ? Icons.visibility_outlined : Icons.visibility_off_outlined,
+                                size: 18,
+                                color: context.palette.textMuted,
+                              ),
+                              onPressed: () => setDialogState(() => obscureToken = !obscureToken),
+                            ),
                             border: OutlineInputBorder(borderRadius: BorderRadius.circular(8), borderSide: BorderSide(color: context.palette.borderSubtle)),
                             focusedBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(8), borderSide: BorderSide(color: Colors.purpleAccent)),
                           ),

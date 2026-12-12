@@ -25,6 +25,7 @@ typedef _RouterNavKey = ({
   bool profileExists,
   String? idEmpresa,
   String? rol,
+  bool isActiveAccount,
 });
 
 _RouterNavKey _buildRouterNavKey(
@@ -40,6 +41,7 @@ _RouterNavKey _buildRouterNavKey(
     profileExists: profile != null,
     idEmpresa: profile?.idEmpresa,
     rol: profile?.rol,
+    isActiveAccount: profile?.isActiveAccount ?? true,
   );
 }
 
@@ -117,9 +119,18 @@ final appRouterProvider = Provider<GoRouter>((ref) {
           return null; // Si ya está en la pantalla de registro, lo dejamos ahí
         }
 
-        // Si TIENE perfil completo pero intenta ir a /register-profile o /profile-error
-        if (isRegisteringProfile || state.matchedLocation == '/profile-error') {
-          return (user.rol == 'ADMIN' || user.rol == 'SUPER_ADMIN')
+        final isAccountDisabledRoute = state.matchedLocation == '/account-disabled';
+
+        // SEC-004: bloquear acceso en cliente a cuentas desactivadas o desvinculadas
+        if (!user.isActiveAccount) {
+          return isAccountDisabledRoute ? null : '/account-disabled';
+        }
+
+        // Si TIENE perfil completo y activo pero intenta ir a /register-profile, /profile-error o /account-disabled
+        if (isRegisteringProfile ||
+            state.matchedLocation == '/profile-error' ||
+            isAccountDisabledRoute) {
+          return (user.rol == 'ADMIN' || user.rol == 'SUPER_ADMIN' || user.isSuperAdmin)
               ? (kIsWeb ? '/admin' : '/driver')
               : '/driver';
         }
@@ -161,6 +172,10 @@ final appRouterProvider = Provider<GoRouter>((ref) {
       GoRoute(
         path: '/profile-error',
         builder: (context, state) => const _ProfileLoadErrorScreen(),
+      ),
+      GoRoute(
+        path: '/account-disabled',
+        builder: (context, state) => const _AccountDisabledScreen(),
       ),
       GoRoute(
         path: '/driver',
@@ -290,6 +305,73 @@ class _ProfileLoadErrorScreen extends ConsumerWidget {
                     label: const Text(
                       'Cerrar sesión',
                       style: TextStyle(color: Colors.redAccent),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// Pantalla de bloqueo visual para cuentas desactivadas o desvinculadas (`SEC-004`).
+class _AccountDisabledScreen extends ConsumerWidget {
+  const _AccountDisabledScreen();
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    return Scaffold(
+      backgroundColor: const Color(0xFF121212),
+      body: SafeArea(
+        child: Center(
+          child: Padding(
+            padding: const EdgeInsets.all(28),
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 420),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  const Icon(
+                    Icons.block_rounded,
+                    size: 64,
+                    color: Colors.redAccent,
+                  ),
+                  const SizedBox(height: 20),
+                  const Text(
+                    'Cuenta desactivada',
+                    textAlign: TextAlign.center,
+                    style: TextStyle(
+                      fontSize: 22,
+                      fontWeight: FontWeight.bold,
+                      color: Colors.white,
+                    ),
+                  ),
+                  const SizedBox(height: 10),
+                  const Text(
+                    'Tu cuenta se encuentra desactivada. Contacta al administrador de tu empresa.',
+                    textAlign: TextAlign.center,
+                    style: TextStyle(color: Colors.grey, fontSize: 14, height: 1.45),
+                  ),
+                  const SizedBox(height: 28),
+                  SizedBox(
+                    width: double.infinity,
+                    height: 50,
+                    child: ElevatedButton.icon(
+                      style: ElevatedButton.styleFrom(
+                        backgroundColor: Colors.redAccent,
+                        foregroundColor: Colors.white,
+                      ),
+                      onPressed: () async {
+                        await ref.read(authServiceProvider).signOut();
+                      },
+                      icon: const Icon(Icons.logout_rounded),
+                      label: const Text(
+                        'Cerrar sesión',
+                        style: TextStyle(fontWeight: FontWeight.bold),
+                      ),
                     ),
                   ),
                 ],

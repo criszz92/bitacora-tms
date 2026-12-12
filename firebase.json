@@ -10,6 +10,37 @@
       "**/.*",
       "**/node_modules/**"
     ],
+    "headers": [
+      {
+        "source": "**",
+        "headers": [
+          {
+            "key": "Strict-Transport-Security",
+            "value": "max-age=31536000; includeSubDomains"
+          },
+          {
+            "key": "X-Frame-Options",
+            "value": "DENY"
+          },
+          {
+            "key": "X-Content-Type-Options",
+            "value": "nosniff"
+          },
+          {
+            "key": "Referrer-Policy",
+            "value": "strict-origin-when-cross-origin"
+          },
+          {
+            "key": "Permissions-Policy",
+            "value": "camera=(self), microphone=(self), geolocation=(self)"
+          },
+          {
+            "key": "Content-Security-Policy",
+            "value": "default-src 'self'; script-src 'self' 'unsafe-inline' 'unsafe-eval' 'wasm-unsafe-eval' https://www.gstatic.com https://hst-api.wialon.com https://*.wialon.com https://*.wialon.us https://*.modogps.cl; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; img-src 'self' data: blob: https://tile.openstreetmap.org https://*.tile.openstreetmap.org https://server.arcgisonline.com https://tiles.openfreemap.org https://firebasestorage.googleapis.com https://*.googleusercontent.com; font-src 'self' data: https://fonts.gstatic.com https://www.gstatic.com; connect-src 'self' data: blob: https://www.gstatic.com https://*.googleapis.com https://identitytoolkit.googleapis.com https://securetoken.googleapis.com https://*.firebaseio.com wss://*.firebaseio.com https://*.firebaseapp.com https://tile.openstreetmap.org https://*.tile.openstreetmap.org https://server.arcgisonline.com https://tiles.openfreemap.org https://router.project-osrm.org https://routing.openstreetmap.de https://nominatim.openstreetmap.org https://api.open-meteo.com https://mindicador.cl https://api.groq.com https://hst-api.wialon.com https://*.wialon.com https://*.wialon.us https://*.modogps.cl; media-src 'self' data: blob: https://firebasestorage.googleapis.com; worker-src 'self' blob:; frame-ancestors 'none'; object-src 'none'; base-uri 'self';"
+          }
+        ]
+      }
+    ],
     "rewrites": [
       {
         "source": "**",

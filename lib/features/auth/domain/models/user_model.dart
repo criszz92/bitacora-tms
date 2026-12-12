@@ -42,13 +42,17 @@ class UserModel {
   final String tipoComision; // 'empresa' | 'porcentaje_personalizado' | 'sin_comision'
   final double? porcentajeComisionPersonalizado;
 
-  /// Determina si el usuario tiene privilegios de Usuario Maestro / SuperAdmin
-  bool get isSuperAdmin =>
-      rol == 'SUPER_ADMIN' ||
-      (rol == 'ADMIN' &&
-          (email.toLowerCase().contains('inostroza') ||
-              email.toLowerCase().contains('heirlog') ||
-              idEmpresa.toLowerCase() == 'heirlog'));
+  // Control de acceso y privilegio explícito (`SEC-001`, `SEC-004`)
+  final bool activo; // Default true para no bloquear cuentas vigentes sin el campo
+  final bool isSuperAdminFlag; // Mapea el campo booleano `isSuperAdmin` en Firestore (solo lectura cliente)
+
+  /// Determina si el usuario tiene privilegios de Usuario Maestro / SuperAdmin (`SEC-001`).
+  /// Evaluado exclusivamente por rol o bandera explícita del documento (sin email ni idEmpresa).
+  bool get isSuperAdmin => rol == 'SUPER_ADMIN' || isSuperAdminFlag == true;
+
+  /// Determina si la cuenta está habilitada para operar (`SEC-004`).
+  bool get isActiveAccount =>
+      activo && estadoLaboral.trim().toLowerCase() != 'desvinculado';
 
   UserModel({
     required this.uid,
@@ -78,6 +82,8 @@ class UserModel {
     this.motivoAusencia,
     this.tipoComision = 'empresa',
     this.porcentajeComisionPersonalizado,
+    this.activo = true,
+    this.isSuperAdminFlag = false,
   });
 
   factory UserModel.fromMap(Map<String, dynamic> map, String documentId) {
@@ -122,6 +128,8 @@ class UserModel {
           ? (map['tipoComision'] as String).trim()
           : 'empresa',
       porcentajeComisionPersonalizado: (map['porcentajeComisionPersonalizado'] as num?)?.toDouble(),
+      activo: map['activo'] is bool ? map['activo'] as bool : true,
+      isSuperAdminFlag: map['isSuperAdmin'] == true,
     );
   }
 
@@ -156,6 +164,7 @@ class UserModel {
       'tipoComision': tipoComision,
       'porcentajeComisionPersonalizado':
           tipoComision == 'porcentaje_personalizado' ? porcentajeComisionPersonalizado : null,
+      'activo': activo,
     };
   }
 
@@ -190,6 +199,8 @@ class UserModel {
     String? tipoComision,
     double? porcentajeComisionPersonalizado,
     bool clearPorcentajeComisionPersonalizado = false,
+    bool? activo,
+    bool? isSuperAdminFlag,
   }) {
     final nextTipoComision = tipoComision ?? this.tipoComision;
     return UserModel(
@@ -223,6 +234,8 @@ class UserModel {
           (clearPorcentajeComisionPersonalizado || nextTipoComision != 'porcentaje_personalizado')
               ? null
               : (porcentajeComisionPersonalizado ?? this.porcentajeComisionPersonalizado),
+      activo: activo ?? this.activo,
+      isSuperAdminFlag: isSuperAdminFlag ?? this.isSuperAdminFlag,
     );
   }
 
@@ -256,7 +269,9 @@ class UserModel {
         other.ausenciaHasta == ausenciaHasta &&
         other.motivoAusencia == motivoAusencia &&
         other.tipoComision == tipoComision &&
-        other.porcentajeComisionPersonalizado == porcentajeComisionPersonalizado;
+        other.porcentajeComisionPersonalizado == porcentajeComisionPersonalizado &&
+        other.activo == activo &&
+        other.isSuperAdminFlag == isSuperAdminFlag;
   }
 
   @override
@@ -292,5 +307,7 @@ class UserModel {
         motivoAusencia,
         tipoComision,
         porcentajeComisionPersonalizado,
+        activo,
+        isSuperAdminFlag,
       ]);
 }

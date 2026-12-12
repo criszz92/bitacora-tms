@@ -250,8 +250,9 @@ class CierreMensualService {
     return keys;
   }
 
+  static const String lockCollection = 'cierres_locks';
   static String docIdFor(String idEmpresa, String monthKey) => '${idEmpresa}_$monthKey';
-  static String lockDocIdFor(String idEmpresa) => '_lock_$idEmpresa';
+  static String lockDocIdFor(String idEmpresa) => idEmpresa;
   static String pendingPrefsKey(String idEmpresa) => 'pending_cierre_recalc_$idEmpresa';
 
   static bool isValidMonthKey(String? value) {
@@ -685,8 +686,7 @@ class CierreMensualService {
     required String idEmpresa,
     required Future<T> Function(String lockOwnerId) action,
   }) async {
-    // TODO(B02B): mover lock a colección cierres_locks/$idEmpresa al añadir su regla en firestore.rules
-    final lockRef = _db.collection('cierres_mensuales').doc(lockDocIdFor(idEmpresa));
+    final lockRef = _db.collection(lockCollection).doc(lockDocIdFor(idEmpresa));
     final lockOwnerId =
         '${DateTime.now().microsecondsSinceEpoch}_${math.Random().nextInt(1 << 30)}';
 
@@ -756,8 +756,7 @@ class CierreMensualService {
     bool markMigratedConfig = false,
     String? anchorToPersist,
   }) async {
-    // TODO(B02B): mover lock a colección cierres_locks/$idEmpresa al añadir su regla en firestore.rules
-    final lockRef = _db.collection('cierres_mensuales').doc(lockDocIdFor(idEmpresa));
+    final lockRef = _db.collection(lockCollection).doc(lockDocIdFor(idEmpresa));
     final lockSnap = await lockRef.get();
     if (!lockSnap.exists || lockSnap.data()?['lockOwnerId'] != lockOwnerId) {
       throw StateError('Lock inválido o expirado antes de confirmar cierres mensuales');

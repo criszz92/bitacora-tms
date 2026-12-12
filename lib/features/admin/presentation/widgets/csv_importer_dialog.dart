@@ -14,6 +14,9 @@ import 'admin_responsive_header.dart';
 /// 1. Peajes con tarifas por ejes
 /// 2. Clientes y Plantas operacionales
 class CsvImporterDialog extends ConsumerStatefulWidget {
+  static const int maxCsvFileBytes = 2 * 1024 * 1024; // 2 MB (SEC-028)
+  static const int maxCsvRows = 500; // 500 filas máximo (SEC-028)
+
   const CsvImporterDialog({super.key});
 
   @override
@@ -51,6 +54,28 @@ class _CsvImporterDialogState extends ConsumerState<CsvImporterDialog> with Sing
 
   @override
   Widget build(BuildContext context) {
+    final isSuperAdmin =
+        ref.watch(currentUserProfileProvider).value?.isSuperAdmin ?? false;
+    if (!isSuperAdmin) {
+      return AlertDialog(
+        backgroundColor: context.palette.bgSurface,
+        title: Text(
+          'Acceso restringido',
+          style: TextStyle(color: context.palette.textPrimary, fontWeight: FontWeight.bold),
+        ),
+        content: Text(
+          'El importador masivo de infraestructura global está reservado exclusivamente para SuperAdmin.',
+          style: TextStyle(color: context.palette.textSecondary, fontSize: 13),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(context).pop(),
+            child: const Text('Cerrar'),
+          ),
+        ],
+      );
+    }
+
     return Dialog(
       backgroundColor: context.palette.bgSurface,
       shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
@@ -438,12 +463,38 @@ class _CsvImporterDialogState extends ConsumerState<CsvImporterDialog> with Sing
       if (res == null || res.files.isEmpty || res.files.first.bytes == null) return;
 
       final file = res.files.first;
-      final content = utf8.decode(file.bytes!);
+      final bytes = file.bytes!;
+      if (bytes.length > CsvImporterDialog.maxCsvFileBytes) {
+        setState(() {
+          _parsedPeajes = [];
+          _peajesFileName = null;
+          _peajesError = 'El archivo supera el límite máximo permitido de 2 MB.';
+        });
+        return;
+      }
+
+      final content = utf8.decode(bytes);
       final lines = const LineSplitter().convert(content);
 
       if (lines.length <= 1) {
         setState(() => _peajesError = 'El archivo está vacío o no contiene filas.');
         return;
+      }
+
+      final firstLine = lines.first.toLowerCase();
+      final isTabular = firstLine.contains(',') && firstLine.contains('nombre');
+
+      if (isTabular) {
+        final nonEmptyDataRows = lines.skip(1).where((l) => l.trim().isNotEmpty).length;
+        if (nonEmptyDataRows > CsvImporterDialog.maxCsvRows) {
+          setState(() {
+            _parsedPeajes = [];
+            _peajesFileName = null;
+            _peajesError =
+                'El archivo contiene $nonEmptyDataRows filas y supera el máximo permitido de ${CsvImporterDialog.maxCsvRows} filas.';
+          });
+          return;
+        }
       }
 
       // Obtener peajes existentes en Firestore para evitar duplicados
@@ -458,10 +509,6 @@ class _CsvImporterDialogState extends ConsumerState<CsvImporterDialog> with Sing
 
       final parsed = <Map<String, dynamic>>[];
       int duplicates = 0;
-
-      // Detectar si el CSV viene en formato multilínea o tabular (por coma)
-      final firstLine = lines.first.toLowerCase();
-      final isTabular = firstLine.contains(',') && firstLine.contains('nombre');
 
       if (isTabular) {
         final headers = _parseCsvLine(lines.first).map((h) => h.trim().toLowerCase()).toList();
@@ -563,6 +610,16 @@ class _CsvImporterDialogState extends ConsumerState<CsvImporterDialog> with Sing
         }
       }
 
+      if (parsed.length > CsvImporterDialog.maxCsvRows) {
+        setState(() {
+          _parsedPeajes = [];
+          _peajesFileName = null;
+          _peajesError =
+              'El archivo supera el máximo permitido de ${CsvImporterDialog.maxCsvRows} filas (detectadas: ${parsed.length}).';
+        });
+        return;
+      }
+
       setState(() {
         _peajesFileName = file.name;
         _parsedPeajes = parsed;
@@ -642,11 +699,32 @@ class _CsvImporterDialogState extends ConsumerState<CsvImporterDialog> with Sing
       if (res == null || res.files.isEmpty || res.files.first.bytes == null) return;
 
       final file = res.files.first;
-      final content = utf8.decode(file.bytes!);
+      final bytes = file.bytes!;
+      if (bytes.length > CsvImporterDialog.maxCsvFileBytes) {
+        setState(() {
+          _parsedClientes = [];
+          _clientesFileName = null;
+          _clientesError = 'El archivo supera el límite máximo permitido de 2 MB.';
+        });
+        return;
+      }
+
+      final content = utf8.decode(bytes);
       final lines = const LineSplitter().convert(content);
 
       if (lines.length <= 1) {
         setState(() => _clientesError = 'El archivo está vacío.');
+        return;
+      }
+
+      final nonEmptyDataRows = lines.skip(1).where((l) => l.trim().isNotEmpty).length;
+      if (nonEmptyDataRows > CsvImporterDialog.maxCsvRows) {
+        setState(() {
+          _parsedClientes = [];
+          _clientesFileName = null;
+          _clientesError =
+              'El archivo contiene $nonEmptyDataRows filas y supera el máximo permitido de ${CsvImporterDialog.maxCsvRows} filas.';
+        });
         return;
       }
 
