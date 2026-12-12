@@ -66,9 +66,10 @@ final infraestructuraRepositoryProvider = Provider<InfraestructuraRepository>((r
   return InfraestructuraRepository();
 });
 
-final puntosInfraestructuraProvider = StreamProvider<List<PuntoInfraestructuraModel>>((ref) {
+/// Lectura cacheada una sola vez por sesión (invalidada explícitamente tras mutaciones CRUD/CSV).
+final puntosInfraestructuraProvider = FutureProvider<List<PuntoInfraestructuraModel>>((ref) {
   final repo = ref.watch(infraestructuraRepositoryProvider);
-  return repo.watchPuntos(soloActivos: true);
+  return repo.getPuntos(soloActivos: true);
 });
 
 final peajesProvider = Provider<List<PuntoInfraestructuraModel>>((ref) {

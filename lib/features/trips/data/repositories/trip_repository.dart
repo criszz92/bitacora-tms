@@ -335,6 +335,43 @@ class TripRepository {
     });
   }
 
+  /// Obtiene de forma puntual (`.get()`) cargas parciales de combustible del vehículo/empresa
+  /// desde [sinceDate] (o últimos 60 días si es `null`), acotadas a [limit] documentos.
+  /// Usa el índice existente `gastos (idEmpresa ASC, date ASC)` y filtra vehículo/tipo en memoria
+  /// al no existir índice compuesto `(idEmpresa, vehicleId, type, date)` en `firestore.indexes.json`.
+  Future<List<ExpenseModel>> getPartialFuelExpensesSince({
+    required String vehicleId,
+    String? vehiclePlate,
+    DateTime? sinceDate,
+    int limit = 30,
+  }) async {
+    if (currentEmpresaId.isEmpty) return const [];
+    final effectiveSince =
+        sinceDate ?? DateTime.now().subtract(const Duration(days: 60));
+    final sinceIso = effectiveSince.toIso8601String();
+
+    final snapshot = await _firestore
+        .collection('gastos')
+        .where('idEmpresa', isEqualTo: currentEmpresaId)
+        .where('date', isGreaterThan: sinceIso)
+        .orderBy('date', descending: false)
+        .limit(limit)
+        .get();
+
+    return snapshot.docs
+        .map((doc) => ExpenseModel.fromMap(doc.data(), doc.id))
+        .where((exp) =>
+            exp.type.toLowerCase() == 'combustible' &&
+            (exp.vehicleId == vehicleId ||
+                (vehiclePlate != null &&
+                    vehiclePlate.isNotEmpty &&
+                    exp.vehicleId == vehiclePlate)) &&
+            exp.destinoCombustible == 'CAMION' &&
+            !exp.isFullTank &&
+            exp.date.isAfter(effectiveSince))
+        .toList();
+  }
+
   // Guarda un gasto directamente en Firestore
   Future<void> addExpense(ExpenseModel expense) async {
     await _firestore.collection('gastos').doc(expense.id).set(expense.toMap());

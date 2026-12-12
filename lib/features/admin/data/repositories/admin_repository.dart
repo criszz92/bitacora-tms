@@ -37,20 +37,44 @@ class AdminRepository {
 
   // ─── VIAJES (KPIs) ─────────────────────────────────────────────────────────
 
-  /// Escucha TODOS los viajes de la empresa (para cálculo histórico y acumulado de F29)
-  Stream<List<TripModel>> watchAllTrips(String idEmpresa) {
+  /// Escucha viajes recientes de la empresa con límite defensivo (máx. [limit] docs).
+  /// Usa el índice compuesto `viajes (idEmpresa ASC, startDate DESC)`.
+  Stream<List<TripModel>> watchAllTrips(String idEmpresa, {int limit = 500}) {
     return _db
         .collection('viajes')
         .where('idEmpresa', isEqualTo: idEmpresa)
+        .orderBy('startDate', descending: true)
+        .limit(limit)
         .snapshots()
         .map((s) => s.docs.map((d) => TripModel.fromMap(d.data(), d.id)).toList());
   }
 
-  /// Escucha TODOS los gastos de la empresa (para cálculo histórico y acumulado de F29)
-  Stream<List<ExpenseModel>> watchAllExpenses(String idEmpresa) {
+  /// Obtiene viajes recientes de los últimos [days] días acotados a [limit] documentos
+  /// para construir la línea base de tarifas sin suscripción ilimitada.
+  /// Usa el índice compuesto `viajes (idEmpresa ASC, startDate DESC)`.
+  Future<List<TripModel>> getRecentTripsForBaseline(
+    String idEmpresa, {
+    int days = 90,
+    int limit = 200,
+  }) async {
+    final cutoffIso = DateTime.now().subtract(Duration(days: days)).toIso8601String();
+    final snap = await _db
+        .collection('viajes')
+        .where('idEmpresa', isEqualTo: idEmpresa)
+        .where('startDate', isGreaterThanOrEqualTo: cutoffIso)
+        .orderBy('startDate', descending: true)
+        .limit(limit)
+        .get();
+    return snap.docs.map((d) => TripModel.fromMap(d.data(), d.id)).toList();
+  }
+
+  /// Escucha gastos de la empresa con límite defensivo (máx. [limit] docs).
+  /// Sin `orderBy('date', descending: true)` porque `firestore.indexes.json` solo declara `(idEmpresa ASC, date ASC)`.
+  Stream<List<ExpenseModel>> watchAllExpenses(String idEmpresa, {int limit = 500}) {
     return _db
         .collection('gastos')
         .where('idEmpresa', isEqualTo: idEmpresa)
+        .limit(limit)
         .snapshots()
         .map((s) => s.docs.map((d) => ExpenseModel.fromMap(d.data(), d.id)).toList());
   }
@@ -292,14 +316,29 @@ class AdminRepository {
 
   // ─── VIÁTICOS (Admin panel) ─────────────────────────────────────────────────
 
-  /// Todas las rendiciones de la empresa ordenadas por fecha.
-  Stream<List<ViaticoModel>> watchAllViaticos(String idEmpresa) {
+  /// Rendiciones de la empresa ordenadas por fecha con límite defensivo (`PRF-012`).
+  /// Usa el índice compuesto `viaticos (idEmpresa ASC, creadoEn DESC)`.
+  Stream<List<ViaticoModel>> watchAllViaticos(String idEmpresa, {int limit = 200}) {
     return _db
         .collection('viaticos')
         .where('idEmpresa', isEqualTo: idEmpresa)
         .orderBy('creadoEn', descending: true)
+        .limit(limit)
         .snapshots()
         .map((s) => s.docs.map((d) => ViaticoModel.fromMap(d.data(), d.id)).toList());
+  }
+
+  /// Escucha únicamente el conteo de viáticos pendientes (máx. [limit]) para el badge lateral
+  /// sin suscribirse a todo el historial de rendiciones (`PRF-012`).
+  /// Consulta de solo igualdad: no requiere índice compuesto en Firestore.
+  Stream<int> watchPendingViaticosCount(String idEmpresa, {int limit = 100}) {
+    return _db
+        .collection('viaticos')
+        .where('idEmpresa', isEqualTo: idEmpresa)
+        .where('estado', isEqualTo: 'pendiente')
+        .limit(limit)
+        .snapshots()
+        .map((s) => s.docs.length);
   }
 
   /// Marca una rendición como pagada. El stream del conductor se actualiza en tiempo real.
@@ -317,19 +356,31 @@ class AdminRepository {
   }
 
   /// Obtiene los viajes asociados a un chofer en un rango de fechas.
-  Future<List<TripModel>> getTripsForViatico(String idEmpresa, String idChofer, DateTime start, DateTime end) async {
+  /// Usa el índice compuesto `viajes (idEmpresa ASC, idChofer ASC, startDate DESC)`
+  /// preservando exactamente la ventana efectiva `±1 día` (`CNT-015` se atiende en `B04B`).
+  Future<List<TripModel>> getTripsForViatico(
+    String idEmpresa,
+    String idChofer,
+    DateTime start,
+    DateTime end,
+  ) async {
+    final lowerBound = start.subtract(const Duration(days: 1));
+    final upperBound = end.add(const Duration(days: 1));
+
     final snapshot = await _db
         .collection('viajes')
         .where('idEmpresa', isEqualTo: idEmpresa)
         .where('idChofer', isEqualTo: idChofer)
+        .where('startDate', isGreaterThanOrEqualTo: lowerBound.toIso8601String())
+        .where('startDate', isLessThanOrEqualTo: upperBound.toIso8601String())
+        .orderBy('startDate', descending: true)
         .get();
 
     final trips = snapshot.docs.map((doc) => TripModel.fromMap(doc.data(), doc.id)).toList();
-    
-    // Filtrado local para coincidir exactamente con el rango (igual que en TripRepository)
+
+    // Filtrado local exacto (estrictamente > lowerBound y < upperBound) para preservar regla actual
     return trips.where((t) {
-      return t.startDate.isAfter(start.subtract(const Duration(days: 1))) && 
-             t.startDate.isBefore(end.add(const Duration(days: 1)));
+      return t.startDate.isAfter(lowerBound) && t.startDate.isBefore(upperBound);
     }).toList();
   }
 
@@ -460,11 +511,14 @@ class AdminRepository {
 
   // ─── INCIDENCIAS (Reportes de Choferes) ─────────────────────────────────────
 
-  Stream<List<IncidenciaModel>> watchIncidencias(String idEmpresa) {
+  /// Incidencias de la empresa ordenadas por fecha con límite defensivo (`PRF-012`).
+  /// Usa el índice compuesto `incidencias (idEmpresa ASC, fecha DESC)`.
+  Stream<List<IncidenciaModel>> watchIncidencias(String idEmpresa, {int limit = 200}) {
     return _db
         .collection('incidencias')
         .where('idEmpresa', isEqualTo: idEmpresa)
         .orderBy('fecha', descending: true)
+        .limit(limit)
         .snapshots()
         .map((s) => s.docs.map((d) => IncidenciaModel.fromMap(d.data(), d.id)).toList());
   }
@@ -696,11 +750,16 @@ class AdminRepository {
     await _db.collection('cotizaciones').doc(id).update({'estado': newStatus});
   }
 
-  Stream<List<CotizacionModel>> watchCotizaciones(String idEmpresa) {
+  /// Escucha cotizaciones recientes acotadas a [limit] documentos (`PRF-012`).
+  /// Usa el índice `cotizaciones (idEmpresa ASC, createdAt DESC)`.
+  /// El filtro `eliminada` se mantiene en Dart porque `(idEmpresa, eliminada, createdAt DESC)`
+  /// no está declarado en `firestore.indexes.json` (además el historial muestra anuladas).
+  Stream<List<CotizacionModel>> watchCotizaciones(String idEmpresa, {int limit = 50}) {
     return _db
         .collection('cotizaciones')
         .where('idEmpresa', isEqualTo: idEmpresa)
         .orderBy('createdAt', descending: true)
+        .limit(limit)
         .snapshots()
         .map((s) => s.docs.map((d) => CotizacionModel.fromMap(d.data(), d.id)).toList());
   }

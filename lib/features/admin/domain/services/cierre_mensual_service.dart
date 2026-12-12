@@ -97,6 +97,52 @@ class CierreMensualModel {
       viajesCount: (map['viajesCount'] as num?)?.toInt() ?? 0,
     );
   }
+
+  @override
+  bool operator ==(Object other) {
+    if (identical(this, other)) return true;
+    return other is CierreMensualModel &&
+        other.idEmpresa == idEmpresa &&
+        other.monthKey == monthKey &&
+        other.ivaDebito == ivaDebito &&
+        other.ivaCredito == ivaCredito &&
+        other.recuperacionIepd == recuperacionIepd &&
+        other.remanenteAnterior == remanenteAnterior &&
+        other.nuevoRemanenteFavor == nuevoRemanenteFavor &&
+        other.ppm == ppm &&
+        other.updatedAt == updatedAt &&
+        other.ingresosNetos == ingresosNetos &&
+        other.gastosNetos == gastosNetos &&
+        other.costosPersonal == costosPersonal &&
+        other.gastosBrutos == gastosBrutos &&
+        other.resultadoOperacional == resultadoOperacional &&
+        other.totalF29Pagar == totalF29Pagar &&
+        other.flujoCajaReal == flujoCajaReal &&
+        other.flujoCajaSinIva == flujoCajaSinIva &&
+        other.viajesCount == viajesCount;
+  }
+
+  @override
+  int get hashCode => Object.hash(
+        idEmpresa,
+        monthKey,
+        ivaDebito,
+        ivaCredito,
+        recuperacionIepd,
+        remanenteAnterior,
+        nuevoRemanenteFavor,
+        ppm,
+        updatedAt,
+        ingresosNetos,
+        gastosNetos,
+        costosPersonal,
+        gastosBrutos,
+        resultadoOperacional,
+        totalF29Pagar,
+        flujoCajaReal,
+        flujoCajaSinIva,
+        viajesCount,
+      );
 }
 
 class CierreBootstrapResult {
@@ -140,6 +186,7 @@ class CierreMensualService {
   static const int _maxOpsPerBatch = 450;
   static const Duration _lockTtl = Duration(seconds: 60);
   static const Duration _heartbeatInterval = Duration(seconds: 25);
+  static const Duration defaultDebounceDuration = Duration(seconds: 5);
 
   static final Map<String, Future<int>> _activeTasks = {};
   static final StreamController<CierreRecalcStatus> _statusController =
@@ -149,12 +196,26 @@ class CierreMensualService {
 
   final FirebaseFirestore _db;
   final DateTime Function() _nowProvider;
+  final Duration _debounceDuration;
+  final Map<String, Timer> _debounceTimers = {};
+  bool _disposed = false;
 
   CierreMensualService({
     FirebaseFirestore? firestore,
     DateTime Function()? nowProvider,
+    Duration debounceDuration = defaultDebounceDuration,
   })  : _db = firestore ?? FirebaseFirestore.instance,
-        _nowProvider = nowProvider ?? DateTime.now;
+        _nowProvider = nowProvider ?? DateTime.now,
+        _debounceDuration = debounceDuration;
+
+  /// Cancela cualquier recálculo pendiente en ventana de debounce.
+  void dispose() {
+    _disposed = true;
+    for (final timer in _debounceTimers.values) {
+      timer.cancel();
+    }
+    _debounceTimers.clear();
+  }
 
   static String monthKeyFromDate(DateTime d) =>
       '${d.year}-${d.month.toString().padLeft(2, '0')}';
@@ -199,6 +260,31 @@ class CierreMensualService {
     return regex.hasMatch(value.trim());
   }
 
+  /// Normaliza documentos de `cierres_mensuales` descartando todo ID que comience por `_lock_`.
+  static Map<String, CierreMensualModel> normalizeCierresDocs(
+    Iterable<MapEntry<String, Map<String, dynamic>>> docs,
+  ) {
+    final map = <String, CierreMensualModel>{};
+    for (final entry in docs) {
+      if (entry.key.startsWith('_lock_')) continue;
+      final cierre = CierreMensualModel.fromMap(entry.value);
+      if (cierre.monthKey.isNotEmpty) {
+        map[cierre.monthKey] = cierre;
+      }
+    }
+    return map;
+  }
+
+  /// Compara dos mapas de cierres por contenido real (para `.distinct(...)` en streams).
+  /// Evita que acquire/heartbeats/delete del lock `_lock_*` re-disparen `trendProvider`
+  /// ni `threeMonthsWindowProvider`.
+  static bool areCierresMapsEqual(
+    Map<String, CierreMensualModel> previous,
+    Map<String, CierreMensualModel> next,
+  ) {
+    return mapEquals(previous, next);
+  }
+
   /// Lee todos los cierres materializados de la empresa (excluyendo el documento de lock).
   Future<Map<String, CierreMensualModel>> getCierresMap(String idEmpresa) async {
     if (idEmpresa.isEmpty) return {};
@@ -206,15 +292,9 @@ class CierreMensualService {
         .collection('cierres_mensuales')
         .where('idEmpresa', isEqualTo: idEmpresa)
         .get();
-    final map = <String, CierreMensualModel>{};
-    for (final doc in snap.docs) {
-      if (doc.id.startsWith('_lock_')) continue;
-      final cierre = CierreMensualModel.fromMap(doc.data());
-      if (cierre.monthKey.isNotEmpty) {
-        map[cierre.monthKey] = cierre;
-      }
-    }
-    return map;
+    return normalizeCierresDocs(
+      snap.docs.map((doc) => MapEntry(doc.id, doc.data())),
+    );
   }
 
   Future<CierreMensualModel?> getCierre(String idEmpresa, String monthKey) async {
@@ -364,7 +444,19 @@ class CierreMensualService {
         : editedKey;
     await prefs.setString(key, targetKey);
 
-    unawaited(processPendingRecalculation(idEmpresa, onFinished: onFinished));
+    if (_disposed) return;
+
+    _debounceTimers.remove(idEmpresa)?.cancel();
+    if (_debounceDuration <= Duration.zero) {
+      unawaited(processPendingRecalculation(idEmpresa, onFinished: onFinished));
+      return;
+    }
+
+    _debounceTimers[idEmpresa] = Timer(_debounceDuration, () {
+      _debounceTimers.remove(idEmpresa);
+      if (_disposed) return;
+      unawaited(processPendingRecalculation(idEmpresa, onFinished: onFinished));
+    });
   }
 
   /// Verifica si existe una tarea pendiente en SharedPreferences y la ejecuta (útil al iniciar sesión admin o en tests).
@@ -373,6 +465,7 @@ class CierreMensualService {
     void Function(bool success, String? error)? onFinished,
   }) async {
     if (idEmpresa.isEmpty) return 0;
+    _debounceTimers.remove(idEmpresa)?.cancel();
     if (_activeTasks.containsKey(idEmpresa)) {
       return _activeTasks[idEmpresa]!;
     }
@@ -592,6 +685,7 @@ class CierreMensualService {
     required String idEmpresa,
     required Future<T> Function(String lockOwnerId) action,
   }) async {
+    // TODO(B02B): mover lock a colección cierres_locks/$idEmpresa al añadir su regla en firestore.rules
     final lockRef = _db.collection('cierres_mensuales').doc(lockDocIdFor(idEmpresa));
     final lockOwnerId =
         '${DateTime.now().microsecondsSinceEpoch}_${math.Random().nextInt(1 << 30)}';
@@ -662,6 +756,7 @@ class CierreMensualService {
     bool markMigratedConfig = false,
     String? anchorToPersist,
   }) async {
+    // TODO(B02B): mover lock a colección cierres_locks/$idEmpresa al añadir su regla en firestore.rules
     final lockRef = _db.collection('cierres_mensuales').doc(lockDocIdFor(idEmpresa));
     final lockSnap = await lockRef.get();
     if (!lockSnap.exists || lockSnap.data()?['lockOwnerId'] != lockOwnerId) {

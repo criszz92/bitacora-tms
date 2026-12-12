@@ -22,31 +22,41 @@ import '../../domain/models/analytics_models.dart';
 import '../../domain/services/tax_indicator_service.dart';
 import '../../domain/services/ai_analytic_service.dart';
 
+/// Stream que permanece en estado loading sin emitir datos falsos ni cerrarse mientras
+/// resuelve `currentUserProfileProvider` durante el cold-start.
+Stream<T> _pendingProfileStream<T>() => Stream<T>.multi((_) {});
+
 // Repositorio singleton del admin
 final adminRepositoryProvider = Provider<AdminRepository>((ref) {
-  return AdminRepository();
+  return AdminRepository(
+    cierreService: ref.watch(cierreMensualServiceProvider),
+  );
 });
 
 final cierreMensualServiceProvider = Provider<CierreMensualService>((ref) {
-  return CierreMensualService();
+  final service = CierreMensualService();
+  ref.onDispose(service.dispose);
+  return service;
 });
 
 final cierresMensualesProvider = StreamProvider<Map<String, CierreMensualModel>>((ref) {
-  final user = ref.watch(currentUserProfileProvider).value;
-  if (user == null || user.idEmpresa.isEmpty) return Stream.value({});
+  final userScope = ref.watch(
+    currentUserProfileProvider.select(
+      (u) => (isLoading: u.isLoading, idEmpresa: u.value?.idEmpresa ?? ''),
+    ),
+  );
+  if (userScope.isLoading && userScope.idEmpresa.isEmpty) {
+    return _pendingProfileStream<Map<String, CierreMensualModel>>();
+  }
+  if (userScope.idEmpresa.isEmpty) return Stream.value(const {});
   return FirebaseFirestore.instance
       .collection('cierres_mensuales')
-      .where('idEmpresa', isEqualTo: user.idEmpresa)
+      .where('idEmpresa', isEqualTo: userScope.idEmpresa)
       .snapshots()
-      .map((snap) {
-    final map = <String, CierreMensualModel>{};
-    for (final doc in snap.docs) {
-      if (doc.id.startsWith('_lock_')) continue;
-      final c = CierreMensualModel.fromMap(doc.data());
-      if (c.monthKey.isNotEmpty) map[c.monthKey] = c;
-    }
-    return map;
-  });
+      .map((snap) => CierreMensualService.normalizeCierresDocs(
+            snap.docs.map((d) => MapEntry(d.id, d.data())),
+          ))
+      .distinct(CierreMensualService.areCierresMapsEqual);
 });
 
 final aiAnalyticServiceProvider = Provider((ref) => AIAnalyticService());
@@ -162,66 +172,122 @@ final selectedVehicleProvider = NotifierProvider<SelectedVehicleNotifier, String
 // ─── STREAMS DE DATOS BASE ───────────────────────────────────────────────────
 
 final monthlyTripsProvider = StreamProvider<List<TripModel>>((ref) {
-  final user = ref.watch(currentUserProfileProvider).value;
+  final userScope = ref.watch(
+    currentUserProfileProvider.select(
+      (u) => (isLoading: u.isLoading, idEmpresa: u.value?.idEmpresa ?? ''),
+    ),
+  );
   final month = ref.watch(selectedMonthProvider);
-  if (user == null) return Stream.value([]);
-  return ref.read(adminRepositoryProvider).watchMonthlyTrips(user.idEmpresa, month);
+  if (userScope.isLoading && userScope.idEmpresa.isEmpty) {
+    return _pendingProfileStream<List<TripModel>>();
+  }
+  if (userScope.idEmpresa.isEmpty) return Stream.value(const <TripModel>[]);
+  return ref.read(adminRepositoryProvider).watchMonthlyTrips(userScope.idEmpresa, month);
 });
 
 final monthlyExpensesProvider = StreamProvider<List<ExpenseModel>>((ref) {
-  final user = ref.watch(currentUserProfileProvider).value;
+  final userScope = ref.watch(
+    currentUserProfileProvider.select(
+      (u) => (isLoading: u.isLoading, idEmpresa: u.value?.idEmpresa ?? ''),
+    ),
+  );
   final month = ref.watch(selectedMonthProvider);
-  if (user == null) return Stream.value([]);
-  return ref.read(adminRepositoryProvider).watchMonthlyExpenses(user.idEmpresa, month);
+  if (userScope.isLoading && userScope.idEmpresa.isEmpty) {
+    return _pendingProfileStream<List<ExpenseModel>>();
+  }
+  if (userScope.idEmpresa.isEmpty) return Stream.value(const <ExpenseModel>[]);
+  return ref.read(adminRepositoryProvider).watchMonthlyExpenses(userScope.idEmpresa, month);
 });
 
-final monthlyShiftsProvider = StreamProvider<List<ShiftModel>>((ref) {
-  final user = ref.watch(currentUserProfileProvider).value;
+final monthlyShiftsProvider = StreamProvider.autoDispose<List<ShiftModel>>((ref) {
+  final idEmpresa = ref.watch(
+    currentUserProfileProvider.select((u) => u.value?.idEmpresa ?? ''),
+  );
   final month = ref.watch(selectedMonthProvider);
-  if (user == null) return Stream.value([]);
-  return ref.read(adminRepositoryProvider).watchMonthlyShifts(user.idEmpresa, month);
+  if (idEmpresa.isEmpty) return Stream.value(const <ShiftModel>[]);
+  return ref.read(adminRepositoryProvider).watchMonthlyShifts(idEmpresa, month);
 });
 
-final allTripsProvider = StreamProvider<List<TripModel>>((ref) {
-  final user = ref.watch(currentUserProfileProvider).value;
-  if (user == null) return Stream.value([]);
-  return ref.read(adminRepositoryProvider).watchAllTrips(user.idEmpresa);
+final allTripsProvider = StreamProvider.autoDispose<List<TripModel>>((ref) {
+  final idEmpresa = ref.watch(
+    currentUserProfileProvider.select((u) => u.value?.idEmpresa ?? ''),
+  );
+  if (idEmpresa.isEmpty) return Stream.value(const <TripModel>[]);
+  return ref.read(adminRepositoryProvider).watchAllTrips(idEmpresa);
 });
 
-/// Línea base histórica consolidada de tarifas por ruta (ORIGEN ➔ CLIENTE ➔ DESTINO) para detección de fraude
-final routeTariffBaselineProvider = Provider<Map<String, RouteTariffStats>>((ref) {
-  final trips = ref.watch(allTripsProvider).value ?? ref.watch(monthlyTripsProvider).value ?? [];
+/// Línea base histórica acotada (últimos 90 días, máx. 200 viajes) de tarifas por ruta
+/// (ORIGEN ➔ CLIENTE ➔ DESTINO) para detección de fraude.
+final routeTariffBaselineProvider =
+    FutureProvider.autoDispose<Map<String, RouteTariffStats>>((ref) async {
+  final idEmpresa = ref.watch(
+    currentUserProfileProvider.select((u) => u.value?.idEmpresa ?? ''),
+  );
+  if (idEmpresa.isEmpty) return const <String, RouteTariffStats>{};
+  final trips = await ref
+      .read(adminRepositoryProvider)
+      .getRecentTripsForBaseline(idEmpresa, days: 90, limit: 200);
   return RouteTariffBaselineService.buildRouteBaseline(trips);
 });
 
-final allExpensesProvider = StreamProvider<List<ExpenseModel>>((ref) {
-  final user = ref.watch(currentUserProfileProvider).value;
-  if (user == null) return Stream.value([]);
-  return ref.read(adminRepositoryProvider).watchAllExpenses(user.idEmpresa);
+final allExpensesProvider = StreamProvider.autoDispose<List<ExpenseModel>>((ref) {
+  final idEmpresa = ref.watch(
+    currentUserProfileProvider.select((u) => u.value?.idEmpresa ?? ''),
+  );
+  if (idEmpresa.isEmpty) return Stream.value(const <ExpenseModel>[]);
+  return ref.read(adminRepositoryProvider).watchAllExpenses(idEmpresa);
 });
 
 final choferesProvider = StreamProvider<List<UserModel>>((ref) {
-  final user = ref.watch(currentUserProfileProvider).value;
-  if (user == null) return Stream.value([]);
-  return ref.read(adminRepositoryProvider).watchChoferes(user.idEmpresa);
+  final userScope = ref.watch(
+    currentUserProfileProvider.select(
+      (u) => (isLoading: u.isLoading, idEmpresa: u.value?.idEmpresa ?? ''),
+    ),
+  );
+  if (userScope.isLoading && userScope.idEmpresa.isEmpty) {
+    return _pendingProfileStream<List<UserModel>>();
+  }
+  if (userScope.idEmpresa.isEmpty) return Stream.value(const <UserModel>[]);
+  return ref.read(adminRepositoryProvider).watchChoferes(userScope.idEmpresa);
 });
 
 final adminVehiclesProvider = StreamProvider<List<VehicleModel>>((ref) {
-  final user = ref.watch(currentUserProfileProvider).value;
-  if (user == null) return Stream.value([]);
-  return ref.read(adminRepositoryProvider).watchVehicles(user.idEmpresa);
+  final userScope = ref.watch(
+    currentUserProfileProvider.select(
+      (u) => (isLoading: u.isLoading, idEmpresa: u.value?.idEmpresa ?? ''),
+    ),
+  );
+  if (userScope.isLoading && userScope.idEmpresa.isEmpty) {
+    return _pendingProfileStream<List<VehicleModel>>();
+  }
+  if (userScope.idEmpresa.isEmpty) return Stream.value(const <VehicleModel>[]);
+  return ref.read(adminRepositoryProvider).watchVehicles(userScope.idEmpresa);
 });
 
-final adminViaticosProvider = StreamProvider<List<ViaticoModel>>((ref) {
-  final user = ref.watch(currentUserProfileProvider).value;
-  if (user == null) return Stream.value([]);
-  return ref.read(adminRepositoryProvider).watchAllViaticos(user.idEmpresa);
+final adminViaticosProvider = StreamProvider.autoDispose<List<ViaticoModel>>((ref) {
+  final idEmpresa = ref.watch(
+    currentUserProfileProvider.select((u) => u.value?.idEmpresa ?? ''),
+  );
+  if (idEmpresa.isEmpty) return Stream.value(const <ViaticoModel>[]);
+  return ref.read(adminRepositoryProvider).watchAllViaticos(idEmpresa);
 });
 
-final adminIncidenciasProvider = StreamProvider<List<IncidenciaModel>>((ref) {
-  final user = ref.watch(currentUserProfileProvider).value;
-  if (user == null) return Stream.value([]);
-  return ref.read(adminRepositoryProvider).watchIncidencias(user.idEmpresa);
+/// Conteo acotado de viáticos pendientes para el badge lateral del Admin (`PRF-012`).
+/// Solo igualdad (`idEmpresa`, `estado`) con `.limit(100)`: no requiere índice compuesto.
+final pendingViaticosCountProvider = StreamProvider.autoDispose<int>((ref) {
+  final idEmpresa = ref.watch(
+    currentUserProfileProvider.select((u) => u.value?.idEmpresa ?? ''),
+  );
+  if (idEmpresa.isEmpty) return Stream.value(0);
+  return ref.read(adminRepositoryProvider).watchPendingViaticosCount(idEmpresa);
+});
+
+final adminIncidenciasProvider = StreamProvider.autoDispose<List<IncidenciaModel>>((ref) {
+  final idEmpresa = ref.watch(
+    currentUserProfileProvider.select((u) => u.value?.idEmpresa ?? ''),
+  );
+  if (idEmpresa.isEmpty) return Stream.value(const <IncidenciaModel>[]);
+  return ref.read(adminRepositoryProvider).watchIncidencias(idEmpresa);
 });
 
 // ─── STREAMS AUTO-DISPOSE DE DESPACHO CENTRAL Y CLIENTES ─────────────────────
@@ -271,9 +337,16 @@ final dispatchTripsProvider =
 // ─── CONFIGURACIÓN ───────────────────────────────────────────────────────────
 
 final companyConfigProvider = StreamProvider<CompanyConfigModel?>((ref) {
-  final user = ref.watch(currentUserProfileProvider).value;
-  if (user == null) return Stream.value(null);
-  return ref.read(adminRepositoryProvider).watchCompanyConfig(user.idEmpresa);
+  final userScope = ref.watch(
+    currentUserProfileProvider.select(
+      (u) => (isLoading: u.isLoading, idEmpresa: u.value?.idEmpresa ?? ''),
+    ),
+  );
+  if (userScope.isLoading && userScope.idEmpresa.isEmpty) {
+    return _pendingProfileStream<CompanyConfigModel?>();
+  }
+  if (userScope.idEmpresa.isEmpty) return Stream.value(null);
+  return ref.read(adminRepositoryProvider).watchCompanyConfig(userScope.idEmpresa);
 });
 
 /// Indica si los gastos fijos del mes seleccionado ya fueron aplicados.
@@ -323,17 +396,31 @@ class KpiData {
 
 /// Calcula el remanente inicial aplicable al mes seleccionado leyendo primero el cierre
 /// materializado del mes anterior y consultando Firestore solo para meses activos posteriores.
-final unclosedCarryoverProvider = FutureProvider<double>((ref) async {
-  final user = ref.watch(currentUserProfileProvider).value;
-  final config = ref.watch(companyConfigProvider).value ?? CompanyConfigModel(idEmpresa: '');
+/// Espera a que resuelvan los providers base para evitar cascadas durante el arranque en frío.
+final unclosedCarryoverProvider = FutureProvider.autoDispose<double>((ref) async {
+  final userScope = ref.watch(
+    currentUserProfileProvider.select(
+      (u) => (isLoading: u.isLoading, idEmpresa: u.value?.idEmpresa ?? ''),
+    ),
+  );
   final month = ref.watch(selectedMonthProvider);
-  final cierresMap = ref.watch(cierresMensualesProvider).value ?? {};
-  final choferes = ref.watch(choferesProvider).value ?? [];
-  final vehicles = (ref.watch(adminVehiclesProvider).value ?? []).where((v) => v.isTractocamion).toList();
-
-  if (user == null || user.idEmpresa.isEmpty) {
-    return config.remanenteCreditoFiscalAcumulado;
+  if (userScope.isLoading && userScope.idEmpresa.isEmpty) {
+    await ref.read(currentUserProfileProvider.future);
+    return 0.0;
   }
+  final idEmpresa = userScope.idEmpresa;
+  if (idEmpresa.isEmpty) {
+    return 0.0;
+  }
+
+  final (configRaw, cierresMap, choferes, allVehicles) = await (
+    ref.watch(companyConfigProvider.future),
+    ref.watch(cierresMensualesProvider.future),
+    ref.watch(choferesProvider.future),
+    ref.watch(adminVehiclesProvider.future),
+  ).wait;
+  final config = configRaw ?? CompanyConfigModel(idEmpresa: idEmpresa);
+  final vehicles = allVehicles.where((v) => v.isTractocamion).toList();
 
   final monthKey = CierreMensualService.monthKeyFromDate(month);
   final prevKey = CierreMensualService.previousMonthKey(monthKey);
@@ -379,8 +466,8 @@ final unclosedCarryoverProvider = FutureProvider<double>((ref) async {
   final activeMonths = CierreMensualService.monthsBetweenInclusive(startActiveKey, prevKey);
   for (final pKey in activeMonths) {
     final mDate = CierreMensualService.parseMonthKey(pKey);
-    final mTrips = await repo.getTripsForMonth(user.idEmpresa, mDate);
-    final mExpenses = await repo.getExpensesForMonth(user.idEmpresa, mDate);
+    final mTrips = await repo.getTripsForMonth(idEmpresa, mDate);
+    final mExpenses = await repo.getExpensesForMonth(idEmpresa, mDate);
     final pUtm = config.utmHistory[pKey] ?? config.valorUTM;
     final pDiesel = config.dieselHistory[pKey] ?? config.precioDieselNeto;
 
@@ -401,28 +488,56 @@ final unclosedCarryoverProvider = FutureProvider<double>((ref) async {
 });
 
 /// Ventana acotada a 3 meses para Informes Mensuales (sin leer todo el historial de Firestore).
-final threeMonthsWindowProvider = FutureProvider<
+/// Espera a que resuelvan los providers base y reutiliza los streams vivos del mes seleccionado.
+final threeMonthsWindowProvider = FutureProvider.autoDispose<
     ({
       List<TripModel> trips,
       List<ExpenseModel> expenses,
       double initialRemanente,
       Map<String, CierreMensualModel> cierres,
     })>((ref) async {
-  final user = ref.watch(currentUserProfileProvider).value;
+  final userScope = ref.watch(
+    currentUserProfileProvider.select(
+      (u) => (isLoading: u.isLoading, idEmpresa: u.value?.idEmpresa ?? ''),
+    ),
+  );
   final month = ref.watch(selectedMonthProvider);
-  final config = ref.watch(companyConfigProvider).value ?? CompanyConfigModel(idEmpresa: '');
-  final cierresMap = ref.watch(cierresMensualesProvider).value ?? {};
-  final choferes = ref.watch(choferesProvider).value ?? [];
-  final vehicles = (ref.watch(adminVehiclesProvider).value ?? []).where((v) => v.isTractocamion).toList();
-
-  if (user == null || user.idEmpresa.isEmpty) {
+  if (userScope.isLoading && userScope.idEmpresa.isEmpty) {
+    await ref.read(currentUserProfileProvider.future);
     return (
       trips: <TripModel>[],
       expenses: <ExpenseModel>[],
-      initialRemanente: config.remanenteCreditoFiscalAcumulado,
+      initialRemanente: 0.0,
       cierres: <String, CierreMensualModel>{},
     );
   }
+  final idEmpresa = userScope.idEmpresa;
+  if (idEmpresa.isEmpty) {
+    return (
+      trips: <TripModel>[],
+      expenses: <ExpenseModel>[],
+      initialRemanente: 0.0,
+      cierres: <String, CierreMensualModel>{},
+    );
+  }
+
+  final (
+    configRaw,
+    cierresMap,
+    choferes,
+    allVehicles,
+    selectedMonthTrips,
+    selectedMonthExpenses,
+  ) = await (
+    ref.watch(companyConfigProvider.future),
+    ref.watch(cierresMensualesProvider.future),
+    ref.watch(choferesProvider.future),
+    ref.watch(adminVehiclesProvider.future),
+    ref.watch(monthlyTripsProvider.future),
+    ref.watch(monthlyExpensesProvider.future),
+  ).wait;
+  final config = configRaw ?? CompanyConfigModel(idEmpresa: idEmpresa);
+  final vehicles = allVehicles.where((v) => v.isTractocamion).toList();
 
   final startWindowMonth = DateTime(month.year, month.month - 2, 1);
   final startWindowKey = CierreMensualService.monthKeyFromDate(startWindowMonth);
@@ -448,8 +563,8 @@ final threeMonthsWindowProvider = FutureProvider<
       final repo = ref.read(adminRepositoryProvider);
       for (final pKey in CierreMensualService.monthsBetweenInclusive(scanStart, beforeWindowKey)) {
         final mDate = CierreMensualService.parseMonthKey(pKey);
-        final mTrips = await repo.getTripsForMonth(user.idEmpresa, mDate);
-        final mExpenses = await repo.getExpensesForMonth(user.idEmpresa, mDate);
+        final mTrips = await repo.getTripsForMonth(idEmpresa, mDate);
+        final mExpenses = await repo.getExpensesForMonth(idEmpresa, mDate);
         final summary = ChileanFinancialCalculator.calculateCompanySummary(
           allDrivers: choferes,
           monthlyTrips: mTrips,
@@ -470,8 +585,14 @@ final threeMonthsWindowProvider = FutureProvider<
   final List<ExpenseModel> windowExpenses = [];
   for (int i = 2; i >= 0; i--) {
     final m = DateTime(month.year, month.month - i, 1);
-    windowTrips.addAll(await repo.getTripsForMonth(user.idEmpresa, m));
-    windowExpenses.addAll(await repo.getExpensesForMonth(user.idEmpresa, m));
+    if (i == 0) {
+      // Reutilizar streams vivos del mes seleccionado sin repetir .get()
+      windowTrips.addAll(selectedMonthTrips);
+      windowExpenses.addAll(selectedMonthExpenses);
+    } else {
+      windowTrips.addAll(await repo.getTripsForMonth(idEmpresa, m));
+      windowExpenses.addAll(await repo.getExpensesForMonth(idEmpresa, m));
+    }
   }
 
   return (
@@ -489,13 +610,13 @@ final financialSummaryProvider = Provider<AsyncValue<Map<String, double>>>((ref)
   final config = ref.watch(companyConfigProvider).value ?? CompanyConfigModel(idEmpresa: '');
   final selectedVehicleId = ref.watch(selectedVehicleProvider);
   final month = ref.watch(selectedMonthProvider);
-  
+
   // Gatillamos la sincronización en segundo plano (si falta la UTM)
   ref.watch(utmSyncProvider);
 
   final vehicles = (ref.watch(adminVehiclesProvider).value ?? []).where((v) => v.isTractocamion).toList();
-  final cierresMap = ref.watch(cierresMensualesProvider).value ?? {};
-  final carryoverAsync = ref.watch(unclosedCarryoverProvider);
+  final cierresAsync = ref.watch(cierresMensualesProvider);
+  final cierresMap = cierresAsync.value ?? {};
 
   // Normalización bidireccional de camión para métricas financieras
   final matchedVehicleObj = vehicles.where((v) => v.id == selectedVehicleId || v.patente == selectedVehicleId).firstOrNull;
@@ -517,10 +638,17 @@ final financialSummaryProvider = Provider<AsyncValue<Map<String, double>>>((ref)
   final utmValue = config.utmHistory[monthKey];
   final dieselValue = config.getDieselManualForMonth(monthKey);
 
-  // Prioridad Spark: usar cierre materializado del mes previo si existe, si no carryover acotado
-  final double remanenteAcumuladoMes = cierresMap.containsKey(prevMonthKey)
-      ? cierresMap[prevMonthKey]!.nuevoRemanenteFavor
-      : (carryoverAsync.value ?? config.remanenteCreditoFiscalAcumulado);
+  // Prioridad Spark: usar cierre materializado del mes previo si existe.
+  // Solo observar unclosedCarryoverProvider cuando cierresMensuales ya resolvió y falta prevMonthKey.
+  final double remanenteAcumuladoMes;
+  if (cierresMap.containsKey(prevMonthKey)) {
+    remanenteAcumuladoMes = cierresMap[prevMonthKey]!.nuevoRemanenteFavor;
+  } else if (cierresAsync.isLoading) {
+    remanenteAcumuladoMes = config.remanenteCreditoFiscalAcumulado;
+  } else {
+    final carryoverAsync = ref.watch(unclosedCarryoverProvider);
+    remanenteAcumuladoMes = carryoverAsync.value ?? config.remanenteCreditoFiscalAcumulado;
+  }
 
   final summary = ChileanFinancialCalculator.calculateCompanySummary(
     allDrivers: choferes,
@@ -607,20 +735,59 @@ final routeProfitabilityProvider = Provider<AsyncValue<List<RouteProfitability>>
   return AsyncValue.data(results);
 });
 
-final trendProvider = FutureProvider<List<TrendData>>((ref) async {
-  final user = ref.watch(currentUserProfileProvider).value;
-  if (user == null) return [];
-  final repo = ref.read(adminRepositoryProvider);
-  final cierresMap = ref.watch(cierresMensualesProvider).value ?? {};
+final trendProvider = FutureProvider.autoDispose<List<TrendData>>((ref) async {
+  final userScope = ref.watch(
+    currentUserProfileProvider.select(
+      (u) => (isLoading: u.isLoading, idEmpresa: u.value?.idEmpresa ?? ''),
+    ),
+  );
+  if (userScope.isLoading && userScope.idEmpresa.isEmpty) {
+    await ref.read(currentUserProfileProvider.future);
+    return const <TrendData>[];
+  }
+  final idEmpresa = userScope.idEmpresa;
+  if (idEmpresa.isEmpty) return const <TrendData>[];
+
+  final selectedMonth = ref.watch(selectedMonthProvider);
+  final selectedMonthKey = CierreMensualService.monthKeyFromDate(selectedMonth);
   final now = DateTime.now();
+  final windowMonths = List<DateTime>.generate(
+    6,
+    (idx) => DateTime(now.year, now.month - (5 - idx), 1),
+  );
+  final selectedInWindow = windowMonths.any(
+    (m) => CierreMensualService.monthKeyFromDate(m) == selectedMonthKey,
+  );
+
+  final configFuture = ref.watch(companyConfigProvider.future);
+  final cierresFuture = ref.watch(cierresMensualesProvider.future);
+  final choferesFuture = ref.watch(choferesProvider.future);
+  final vehiclesFuture = ref.watch(adminVehiclesProvider.future);
+  final liveTripsFuture =
+      selectedInWindow ? ref.watch(monthlyTripsProvider.future) : null;
+  final liveExpensesFuture =
+      selectedInWindow ? ref.watch(monthlyExpensesProvider.future) : null;
+
+  final (configRaw, cierresMap, choferes, allVehicles) = await (
+    configFuture,
+    cierresFuture,
+    choferesFuture,
+    vehiclesFuture,
+  ).wait;
+  final List<TripModel>? liveSelectedTrips =
+      liveTripsFuture != null ? await liveTripsFuture : null;
+  final List<ExpenseModel>? liveSelectedExpenses =
+      liveExpensesFuture != null ? await liveExpensesFuture : null;
+
+  final config = configRaw ?? CompanyConfigModel(idEmpresa: idEmpresa);
+  final vehicles = allVehicles.where((v) => v.isTractocamion).toList();
+  final repo = ref.read(adminRepositoryProvider);
   final results = <TrendData>[];
-  final choferes = ref.read(choferesProvider).value ?? [];
-  final config = ref.read(companyConfigProvider).value ?? CompanyConfigModel(idEmpresa: user.idEmpresa);
-  final months = ['Ene','Feb','Mar','Abr','May','Jun','Jul','Ago','Sep','Oct','Nov','Dic'];
+  final months = ['Ene', 'Feb', 'Mar', 'Abr', 'May', 'Jun', 'Jul', 'Ago', 'Sep', 'Oct', 'Nov', 'Dic'];
 
   for (int i = 5; i >= 0; i--) {
     final month = DateTime(now.year, now.month - i, 1);
-    final monthKey = "${month.year}-${month.month.toString().padLeft(2, '0')}";
+    final monthKey = CierreMensualService.monthKeyFromDate(month);
     final cierre = cierresMap[monthKey];
 
     if (cierre != null && i > 0) {
@@ -633,24 +800,35 @@ final trendProvider = FutureProvider<List<TrendData>>((ref) async {
       continue;
     }
 
-    final trips = await repo.getTripsForMonth(user.idEmpresa, month);
-    final expenses = await repo.getExpensesForMonth(user.idEmpresa, month);
+    final List<TripModel> trips;
+    final List<ExpenseModel> expenses;
+    if (monthKey == selectedMonthKey &&
+        liveSelectedTrips != null &&
+        liveSelectedExpenses != null) {
+      // Reutilizar streams vivos del mes seleccionado sin repetir .get()
+      trips = liveSelectedTrips;
+      expenses = liveSelectedExpenses;
+    } else {
+      trips = await repo.getTripsForMonth(idEmpresa, month);
+      expenses = await repo.getExpensesForMonth(idEmpresa, month);
+    }
+
     final utmValue = config.utmHistory[monthKey];
     final dieselValue = config.getDieselManualForMonth(monthKey);
 
     final summary = ChileanFinancialCalculator.calculateCompanySummary(
-      allDrivers: choferes, 
-      monthlyTrips: trips, 
-      directExpenses: expenses, 
+      allDrivers: choferes,
+      monthlyTrips: trips,
+      directExpenses: expenses,
       config: config,
-      vehicles: (ref.read(adminVehiclesProvider).value ?? []).where((v) => v.isTractocamion).toList(),
+      vehicles: vehicles,
       customUtmValue: utmValue,
       customDieselValue: dieselValue,
     );
-    
+
     results.add(TrendData(
-      label: months[month.month - 1], 
-      ingresos: summary['ingresosNetos'] ?? 0, 
+      label: months[month.month - 1],
+      ingresos: summary['ingresosNetos'] ?? 0,
       gastos: summary['gastosBrutos'] ?? 0,
       margen: summary['resultadoOperacional'] ?? 0,
     ));
@@ -660,12 +838,38 @@ final trendProvider = FutureProvider<List<TrendData>>((ref) async {
 
 // ─── LIQUIDACIONES ──────────────────────────────────────────────────────────
 
-final liquidacionesProvider = StreamProvider.autoDispose<List<LiquidacionModel>>((ref) {
-  final user = ref.watch(currentUserProfileProvider).value;
+/// Filtra en memoria las liquidaciones por [vehicleId] sin mutar la lista base (`PRF-012`).
+List<LiquidacionModel> filterLiquidacionesByVehicle(
+  List<LiquidacionModel> liquidaciones,
+  String? vehicleId,
+) {
+  if (vehicleId == null || vehicleId.isEmpty) {
+    return List<LiquidacionModel>.unmodifiable(liquidaciones);
+  }
+  return liquidaciones
+      .where((liq) => liq.detalleCruce?.any((d) => d['vehicleId'] == vehicleId) ?? false)
+      .toList();
+}
+
+/// Stream mensual de liquidaciones desacoplado de `selectedVehicleProvider` (`PRF-012`).
+/// Cambiar de vehículo ya no destruye ni re-abre el stream de Firestore.
+final monthlyLiquidacionesProvider =
+    StreamProvider.autoDispose<List<LiquidacionModel>>((ref) {
+  final idEmpresa = ref.watch(
+    currentUserProfileProvider.select((u) => u.value?.idEmpresa ?? ''),
+  );
   final month = ref.watch(selectedMonthProvider);
+  if (idEmpresa.isEmpty) return Stream.value(const <LiquidacionModel>[]);
+  return ref.read(adminRepositoryProvider).watchLiquidaciones(idEmpresa, month: month);
+});
+
+final liquidacionesProvider =
+    Provider.autoDispose<AsyncValue<List<LiquidacionModel>>>((ref) {
+  final baseAsync = ref.watch(monthlyLiquidacionesProvider);
   final vehicleId = ref.watch(selectedVehicleProvider);
-  if (user == null) return const Stream.empty();
-  return ref.read(adminRepositoryProvider).watchLiquidaciones(user.idEmpresa, month: month, vehicleId: vehicleId);
+  return baseAsync.whenData(
+    (list) => filterLiquidacionesByVehicle(list, vehicleId),
+  );
 });
 
 // ─── CONCILIACIÓN ZIYU ───────────────────────────────────────────────────────

@@ -8,6 +8,7 @@ import 'package:bitacora/features/auth/presentation/providers/auth_provider.dart
 import 'package:bitacora/features/admin/presentation/providers/admin_provider.dart';
 import 'package:bitacora/features/admin/domain/models/company_config_model.dart';
 import 'package:bitacora/features/trips/domain/models/trip_model.dart';
+import 'package:bitacora/features/trips/domain/models/vehicle_model.dart';
 import 'package:bitacora/features/auth/domain/models/user_model.dart';
 import 'package:bitacora/features/trips/presentation/providers/trip_provider.dart';
 import 'package:bitacora/core/utils/pdf_generator.dart';
@@ -24,15 +25,43 @@ class MonthlySummaryScreen extends ConsumerStatefulWidget {
 
 class _MonthlySummaryScreenState extends ConsumerState<MonthlySummaryScreen> {
   DateTime _selectedMonth = DateTime(DateTime.now().year, DateTime.now().month, 1);
+  Future<List<TripModel>>? _monthlyTripsFuture;
+  String? _monthlyTripsKey;
+
+  @override
+  void initState() {
+    super.initState();
+    final initialEmpresa = ref.read(currentUserProfileProvider).value?.idEmpresa ?? '';
+    if (initialEmpresa.isNotEmpty) {
+      _getOrCreateMonthlyTripsFuture(initialEmpresa);
+    }
+  }
+
+  Future<List<TripModel>> _getOrCreateMonthlyTripsFuture(String idEmpresa) {
+    final key = '$idEmpresa|${_selectedMonth.year}-${_selectedMonth.month}';
+    if (_monthlyTripsFuture == null || _monthlyTripsKey != key) {
+      _monthlyTripsKey = key;
+      _monthlyTripsFuture = idEmpresa.isEmpty
+          ? Future.value(const <TripModel>[])
+          : ref.read(adminRepositoryProvider).getTripsForMonth(idEmpresa, _selectedMonth);
+    }
+    return _monthlyTripsFuture!;
+  }
+
+  void _invalidateMonthlyTripsFuture() {
+    _monthlyTripsFuture = null;
+    _monthlyTripsKey = null;
+  }
 
   @override
   Widget build(BuildContext context) {
     final currentUserId = widget.userId ?? ref.watch(currentUserProfileProvider).value?.uid;
     if (currentUserId == null) return const Scaffold(body: Center(child: CircularProgressIndicator()));
 
-    // Necesitamos: Config de Empresa, Datos del Conductor, Viajes del Mes
+    // Necesitamos: Config de Empresa, Datos del Conductor, Vehículos y Viajes del Mes
     final configAsync = ref.watch(companyConfigProvider);
     final driversAsync = ref.watch(choferesProvider);
+    final vehicles = ref.watch(vehiclesProvider).value ?? const <VehicleModel>[];
     
     return Scaffold(
       backgroundColor: AppColors.background,
@@ -56,9 +85,10 @@ class _MonthlySummaryScreenState extends ConsumerState<MonthlySummaryScreen> {
           error: (e, s) => Center(child: Text('Error: $e', style: const TextStyle(color: Colors.red))),
           data: (drivers) {
             final driver = drivers.firstWhere((d) => d.uid == currentUserId, orElse: () => UserModel(uid: '', nombre: 'Desconocido', email: '', rol: 'CHOFER', idEmpresa: ''));
+            final monthlyTripsFuture = _getOrCreateMonthlyTripsFuture(driver.idEmpresa);
             
             return FutureBuilder<List<TripModel>>(
-              future: ref.read(adminRepositoryProvider).getTripsForMonth(driver.idEmpresa, _selectedMonth),
+              future: monthlyTripsFuture,
               builder: (context, snapshot) {
                 if (!snapshot.hasData) return const Center(child: CircularProgressIndicator(color: AppColors.primary));
                 
@@ -195,7 +225,13 @@ class _MonthlySummaryScreenState extends ConsumerState<MonthlySummaryScreen> {
                       
                       ...trips.map((t) {
                         final isPrimary = primaryTripIds.contains(t.id);
-                        return _tripItem(t, config ?? CompanyConfigModel(idEmpresa: driver.idEmpresa), driver, isPrimary: isPrimary);
+                        return _tripItem(
+                          t,
+                          config ?? CompanyConfigModel(idEmpresa: driver.idEmpresa),
+                          driver,
+                          vehicles: vehicles,
+                          isPrimary: isPrimary,
+                        );
                       }),
                       
                       const SizedBox(height: 40),
@@ -445,7 +481,13 @@ class _MonthlySummaryScreenState extends ConsumerState<MonthlySummaryScreen> {
     );
   }
 
-  Widget _tripItem(TripModel t, CompanyConfigModel config, UserModel driver, {bool isPrimary = true}) {
+  Widget _tripItem(
+    TripModel t,
+    CompanyConfigModel config,
+    UserModel driver, {
+    required List<VehicleModel> vehicles,
+    bool isPrimary = true,
+  }) {
     final km = t.totalKm ?? 0;
     final isLong = km >= config.umbralKilometrosViatico;
     final viatico = isLong ? (driver.montoViaticoLargo ?? 10000) : (driver.montoViaticoLocal ?? 6500);
@@ -453,8 +495,7 @@ class _MonthlySummaryScreenState extends ConsumerState<MonthlySummaryScreen> {
     final hasFreight = t.isOperativo && t.value > 0;
     final dateFormatted = DateFormat('EEE dd/MM', 'es_CL').format(t.startDate);
 
-    // Resolución limpia de Patente: si vehicleId es un ID de Firestore (ej: VEH-178...), busca la patente real en vehiclesProvider
-    final vehicles = ref.watch(vehiclesProvider).value ?? [];
+    // Resolución limpia de Patente usando la lista de vehículos ya observada en el padre (`PRF-011`)
     String displayPlate = '';
     if (t.vehicleId != null && t.vehicleId!.isNotEmpty) {
       final rawVid = t.vehicleId!.trim();
@@ -1050,7 +1091,9 @@ class _MonthlySummaryScreenState extends ConsumerState<MonthlySummaryScreen> {
               );
 
               if (ctx.mounted) Navigator.pop(ctx);
-              setState(() {}); // Refresca el resumen mensual
+              setState(() {
+                _invalidateMonthlyTripsFuture();
+              }); // Refresca el resumen mensual
 
               if (context.mounted) {
                 ScaffoldMessenger.of(context).showSnackBar(
@@ -1081,7 +1124,13 @@ class _MonthlySummaryScreenState extends ConsumerState<MonthlySummaryScreen> {
       helpText: 'Selecciona el mes',
     );
     if (picked != null) {
-      setState(() => _selectedMonth = DateTime(picked.year, picked.month, 1));
+      final nextMonth = DateTime(picked.year, picked.month, 1);
+      if (nextMonth != _selectedMonth) {
+        setState(() {
+          _selectedMonth = nextMonth;
+          _invalidateMonthlyTripsFuture();
+        });
+      }
     }
   }
 

@@ -604,6 +604,7 @@ class _CsvImporterDialogState extends ConsumerState<CsvImporterDialog> with Sing
         );
         await repo.guardarPunto(punto);
       }
+      ref.invalidate(puntosInfraestructuraProvider);
 
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
@@ -718,6 +719,7 @@ class _CsvImporterDialogState extends ConsumerState<CsvImporterDialog> with Sing
         );
         await repo.guardarPunto(punto);
       }
+      ref.invalidate(puntosInfraestructuraProvider);
 
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(

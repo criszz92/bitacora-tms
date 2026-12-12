@@ -743,7 +743,7 @@ class KpiDashboardView extends ConsumerWidget {
   // --- LISTAS Y DIÁLOGOS DE MÁXIMA ESTABILIDAD Y SEGURIDAD NUMÉRICA ---
 
   Widget _buildTripsList(List<TripModel> trips, BuildContext context, WidgetRef ref, List<VehicleModel> vehicles) {
-    final baseline = ref.watch(routeTariffBaselineProvider);
+    final baseline = ref.watch(routeTariffBaselineProvider).value ?? const {};
     return Column(children: trips.map<Widget>((t) {
       final vehicle = vehicles.firstWhere(
         (v) => v.id == t.vehicleId || v.patente == t.vehicleId, 
@@ -1138,6 +1138,15 @@ class KpiDashboardView extends ConsumerWidget {
       fuelExpenses: expenses,
       config: config,
     );
+    // Memoizar el Future de Wialon/ModoGPS fuera de StatefulBuilder (`PRF-011`)
+    final Future<GpsHistoricalTrip?> gpsHistoryFuture = targetPlate.isEmpty
+        ? Future.value(null)
+        : modoGps.fetchTripInterval(
+            plate: targetPlate,
+            startTime: startTime,
+            endTime: endTime,
+            idEmpresa: t.idEmpresa,
+          );
 
     showDialog(context: context, builder: (ctx) => Dialog(
       backgroundColor: context.palette.bgSurface,
@@ -1192,7 +1201,7 @@ class KpiDashboardView extends ConsumerWidget {
                           const SizedBox(height: 14),
                           _buildNumericField(valueCtrl, 'Valor Base (\$)'),
                           Builder(builder: (_) {
-                            final baseline = ref.read(routeTariffBaselineProvider);
+                            final baseline = ref.read(routeTariffBaselineProvider).value ?? const {};
                             final anomaly = baseline.evaluateTariff(
                               origin: originCtrl.text,
                               client: clientCtrl.text,
@@ -1263,14 +1272,7 @@ class KpiDashboardView extends ConsumerWidget {
                         border: Border.all(color: context.palette.borderSubtle),
                       ),
                       child: FutureBuilder<GpsHistoricalTrip?>(
-                        future: targetPlate.isEmpty
-                            ? Future.value(null)
-                            : modoGps.fetchTripInterval(
-                                plate: targetPlate,
-                                startTime: startTime,
-                                endTime: endTime,
-                                idEmpresa: t.idEmpresa,
-                              ),
+                        future: gpsHistoryFuture,
                         builder: (context, snapshot) {
                           if (snapshot.connectionState == ConnectionState.waiting) {
                             return Center(

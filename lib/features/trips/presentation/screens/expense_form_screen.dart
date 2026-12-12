@@ -162,18 +162,20 @@ class _ExpenseFormScreenState extends ConsumerState<ExpenseFormScreen> {
               : null;
 
           // Sumar cargas intermedias ocurridas entre el último Full Tank y este Full Tank
-          if (matchedVehicle.ultimoLlenadoFecha != null) {
-            final allExpenses = ref.read(allExpensesProvider).value ??
-                ref.read(monthlyExpensesProvider).value ?? [];
-            for (final exp in allExpenses) {
-              if (exp.type.toLowerCase() == 'combustible' &&
-                  (exp.vehicleId == matchedVehicle.id || exp.vehicleId == matchedVehicle.patente) &&
-                  exp.destinoCombustible == 'CAMION' &&
-                  !exp.isFullTank &&
-                  exp.date.isAfter(matchedVehicle.ultimoLlenadoFecha!)) {
-                intermediateLiters += (exp.litros ?? 0.0);
-              }
+          try {
+            final partialFills = await ref
+                .read(tripRepositoryProvider)
+                .getPartialFuelExpensesSince(
+                  vehicleId: matchedVehicle.id,
+                  vehiclePlate: matchedVehicle.patente,
+                  sinceDate: matchedVehicle.ultimoLlenadoFecha,
+                  limit: 30,
+                );
+            for (final exp in partialFills) {
+              intermediateLiters += (exp.litros ?? 0.0);
             }
+          } catch (_) {
+            // Si falla la consulta puntual (ej. sin conexión), no bloquear el registro del gasto
           }
 
           final totalLiters = intermediateLiters + (litrosValue ?? 0.0);

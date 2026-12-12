@@ -265,9 +265,8 @@ class _AdminDashboardScreenState extends ConsumerState<AdminDashboardScreen> {
       WidgetsBinding.instance.addPostFrameCallback((_) => _runCierreStartupFlow());
     }
 
-    // Badge de pendientes para el ítem de viáticos
-    final viaticosAsync = ref.watch(adminViaticosProvider);
-    final pendientesCount = viaticosAsync.value?.where((v) => v.isPendiente).length ?? 0;
+    // Badge acotado de pendientes para el ítem de viáticos (sin suscripción al historial completo)
+    final pendientesCount = ref.watch(pendingViaticosCountProvider).value ?? 0;
     // Alertas de documentos de flota próximos a vencer (30 días)
     final vehiclesAsync = ref.watch(adminVehiclesProvider);
     final vehicles = vehiclesAsync.value ?? [];
@@ -499,6 +498,21 @@ class _AdminDashboardScreenState extends ConsumerState<AdminDashboardScreen> {
     );
   }
 
+  void _handleOpenControlTower() {
+    final targetPlate = ref.read(selectedControlTowerPlateProvider);
+    setState(() => _selectedIndex = 2);
+    if (targetPlate != null && targetPlate.trim().isNotEmpty) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted) return;
+        ref.read(selectedControlTowerPlateProvider.notifier).state = null;
+        Future.delayed(const Duration(milliseconds: 350), () {
+          if (!mounted || _selectedIndex != 2) return;
+          ref.read(selectedControlTowerPlateProvider.notifier).state = targetPlate;
+        });
+      });
+    }
+  }
+
   Widget _buildMainContent() {
     return _buildActiveView(_selectedIndex.clamp(0, 17));
   }
@@ -509,20 +523,7 @@ class _AdminDashboardScreenState extends ConsumerState<AdminDashboardScreen> {
         return const KpiDashboardView();
       case 1:
         return DispatchCentralView(
-          onOpenControlTower: () {
-            final targetPlate = ref.read(selectedControlTowerPlateProvider);
-            setState(() => _selectedIndex = 2);
-            if (targetPlate != null && targetPlate.trim().isNotEmpty) {
-              WidgetsBinding.instance.addPostFrameCallback((_) {
-                if (!mounted) return;
-                ref.read(selectedControlTowerPlateProvider.notifier).state = null;
-                Future.delayed(const Duration(milliseconds: 350), () {
-                  if (!mounted || _selectedIndex != 2) return;
-                  ref.read(selectedControlTowerPlateProvider.notifier).state = targetPlate;
-                });
-              });
-            }
-          },
+          onOpenControlTower: _handleOpenControlTower,
         );
       case 2:
         return const ControlTowerView();
