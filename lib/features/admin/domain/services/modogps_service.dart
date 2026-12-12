@@ -21,12 +21,16 @@ final singleVehicleGpsProvider = StreamProvider.autoDispose.family<GpsUnit?, Str
   while (!isDisposed) {
     try {
       final units = await service.fetchFleetData();
+      if (isDisposed) break;
       final match = units.cast<GpsUnit?>().firstWhere(
         (u) => u != null && u.plate.replaceAll(RegExp(r'[^a-zA-Z0-9]'), '').toUpperCase() == cleanTarget,
         orElse: () => null,
       );
       if (!isDisposed) yield match;
-    } catch (_) {}
+    } catch (_) {
+      if (isDisposed) break;
+    }
+    if (isDisposed) break;
     await Future.delayed(const Duration(seconds: 8));
   }
 });
@@ -308,10 +312,20 @@ class GpsHistoricalTrip {
 
 class ModoGpsService {
   static const String _defaultHost = 'https://hst-api.wialon.com';
+  static const Duration hostCacheTtl = Duration(hours: 2);
 
-  final FirebaseFirestore _firestore = FirebaseFirestore.instance;
+  final FirebaseFirestore _firestore;
+  final DateTime Function() _now;
   String? _cachedEid;
   DateTime? _lastLoginTime;
+  String? _cachedHost;
+  DateTime? _cachedHostAt;
+
+  ModoGpsService({
+    FirebaseFirestore? firestore,
+    DateTime Function()? now,
+  })  : _firestore = firestore ?? FirebaseFirestore.instance,
+        _now = now ?? DateTime.now;
 
   /// Extrae el token limpio si el usuario pegó la URL completa de ModoGPS o solo el token
   static String extractToken(String rawInput) {
@@ -352,9 +366,11 @@ class ModoGpsService {
       debugPrint('[ModoGPS] No se pudo actualizar secrets/modogps (respaldo): $e');
     }
 
-    // Resetear sesión en caché para forzar re-autenticación inmediata
+    // Resetear sesión y host en caché para forzar re-autenticación inmediata
     _cachedEid = null;
     _lastLoginTime = null;
+    _cachedHost = null;
+    _cachedHostAt = null;
   }
 
   Future<String?> _getToken({String? idEmpresa}) async {
@@ -388,17 +404,36 @@ class ModoGpsService {
   }
 
   Future<String> _getHost() async {
+    final now = _now();
+    if (_cachedHost != null && _cachedHostAt != null) {
+      final elapsed = now.difference(_cachedHostAt!);
+      if (!elapsed.isNegative && elapsed < hostCacheTtl) {
+        return _cachedHost!;
+      }
+    }
+
+    String resolvedHost = _defaultHost;
     try {
       final doc = await _firestore.collection('secrets').doc('modogps').get();
       if (doc.exists && doc.data() != null) {
         final host = doc.data()!['host'] as String?;
         if (host != null && host.trim().isNotEmpty) {
-          return host.trim();
+          resolvedHost = host.trim();
         }
       }
-    } catch (_) {}
-    return _defaultHost;
+    } catch (e) {
+      // Caché negativo (ej. permission-denied en cuentas chofer):
+      // cachea _defaultHost igualmente por 2 h para evitar lecturas rechazadas cada 8 s.
+      debugPrint('[ModoGPS] Fallback host en caché negativo (2h): $e');
+    }
+
+    _cachedHost = resolvedHost;
+    _cachedHostAt = now;
+    return resolvedHost;
   }
+
+  @visibleForTesting
+  Future<String> resolveHostForTesting() => _getHost();
 
   Future<String?> _ensureSession({String? idEmpresa}) async {
     if (_cachedEid != null && _lastLoginTime != null) {

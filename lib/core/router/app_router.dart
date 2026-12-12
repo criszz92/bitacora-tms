@@ -1,6 +1,7 @@
 import '../../features/driver/presentation/screens/driver_profile_screen.dart';
 import '../../features/chat/presentation/screens/fleet_chat_screen.dart';
-import 'package:flutter/foundation.dart' show kIsWeb;
+import 'package:firebase_auth/firebase_auth.dart';
+import 'package:flutter/foundation.dart' show ChangeNotifier, kIsWeb;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import '../../features/driver/presentation/screens/driver_dashboard_screen.dart';
@@ -12,15 +13,75 @@ import '../../features/driver/presentation/screens/viaticos_request_screen.dart'
 import '../../features/auth/presentation/screens/login_screen.dart';
 import '../../features/auth/presentation/screens/register_profile_screen.dart';
 import '../../features/driver/presentation/screens/monthly_summary_screen.dart';
+import '../../features/auth/domain/models/user_model.dart';
 import '../../features/auth/presentation/providers/auth_provider.dart';
 
-final appRouterProvider = Provider<GoRouter>((ref) {
-  final authState = ref.watch(authStateProvider);
-  final userProfileAsync = ref.watch(currentUserProfileProvider);
+typedef _RouterNavKey = ({
+  bool authLoading,
+  String? uid,
+  bool profileLoading,
+  bool profileExists,
+  String? idEmpresa,
+  String? rol,
+});
 
-  return GoRouter(
+_RouterNavKey _buildRouterNavKey(
+  AsyncValue<User?> authState,
+  AsyncValue<UserModel?> userProfileAsync,
+) {
+  final profile = userProfileAsync.value;
+  return (
+    authLoading: authState.isLoading,
+    uid: authState.value?.uid,
+    profileLoading: userProfileAsync.isLoading,
+    profileExists: profile != null,
+    idEmpresa: profile?.idEmpresa,
+    rol: profile?.rol,
+  );
+}
+
+class _RouterRefreshNotifier extends ChangeNotifier {
+  _RouterNavKey _lastKey;
+
+  _RouterRefreshNotifier(this._lastKey);
+
+  void updateIfChanged(_RouterNavKey nextKey) {
+    if (nextKey == _lastKey) return;
+    _lastKey = nextKey;
+    notifyListeners();
+  }
+}
+
+final appRouterProvider = Provider<GoRouter>((ref) {
+  final refreshNotifier = _RouterRefreshNotifier(
+    _buildRouterNavKey(
+      ref.read(authStateProvider),
+      ref.read(currentUserProfileProvider),
+    ),
+  );
+
+  void syncNavigationKey() {
+    refreshNotifier.updateIfChanged(
+      _buildRouterNavKey(
+        ref.read(authStateProvider),
+        ref.read(currentUserProfileProvider),
+      ),
+    );
+  }
+
+  ref.listen<AsyncValue<User?>>(authStateProvider, (_, _) {
+    syncNavigationKey();
+  });
+  ref.listen<AsyncValue<UserModel?>>(currentUserProfileProvider, (_, _) {
+    syncNavigationKey();
+  });
+
+  final router = GoRouter(
     initialLocation: '/login',
+    refreshListenable: refreshNotifier,
     redirect: (context, state) {
+      final authState = ref.read(authStateProvider);
+      final userProfileAsync = ref.read(currentUserProfileProvider);
       final isAuth = authState.value != null;
       final isLoggingIn = state.matchedLocation == '/login';
 
@@ -132,4 +193,11 @@ final appRouterProvider = Provider<GoRouter>((ref) {
       ),
     ],
   );
+
+  ref.onDispose(() {
+    router.dispose();
+    refreshNotifier.dispose();
+  });
+
+  return router;
 });

@@ -24,7 +24,6 @@ import '../../../trips/presentation/providers/trip_provider.dart';
 import '../../domain/models/client_tariff_model.dart';
 import '../../domain/models/company_config_model.dart';
 import '../../domain/services/dispatch_availability_service.dart';
-import '../../domain/services/modogps_service.dart';
 import '../providers/admin_provider.dart';
 import '../providers/dispatch_draft_provider.dart';
 import '../widgets/control_tower_view.dart';
@@ -775,7 +774,9 @@ class _DispatchCentralViewState extends ConsumerState<DispatchCentralView> {
 
     // 5) ModoGPS API (try/catch independiente + timeout 5s para evitar bloqueo por CORS en navegador)
     try {
-      final modoGeos = await ModoGpsService()
+      if (!mounted) return;
+      final modoGeos = await ref
+          .read(modoGpsServiceProvider)
           .fetchGeofences(idEmpresa: idEmpresa)
           .timeout(const Duration(seconds: 5), onTimeout: () => <GpsGeofence>[]);
       for (final g in modoGeos) {
@@ -1401,154 +1402,116 @@ class _DispatchCentralViewState extends ConsumerState<DispatchCentralView> {
     );
     _ensureOfficialRoutesLoaded(user.idEmpresa);
 
-    final clientsStream = FirebaseFirestore.instance
-        .collection('clientes')
-        .where('idEmpresa', isEqualTo: user.idEmpresa)
-        .snapshots();
-    final shiftsStream = FirebaseFirestore.instance
-        .collection('jornadas')
-        .where('idEmpresa', isEqualTo: user.idEmpresa)
-        .limit(150)
-        .snapshots();
-    final tripsStream = FirebaseFirestore.instance
-        .collection('viajes')
-        .where('idEmpresa', isEqualTo: user.idEmpresa)
-        .limit(150)
-        .snapshots();
+    final clients = ref.watch(companyClientsProvider(user.idEmpresa)).value ?? const <ClientTariffModel>[];
+    final shifts = ref.watch(dispatchShiftsProvider(user.idEmpresa)).value ?? const <ShiftModel>[];
+    final trips = ref.watch(dispatchTripsProvider(user.idEmpresa)).value ?? const <TripModel>[];
+
+    final selectedDriver = drivers.where((d) => d.uid == _selectedDriverId).firstOrNull;
+    final fleetStatuses = DispatchAvailabilityService.evaluateFleet(
+      vehicles: vehicles,
+      trips: trips,
+      selectedDriver: selectedDriver,
+    );
+    final driverStatuses = DispatchAvailabilityService.evaluateDrivers(
+      drivers: drivers,
+      shifts: shifts,
+      fechaProgramada: _fechaProgramada,
+      exigirArt25BisEstricto: exigirArt25BisEstricto,
+    );
+    final trailers = DispatchAvailabilityService.sortTrailersForTractor(
+      vehicles: vehicles,
+      selectedTractorPlate: _selectedTractorPlate,
+    );
+
+    final selectedDriverStatus =
+        driverStatuses.where((d) => d.driver.uid == _selectedDriverId).firstOrNull;
+    final selectedUnitStatus =
+        fleetStatuses.where((f) => f.vehicle.patente == _selectedTractorPlate).firstOrNull;
+    final selectedClient =
+        clients.where((c) => c.id == _selectedClientId).firstOrNull;
+
+    final leftCol = _buildLeftColumn(
+      context: context,
+      cardBg: cardBg,
+      cardBorder: cardBorder,
+      titleColor: titleColor,
+      fleetStatuses: fleetStatuses,
+      driverStatuses: driverStatuses,
+      vehicles: vehicles,
+      trips: trips,
+    );
+    final rightCol = _buildRightColumn(
+      context: context,
+      cardBg: cardBg,
+      cardBorder: cardBorder,
+      titleColor: titleColor,
+      trips: trips,
+      drivers: drivers,
+      vehicles: vehicles,
+      config: config,
+      selectedDriver: selectedDriver,
+    );
 
     return Container(
       color: bgCanvas,
       padding: const EdgeInsets.all(20),
-      child: StreamBuilder<QuerySnapshot<Map<String, dynamic>>>(
-        stream: clientsStream,
-        builder: (context, clientsSnap) {
-          final clients = (clientsSnap.data?.docs ?? const [])
-              .map((d) => ClientTariffModel.fromMap(d.data(), d.id))
-              .toList()
-            ..sort((a, b) => a.razonSocial.toLowerCase().compareTo(b.razonSocial.toLowerCase()));
-
-          return StreamBuilder<QuerySnapshot<Map<String, dynamic>>>(
-            stream: shiftsStream,
-            builder: (context, shiftsSnap) {
-              final shifts = (shiftsSnap.data?.docs ?? const [])
-                  .map((d) => ShiftModel.fromMap(d.data(), d.id))
-                  .toList();
-
-              return StreamBuilder<QuerySnapshot<Map<String, dynamic>>>(
-                stream: tripsStream,
-                builder: (context, tripsSnap) {
-                  final trips = (tripsSnap.data?.docs ?? const [])
-                      .map((d) => TripModel.fromMap(d.data(), d.id))
-                      .toList();
-
-                  final selectedDriver = drivers.where((d) => d.uid == _selectedDriverId).firstOrNull;
-                  final fleetStatuses = DispatchAvailabilityService.evaluateFleet(
-                    vehicles: vehicles,
-                    trips: trips,
-                    selectedDriver: selectedDriver,
-                  );
-                  final driverStatuses = DispatchAvailabilityService.evaluateDrivers(
-                    drivers: drivers,
-                    shifts: shifts,
-                    fechaProgramada: _fechaProgramada,
-                    exigirArt25BisEstricto: exigirArt25BisEstricto,
-                  );
-                  final trailers = DispatchAvailabilityService.sortTrailersForTractor(
-                    vehicles: vehicles,
-                    selectedTractorPlate: _selectedTractorPlate,
-                  );
-
-                  final selectedDriverStatus =
-                      driverStatuses.where((d) => d.driver.uid == _selectedDriverId).firstOrNull;
-                  final selectedUnitStatus =
-                      fleetStatuses.where((f) => f.vehicle.patente == _selectedTractorPlate).firstOrNull;
-                  final selectedClient =
-                      clients.where((c) => c.id == _selectedClientId).firstOrNull;
-
-                  final leftCol = _buildLeftColumn(
-                    context: context,
-                    cardBg: cardBg,
-                    cardBorder: cardBorder,
-                    titleColor: titleColor,
-                    fleetStatuses: fleetStatuses,
-                    driverStatuses: driverStatuses,
-                    vehicles: vehicles,
-                    trips: trips,
-                  );
-                  final centerCol = _buildCenterColumn(
-                    context: context,
-                    idEmpresa: user.idEmpresa,
-                    cardBg: cardBg,
-                    cardBorder: cardBorder,
-                    titleColor: titleColor,
-                    clients: clients,
-                    selectedClient: selectedClient,
-                    fleetStatuses: fleetStatuses,
-                    driverStatuses: driverStatuses,
-                    trailers: trailers,
-                    selectedDriverStatus: selectedDriverStatus,
-                    selectedUnitStatus: selectedUnitStatus,
-                    config: config,
-                    vehicles: vehicles,
-                    trips: trips,
-                  );
-                  final rightCol = _buildRightColumn(
-                    context: context,
-                    cardBg: cardBg,
-                    cardBorder: cardBorder,
-                    titleColor: titleColor,
-                    trips: trips,
-                    drivers: drivers,
-                    vehicles: vehicles,
-                    config: config,
-                    selectedDriver: selectedDriver,
-                  );
-
-                  return LayoutBuilder(
-                    builder: (context, constraints) {
-                      final w = constraints.maxWidth;
-                      if (w < 820) {
-                        return ListView(
-                          children: [
-                            SizedBox(height: 440, child: leftCol),
-                            const SizedBox(height: 16),
-                            centerCol,
-                            const SizedBox(height: 16),
-                            SizedBox(height: 540, child: rightCol),
-                          ],
-                        );
-                      }
-                      if (w < 1180) {
-                        return ListView(
-                          children: [
-                            Row(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: [
-                                SizedBox(width: 310, height: 640, child: leftCol),
-                                const SizedBox(width: 16),
-                                Expanded(child: centerCol),
-                              ],
-                            ),
-                            const SizedBox(height: 16),
-                            SizedBox(height: 560, child: rightCol),
-                          ],
-                        );
-                      }
-                      return Row(
-                        crossAxisAlignment: CrossAxisAlignment.stretch,
-                        children: [
-                          SizedBox(width: 315, child: leftCol),
-                          const SizedBox(width: 16),
-                          Expanded(flex: 5, child: centerCol),
-                          const SizedBox(width: 16),
-                          Expanded(flex: 4, child: rightCol),
-                        ],
-                      );
-                    },
-                  );
-                },
-              );
-            },
+      child: LayoutBuilder(
+        builder: (context, constraints) {
+          final w = constraints.maxWidth;
+          final centerCol = _buildCenterColumn(
+            context: context,
+            idEmpresa: user.idEmpresa,
+            cardBg: cardBg,
+            cardBorder: cardBorder,
+            titleColor: titleColor,
+            clients: clients,
+            selectedClient: selectedClient,
+            fleetStatuses: fleetStatuses,
+            driverStatuses: driverStatuses,
+            trailers: trailers,
+            selectedDriverStatus: selectedDriverStatus,
+            selectedUnitStatus: selectedUnitStatus,
+            config: config,
+            vehicles: vehicles,
+            trips: trips,
+            embeddedInScroll: w < 1180,
+          );
+          if (w < 820) {
+            return ListView(
+              children: [
+                SizedBox(height: 440, child: leftCol),
+                const SizedBox(height: 16),
+                centerCol,
+                const SizedBox(height: 16),
+                SizedBox(height: 540, child: rightCol),
+              ],
+            );
+          }
+          if (w < 1180) {
+            return ListView(
+              children: [
+                Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    SizedBox(width: 310, height: 640, child: leftCol),
+                    const SizedBox(width: 16),
+                    Expanded(child: centerCol),
+                  ],
+                ),
+                const SizedBox(height: 16),
+                SizedBox(height: 560, child: rightCol),
+              ],
+            );
+          }
+          return Row(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              SizedBox(width: 315, child: leftCol),
+              const SizedBox(width: 16),
+              Expanded(flex: 5, child: centerCol),
+              const SizedBox(width: 16),
+              Expanded(flex: 4, child: rightCol),
+            ],
           );
         },
       ),
@@ -1891,6 +1854,7 @@ class _DispatchCentralViewState extends ConsumerState<DispatchCentralView> {
     required CompanyConfigModel? config,
     required List<VehicleModel> vehicles,
     required List<TripModel> trips,
+    bool embeddedInScroll = false,
   }) {
     final tarifa = double.tryParse(_tarifaCtrl.text.replaceAll('.', '').replaceAll(',', '.')) ?? 0.0;
     final preview = _computeCommissionPreview(
@@ -1914,6 +1878,9 @@ class _DispatchCentralViewState extends ConsumerState<DispatchCentralView> {
       ),
       child: ListView(
         padding: const EdgeInsets.all(20),
+        primary: embeddedInScroll ? false : null,
+        shrinkWrap: embeddedInScroll,
+        physics: embeddedInScroll ? const NeverScrollableScrollPhysics() : null,
         children: [
           Wrap(
             spacing: 10,
@@ -2012,6 +1979,7 @@ class _DispatchCentralViewState extends ConsumerState<DispatchCentralView> {
               Expanded(
                 child: DropdownButtonFormField<String?>(
                   key: ValueKey('client_dd_$_formVersion'),
+                  isExpanded: true,
                   initialValue: clients.any((c) => c.id == _selectedClientId) ? _selectedClientId : null,
                   dropdownColor: cardBg,
                   style: TextStyle(color: titleColor, fontSize: 13),
@@ -2043,6 +2011,7 @@ class _DispatchCentralViewState extends ConsumerState<DispatchCentralView> {
               Expanded(
                 child: DropdownButtonFormField<String?>(
                   key: ValueKey('tramo_dd_${_selectedClientId}_$_formVersion'),
+                  isExpanded: true,
                   initialValue: selectedClient?.tramosContratados.any((t) => t.id == _selectedTramoId) == true
                       ? _selectedTramoId
                       : null,
@@ -2183,6 +2152,7 @@ class _DispatchCentralViewState extends ConsumerState<DispatchCentralView> {
               Expanded(
                 child: DropdownButtonFormField<String?>(
                   key: ValueKey('driver_dd_$_formVersion'),
+                  isExpanded: true,
                   initialValue: driverStatuses.any((d) => d.driver.uid == _selectedDriverId)
                       ? _selectedDriverId
                       : null,
@@ -2225,6 +2195,7 @@ class _DispatchCentralViewState extends ConsumerState<DispatchCentralView> {
               Expanded(
                 child: DropdownButtonFormField<String?>(
                   key: ValueKey('tractor_dd_$_formVersion'),
+                  isExpanded: true,
                   initialValue: fleetStatuses.any((f) => f.vehicle.patente == _selectedTractorPlate)
                       ? _selectedTractorPlate
                       : null,

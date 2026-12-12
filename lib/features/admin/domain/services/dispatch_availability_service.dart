@@ -219,26 +219,36 @@ class DispatchAvailabilityService {
         }
       }
 
-      // 3) Días consecutivos trabajados hasta la fecha programada
+      // 3) Días consecutivos trabajados hasta la fecha programada (acotado a maxDays = 62)
+      const maxDays = 62;
+      final minWindowDate = DateTime(refDateOnly.year, refDateOnly.month, refDateOnly.day - (maxDays - 1));
+      final maxWindowDate = refDateOnly;
       final workedDays = <DateTime>{};
       for (final s in driverShifts) {
         final startD = DateTime(s.startTime.year, s.startTime.month, s.startTime.day);
         final endRaw = s.endTime ?? s.startTime;
         final endD = DateTime(endRaw.year, endRaw.month, endRaw.day);
-        var cur = startD;
-        while (!cur.isAfter(endD)) {
+        if (endD.isBefore(startD)) continue;
+        if (endD.isBefore(minWindowDate) || startD.isAfter(maxWindowDate)) continue;
+
+        final clampedStart = startD.isBefore(minWindowDate) ? minWindowDate : startD;
+        final clampedEnd = endD.isAfter(maxWindowDate) ? maxWindowDate : endD;
+        var cur = clampedStart;
+        var daysIterated = 0;
+        while (!cur.isAfter(clampedEnd) && daysIterated < maxDays) {
           workedDays.add(cur);
-          cur = cur.add(const Duration(days: 1));
+          cur = DateTime(cur.year, cur.month, cur.day + 1);
+          daysIterated++;
         }
       }
 
       int diasContinuos = 0;
       var cursor = workedDays.contains(refDateOnly)
           ? refDateOnly
-          : refDateOnly.subtract(const Duration(days: 1));
-      while (workedDays.contains(cursor)) {
+          : DateTime(refDateOnly.year, refDateOnly.month, refDateOnly.day - 1);
+      while (workedDays.contains(cursor) && diasContinuos < maxDays) {
         diasContinuos++;
-        cursor = cursor.subtract(const Duration(days: 1));
+        cursor = DateTime(cursor.year, cursor.month, cursor.day - 1);
       }
 
       final advertencias = <String>[];

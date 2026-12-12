@@ -30,19 +30,26 @@ class RefreshTriggerNotifier extends Notifier<int> {
 
 final refreshTriggerProvider = NotifierProvider<RefreshTriggerNotifier, int>(() => RefreshTriggerNotifier());
 
-final fleetStreamProvider = StreamProvider<List<GpsUnit>>((ref) async* {
+final fleetStreamProvider = StreamProvider.autoDispose<List<GpsUnit>>((ref) async* {
   final service = ref.read(modoGpsServiceProvider);
-  final userProfile = ref.watch(currentUserProfileProvider).value;
+  final idEmpresa = ref.watch(currentUserProfileProvider.select((u) => u.value?.idEmpresa));
   ref.watch(refreshTriggerProvider);
 
-  while (true) {
+  var isDisposed = false;
+  ref.onDispose(() => isDisposed = true);
+
+  while (!isDisposed) {
     try {
-      final units = await service.fetchFleetData(idEmpresa: userProfile?.idEmpresa);
+      final units = await service.fetchFleetData(idEmpresa: idEmpresa);
+      if (isDisposed) break;
       yield units;
     } catch (e) {
+      if (isDisposed) break;
       debugPrint("Error obteniendo flota ModoGPS: $e");
     }
+    if (isDisposed) break;
     await Future.delayed(const Duration(seconds: 5));
+    if (isDisposed) break;
   }
 });
 

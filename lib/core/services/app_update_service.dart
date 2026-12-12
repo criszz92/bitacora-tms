@@ -41,15 +41,80 @@ class AppUpdateService {
   static const String _docId = 'android_driver';
   static const String _prefKeyPostponedBuild = 'postponed_update_build';
   static const String _prefKeyPostponedDate = 'postponed_update_date';
+  static const String _prefKeyLastCheckMs = 'last_update_check_ms';
+  static const Duration checkTtl = Duration(hours: 6);
 
-  /// Comprueba si existe una versión más nueva en Firestore
-  /// [ignorePostponed]: Si es true (ej: desde "Buscar Actualizaciones" manual), ignora si el chofer pulsó "Más Tarde"
-  static Future<AppUpdateInfo?> checkForUpdate({bool ignorePostponed = false}) async {
+  static bool _isChecking = false;
+  static bool _isDialogOpen = false;
+  static bool _promptShownInSession = false;
+
+  /// Helper puro para evaluar si se debe omitir la verificación automática
+  /// por estar dentro de la ventana TTL de 6 horas.
+  static bool shouldSkipCheck({
+    required int? lastCheckEpochMs,
+    required DateTime now,
+    Duration ttl = checkTtl,
+    bool force = false,
+  }) {
+    if (force || lastCheckEpochMs == null) return false;
+    final lastCheck = DateTime.fromMillisecondsSinceEpoch(lastCheckEpochMs);
+    final elapsed = now.difference(lastCheck);
+    if (elapsed.isNegative) return false;
+    return elapsed < ttl;
+  }
+
+  /// Ejecuta el diálogo de actualización evitando apilamiento si ya hay uno abierto
+  /// o ya se mostró durante la sesión actual (salvo invocación manual con [force]).
+  static Future<void> runGuardedDialog(
+    Future<void> Function() showDialogFn, {
+    bool force = false,
+  }) async {
+    if (_isDialogOpen) return;
+    if (!force && _promptShownInSession) return;
+    _isDialogOpen = true;
+    _promptShownInSession = true;
+    try {
+      await showDialogFn();
+    } finally {
+      _isDialogOpen = false;
+    }
+  }
+
+  @visibleForTesting
+  static void resetSessionGuardsForTesting() {
+    _isChecking = false;
+    _isDialogOpen = false;
+    _promptShownInSession = false;
+  }
+
+  /// Comprueba si existe una versión más nueva en Firestore.
+  /// [ignorePostponed]: Si es true (ej: desde "Buscar Actualizaciones" manual), ignora si el chofer pulsó "Más Tarde".
+  /// [force]: Si es true, omite el TTL de 6 horas y el guard de sesión ya mostrada.
+  static Future<AppUpdateInfo?> checkForUpdate({
+    bool ignorePostponed = false,
+    bool force = false,
+  }) async {
     // Solo aplica para Android nativo
     if (kIsWeb) return null;
+    if (_isChecking || _isDialogOpen) return null;
+    if (!force && _promptShownInSession) return null;
 
+    _isChecking = true;
     try {
+      final prefs = await SharedPreferences.getInstance();
+      final now = DateTime.now();
+      final lastCheckMs = prefs.getInt(_prefKeyLastCheckMs);
+      if (shouldSkipCheck(
+        lastCheckEpochMs: lastCheckMs,
+        now: now,
+        force: force,
+      )) {
+        return null;
+      }
+
       final snap = await FirebaseFirestore.instance.collection(_collection).doc(_docId).get();
+      await prefs.setInt(_prefKeyLastCheckMs, now.millisecondsSinceEpoch);
+
       if (!snap.exists || snap.data() == null) return null;
 
       final data = snap.data()!;
@@ -64,7 +129,7 @@ class AppUpdateService {
 
       if (latestBuild > currentBuild && apkUrl.isNotEmpty) {
         // Si no es obligatoria y no estamos forzando la búsqueda manual:
-        if (!mandatory && !ignorePostponed) {
+        if (!mandatory && !ignorePostponed && !force) {
           final isPostponed = await _isUpdatePostponed(latestBuild);
           if (isPostponed) {
             debugPrint('[AppUpdateService] Actualización no crítica pospuesta por el usuario.');
@@ -82,6 +147,8 @@ class AppUpdateService {
       }
     } catch (e) {
       debugPrint('[AppUpdateService] Error al verificar versión: $e');
+    } finally {
+      _isChecking = false;
     }
     return null;
   }

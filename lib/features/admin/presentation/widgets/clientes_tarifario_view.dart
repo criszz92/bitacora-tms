@@ -9,6 +9,7 @@ import '../../../auth/presentation/providers/auth_provider.dart';
 import '../../../trips/domain/models/vehicle_spec_catalog.dart';
 import '../../../trips/presentation/widgets/axle_schematic_widget.dart';
 import '../../domain/models/client_tariff_model.dart';
+import '../providers/admin_provider.dart';
 
 class ClientesTarifarioView extends ConsumerStatefulWidget {
   const ClientesTarifarioView({super.key});
@@ -544,33 +545,19 @@ class _ClientesTarifarioViewState extends ConsumerState<ClientesTarifarioView> {
     }
 
     final isCompact = MediaQuery.of(context).size.width < 980;
-    final stream = FirebaseFirestore.instance
-        .collection('clientes')
-        .where('idEmpresa', isEqualTo: user.idEmpresa)
-        .snapshots();
+    final clientsAsync = ref.watch(companyClientsProvider(user.idEmpresa));
 
     return Padding(
       padding: EdgeInsets.all(isCompact ? 16 : 28),
-      child: StreamBuilder<QuerySnapshot<Map<String, dynamic>>>(
-        stream: stream,
-        builder: (context, snapshot) {
-          if (snapshot.connectionState == ConnectionState.waiting && !snapshot.hasData) {
-            return Center(child: CircularProgressIndicator(color: context.palette.accent));
-          }
-          if (snapshot.hasError) {
-            return Center(
-              child: Text(
-                'Error cargando clientes: ${snapshot.error}',
-                style: TextStyle(color: context.palette.dangerText),
-              ),
-            );
-          }
-
-          final allClients = (snapshot.data?.docs ?? const [])
-              .map((d) => ClientTariffModel.fromMap(d.data(), d.id))
-              .toList()
-            ..sort((a, b) => a.razonSocial.toLowerCase().compareTo(b.razonSocial.toLowerCase()));
-
+      child: clientsAsync.when(
+        loading: () => Center(child: CircularProgressIndicator(color: context.palette.accent)),
+        error: (error, _) => Center(
+          child: Text(
+            'Error cargando clientes: $error',
+            style: TextStyle(color: context.palette.dangerText),
+          ),
+        ),
+        data: (allClients) {
           final filtered = _searchQuery.isEmpty
               ? allClients
               : allClients.where((c) {
