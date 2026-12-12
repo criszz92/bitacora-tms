@@ -17,7 +17,6 @@ import 'package:bitacora/features/admin/presentation/widgets/conductores_view.da
 import 'package:bitacora/features/admin/presentation/widgets/config_admin_view.dart';
 import 'package:bitacora/features/admin/presentation/widgets/control_tower_view.dart';
 import 'package:bitacora/features/admin/presentation/views/dispatch_central_view.dart';
-import 'package:bitacora/features/admin/presentation/widgets/service_requests_inbox_view.dart';
 import 'package:bitacora/features/admin/presentation/widgets/mantenimiento_admin_view.dart';
 import 'package:bitacora/features/admin/presentation/widgets/fuel_performance_view.dart';
 import 'package:bitacora/features/admin/presentation/screens/cotizador_screen.dart';
@@ -280,7 +279,6 @@ class _AdminDashboardScreenState extends ConsumerState<AdminDashboardScreen> {
       'Dashboard',
       'Despacho Central',
       'Torre de Control',
-      'Solicitudes IA',
       'Avisos Masivos',
       'Clientes & Tarifario',
       'Cotizador',
@@ -370,7 +368,6 @@ class _AdminDashboardScreenState extends ConsumerState<AdminDashboardScreen> {
       (Icons.dashboard_outlined, 'Dashboard', 0),
       (Icons.hub_outlined, 'Despacho Central', 0),
       (Icons.satellite_alt_outlined, 'Torre de Control', 0),
-      (Icons.auto_awesome_outlined, 'Solicitudes IA', 0),
       (Icons.notifications_active_outlined, 'Avisos Masivos', 0),
       (Icons.business_center_outlined, 'Clientes & Tarifario', 0),
       (Icons.calculate_outlined, 'Cotizador', 0),
@@ -503,7 +500,7 @@ class _AdminDashboardScreenState extends ConsumerState<AdminDashboardScreen> {
   }
 
   Widget _buildMainContent() {
-    return _buildActiveView(_selectedIndex.clamp(0, 18));
+    return _buildActiveView(_selectedIndex.clamp(0, 17));
   }
 
   Widget _buildActiveView(int index) {
@@ -530,36 +527,34 @@ class _AdminDashboardScreenState extends ConsumerState<AdminDashboardScreen> {
       case 2:
         return const ControlTowerView();
       case 3:
-        return const ServiceRequestsInboxView();
-      case 4:
         return const FleetAnnouncementsAdminView();
-      case 5:
+      case 4:
         return const ClientesTarifarioView();
-      case 6:
+      case 5:
         return const CotizadorScreen();
-      case 7:
+      case 6:
         return const ZiyuConciliationView();
-      case 8:
+      case 7:
         return const ViaticosAdminView();
-      case 9:
+      case 8:
         return const FlotaAdminView();
-      case 10:
+      case 9:
         return const ConductoresView();
-      case 11:
+      case 10:
         return const MantenimientoAdminView();
-      case 12:
+      case 11:
         return const LiquidacionesAdminView();
-      case 13:
+      case 12:
         return const RemuneracionesView();
-      case 14:
+      case 13:
         return const FuelPerformanceView();
-      case 15:
+      case 14:
         return const AnalyticsView();
-      case 16:
+      case 15:
         return const DriverEfficiencyMatrixView();
-      case 17:
+      case 16:
         return const MonthlyReportsView();
-      case 18:
+      case 17:
         return const ConfigAdminView();
       default:
         return const KpiDashboardView();

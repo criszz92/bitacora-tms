@@ -627,10 +627,6 @@ class AdminRepository {
     return (snap.docs.first.data()['value'] as num?)?.toDouble();
   }
 
-  Future<void> updateServiceRequest(String requestId, Map<String, dynamic> data) async {
-    await _db.collection('service_requests').doc(requestId).update(data);
-  }
-
   // ─── COTIZACIONES ───────────────────────────────────────────────────────────
 
   Future<CotizacionModel> saveCotizacion(CotizacionModel cotizacion) async {

@@ -11,7 +11,6 @@ import 'package:intl/intl.dart';
 import '../../domain/services/route_tariff_baseline_service.dart';
 import '../../../admin/presentation/providers/admin_provider.dart';
 import '../../../auth/presentation/providers/auth_provider.dart';
-import '../../../admin/domain/models/service_request_model.dart';
 import '../providers/trip_draft_provider.dart';
 import '../../../../core/theme/app_theme.dart';
 import '../../../driver/presentation/widgets/smart_unit_selector.dart';
@@ -31,11 +30,9 @@ enum CargoType {
 
 // ─── Screen ───────────────────────────────────────────────────────────────────
 class TripFormScreen extends ConsumerStatefulWidget {
-  final ServiceRequest? preAssignment;
   final String initialTipoMovimiento;
   const TripFormScreen({
     super.key,
-    this.preAssignment,
     this.initialTipoMovimiento = 'operativo',
   });
 
@@ -107,14 +104,8 @@ class _TripFormScreenState extends ConsumerState<TripFormScreen> {
 
   void _initializeData() {
     final draft = ref.read(tripDraftProvider);
-    
-    // Prioridad 1: Si venimos de una pre-asignación NUEVA (distinta a la guardada)
-    if (widget.preAssignment != null && widget.preAssignment!.id != draft.preAssignmentId) {
-      _applyPreAssignment(widget.preAssignment!);
-      return;
-    }
 
-    // Prioridad 2: Si hay un borrador con datos, lo recuperamos
+    // Si hay un borrador con datos, lo recuperamos
     if (draft.origin.isNotEmpty || draft.destination.isNotEmpty || draft.client.isNotEmpty) {
       setState(() {
         _originCtrl.text = draft.origin;
@@ -127,35 +118,7 @@ class _TripFormScreenState extends ConsumerState<TripFormScreen> {
         _isZiyu = draft.isZiyu;
         _cargoType = CargoType.values.firstWhere((e) => e.name == draft.cargoType, orElse: () => CargoType.completo);
       });
-    } else if (widget.preAssignment != null) {
-      // Prioridad 3: Si no hay borrador pero hay pre-asignación
-      _applyPreAssignment(widget.preAssignment!);
     }
-  }
-
-  void _applyPreAssignment(ServiceRequest req) {
-    setState(() {
-      _originCtrl.text = req.origin;
-      _destCtrl.text = req.destination;
-      _puntoDescargaCtrl.text = req.destination;
-      _clientCtrl.text = req.clientName;
-      _mandanteCtrl.text = 'MEDLOG TRUCK'; // Valor por defecto común
-      _valueCtrl.text = _formatValue(req.proposedValue ?? 0);
-      _isZiyu = true;
-      _cargoType = req.loadType?.toLowerCase().contains('suelta') == true ? CargoType.suelta : CargoType.completo;
-    });
-    _saveDraft();
-  }
-
-  String _formatValue(double val) {
-    if (val == 0) return '';
-    final s = val.toInt().toString();
-    final buffer = StringBuffer();
-    for (int i = 0; i < s.length; i++) {
-      if (i > 0 && (s.length - i) % 3 == 0) buffer.write('.');
-      buffer.write(s[i]);
-    }
-    return buffer.toString();
   }
 
   void _onContainerChange() {
@@ -178,7 +141,6 @@ class _TripFormScreenState extends ConsumerState<TripFormScreen> {
       mandante: _mandanteCtrl.text,
       cargoType: _cargoType.name,
       isZiyu: _isZiyu,
-      preAssignmentId: widget.preAssignment?.id,
     ));
   }
 
@@ -291,11 +253,6 @@ class _TripFormScreenState extends ConsumerState<TripFormScreen> {
       );
 
       await ref.read(tripRepositoryProvider).startTrip(newTrip);
-
-      // Si venimos de una pre-asignación, la marcamos como completada
-      if (widget.preAssignment != null) {
-        await ref.read(tripRepositoryProvider).updateServiceRequestStatus(widget.preAssignment!.id, 'completed');
-      }
 
       // Limpiar borrador al éxito
       await ref.read(tripDraftProvider.notifier).clearDraft();

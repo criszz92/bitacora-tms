@@ -233,9 +233,6 @@ class AppTheme {
   static bool isDark(BuildContext context) =>
       Theme.of(context).brightness == Brightness.dark;
 
-  static Color panelBackground(BuildContext context) =>
-      isDark(context) ? AppColors.surface : AppLightColors.surface;
-
   static Color panelBorder(BuildContext context) =>
       isDark(context) ? AppColors.surfaceBorder : AppLightColors.surfaceBorder;
 

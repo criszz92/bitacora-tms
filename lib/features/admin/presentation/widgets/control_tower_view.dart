@@ -9,7 +9,6 @@ import 'package:latlong2/latlong.dart';
 import 'package:url_launcher/url_launcher.dart';
 import '../../../auth/presentation/providers/auth_provider.dart';
 import '../../domain/services/modogps_service.dart';
-import '../../domain/services/gps_harvest_service.dart';
 import '../../domain/models/infraestructura_vial_model.dart';
 import '../../data/repositories/infraestructura_repository.dart';
 import '../../../trips/domain/services/route_mission_service.dart';
@@ -19,8 +18,6 @@ import 'package:bitacora/core/theme/app_theme.dart';
 import 'admin_responsive_header.dart';
 
 export '../../domain/services/modogps_service.dart' show GpsUnit, modoGpsServiceProvider, singleVehicleGpsProvider, GpsGeofence;
-
-final gpsHarvestServiceProvider = Provider((ref) => GpsHarvestService());
 
 final selectedControlTowerPlateProvider = StateProvider<String?>((ref) => null);
 
@@ -35,15 +32,12 @@ final refreshTriggerProvider = NotifierProvider<RefreshTriggerNotifier, int>(() 
 
 final fleetStreamProvider = StreamProvider<List<GpsUnit>>((ref) async* {
   final service = ref.read(modoGpsServiceProvider);
-  final harvest = ref.read(gpsHarvestServiceProvider);
   final userProfile = ref.watch(currentUserProfileProvider).value;
   ref.watch(refreshTriggerProvider);
 
   while (true) {
     try {
       final units = await service.fetchFleetData(idEmpresa: userProfile?.idEmpresa);
-      // Cosecha automática: posiciones, eventos y viajes se guardan en Firestore
-      harvest.ingest(units, idEmpresa: userProfile?.idEmpresa).ignore();
       yield units;
     } catch (e) {
       debugPrint("Error obteniendo flota ModoGPS: $e");

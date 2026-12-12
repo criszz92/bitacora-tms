@@ -1,4 +1,3 @@
-import 'package:flutter/services.dart';
 import 'package:flutter_tts/flutter_tts.dart';
 
 /// Servicio de voz femenina en español (TTS) y alertas acústicas para Navegador Cabina.
@@ -43,16 +42,6 @@ class CabinVoiceService {
     try {
       await _tts.speak(text);
     } catch (_) {}
-  }
-
-  Future<void> playAlert({String? spokenMessage}) async {
-    if (isMuted) return;
-    try {
-      await SystemSound.play(SystemSoundType.alert);
-    } catch (_) {}
-    if (spokenMessage != null && spokenMessage.isNotEmpty) {
-      await speak(spokenMessage);
-    }
   }
 
   Future<void> stop() async {

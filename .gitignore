@@ -49,10 +49,19 @@ app.*.map.json
 
 # Secrets
 .env
+*.jks
+*.keystore
+key.properties
 *.json
 !firebase.json
 !firestore.indexes.json
 !firestore.rules
+
+# Dependencies, build artifacts & local backups
+functions/node_modules/
+android/build/
+backups/
+docs/audit_raw_blocks.json
 
 # Data files
 *.xlsx
