@@ -3,336 +3,875 @@ rules_version = '2';
 service cloud.firestore {
   match /databases/{database}/documents {
 
-    // ─── FUNCIONES DE AYUDA ──────────────────────────────────────────────────
+    // ─── FUNCIONES DE AYUDA (Plan Spark $0; TODO(B11): migrar rol/idEmpresa a Custom Claims) ───
 
-    function isAuthenticated() {
+    function isSignedIn() {
       return request.auth != null;
     }
 
-    // Verifica si el usuario autenticado tiene documento de perfil en /usuarios
-    function hasUserProfile() {
-      return isAuthenticated() && exists(/databases/$(database)/documents/usuarios/$(request.auth.uid));
+    function userDocPath() {
+      return /databases/$(database)/documents/usuarios/$(request.auth.uid);
     }
 
-    // Obtiene el idEmpresa del usuario autenticado leyendo su perfil de forma null-safe
+    function userExists() {
+      return isSignedIn() && exists(userDocPath());
+    }
+
+    function userData() {
+      return get(userDocPath()).data;
+    }
+
+    function isActiveUser() {
+      return userExists() &&
+        userData().get('activo', true) == true &&
+        userData().get('estadoLaboral', 'activo') != 'desvinculado';
+    }
+
     function getUserEmpresa() {
-      return hasUserProfile()
-        ? get(/databases/$(database)/documents/usuarios/$(request.auth.uid)).data.get('idEmpresa', '')
-        : '';
+      return userExists() ? userData().get('idEmpresa', '') : '';
     }
 
-    // Verifica si el documento existente pertenece a la misma empresa del usuario
-    function isSameEmpresa() {
-      return resource == null || (
-        'idEmpresa' in resource.data &&
-        getUserEmpresa() != '' &&
-        resource.data.idEmpresa == getUserEmpresa()
+    // SEC-001: Sin backdoors por subcadena de email ni fallback por idEmpresa.
+    function isSuperAdmin() {
+      return isActiveUser() && (
+        userData().get('rol', '') == 'SUPER_ADMIN' ||
+        userData().get('isSuperAdmin', false) == true
       );
     }
 
-    // Verifica si el nuevo documento que se intenta crear pertenece a la misma empresa del usuario
+    function isCompanyAdmin() {
+      return isActiveUser() && (
+        userData().get('rol', '') == 'ADMIN' ||
+        isSuperAdmin()
+      );
+    }
+
+    function isSameEmpresa() {
+      return resource != null &&
+        'idEmpresa' in resource.data &&
+        resource.data.idEmpresa is string &&
+        getUserEmpresa() != '' &&
+        resource.data.idEmpresa == getUserEmpresa();
+    }
+
     function isCreatingForSameEmpresa() {
       return request.resource != null &&
         'idEmpresa' in request.resource.data &&
+        request.resource.data.idEmpresa is string &&
         getUserEmpresa() != '' &&
         request.resource.data.idEmpresa == getUserEmpresa();
     }
 
-    // Verifica si el usuario es administrador
-    function isCompanyAdmin() {
-      return hasUserProfile() &&
-        get(/databases/$(database)/documents/usuarios/$(request.auth.uid)).data.get('rol', '') == 'ADMIN';
+    function isEmpresaImmutable() {
+      return isSameEmpresa() &&
+        isCreatingForSameEmpresa() &&
+        request.resource.data.idEmpresa == resource.data.idEmpresa;
     }
 
-    // Helper interno para evaluar perfil de SuperAdmin solo cuando el documento existe
-    function isSuperAdminProfile(userData) {
-      let userEmail = request.auth.token.get('email', '');
-      return userData.get('rol', '') == 'SUPER_ADMIN' ||
-             userData.get('isSuperAdmin', false) == true ||
-             (userData.get('rol', '') == 'ADMIN' && (
-               userEmail == 'cristian.inostroza@gmail.com' ||
-               userEmail == 'tte.inostroza@gmail.com' ||
-               userEmail == 'admin@heirlog.cl' ||
-               userEmail == 'contacto@heirlog.cl' ||
-               userData.get('idEmpresa', '') == 'heirlog'
-             ));
-    }
-
-    // Verifica si el usuario es SUPER_ADMIN / Maestro de la plataforma
-    function isSuperAdmin() {
-      return isAuthenticated() && (
-        request.auth.token.get('isSuperAdmin', false) == true ||
-        (hasUserProfile() && isSuperAdminProfile(get(/databases/$(database)/documents/usuarios/$(request.auth.uid)).data))
-      );
-    }
-
-    // Verifica si el usuario es dueño del documento (asumiendo campo idChofer)
     function isOwner() {
-      return isAuthenticated() &&
+      return isSignedIn() &&
         resource != null &&
         'idChofer' in resource.data &&
+        resource.data.idChofer is string &&
         resource.data.idChofer == request.auth.uid;
     }
 
-    // Valida que no se estén alterando campos protegidos (rol e idEmpresa)
-    function isNotAlteringProtectedFields() {
-      return resource != null &&
-        request.resource != null &&
-        !request.resource.data.diff(resource.data).affectedKeys().hasAny(['rol', 'idEmpresa']);
+    function validString(data, field, maxLen) {
+      return (field in data) &&
+        data[field] is string &&
+        data[field].size() <= maxLen;
     }
 
-    // ─── REGLAS POR COLECCIÓN ────────────────────────────────────────────────
+    function validOptionalString(data, field, maxLen) {
+      return !(field in data) ||
+        data[field] == null ||
+        (data[field] is string && data[field].size() <= maxLen);
+    }
 
-    // 1. Usuarios
+    function validOptionalList(data, field, maxItems) {
+      return !(field in data) ||
+        data[field] == null ||
+        (data[field] is list && data[field].size() <= maxItems);
+    }
+
+    function startsWithPrefix(text, prefix) {
+      return text is string &&
+        prefix is string &&
+        prefix.size() > 0 &&
+        text.size() >= prefix.size() &&
+        text[0:prefix.size()] == prefix;
+    }
+
+    function isNotExpiredInvitation(invData) {
+      // InvitationModel.toMap() almacena expiresAt como ISO-8601 string;
+      // también soportamos Timestamp nativo si se migra o prueba con Timestamp.
+      return !('expiresAt' in invData) ||
+        invData.expiresAt == null ||
+        (invData.expiresAt is timestamp && invData.expiresAt > request.time) ||
+        (invData.expiresAt is string && invData.expiresAt.size() >= 10 && invData.expiresAt.size() <= 40);
+    }
+
+    // ─── 1. USUARIOS (SEC-001, SEC-002, SEC-004, SEC-024) ───────────────────
+
     match /usuarios/{userId} {
-      allow read: if isAuthenticated() && (request.auth.uid == userId || isSameEmpresa());
-      // Solo el propio usuario o un ADMIN pueden crear/actualizar/eliminar, pero NADIE puede cambiarse el rol/empresa a sí mismo (excepto ADMIN de su propia empresa)
-      allow create: if isAuthenticated() && (
-        request.auth.uid == userId ||
-        (isCreatingForSameEmpresa() && isCompanyAdmin())
+      // El propio usuario puede leer su doc incluso recién creado o desactivado
+      // para que app_router lo redirija a /register-profile o /account-disabled.
+      allow read: if (isSignedIn() && request.auth.uid == userId) ||
+        (isCompanyAdmin() && isSameEmpresa()) ||
+        isSuperAdmin();
+
+      // Prohibir elevar a SUPER_ADMIN, isSuperAdmin=true o reservar 'heirlog' desde cliente.
+      allow create: if isSignedIn() &&
+        request.resource.data.keys().size() <= 40 &&
+        request.resource.data.get('rol', '') in ['ADMIN', 'CHOFER'] &&
+        request.resource.data.get('isSuperAdmin', false) != true &&
+        !('isSuperAdmin' in request.resource.data) &&
+        ('idEmpresa' in request.resource.data) &&
+        request.resource.data.idEmpresa is string &&
+        request.resource.data.idEmpresa.size() >= 3 &&
+        request.resource.data.idEmpresa.size() <= 80 &&
+        request.resource.data.idEmpresa.lower() != 'heirlog' &&
+        validString(request.resource.data, 'nombre', 120) &&
+        validString(request.resource.data, 'email', 160) && (
+          // (a) Admin de empresa creando perfil dentro de su propia empresa
+          (isCompanyAdmin() && isCreatingForSameEmpresa()) ||
+          // (b) Onboarding ADMIN (WriteBatch atómico en auth_repository.createAdminProfile):
+          //     la empresa NO existía antes y se crea en el mismo batch con idAdmin == uid.
+          (
+            request.auth.uid == userId &&
+            !userExists() &&
+            request.resource.data.rol == 'ADMIN' &&
+            !exists(/databases/$(database)/documents/empresas/$(request.resource.data.idEmpresa)) &&
+            existsAfter(/databases/$(database)/documents/empresas/$(request.resource.data.idEmpresa)) &&
+            getAfter(/databases/$(database)/documents/empresas/$(request.resource.data.idEmpresa)).data.get('idAdmin', '') == request.auth.uid
+          ) ||
+          // (c) Onboarding CHOFER (runTransaction en auth_repository.redeemInvitationTransaction):
+          //     la empresa debe existir y solo se admiten valores base sin sueldo/comisión personalizada.
+          // TODO(B11): mover canje de invitaciones y alta de chofer a Cloud Function server-side
+          // (o incluir invitationId en UserModel para verificar get(/invitaciones/$(id)) en rules).
+          (
+            request.auth.uid == userId &&
+            !userExists() &&
+            request.resource.data.rol == 'CHOFER' &&
+            exists(/databases/$(database)/documents/empresas/$(request.resource.data.idEmpresa)) &&
+            request.resource.data.get('tipoComision', 'empresa') == 'empresa' &&
+            (!('porcentajeComisionPersonalizado' in request.resource.data) || request.resource.data.porcentajeComisionPersonalizado == null) &&
+            (!('sueldoBase' in request.resource.data) || request.resource.data.sueldoBase == null) &&
+            (!('configuracionPagos' in request.resource.data) || request.resource.data.configuracionPagos == null) &&
+            request.resource.data.get('estadoLaboral', 'activo') == 'activo' &&
+            request.resource.data.get('activo', true) == true
+          )
+        );
+
+      allow update: if request.resource.data.keys().size() <= 45 && (
+        isSuperAdmin() ||
+        (
+          isCompanyAdmin() &&
+          isEmpresaImmutable() &&
+          !request.resource.data.diff(resource.data).affectedKeys().hasAny(['isSuperAdmin']) &&
+          request.resource.data.get('rol', '') != 'SUPER_ADMIN' &&
+          validOptionalString(request.resource.data, 'nombre', 120) &&
+          validOptionalString(request.resource.data, 'email', 160) &&
+          validOptionalString(request.resource.data, 'rut', 30) &&
+          validOptionalString(request.resource.data, 'patenteAsignada', 20) &&
+          validOptionalString(request.resource.data, 'motivoAusencia', 300) &&
+          validOptionalList(request.resource.data, 'licencias', 20)
+        ) ||
+        // Lista blanca estricta de campos editables por el propio usuario activo (verificada en PushNotificationService)
+        (
+          isActiveUser() &&
+          request.auth.uid == userId &&
+          isEmpresaImmutable() &&
+          request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+            'fcmToken',
+            'fcmTokenWeb',
+            'fcmUpdatedAt',
+            'fcmWebUpdatedAt',
+            'platform',
+            'lastActiveAt',
+            'telefono',
+            'fotoUrl',
+            'fotoPerfilUrl'
+          ]) &&
+          validOptionalString(request.resource.data, 'fcmToken', 512) &&
+          validOptionalString(request.resource.data, 'fcmTokenWeb', 512) &&
+          validOptionalString(request.resource.data, 'platform', 32) &&
+          validOptionalString(request.resource.data, 'telefono', 40) &&
+          validOptionalString(request.resource.data, 'fotoUrl', 500) &&
+          validOptionalString(request.resource.data, 'fotoPerfilUrl', 500)
+        )
       );
-      allow update: if isAuthenticated() && (
-        (request.auth.uid == userId && isNotAlteringProtectedFields()) ||
-        (isSameEmpresa() && isCompanyAdmin())
+
+      allow delete: if isSuperAdmin() || (
+        isCompanyAdmin() &&
+        isSameEmpresa() &&
+        request.auth.uid != userId
       );
-      allow delete: if isAuthenticated() && isSameEmpresa() && isCompanyAdmin();
     }
 
-    // 2. Empresas
-    match /empresas/{empresaId} {
-      allow create: if isAuthenticated();
-      allow read: if isAuthenticated() && getUserEmpresa() == empresaId;
-      allow update: if isAuthenticated() && getUserEmpresa() == empresaId && isCompanyAdmin();
+    // ─── 2. EMPRESAS Y CANAL DE FLOTA (SEC-003, SEC-005, SEC-028) ───────────
 
-      // Subcolección de mensajes del Canal de Flota y Avisos
+    match /empresas/{empresaId} {
+      allow read: if (isActiveUser() && getUserEmpresa() == empresaId) || isSuperAdmin();
+
+      // Solo usuario recién autenticado sin perfil creando una empresa inexistente en WriteBatch atómico
+      allow create: if isSignedIn() &&
+        !userExists() &&
+        !exists(/databases/$(database)/documents/empresas/$(empresaId)) &&
+        empresaId.lower() != 'heirlog' &&
+        empresaId.size() >= 3 &&
+        empresaId.size() <= 80 &&
+        request.resource.data.keys().size() <= 15 &&
+        request.resource.data.get('idAdmin', '') == request.auth.uid &&
+        validString(request.resource.data, 'nombre', 120) &&
+        existsAfter(userDocPath()) &&
+        getAfter(userDocPath()).data.get('idEmpresa', '') == empresaId &&
+        getAfter(userDocPath()).data.get('rol', '') == 'ADMIN';
+
+      allow update: if (
+        isCompanyAdmin() &&
+        getUserEmpresa() == empresaId &&
+        request.resource.data.keys().size() <= 20 &&
+        validOptionalString(request.resource.data, 'nombre', 120)
+      ) || isSuperAdmin();
+
+      allow delete: if false;
+
       match /mensajes/{mensajeId} {
-        allow read: if isAuthenticated() && getUserEmpresa() == empresaId;
-        allow create: if isAuthenticated() && getUserEmpresa() == empresaId;
-        // Permitir marcar como leído (arrayUnion) o administración
-        allow update: if isAuthenticated() && getUserEmpresa() == empresaId;
-        allow delete: if isAuthenticated() && getUserEmpresa() == empresaId && isCompanyAdmin();
+        allow read: if isActiveUser() && getUserEmpresa() == empresaId;
+
+        // TODO(B11): reducir tope de content en audios PTT al migrar binarios Base64 a Firebase Storage (B08B/B11)
+        allow create: if isActiveUser() &&
+          getUserEmpresa() == empresaId &&
+          request.resource.data.keys().size() <= 20 &&
+          request.resource.data.get('companyId', '') == empresaId &&
+          request.resource.data.get('senderId', '') == request.auth.uid &&
+          validString(request.resource.data, 'channelType', 40) &&
+          validString(request.resource.data, 'senderName', 120) &&
+          validString(request.resource.data, 'senderRole', 30) &&
+          validOptionalString(request.resource.data, 'patente', 20) &&
+          validOptionalString(request.resource.data, 'activeDestination', 160) &&
+          validOptionalList(request.resource.data, 'readBy', 50) &&
+          (
+            request.resource.data.get('type', '') == 'audio'
+              ? validString(request.resource.data, 'content', 350000)
+              : validString(request.resource.data, 'content', 2000)
+          );
+
+        allow update: if (
+          isCompanyAdmin() &&
+          getUserEmpresa() == empresaId &&
+          request.resource.data.keys().size() <= 20
+        ) || (
+          isActiveUser() &&
+          getUserEmpresa() == empresaId &&
+          request.resource.data.diff(resource.data).affectedKeys().hasOnly(['readBy']) &&
+          validOptionalList(request.resource.data, 'readBy', 200)
+        );
+
+        allow delete: if isCompanyAdmin() && getUserEmpresa() == empresaId;
       }
     }
 
-    // 3. Invitaciones
-    match /invitaciones/{invitacionId} {
-      // Solo admins pueden crear invitaciones
-      allow create: if isAuthenticated() && isCompanyAdmin();
-      // Solo el destinatario (por email) o el admin de la empresa pueden leer
-      allow read: if isAuthenticated() && (
-        (resource != null && 'email' in resource.data && request.auth.token.get('email', '') == resource.data.email) ||
-        isSameEmpresa()
+    // ─── 3. INVITACIONES (SEC-003, SEC-016) ─────────────────────────────────
+
+    match /invitaciones/{docId} {
+      // TODO(B11): mover validación/canje de invitaciones a Cloud Function + App Check
+      // para eliminar lectura cliente por usuarios recién autenticados sin perfil en Spark.
+      allow read: if (isCompanyAdmin() && isSameEmpresa()) ||
+        isSuperAdmin() ||
+        (isSignedIn() && !userExists() && resource != null && resource.data.usada == false) ||
+        (isSignedIn() && resource != null && 'email' in resource.data && request.auth.token.get('email', '') == resource.data.email);
+
+      allow create: if isCompanyAdmin() &&
+        isCreatingForSameEmpresa() &&
+        request.resource.data.keys().size() <= 12 &&
+        request.resource.data.get('usada', true) == false &&
+        request.resource.data.get('revocada', false) != true &&
+        validString(request.resource.data, 'codigo', 32) &&
+        request.resource.data.codigo.size() >= 7;
+
+      allow update: if (
+        // Admin revocando código de su propia empresa
+        isCompanyAdmin() &&
+        isEmpresaImmutable() &&
+        request.resource.data.keys().size() <= 15
+      ) || (
+        // Canje atómico en runTransaction (auth_repository.redeemInvitationTransaction)
+        isSignedIn() &&
+        !userExists() &&
+        resource != null &&
+        resource.data.get('usada', false) == false &&
+        resource.data.get('revocada', false) != true &&
+        isNotExpiredInvitation(resource.data) &&
+        request.resource.data.idEmpresa == resource.data.idEmpresa &&
+        request.resource.data.diff(resource.data).affectedKeys().hasOnly(['usada', 'usadaPor', 'usadaEn']) &&
+        request.resource.data.usada == true &&
+        request.resource.data.usadaPor == request.auth.uid &&
+        validOptionalString(request.resource.data, 'usadaEn', 40) &&
+        existsAfter(userDocPath()) &&
+        getAfter(userDocPath()).data.get('idEmpresa', '') == resource.data.idEmpresa &&
+        getAfter(userDocPath()).data.get('rol', '') == 'CHOFER'
       );
-      // Solo el admin puede borrar o modificar
-      allow update, delete: if isAuthenticated() && isSameEmpresa() && isCompanyAdmin();
+
+      allow delete: if isCompanyAdmin() && isSameEmpresa();
     }
 
-    // 4. Configuración de Empresa
+    // ─── 4. CONFIGURACIONES DE EMPRESA ──────────────────────────────────────
+
     match /configuraciones_empresa/{empresaId} {
-      allow read: if isAuthenticated() && getUserEmpresa() == empresaId;
-      allow write: if isAuthenticated() && getUserEmpresa() == empresaId && isCompanyAdmin();
+      allow read: if (isActiveUser() && getUserEmpresa() == empresaId) || isSuperAdmin();
+
+      allow create, update: if (
+        isCompanyAdmin() &&
+        getUserEmpresa() == empresaId &&
+        request.resource.data.keys().size() <= 45 &&
+        validOptionalString(request.resource.data, 'emisorLogoBase64', 600000) &&
+        validOptionalString(request.resource.data, 'emisorRazonSocial', 160) &&
+        validOptionalString(request.resource.data, 'emisorRut', 30) &&
+        validOptionalString(request.resource.data, 'emisorGiro', 200) &&
+        validOptionalString(request.resource.data, 'emisorDireccion', 240) &&
+        validOptionalString(request.resource.data, 'emisorTelefono', 40) &&
+        validOptionalString(request.resource.data, 'emisorEmail', 160) &&
+        validOptionalList(request.resource.data, 'gastosRecurrentes', 100) &&
+        validOptionalList(request.resource.data, 'maintenanceRules', 100) &&
+        validOptionalList(request.resource.data, 'mesesGastosFijosAplicados', 240)
+      ) || isSuperAdmin();
+
+      allow delete: if false;
     }
 
+    // Excepción temporal Spark verificada en B02A (APK lee token ModoGPS de su empresa)
+    // TODO(B11): restringir a false al mover proxy ModoGPS a Cloud Functions
     match /config_empresas/{empresaId} {
-      allow read: if isAuthenticated() && getUserEmpresa() == empresaId;
-      allow write: if isAuthenticated() && getUserEmpresa() == empresaId && isCompanyAdmin();
+      allow read: if isActiveUser() && getUserEmpresa() == empresaId;
+      allow create, update: if isCompanyAdmin() &&
+        getUserEmpresa() == empresaId &&
+        request.resource.data.keys().size() <= 20 &&
+        validOptionalString(request.resource.data, 'modogps_token', 512) &&
+        validOptionalString(request.resource.data, 'modogps_updated_at', 40);
+      allow delete: if false;
     }
 
-    // 5. Colecciones Multi-Tenant Rigurosas
-    // Aplica a: jornadas, viajes, gastos, vehiculos, viaticos, liquidaciones
-    
-    match /jornadas/{docId} {
-      allow read: if isAuthenticated() && isSameEmpresa();
-      allow create: if isAuthenticated() && isCreatingForSameEmpresa();
-      // Solo el dueño o el admin pueden actualizar/borrar
-      allow update, delete: if isAuthenticated() && isSameEmpresa() && (isOwner() || isCompanyAdmin());
-    }
+    // ─── 5. OPERACIÓN MULTI-TENANT (SEC-003, SEC-005, SEC-007, SEC-008, SEC-024, SEC-028) ───
 
     match /viajes/{docId} {
-      allow read: if isAuthenticated() && isSameEmpresa();
-      // Choferes y administradores pueden crear viajes con su valor inicial correspondiente
-      allow create: if isAuthenticated() && isCreatingForSameEmpresa()
-                    && 'value' in request.resource.data
-                    && request.resource.data.value is number;
-      // Admins pueden actualizar cualquier campo. Choferes (isOwner) NO pueden corregir ni alterar valores financieros
-      allow update: if isAuthenticated() && isSameEmpresa() && (
-        isCompanyAdmin() || 
-        (isOwner() && !request.resource.data.diff(resource.data).affectedKeys().hasAny(['value', 'extraCostos', 'sobreEstadia', 'idEmpresa', 'billingType', 'comision']))
-      );
-      // Solo administradores pueden eliminar un viaje (evita borrado fraudulento)
-      allow delete: if isAuthenticated() && isSameEmpresa() && isCompanyAdmin();
+      allow read: if isActiveUser() && isSameEmpresa() && (isCompanyAdmin() || isOwner());
 
-      // Subcolección de traza GPS del viaje
+      allow create: if isActiveUser() &&
+        isCreatingForSameEmpresa() &&
+        request.resource.data.keys().size() <= 60 &&
+        ('value' in request.resource.data) &&
+        request.resource.data.value is number &&
+        request.resource.data.value >= 0 &&
+        request.resource.data.value <= 20000000 &&
+        validOptionalString(request.resource.data, 'origin', 500) &&
+        validOptionalString(request.resource.data, 'destination', 500) &&
+        validOptionalString(request.resource.data, 'client', 500) &&
+        validOptionalString(request.resource.data, 'mandante', 500) &&
+        validOptionalString(request.resource.data, 'comments', 500) &&
+        validOptionalString(request.resource.data, 'puntoDescarga', 500) &&
+        validOptionalString(request.resource.data, 'guideNumber', 120) &&
+        validOptionalString(request.resource.data, 'containerNumber', 40) &&
+        validOptionalString(request.resource.data, 'hitoActual', 200) &&
+        validOptionalList(request.resource.data, 'paradasIntermedias', 30) &&
+        validOptionalList(request.resource.data, 'hitos', 100) &&
+        validOptionalList(request.resource.data, 'tramos', 30) && (
+          isCompanyAdmin() ||
+          (
+            request.resource.data.get('idChofer', '') == request.auth.uid &&
+            request.resource.data.get('origenRegistro', 'manual_app') != 'web_despacho' &&
+            !(request.resource.data.get('status', '') in ['Liquidada', 'Facturada', 'Pagada']) &&
+            (!('comisionMontoCalculado' in request.resource.data) || request.resource.data.comisionMontoCalculado == null) &&
+            (!('comisionPorcentajeAplicado' in request.resource.data) || request.resource.data.comisionPorcentajeAplicado == null) &&
+            (!('comisionTipoAplicado' in request.resource.data) || request.resource.data.comisionTipoAplicado == null) &&
+            (!('estadoLiquidacion' in request.resource.data) || request.resource.data.estadoLiquidacion == null) &&
+            (!('liquidacionId' in request.resource.data) || request.resource.data.liquidacionId == null) &&
+            (!('tarifaFlete' in request.resource.data) || request.resource.data.tarifaFlete == null) &&
+            (!('extraCostos' in request.resource.data) || request.resource.data.extraCostos == null) &&
+            (!('sobreEstadia' in request.resource.data) || request.resource.data.sobreEstadia == null)
+          )
+        );
+
+      allow update: if request.resource.data.keys().size() <= 60 &&
+        validOptionalString(request.resource.data, 'origin', 500) &&
+        validOptionalString(request.resource.data, 'destination', 500) &&
+        validOptionalString(request.resource.data, 'client', 500) &&
+        validOptionalString(request.resource.data, 'mandante', 500) &&
+        validOptionalString(request.resource.data, 'comments', 500) &&
+        validOptionalString(request.resource.data, 'puntoDescarga', 500) &&
+        validOptionalString(request.resource.data, 'guideNumber', 120) &&
+        validOptionalString(request.resource.data, 'containerNumber', 40) &&
+        validOptionalString(request.resource.data, 'hitoActual', 200) &&
+        validOptionalList(request.resource.data, 'paradasIntermedias', 30) &&
+        validOptionalList(request.resource.data, 'hitos', 100) &&
+        validOptionalList(request.resource.data, 'tramos', 30) && (
+          (isCompanyAdmin() && isEmpresaImmutable()) ||
+          (
+            isActiveUser() &&
+            isEmpresaImmutable() &&
+            isOwner() &&
+            !(resource.data.get('status', '') in ['Finalizado', 'Cancelado', 'Liquidada', 'Facturada', 'Pagada']) &&
+            !(request.resource.data.get('status', '') in ['Liquidada', 'Facturada', 'Pagada']) &&
+            !request.resource.data.diff(resource.data).affectedKeys().hasAny([
+              'value',
+              'tarifaFlete',
+              'extraCostos',
+              'sobreEstadia',
+              'idEmpresa',
+              'idChofer',
+              'billingType',
+              'comision',
+              'comisionMontoCalculado',
+              'comisionPorcentajeAplicado',
+              'comisionTipoAplicado',
+              'origenRegistro',
+              'estadoLiquidacion',
+              'liquidacionId'
+            ])
+          )
+        );
+
+      allow delete: if isCompanyAdmin() && isSameEmpresa();
+
+      // Subcolección de traza GPS del viaje (funcional hasta B08A)
       match /puntos/{puntoId} {
-        allow read, create: if isAuthenticated() &&
+        allow read: if isActiveUser() &&
           exists(/databases/$(database)/documents/viajes/$(docId)) &&
-          getUserEmpresa() != '' &&
-          get(/databases/$(database)/documents/viajes/$(docId)).data.get('idEmpresa', '') == getUserEmpresa();
-        allow update, delete: if isAuthenticated() &&
-          exists(/databases/$(database)/documents/viajes/$(docId)) &&
-          getUserEmpresa() != '' &&
           get(/databases/$(database)/documents/viajes/$(docId)).data.get('idEmpresa', '') == getUserEmpresa() &&
-          isCompanyAdmin();
+          (isCompanyAdmin() || get(/databases/$(database)/documents/viajes/$(docId)).data.get('idChofer', '') == request.auth.uid);
+
+        allow create: if isActiveUser() &&
+          request.resource.data.keys().size() <= 15 &&
+          exists(/databases/$(database)/documents/viajes/$(docId)) &&
+          get(/databases/$(database)/documents/viajes/$(docId)).data.get('idEmpresa', '') == getUserEmpresa() &&
+          (isCompanyAdmin() || get(/databases/$(database)/documents/viajes/$(docId)).data.get('idChofer', '') == request.auth.uid);
+
+        allow update, delete: if isCompanyAdmin() &&
+          exists(/databases/$(database)/documents/viajes/$(docId)) &&
+          get(/databases/$(database)/documents/viajes/$(docId)).data.get('idEmpresa', '') == getUserEmpresa();
       }
     }
 
     match /gastos/{docId} {
-      allow read: if isAuthenticated() && isSameEmpresa();
-      allow create: if isAuthenticated() && isCreatingForSameEmpresa()
-                    && 'amount' in request.resource.data
-                    && request.resource.data.amount is number;
-      allow update, delete: if isAuthenticated() && isSameEmpresa() && (isOwner() || isCompanyAdmin());
+      allow read: if isActiveUser() && isSameEmpresa() && (isCompanyAdmin() || isOwner());
+
+      allow create: if isActiveUser() &&
+        isCreatingForSameEmpresa() &&
+        request.resource.data.keys().size() <= 30 &&
+        ('amount' in request.resource.data) &&
+        request.resource.data.amount is number &&
+        request.resource.data.amount > 0 &&
+        (
+          request.resource.data.amount <= 10000000 ||
+          (isCompanyAdmin() && request.resource.data.amount <= 500000000)
+        ) &&
+        (
+          !('litros' in request.resource.data) ||
+          request.resource.data.litros == null ||
+          (request.resource.data.litros is number && request.resource.data.litros > 0 && request.resource.data.litros <= 2000)
+        ) &&
+        (isCompanyAdmin() || request.resource.data.get('idChofer', '') == request.auth.uid) &&
+        validString(request.resource.data, 'type', 100) &&
+        validOptionalString(request.resource.data, 'description', 500) &&
+        validOptionalString(request.resource.data, 'status', 40) &&
+        validOptionalString(request.resource.data, 'vehicleId', 80);
+
+      allow update: if isCompanyAdmin() &&
+        isEmpresaImmutable() &&
+        request.resource.data.keys().size() <= 30 &&
+        ('amount' in request.resource.data) &&
+        request.resource.data.amount is number &&
+        request.resource.data.amount > 0 &&
+        request.resource.data.amount <= 500000000 &&
+        (
+          !('litros' in request.resource.data) ||
+          request.resource.data.litros == null ||
+          (request.resource.data.litros is number && request.resource.data.litros > 0 && request.resource.data.litros <= 2000)
+        ) &&
+        validOptionalString(request.resource.data, 'description', 500);
+
+      allow delete: if isCompanyAdmin() && isSameEmpresa();
     }
 
-    match /vehiculos/{docId} {
-      allow read, update, delete: if isAuthenticated() && isSameEmpresa();
-      allow create: if isAuthenticated() && isCreatingForSameEmpresa();
-    }
+    match /jornadas/{docId} {
+      allow read: if isActiveUser() && isSameEmpresa() && (isCompanyAdmin() || isOwner());
 
-    match /clientes/{clienteId} {
-      allow read: if isAuthenticated() && isSameEmpresa();
-      allow create: if isAuthenticated() && isCreatingForSameEmpresa() && isCompanyAdmin();
-      allow update: if isAuthenticated() && isSameEmpresa() && isCreatingForSameEmpresa() && isCompanyAdmin();
-      allow delete: if isAuthenticated() && isSameEmpresa() && isCompanyAdmin();
+      allow create: if isActiveUser() &&
+        isCreatingForSameEmpresa() &&
+        request.resource.data.keys().size() <= 20 &&
+        (isCompanyAdmin() || request.resource.data.get('idChofer', '') == request.auth.uid) &&
+        validString(request.resource.data, 'patenteCamion', 20) &&
+        validString(request.resource.data, 'status', 30);
+
+      allow update: if isActiveUser() &&
+        isEmpresaImmutable() &&
+        request.resource.data.keys().size() <= 20 &&
+        (isCompanyAdmin() || (isOwner() && request.resource.data.get('idChofer', '') == resource.data.idChofer)) &&
+        validOptionalString(request.resource.data, 'unregisteredReason', 300) &&
+        validOptionalString(request.resource.data, 'status', 30);
+
+      allow delete: if isCompanyAdmin() && isSameEmpresa();
     }
 
     match /viaticos/{docId} {
-      allow read: if isAuthenticated() && isSameEmpresa();
-      allow create: if isAuthenticated() && isCreatingForSameEmpresa() && (
-        isCompanyAdmin() ||
-        (
-          'idChofer' in request.resource.data &&
-          'estado' in request.resource.data &&
-          request.resource.data.idChofer == request.auth.uid &&
-          request.resource.data.estado == 'pendiente'
-        )
-      );
-      allow update: if isAuthenticated() && isSameEmpresa() && isCompanyAdmin();
-      allow delete: if isAuthenticated() && isSameEmpresa() && (
-        isCompanyAdmin() ||
-        (isOwner() && 'estado' in resource.data && resource.data.estado == 'pendiente')
+      allow read: if isActiveUser() && isSameEmpresa() && (isCompanyAdmin() || isOwner());
+
+      allow create: if isActiveUser() &&
+        isCreatingForSameEmpresa() &&
+        request.resource.data.keys().size() <= 15 &&
+        validString(request.resource.data, 'estado', 30) && (
+          isCompanyAdmin() ||
+          (
+            request.resource.data.get('idChofer', '') == request.auth.uid &&
+            request.resource.data.get('estado', '') == 'pendiente'
+          )
+        );
+
+      allow update: if isCompanyAdmin() &&
+        isEmpresaImmutable() &&
+        request.resource.data.keys().size() <= 15 &&
+        validOptionalString(request.resource.data, 'estado', 30);
+
+      allow delete: if (isCompanyAdmin() && isSameEmpresa()) || (
+        isActiveUser() &&
+        isSameEmpresa() &&
+        isOwner() &&
+        resource.data.get('estado', '') == 'pendiente'
       );
     }
 
-    match /liquidaciones/{docId} {
-      allow read: if isAuthenticated() && isSameEmpresa();
-      allow create: if isAuthenticated() && isCreatingForSameEmpresa() && isCompanyAdmin();
-      allow update, delete: if isAuthenticated() && isSameEmpresa() && isCompanyAdmin();
+    match /vehiculos/{docId} {
+      // get permite resource == null para el fallback directo por patente en TripRepository._resolveVehicleRef
+      allow get: if isActiveUser() && (resource == null || isSameEmpresa());
+      allow list: if isActiveUser() && isSameEmpresa();
+
+      allow create: if isCompanyAdmin() &&
+        isCreatingForSameEmpresa() &&
+        request.resource.data.keys().size() <= 55 &&
+        validString(request.resource.data, 'patente', 20);
+
+      allow update: if (
+        isCompanyAdmin() &&
+        isEmpresaImmutable() &&
+        request.resource.data.keys().size() <= 55 &&
+        validString(request.resource.data, 'patente', 20)
+      ) || (
+        // Lista blanca exacta de campos operativos que actualiza la APK al iniciar/cerrar jornada,
+        // cerrar viaje o registrar Full Tank (verificada en trip_repository.dart y expense_form_screen.dart)
+        isActiveUser() &&
+        isEmpresaImmutable() &&
+        request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+          'currentOdometer',
+          'horometroActualAuxiliar',
+          'tanqueCalibrado',
+          'ultimoLlenadoKm',
+          'ultimoLlenadoFecha',
+          'ultimoLlenadoHorometroAux',
+          'ultimoRendimientoReal',
+          'ultimoComputadorAbordoL100km',
+          'factorCorreccionComputador'
+        ]) &&
+        (
+          !('currentOdometer' in request.resource.data) ||
+          (request.resource.data.currentOdometer is number && request.resource.data.currentOdometer >= 0 && request.resource.data.currentOdometer <= 5000000)
+        ) &&
+        (
+          !('horometroActualAuxiliar' in request.resource.data) ||
+          request.resource.data.horometroActualAuxiliar == null ||
+          (request.resource.data.horometroActualAuxiliar is number && request.resource.data.horometroActualAuxiliar >= 0 && request.resource.data.horometroActualAuxiliar <= 500000)
+        ) &&
+        validOptionalString(request.resource.data, 'ultimoLlenadoFecha', 40)
+      );
+
+      allow delete: if isCompanyAdmin() && isSameEmpresa();
     }
 
     match /incidencias/{docId} {
-      allow read, update, delete: if isAuthenticated() && isSameEmpresa();
-      allow create: if isAuthenticated() && isCreatingForSameEmpresa();
+      allow read: if isActiveUser() && isSameEmpresa() && (isCompanyAdmin() || isOwner());
+
+      allow create: if isActiveUser() &&
+        isCreatingForSameEmpresa() &&
+        request.resource.data.keys().size() <= 20 &&
+        (isCompanyAdmin() || request.resource.data.get('idChofer', '') == request.auth.uid) &&
+        validString(request.resource.data, 'tipo', 80) &&
+        validString(request.resource.data, 'descripcion', 1000) &&
+        validOptionalString(request.resource.data, 'vehiclePatente', 20) &&
+        validOptionalString(request.resource.data, 'choferNombre', 120) &&
+        validOptionalString(request.resource.data, 'tallerProveedor', 160) &&
+        validOptionalString(request.resource.data, 'numeroFactura', 80);
+
+      allow update: if isCompanyAdmin() &&
+        isEmpresaImmutable() &&
+        request.resource.data.keys().size() <= 20 &&
+        validOptionalString(request.resource.data, 'descripcion', 1000) &&
+        validOptionalString(request.resource.data, 'tallerProveedor', 160) &&
+        validOptionalString(request.resource.data, 'numeroFactura', 80);
+
+      allow delete: if isCompanyAdmin() && isSameEmpresa();
+    }
+
+    match /clientes/{docId} {
+      allow read: if isActiveUser() && isSameEmpresa();
+
+      allow create: if isCompanyAdmin() &&
+        isCreatingForSameEmpresa() &&
+        request.resource.data.keys().size() <= 25 &&
+        validString(request.resource.data, 'razonSocial', 200) &&
+        validOptionalString(request.resource.data, 'nombre', 200) &&
+        validOptionalString(request.resource.data, 'rut', 30) &&
+        validOptionalString(request.resource.data, 'contactoNombre', 120) &&
+        validOptionalString(request.resource.data, 'contactoTelefono', 40) &&
+        validOptionalList(request.resource.data, 'geocercasAsociadas', 100) &&
+        validOptionalList(request.resource.data, 'tramosContratados', 200);
+
+      allow update: if isCompanyAdmin() &&
+        isEmpresaImmutable() &&
+        request.resource.data.keys().size() <= 25 &&
+        validOptionalString(request.resource.data, 'razonSocial', 200) &&
+        validOptionalString(request.resource.data, 'nombre', 200) &&
+        validOptionalString(request.resource.data, 'rut', 30) &&
+        validOptionalString(request.resource.data, 'contactoNombre', 120) &&
+        validOptionalString(request.resource.data, 'contactoTelefono', 40) &&
+        validOptionalList(request.resource.data, 'geocercasAsociadas', 100) &&
+        validOptionalList(request.resource.data, 'tramosContratados', 200);
+
+      allow delete: if isCompanyAdmin() && isSameEmpresa();
+    }
+
+    // ─── 6. COLECCIONES EXCLUSIVAS DE ADMINISTRACIÓN (SEC-003, SEC-024, TODO(B02B)) ───
+
+    match /liquidaciones/{docId} {
+      allow read: if isCompanyAdmin() && isSameEmpresa();
+
+      allow create: if isCompanyAdmin() &&
+        isCreatingForSameEmpresa() &&
+        request.resource.data.keys().size() <= 20 &&
+        validOptionalString(request.resource.data, 'referencia', 200) &&
+        validOptionalString(request.resource.data, 'nroFactura', 80) &&
+        validOptionalString(request.resource.data, 'estado', 30) &&
+        validOptionalList(request.resource.data, 'tripIds', 500) &&
+        validOptionalList(request.resource.data, 'detalleCruce', 500);
+
+      allow update: if isCompanyAdmin() &&
+        isEmpresaImmutable() &&
+        request.resource.data.keys().size() <= 20 &&
+        validOptionalString(request.resource.data, 'referencia', 200) &&
+        validOptionalString(request.resource.data, 'nroFactura', 80) &&
+        validOptionalString(request.resource.data, 'estado', 30);
+
+      allow delete: if isCompanyAdmin() && isSameEmpresa();
     }
 
     match /cotizaciones/{docId} {
-      allow read: if isAuthenticated() && isSameEmpresa();
-      allow create: if isAuthenticated() && isCreatingForSameEmpresa() && isCompanyAdmin();
-      allow update, delete: if isAuthenticated() && isSameEmpresa() && isCompanyAdmin();
-    }
+      allow read: if isCompanyAdmin() && isSameEmpresa();
 
-    match /contadores/{docId} {
-      allow read: if isAuthenticated() && isSameEmpresa();
-      allow create: if isAuthenticated() && isCreatingForSameEmpresa() && isCompanyAdmin();
-      allow update, delete: if isAuthenticated() && isSameEmpresa() && isCompanyAdmin();
-    }
+      allow create: if isCompanyAdmin() &&
+        isCreatingForSameEmpresa() &&
+        request.resource.data.keys().size() <= 50 &&
+        validOptionalString(request.resource.data, 'origen', 300) &&
+        validOptionalString(request.resource.data, 'destino', 300) &&
+        validOptionalString(request.resource.data, 'clienteNombre', 200) &&
+        validOptionalString(request.resource.data, 'clienteRut', 30) &&
+        validOptionalString(request.resource.data, 'clienteContacto', 160) &&
+        validOptionalString(request.resource.data, 'numeroCotizacion', 50);
 
-    match /auditoria/{docId} {
-      allow create: if isAuthenticated() && isCreatingForSameEmpresa();
-      allow read: if isAuthenticated() && isSameEmpresa();
-      allow update, delete: if false;
+      allow update: if isCompanyAdmin() &&
+        isEmpresaImmutable() &&
+        request.resource.data.keys().size() <= 50 &&
+        validOptionalString(request.resource.data, 'origen', 300) &&
+        validOptionalString(request.resource.data, 'destino', 300) &&
+        validOptionalString(request.resource.data, 'clienteNombre', 200);
+
+      allow delete: if isCompanyAdmin() && isSameEmpresa();
     }
 
     match /cierres_mensuales/{docId} {
-      allow read: if isAuthenticated() && isSameEmpresa();
-      allow create: if isAuthenticated() && isCreatingForSameEmpresa() && isCompanyAdmin();
-      allow update, delete: if isAuthenticated() && isSameEmpresa() && isCompanyAdmin();
+      allow get: if isCompanyAdmin() && (
+        isSameEmpresa() ||
+        (resource == null && startsWithPrefix(docId, getUserEmpresa() + '_'))
+      );
+      allow list: if isCompanyAdmin() && isSameEmpresa();
+
+      allow create: if isCompanyAdmin() &&
+        isCreatingForSameEmpresa() &&
+        request.resource.data.keys().size() <= 30 &&
+        validString(request.resource.data, 'monthKey', 10);
+
+      allow update: if isCompanyAdmin() &&
+        isEmpresaImmutable() &&
+        request.resource.data.keys().size() <= 30 &&
+        validString(request.resource.data, 'monthKey', 10);
+
+      allow delete: if isCompanyAdmin() && isSameEmpresa();
     }
 
-    // 6. Secretos (Solo lectura para SuperAdmin o Admin de la propia empresa)
+    // Lock dedicado para CierreMensualService (B01B -> TODO(B02B))
+    match /cierres_locks/{empresaId} {
+      allow read, delete: if isCompanyAdmin() && getUserEmpresa() == empresaId;
+      allow create, update: if isCompanyAdmin() &&
+        getUserEmpresa() == empresaId &&
+        request.resource.data.keys().size() <= 10 &&
+        request.resource.data.get('idEmpresa', '') == empresaId &&
+        validString(request.resource.data, 'lockOwnerId', 120);
+    }
+
+    // Contadores correlativos (cotizaciones_${idEmpresa}_YYYY, liquidaciones_${idEmpresa}_YYYY)
+    match /contadores/{docId} {
+      allow get: if isCompanyAdmin() && (
+        isSameEmpresa() ||
+        (
+          resource == null && (
+            startsWithPrefix(docId, 'cotizaciones_' + getUserEmpresa() + '_') ||
+            startsWithPrefix(docId, 'liquidaciones_' + getUserEmpresa() + '_')
+          )
+        )
+      );
+      allow list: if isCompanyAdmin() && isSameEmpresa();
+
+      allow create: if isCompanyAdmin() &&
+        isCreatingForSameEmpresa() &&
+        request.resource.data.keys().size() <= 10 &&
+        ('seq' in request.resource.data) &&
+        request.resource.data.seq is number &&
+        request.resource.data.seq >= 1;
+
+      allow update: if isCompanyAdmin() &&
+        isEmpresaImmutable() &&
+        request.resource.data.keys().size() <= 10 &&
+        ('seq' in request.resource.data) &&
+        request.resource.data.seq is number &&
+        request.resource.data.seq >= 1;
+
+      allow delete: if false;
+    }
+
+    match /auditoria/{docId} {
+      allow read: if isCompanyAdmin() && isSameEmpresa();
+
+      allow create: if isActiveUser() &&
+        isCreatingForSameEmpresa() &&
+        request.resource.data.keys().size() <= 15 &&
+        validString(request.resource.data, 'accion', 100) &&
+        validString(request.resource.data, 'coleccion', 80) &&
+        validString(request.resource.data, 'documentoId', 120) &&
+        validOptionalString(request.resource.data, 'nombreUsuario', 120) &&
+        validOptionalString(request.resource.data, 'idUsuario', 128);
+
+      allow update, delete: if false;
+    }
+
+    // ─── 7. SECRETOS, OTA Y CATÁLOGOS VIALES (SEC-006, SEC-013, SEC-028) ────
+
     match /secrets/{docId} {
-      allow read: if isAuthenticated() && (isSuperAdmin() || (isCompanyAdmin() && docId == getUserEmpresa()));
-      allow write: if false; // Nadie escribe desde la app
-    }
-    // 7. Solicitudes de Servicio (IA) - Aislado por empresa
-    match /service_requests/{docId} {
-      allow read: if isAuthenticated() && isSameEmpresa();
-      allow create: if isAuthenticated() && isCreatingForSameEmpresa();
-      allow update, delete: if isAuthenticated() && isSameEmpresa();
+      allow read: if isSuperAdmin() || (isCompanyAdmin() && docId == getUserEmpresa());
+      allow write: if false;
     }
 
-    // 8. Telemetría GPS (raw_positions, events, trip_summaries)
-    // El documento padre es el idEmpresa; las subcolecciones contienen los datos.
-    match /telemetry/{empresaId} {
-      allow read, write: if isAuthenticated() && getUserEmpresa() == empresaId;
-
-      match /raw_positions/{docId} {
-        allow read: if isAuthenticated() && getUserEmpresa() == empresaId;
-        allow create, update: if isAuthenticated() && getUserEmpresa() == empresaId;
-      }
-
-      match /events/{docId} {
-        allow read: if isAuthenticated() && getUserEmpresa() == empresaId;
-        allow create, update: if isAuthenticated() && getUserEmpresa() == empresaId;
-      }
-
-      match /trip_summaries/{docId} {
-        allow read: if isAuthenticated() && getUserEmpresa() == empresaId;
-        allow create, update: if isAuthenticated() && getUserEmpresa() == empresaId;
-        // Solo admin puede borrar resúmenes históricos
-        allow delete: if isAuthenticated() && getUserEmpresa() == empresaId && isCompanyAdmin();
-      }
-    }
-
-    // 9. Infraestructura Vial Universal (Peajes, Romanas, Restricciones)
-    // Lectura global para cualquier usuario autenticado de la plataforma
-    // Creación, edición y borrado exclusivo para el Usuario Maestro (SuperAdmin)
-    match /infraestructura_vial/{docId} {
-      allow read: if isAuthenticated();
-      allow write: if isAuthenticated() && isSuperAdmin();
-    }
-
-    // 10. Buzón de Reportes Colaborativos de Ruta (Crowdsourcing)
-    // Choferes y administradores pueden reportar eventos con estado 'pendiente'
-    // Solo el SuperAdmin puede moderar, aprobar o descartar
-    match /reportes_infraestructura/{docId} {
-      allow read: if isAuthenticated() && (isSameEmpresa() || isSuperAdmin());
-      allow create: if isAuthenticated() &&
-        'estado' in request.resource.data &&
-        request.resource.data.estado == 'pendiente';
-      allow update, delete: if isAuthenticated() && isSuperAdmin();
-    }
-
-    // 11. Control de Versiones y Actualización en Línea (OTA)
-    // Lectura pública/abierta para que la app siempre pueda verificar si hay una nueva versión
-    // Escritura permitida para Administradores de empresa y SuperAdmin
+    // SEC-013 (parcial): solo SuperAdmin puede publicar versiones OTA
     match /app_version/{docId} {
       allow read: if true;
-      allow write: if isAuthenticated() && (isCompanyAdmin() || isSuperAdmin());
+      allow create, update: if isSuperAdmin() &&
+        request.resource.data.keys().size() <= 20 &&
+        validOptionalString(request.resource.data, 'versionName', 40) &&
+        validOptionalString(request.resource.data, 'apkUrl', 500) &&
+        validOptionalString(request.resource.data, 'releaseNotes', 2000);
+      allow delete: if isSuperAdmin();
     }
 
-    // 12. Incidencias en Ruta (Navegador Cabina - Globales anónimas)
-    match /incidencias_ruta/{docId} {
-      allow read, create: if isAuthenticated();
-      allow update, delete: if isAuthenticated() && isSuperAdmin();
-    }
-
-    // 13. Rutas Oficiales Homologadas (Navegador Cabina)
+    // SEC-006: aislamiento estricto por idEmpresa (0 acceso ni apropiación a docs legacy sin idEmpresa)
     match /rutas_oficiales/{docId} {
-      allow read: if isAuthenticated() && (
-        resource == null ||
-        !('idEmpresa' in resource.data) ||
-        (getUserEmpresa() != '' && resource.data.idEmpresa == getUserEmpresa())
+      allow get: if isActiveUser() && (
+        isSameEmpresa() ||
+        (resource == null && startsWithPrefix(docId, getUserEmpresa() + '_'))
       );
-      allow create: if isAuthenticated() && isCreatingForSameEmpresa();
-      allow update: if isAuthenticated() &&
-        request.resource != null &&
-        'idEmpresa' in request.resource.data &&
-        getUserEmpresa() != '' && (
-        (!('idEmpresa' in resource.data) && request.resource.data.idEmpresa == getUserEmpresa()) ||
-        ('idEmpresa' in resource.data && resource.data.idEmpresa == getUserEmpresa() && request.resource.data.idEmpresa == getUserEmpresa())
-      );
-      allow delete: if isAuthenticated() && isSameEmpresa() && isCompanyAdmin();
+      allow list: if isActiveUser() && isSameEmpresa();
+
+      allow create: if isCompanyAdmin() &&
+        isCreatingForSameEmpresa() &&
+        request.resource.data.keys().size() <= 25 &&
+        validOptionalString(request.resource.data, 'originName', 200) &&
+        validOptionalString(request.resource.data, 'clientName', 200) &&
+        validOptionalString(request.resource.data, 'destinationName', 200) &&
+        validOptionalList(request.resource.data, 'points', 2000);
+
+      allow update: if isCompanyAdmin() &&
+        isEmpresaImmutable() &&
+        request.resource.data.keys().size() <= 25 &&
+        validOptionalString(request.resource.data, 'originName', 200) &&
+        validOptionalString(request.resource.data, 'clientName', 200) &&
+        validOptionalString(request.resource.data, 'destinationName', 200) &&
+        validOptionalList(request.resource.data, 'points', 2000);
+
+      allow delete: if isCompanyAdmin() && isSameEmpresa();
+    }
+
+    match /incidencias_ruta/{docId} {
+      allow read: if isActiveUser();
+
+      allow create: if isActiveUser() &&
+        isCreatingForSameEmpresa() &&
+        request.resource.data.keys().size() <= 15 &&
+        request.resource.data.get('idChofer', '') == request.auth.uid &&
+        validString(request.resource.data, 'type', 300) &&
+        validOptionalString(request.resource.data, 'tripId', 120) &&
+        ('lat' in request.resource.data) &&
+        request.resource.data.lat is number &&
+        request.resource.data.lat >= -90 &&
+        request.resource.data.lat <= 90 &&
+        ('lng' in request.resource.data) &&
+        request.resource.data.lng is number &&
+        request.resource.data.lng >= -180 &&
+        request.resource.data.lng <= 180 &&
+        request.resource.data.get('active', true) is bool;
+
+      allow update, delete: if isSuperAdmin();
+    }
+
+    match /infraestructura_vial/{docId} {
+      allow read: if isActiveUser();
+      allow create, update: if isSuperAdmin() &&
+        request.resource.data.keys().size() <= 35 &&
+        validOptionalString(request.resource.data, 'nombre', 200) &&
+        validOptionalString(request.resource.data, 'ruta', 160);
+      allow delete: if isSuperAdmin();
+    }
+
+    match /reportes_infraestructura/{docId} {
+      allow read: if isSuperAdmin() || (isActiveUser() && isSameEmpresa());
+
+      allow create: if isActiveUser() &&
+        isCreatingForSameEmpresa() &&
+        request.resource.data.keys().size() <= 20 &&
+        request.resource.data.get('estado', '') == 'pendiente' &&
+        validOptionalString(request.resource.data, 'nombre', 200) &&
+        validOptionalString(request.resource.data, 'descripcion', 500) &&
+        validOptionalString(request.resource.data, 'ruta', 200) &&
+        validOptionalString(request.resource.data, 'tipo', 80);
+
+      allow update, delete: if isSuperAdmin();
+    }
+
+    // ─── 8. COLECCIONES RETIRADAS / SIN USO Y CATCH-ALL DENY ────────────────
+
+    match /service_requests/{docId} {
+      allow read, write: if false;
+    }
+
+    match /telemetry/{document=**} {
+      allow read, write: if false;
+    }
+
+    match /geocercas/{docId} {
+      allow read, write: if false;
+    }
+
+    match /gps_monitor/{docId} {
+      allow read, write: if false;
+    }
+
+    match /{document=**} {
+      allow read, write: if false;
     }
   }
 }

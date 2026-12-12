@@ -15,6 +15,8 @@ import '../../../../core/services/app_update_service.dart';
 import 'package:bitacora/core/theme/app_theme.dart';
 
 class ConfigAdminView extends ConsumerStatefulWidget {
+  static const int maxLogoFileBytes = 2 * 1024 * 1024; // 2 MB (SEC-028)
+
   const ConfigAdminView({super.key});
 
   @override
@@ -132,6 +134,19 @@ class _ConfigAdminViewState extends ConsumerState<ConfigAdminView> {
       if (result == null || result.files.isEmpty) return;
       final bytes = result.files.first.bytes;
       if (bytes == null) return;
+
+      // SEC-028: rechazar archivos > 2 MB antes de decodificar la imagen en memoria
+      if (bytes.length > ConfigAdminView.maxLogoFileBytes) {
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(
+              content: Text('La imagen supera el límite máximo permitido de 2 MB. Comprímela antes de subirla.'),
+              backgroundColor: Colors.red,
+            ),
+          );
+        }
+        return;
+      }
 
       // Decodificar la imagen (soporta PNG, JPEG, BMP, GIF, etc.)
       final decoded = img.decodeImage(bytes);
@@ -401,6 +416,8 @@ class _ConfigAdminViewState extends ConsumerState<ConfigAdminView> {
   Widget build(BuildContext context) {
     final configAsync = ref.watch(companyConfigProvider);
     final vehiclesAsync = ref.watch(adminVehiclesProvider);
+    final isSuperAdmin =
+        ref.watch(currentUserProfileProvider).value?.isSuperAdmin ?? false;
     final vehicles = (vehiclesAsync.value ?? []).where((v) => v.isTractocamion).toList();
 
     return configAsync.when(
@@ -920,52 +937,54 @@ class _ConfigAdminViewState extends ConsumerState<ConfigAdminView> {
                 ],
               ),
               
-              SizedBox(height: 24),
-              // ─── SECCIÓN CENTRO DE IMPORTACIÓN MASIVA (CSV) ─────────
-              _buildSectionCard(
-                title: 'Centro de Importación Masiva (CSV)',
-                icon: Icons.upload_file_outlined,
-                children: [
-                  Row(
-                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                    children: [
-                      Expanded(
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Text(
-                              'Importa catálogos completos de Peajes (con tarifas por ejes) y Clientes con sus geocercas.',
-                              style: TextStyle(color: context.palette.textSecondary, fontSize: 13),
-                            ),
-                            SizedBox(height: 4),
-                            Text(
-                              'El sistema valida duplicados automáticamente para evitar sobreescrituras innecesarias.',
-                              style: TextStyle(color: context.palette.textMuted, fontSize: 11),
-                            ),
-                          ],
+              if (isSuperAdmin) ...[
+                SizedBox(height: 24),
+                // ─── SECCIÓN CENTRO DE IMPORTACIÓN MASIVA (CSV) (Solo SuperAdmin — SEC-028) ─────────
+                _buildSectionCard(
+                  title: 'Centro de Importación Masiva (CSV)',
+                  icon: Icons.upload_file_outlined,
+                  children: [
+                    Row(
+                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                      children: [
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                'Importa catálogos completos de Peajes (con tarifas por ejes) y Clientes con sus geocercas.',
+                                style: TextStyle(color: context.palette.textSecondary, fontSize: 13),
+                              ),
+                              SizedBox(height: 4),
+                              Text(
+                                'El sistema valida duplicados automáticamente (máx. 500 filas y 2 MB por archivo).',
+                                style: TextStyle(color: context.palette.textMuted, fontSize: 11),
+                              ),
+                            ],
+                          ),
                         ),
-                      ),
-                      const SizedBox(width: 16),
-                      ElevatedButton.icon(
-                        onPressed: () {
-                          showDialog(
-                            context: context,
-                            builder: (ctx) => const CsvImporterDialog(),
-                          );
-                        },
-                        style: ElevatedButton.styleFrom(
-                          backgroundColor: Colors.blueAccent,
-                          foregroundColor: Colors.white,
-                          padding: EdgeInsets.symmetric(horizontal: 20, vertical: 14),
-                          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+                        const SizedBox(width: 16),
+                        ElevatedButton.icon(
+                          onPressed: () {
+                            showDialog(
+                              context: context,
+                              builder: (ctx) => const CsvImporterDialog(),
+                            );
+                          },
+                          style: ElevatedButton.styleFrom(
+                            backgroundColor: Colors.blueAccent,
+                            foregroundColor: Colors.white,
+                            padding: EdgeInsets.symmetric(horizontal: 20, vertical: 14),
+                            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+                          ),
+                          icon: Icon(Icons.file_upload, size: 18),
+                          label: Text('Abrir Importador CSV', style: TextStyle(fontWeight: FontWeight.bold)),
                         ),
-                        icon: Icon(Icons.file_upload, size: 18),
-                        label: Text('Abrir Importador CSV', style: TextStyle(fontWeight: FontWeight.bold)),
-                      ),
-                    ],
-                  ),
-                ],
-              ),
+                      ],
+                    ),
+                  ],
+                ),
+              ],
 
               SizedBox(height: 24),
               // ─── SECCIÓN DATOS DEL EMISOR (para cotizaciones PDF) ───
