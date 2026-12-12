@@ -6,7 +6,6 @@ import 'package:bitacora/features/trips/domain/models/expense_model.dart';
 import 'package:bitacora/features/trips/domain/models/shift_model.dart';
 import 'package:bitacora/features/trips/domain/models/vehicle_model.dart';
 import 'package:bitacora/features/auth/presentation/providers/auth_provider.dart';
-import 'package:bitacora/features/admin/presentation/providers/admin_provider.dart';
 import 'package:bitacora/core/utils/number_utils.dart';
 import 'package:bitacora/core/theme/app_theme.dart';
 
@@ -167,6 +166,7 @@ class _ExpenseFormScreenState extends ConsumerState<ExpenseFormScreen> {
                 .read(tripRepositoryProvider)
                 .getPartialFuelExpensesSince(
                   vehicleId: matchedVehicle.id,
+                  driverUid: user.uid,
                   vehiclePlate: matchedVehicle.patente,
                   sinceDate: matchedVehicle.ultimoLlenadoFecha,
                   limit: 30,
@@ -229,7 +229,7 @@ class _ExpenseFormScreenState extends ConsumerState<ExpenseFormScreen> {
           ultimoLlenadoFecha: _isFullTank ? DateTime.now() : auxUnit.ultimoLlenadoFecha,
         );
         try {
-          await ref.read(adminRepositoryProvider).updateVehicle(updatedAux);
+          await ref.read(tripRepositoryProvider).updateVehicle(updatedAux);
         } catch (_) {}
       } else if (_isCombustible && matchedVehicle != null) {
         final updatedVehicle = matchedVehicle.copyWith(
@@ -246,7 +246,7 @@ class _ExpenseFormScreenState extends ConsumerState<ExpenseFormScreen> {
               : matchedVehicle.factorCorreccionComputador,
         );
         try {
-          await ref.read(adminRepositoryProvider).updateVehicle(updatedVehicle);
+          await ref.read(tripRepositoryProvider).updateVehicle(updatedVehicle);
         } catch (_) {
           // Si el chofer no tiene permisos directos sobre flota, el gasto queda registrado
         }

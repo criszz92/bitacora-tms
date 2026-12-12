@@ -1,6 +1,7 @@
 import 'dart:math' as math;
 import '../providers/admin_provider.dart';
 import '../../../../core/utils/tms_backbone.dart';
+import '../../../../core/utils/app_logger.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_riverpod/legacy.dart';
@@ -45,7 +46,7 @@ final fleetStreamProvider = StreamProvider.autoDispose<List<GpsUnit>>((ref) asyn
       yield units;
     } catch (e) {
       if (isDisposed) break;
-      debugPrint("Error obteniendo flota ModoGPS: $e");
+      AppLogger.e('Error obteniendo flota ModoGPS', e);
     }
     if (isDisposed) break;
     await Future.delayed(const Duration(seconds: 5));

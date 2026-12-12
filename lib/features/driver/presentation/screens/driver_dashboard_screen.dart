@@ -12,7 +12,6 @@ import '../../../trips/presentation/providers/trip_provider.dart';
 import '../../../trips/domain/models/trip_model.dart';
 import '../../../trips/domain/models/shift_model.dart';
 import '../../../auth/presentation/providers/auth_provider.dart';
-import '../../../admin/presentation/providers/admin_provider.dart';
 import '../../../trips/domain/models/vehicle_model.dart';
 import '../../../admin/domain/models/incidencia_model.dart';
 import 'package:uuid/uuid.dart';
@@ -1642,7 +1641,8 @@ class _DriverDashboardScreenState extends ConsumerState<DriverDashboardScreen> {
     if (activeShift == null) return;
 
     // Fetch vehicles from repository instead of relying on an uninitialized provider
-    final vehicles = await ref.read(adminRepositoryProvider).watchVehicles(activeShift.idEmpresa).first;
+    final vehicles = ref.read(vehiclesProvider).value ??
+        await ref.read(tripRepositoryProvider).watchVehicles().first;
     
     VehicleModel? vehicle;
     for (var v in vehicles) {

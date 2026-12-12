@@ -980,7 +980,19 @@ class KpiDashboardView extends ConsumerWidget {
               const SizedBox(width: 12),
               ElevatedButton(onPressed: () async {
                   final profile = ref.read(currentUserProfileProvider).value;
-                  final expense = ExpenseModel(id: '', idEmpresa: profile?.idEmpresa ?? '', idChofer: profile?.uid ?? 'ADMIN', idJornada: 'ADMIN', amount: NumberUtils.tryParseDouble(montoCtrl.text) ?? 0, type: type, litros: NumberUtils.tryParseDouble(litrosCtrl.text), date: selectedDate, description: descCtrl.text, status: 'Pagado', vehicleId: selectedVehicle, tripId: selectedTripId, isExento: isExento);
+                  final idEmpresa = (profile?.idEmpresa ?? '').trim();
+                  if (idEmpresa.isEmpty) {
+                    if (context.mounted) {
+                      ScaffoldMessenger.of(context).showSnackBar(
+                        const SnackBar(
+                          content: Text('No se pudo identificar tu empresa. Recarga la sesión e intenta nuevamente.'),
+                          backgroundColor: Colors.redAccent,
+                        ),
+                      );
+                    }
+                    return;
+                  }
+                  final expense = ExpenseModel(id: '', idEmpresa: idEmpresa, idChofer: profile?.uid ?? 'ADMIN', idJornada: 'ADMIN', amount: NumberUtils.tryParseDouble(montoCtrl.text) ?? 0, type: type, litros: NumberUtils.tryParseDouble(litrosCtrl.text), date: selectedDate, description: descCtrl.text, status: 'Pagado', vehicleId: selectedVehicle, tripId: selectedTripId, isExento: isExento);
                   await ref.read(adminRepositoryProvider).saveExpense(expense);
                   if (ctx.mounted) Navigator.pop(ctx);
               }, style: ElevatedButton.styleFrom(backgroundColor: Colors.white, foregroundColor: Colors.black, shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)), padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 16)), child: const Text('Guardar')),
@@ -1070,9 +1082,21 @@ class KpiDashboardView extends ConsumerWidget {
                 if (selectedDriverId == null) return;
                 try {
                   final profile = ref.read(currentUserProfileProvider).value;
+                  final idEmpresa = (profile?.idEmpresa ?? '').trim();
+                  if (idEmpresa.isEmpty) {
+                    if (context.mounted) {
+                      ScaffoldMessenger.of(context).showSnackBar(
+                        const SnackBar(
+                          content: Text('No se pudo identificar tu empresa. Recarga la sesión e intenta nuevamente.'),
+                          backgroundColor: Colors.redAccent,
+                        ),
+                      );
+                    }
+                    return;
+                  }
                   final newTrip = TripModel(
                     id: '',
-                    idEmpresa: profile?.idEmpresa ?? '',
+                    idEmpresa: idEmpresa,
                     idChofer: selectedDriverId!,
                     idJornada: 'ADMIN',
                     startDate: selectedDate,

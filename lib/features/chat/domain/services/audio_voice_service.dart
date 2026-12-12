@@ -5,6 +5,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:just_audio/just_audio.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:record/record.dart';
+import '../../../../core/utils/app_logger.dart';
 
 final audioVoiceServiceProvider = Provider<AudioVoiceService>((ref) {
   return AudioVoiceService();
@@ -28,7 +29,7 @@ class AudioVoiceService {
 
       final hasPermission = await _audioRecorder.hasPermission();
       if (!hasPermission) {
-        debugPrint('Permiso de micrófono denegado');
+        AppLogger.d('Permiso de micrófono denegado');
         return false;
       }
 
@@ -49,7 +50,7 @@ class AudioVoiceService {
       _recordingStartTime = DateTime.now();
       return true;
     } catch (e) {
-      debugPrint('Error al iniciar grabación: $e');
+      AppLogger.e('Error al iniciar grabación', e);
       _isRecording = false;
       return false;
     }
@@ -75,7 +76,7 @@ class AudioVoiceService {
       }
       return (file: null, durationSec: 0);
     } catch (e) {
-      debugPrint('Error al detener grabación: $e');
+      AppLogger.e('Error al detener grabación', e);
       _isRecording = false;
       return (file: null, durationSec: 0);
     }
@@ -115,7 +116,30 @@ class AudioVoiceService {
 
       await _audioPlayer.play();
     } catch (e) {
-      debugPrint('Error reproduciendo audio: $e');
+      AppLogger.e('Error reproduciendo audio', e);
+    }
+  }
+
+  /// Borra archivos temporales `PTT_*.m4a` y `playback_*.m4a` al cerrar sesión (`SEC-015`).
+  static Future<void> clearTempAudioFiles() async {
+    if (kIsWeb) return;
+    try {
+      final tempDir = await getTemporaryDirectory();
+      if (!await tempDir.exists()) return;
+      await for (final entity in tempDir.list()) {
+        if (entity is! File) continue;
+        final name = entity.uri.pathSegments.isNotEmpty
+            ? entity.uri.pathSegments.last
+            : '';
+        if (name.endsWith('.m4a') &&
+            (name.startsWith('PTT_') || name.startsWith('playback_'))) {
+          try {
+            await entity.delete();
+          } catch (_) {}
+        }
+      }
+    } catch (e) {
+      AppLogger.e('Error limpiando archivos temporales de audio', e);
     }
   }
 

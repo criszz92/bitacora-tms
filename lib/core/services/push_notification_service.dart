@@ -4,6 +4,7 @@ import 'package:flutter/foundation.dart';
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:firebase_core/firebase_core.dart';
+import '../utils/app_logger.dart';
 import '../../firebase_options.dart';
 
 /// Top-level background message handler para Firebase Cloud Messaging.
@@ -18,7 +19,7 @@ Future<void> firebaseMessagingBackgroundHandler(RemoteMessage message) async {
     // Si ya fue inicializado, continuar
   }
 
-  debugPrint('FCM Background: Mensaje recibido: ${message.messageId}');
+  AppLogger.d('FCM Background: mensaje recibido');
   final notification = message.notification;
   final title = notification?.title ?? message.data['title'] ?? 'Bitácora TMS';
   final body = notification?.body ?? message.data['body'] ?? '';
@@ -107,7 +108,7 @@ class PushNotificationService {
       provisional: false,
     );
 
-    debugPrint('FCM AuthorizationStatus: ${settings.authorizationStatus}');
+    AppLogger.d('FCM AuthorizationStatus: ${settings.authorizationStatus}');
 
     // 4. Mostrar notificaciones como HUD/banner incluso si la app está en primer plano
     await _messaging.setForegroundNotificationPresentationOptions(
@@ -118,13 +119,13 @@ class PushNotificationService {
 
     // 5. Escuchar mensajes en FOREGROUND (Primer plano)
     FirebaseMessaging.onMessage.listen((RemoteMessage message) {
-      debugPrint('FCM: Mensaje recibido en FOREGROUND: ${message.messageId}');
+      AppLogger.d('FCM: mensaje recibido en foreground');
       _showLocalNotification(message);
     });
 
     // 6. Escuchar cuando se refresca el token FCM
     _messaging.onTokenRefresh.listen((token) {
-      debugPrint('FCM: Token refrescado: $token');
+      AppLogger.d('FCM: token refrescado');
       _saveTokenToFirestore(token);
     });
 
@@ -133,13 +134,13 @@ class PushNotificationService {
     FirebaseAuth.instance.authStateChanges().listen((user) async {
       if (user != null) {
         try {
-          debugPrint('FCM: Usuario autenticado (${user.uid}), sincronizando token...');
+          AppLogger.d('FCM: usuario autenticado, sincronizando token');
           final token = await _messaging.getToken();
           if (token != null) {
             await _saveTokenToFirestore(token, uid: user.uid);
           }
         } catch (e) {
-          debugPrint('FCM: Error al obtener token: $e');
+          AppLogger.e('FCM: error al obtener token', e);
         }
       }
     });
@@ -154,7 +155,7 @@ class PushNotificationService {
         await _saveTokenToFirestore(token, uid: user.uid);
       }
     } catch (e) {
-      debugPrint('FCM: Error en syncToken: $e');
+      AppLogger.e('FCM: error en syncToken', e);
     }
   }
 
@@ -199,7 +200,7 @@ class PushNotificationService {
             ),
           );
         } catch (channelErr) {
-          debugPrint('Aviso: Canal con sonido personalizado no pudo crearse, usando sonido por defecto: $channelErr');
+          AppLogger.e('FCM: canal con sonido personalizado falló, usando sonido estándar', channelErr);
           await androidImpl.createNotificationChannel(
             const AndroidNotificationChannel(
               'bitacora_binaural_v4',
@@ -226,11 +227,11 @@ class PushNotificationService {
         message: '✓ Alerta binaural emitida al altavoz (APK Android Nativa Activa).',
       );
     } catch (e) {
-      debugPrint('Error en testAlertNotification: $e');
+      AppLogger.e('FCM: error en testAlertNotification', e);
       return PushTestResult(
         isWeb: false,
         success: false,
-        message: 'Error al emitir sonido en Android: $e',
+        message: 'No se pudo emitir la alerta sonora en el dispositivo.',
         error: e.toString(),
       );
     }
@@ -238,28 +239,58 @@ class PushNotificationService {
 
   static Future<void> _saveTokenToFirestore(String token, {String? uid}) async {
     final targetUid = uid ?? FirebaseAuth.instance.currentUser?.uid;
-    if (targetUid != null) {
-      try {
-        final payload = kIsWeb
-            ? <String, dynamic>{
-                'fcmTokenWeb': token,
-                'fcmWebUpdatedAt': FieldValue.serverTimestamp(),
-              }
-            : <String, dynamic>{
-                'fcmToken': token,
-                'fcmUpdatedAt': FieldValue.serverTimestamp(),
-                'platform': defaultTargetPlatform.name,
-              };
-        await FirebaseFirestore.instance.collection('usuarios').doc(targetUid).set(
-              payload,
-              SetOptions(merge: true),
-            );
-        debugPrint('FCM Token (${kIsWeb ? "Web" : "Móvil"}) guardado en Firestore para usuario $targetUid.');
-      } catch (e) {
-        debugPrint('FCM Error al guardar token en Firestore: $e');
+    if (targetUid == null || targetUid.isEmpty) {
+      AppLogger.d('FCM: no hay usuario autenticado para asociar el token todavía.');
+      return;
+    }
+    try {
+      final docRef = FirebaseFirestore.instance.collection('usuarios').doc(targetUid);
+      final docSnap = await docRef.get();
+      final idEmpresa = (docSnap.data()?['idEmpresa'] as String? ?? '').trim();
+      // SEC-017: jamás crear documentos `usuarios/{uid}` prematuramente antes de /register-profile
+      if (!docSnap.exists || idEmpresa.isEmpty) {
+        AppLogger.d('FCM: omitiendo guardado de token (perfil incompleto o sin empresa).');
+        return;
       }
-    } else {
-      debugPrint('FCM: No hay usuario autenticado para asociar el token todavía.');
+
+      final payload = kIsWeb
+          ? <String, dynamic>{
+              'fcmTokenWeb': token,
+              'fcmWebUpdatedAt': FieldValue.serverTimestamp(),
+            }
+          : <String, dynamic>{
+              'fcmToken': token,
+              'fcmUpdatedAt': FieldValue.serverTimestamp(),
+              'platform': defaultTargetPlatform.name,
+            };
+      await docRef.update(payload);
+      AppLogger.d('FCM: token (${kIsWeb ? "Web" : "Móvil"}) actualizado en Firestore.');
+    } catch (e) {
+      AppLogger.e('FCM: error al actualizar token en Firestore', e);
+    }
+  }
+
+  /// Limpia el token FCM en Firestore del usuario actual antes de cerrar sesión (`SEC-015`).
+  static Future<void> clearTokenFromFirestore({String? uid}) async {
+    final targetUid = uid ?? FirebaseAuth.instance.currentUser?.uid;
+    if (targetUid == null || targetUid.isEmpty) return;
+    try {
+      final docRef = FirebaseFirestore.instance.collection('usuarios').doc(targetUid);
+      final docSnap = await docRef.get();
+      if (!docSnap.exists) return;
+      final payload = kIsWeb
+          ? <String, dynamic>{
+              'fcmTokenWeb': FieldValue.delete(),
+              'fcmWebUpdatedAt': FieldValue.serverTimestamp(),
+            }
+          : <String, dynamic>{
+              'fcmToken': FieldValue.delete(),
+              'fcmUpdatedAt': FieldValue.serverTimestamp(),
+            };
+      await docRef.update(payload);
+      AppLogger.d('FCM: token eliminado de Firestore en cierre de sesión.');
+    } catch (e) {
+      AppLogger.e('FCM: error al limpiar token en cierre de sesión', e);
     }
   }
 
@@ -311,7 +342,7 @@ class PushNotificationService {
         notificationDetails: platformChannelSpecifics,
       );
     } catch (e) {
-      debugPrint('Aviso: Falló notificación con sonido personalizado ($e), intentando con sonido estándar...');
+      AppLogger.e('FCM: falló notificación con sonido personalizado, usando sonido estándar', e);
       const fallbackDetails = NotificationDetails(
         android: AndroidNotificationDetails(
           'bitacora_general_alerts',
@@ -334,13 +365,25 @@ class PushNotificationService {
 
   /// Suscribe el dispositivo al tópico de la empresa para Avisos Masivos ($0 de costo y 0 lecturas)
   static Future<void> subscribeToCompanyAnnouncements(String companyId) async {
-    if (kIsWeb) return;
+    if (kIsWeb || companyId.trim().isEmpty) return;
     try {
       final topic = 'empresa_${companyId.trim().replaceAll(RegExp(r'[^a-zA-Z0-9_-]'), '_')}_avisos';
       await _messaging.subscribeToTopic(topic);
-      debugPrint('FCM: Suscrito con éxito al tópico de avisos: $topic');
+      AppLogger.d('FCM: suscrito al tópico de avisos de empresa.');
     } catch (e) {
-      debugPrint('FCM Error al suscribir a tópico: $e');
+      AppLogger.e('FCM: error al suscribir a tópico', e);
+    }
+  }
+
+  /// Desuscribe el dispositivo del tópico de avisos al cerrar sesión (`SEC-015`).
+  static Future<void> unsubscribeFromCompanyAnnouncements(String companyId) async {
+    if (kIsWeb || companyId.trim().isEmpty) return;
+    try {
+      final topic = 'empresa_${companyId.trim().replaceAll(RegExp(r'[^a-zA-Z0-9_-]'), '_')}_avisos';
+      await _messaging.unsubscribeFromTopic(topic);
+      AppLogger.d('FCM: desuscrito del tópico de avisos de empresa.');
+    } catch (e) {
+      AppLogger.e('FCM: error al desuscribir de tópico', e);
     }
   }
 }

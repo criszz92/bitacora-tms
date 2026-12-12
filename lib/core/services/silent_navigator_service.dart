@@ -1,5 +1,4 @@
 import 'dart:async';
-import 'package:flutter/foundation.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:latlong2/latlong.dart';
@@ -8,6 +7,7 @@ import '../../features/trips/presentation/providers/trip_provider.dart';
 import '../../features/admin/domain/services/modogps_service.dart';
 import '../../features/trips/domain/services/route_mission_service.dart';
 import 'push_notification_service.dart';
+import '../utils/app_logger.dart';
 
 /// Evento de llegada detectada satelitalmente pendiente de confirmación por el chofer
 class PendingArrivalEvent {
@@ -139,7 +139,7 @@ class SilentNavigatorService {
           ),
         );
 
-    debugPrint('[SilentNavigator] ¡Llegada detectada a $targetDestino ($targetGeocerca)!');
+    AppLogger.d('[SilentNavigator] Llegada detectada a tramo activo.');
   }
 
   /// Confirma la llegada al destino del tramo y avanza al siguiente tramo de la misión

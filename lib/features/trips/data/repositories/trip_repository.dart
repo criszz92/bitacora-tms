@@ -1,14 +1,15 @@
 import 'dart:math' as math;
 import 'package:cloud_firestore/cloud_firestore.dart';
-import 'package:flutter/foundation.dart';
 import 'package:geolocator/geolocator.dart';
 import 'package:uuid/uuid.dart';
+import '../../../../core/utils/app_logger.dart';
 import '../../domain/models/trip_model.dart';
 import '../../domain/models/expense_model.dart';
 import '../../domain/models/shift_model.dart';
 import '../../domain/models/vehicle_model.dart';
 import '../../domain/models/viatico_model.dart';
 import '../../../auth/domain/models/user_model.dart';
+import '../../../admin/domain/models/company_config_model.dart';
 import '../../../admin/domain/models/incidencia_model.dart';
 import '../../../../core/models/audit_log_model.dart';
 import '../../../../core/utils/security_utils.dart';
@@ -188,16 +189,69 @@ class TripRepository {
     await _firestore.collection('viajes').doc(tripId).update(updates);
   }
 
-  // Escucha en TIEMPO REAL todos los viajes de una jornada específica
+  // Escucha en TIEMPO REAL todos los viajes de una jornada específica del chofer
   Stream<List<TripModel>> watchShiftTrips(String shiftId) {
+    if (currentEmpresaId.isEmpty || currentChoferId.isEmpty) {
+      return Stream.value(const <TripModel>[]);
+    }
     return _firestore
         .collection('viajes')
         .where('idEmpresa', isEqualTo: currentEmpresaId)
+        .where('idChofer', isEqualTo: currentChoferId)
         .where('idJornada', isEqualTo: shiftId)
         .snapshots()
         .map((snapshot) {
       return snapshot.docs.map((doc) => TripModel.fromMap(doc.data(), doc.id)).toList();
     });
+  }
+
+  /// Obtiene los viajes de un conductor específico en el mes indicado.
+  /// Usa el índice compuesto `viajes (idEmpresa ASC, idChofer ASC, startDate DESC)`.
+  /// TODO(B03B): migrar a arrayContains('participantesUids') para relevos donde el chofer fue Tramo A.
+  Future<List<TripModel>> getDriverTripsForMonth({
+    required String idEmpresa,
+    required String idChofer,
+    required DateTime month,
+  }) async {
+    if (idEmpresa.isEmpty || idChofer.isEmpty) return const [];
+    final monthStart = DateTime(month.year, month.month, 1).toIso8601String();
+    final monthEnd = DateTime(month.year, month.month + 1, 1).toIso8601String();
+
+    final snap = await _firestore
+        .collection('viajes')
+        .where('idEmpresa', isEqualTo: idEmpresa)
+        .where('idChofer', isEqualTo: idChofer)
+        .where('startDate', isGreaterThanOrEqualTo: monthStart)
+        .where('startDate', isLessThan: monthEnd)
+        .orderBy('startDate', descending: true)
+        .get();
+
+    return snap.docs.map((d) => TripModel.fromMap(d.data(), d.id)).toList();
+  }
+
+  /// Obtiene viajes recientes de los últimos [days] días (máx. [limit]) para baseline de tarifas.
+  /// Para choferes (no ADMIN/SUPER_ADMIN) filtra estrictamente por `idChofer == currentChoferId`.
+  Future<List<TripModel>> getRecentTripsForBaseline({
+    int days = 90,
+    int limit = 200,
+  }) async {
+    if (currentEmpresaId.isEmpty) return const [];
+    final isAdmin = currentUser?.rol == 'ADMIN' || currentUser?.rol == 'SUPER_ADMIN';
+    if (!isAdmin && currentChoferId.isEmpty) return const [];
+
+    final cutoffIso = DateTime.now().subtract(Duration(days: days)).toIso8601String();
+    Query<Map<String, dynamic>> query = _firestore
+        .collection('viajes')
+        .where('idEmpresa', isEqualTo: currentEmpresaId);
+    if (!isAdmin) {
+      query = query.where('idChofer', isEqualTo: currentChoferId);
+    }
+    final snap = await query
+        .where('startDate', isGreaterThanOrEqualTo: cutoffIso)
+        .orderBy('startDate', descending: true)
+        .limit(limit)
+        .get();
+    return snap.docs.map((d) => TripModel.fromMap(d.data(), d.id)).toList();
   }
 
   /// Obtiene los destinos más frecuentes visitados por el chofer
@@ -335,17 +389,19 @@ class TripRepository {
     });
   }
 
-  /// Obtiene de forma puntual (`.get()`) cargas parciales de combustible del vehículo/empresa
+  /// Obtiene de forma puntual (`.get()`) cargas parciales de combustible del chofer/vehículo
   /// desde [sinceDate] (o últimos 60 días si es `null`), acotadas a [limit] documentos.
-  /// Usa el índice existente `gastos (idEmpresa ASC, date ASC)` y filtra vehículo/tipo en memoria
-  /// al no existir índice compuesto `(idEmpresa, vehicleId, type, date)` en `firestore.indexes.json`.
+  /// Usa el índice existente `gastos (idEmpresa ASC, idChofer ASC, date DESC)` y filtra vehículo/tipo en memoria.
+  // TODO(B05B): soportar camiones compartidos entre 2 choferes sin leer gastos ajenos
   Future<List<ExpenseModel>> getPartialFuelExpensesSince({
     required String vehicleId,
+    String? driverUid,
     String? vehiclePlate,
     DateTime? sinceDate,
     int limit = 30,
   }) async {
-    if (currentEmpresaId.isEmpty) return const [];
+    final effectiveDriverUid = (driverUid ?? currentChoferId).trim();
+    if (currentEmpresaId.isEmpty || effectiveDriverUid.isEmpty) return const [];
     final effectiveSince =
         sinceDate ?? DateTime.now().subtract(const Duration(days: 60));
     final sinceIso = effectiveSince.toIso8601String();
@@ -353,8 +409,9 @@ class TripRepository {
     final snapshot = await _firestore
         .collection('gastos')
         .where('idEmpresa', isEqualTo: currentEmpresaId)
+        .where('idChofer', isEqualTo: effectiveDriverUid)
         .where('date', isGreaterThan: sinceIso)
-        .orderBy('date', descending: false)
+        .orderBy('date', descending: true)
         .limit(limit)
         .get();
 
@@ -920,12 +977,18 @@ class TripRepository {
     });
   }
 
-  /// Consulta segura (sin índices compuestos nuevos) de patentes ocupadas actualmente
-  /// por otros conductores en jornadas activas o viajes en curso dentro de la misma empresa.
+  /// Consulta segura de patentes ocupadas actualmente por otros conductores.
+  /// Nunca lee la colección `usuarios` (incompatible con aislamiento PII de `B02B`).
+  /// Para rol `CHOFER`, omite lecturas multi-chofer de `jornadas`/`viajes` (se denegarán en `B02B`);
+  /// la disponibilidad por taller/fuera de servicio sigue viniendo desde `vehiculos`.
+  // TODO(B05B): reflejar ocupación activa en campos mínimos de `vehiculos` si se requiere bloqueo cross-chofer en APK
   Future<Map<String, String>> getOccupiedTractorPlates({
     required String excludeDriverId,
   }) async {
     if (currentEmpresaId.isEmpty) return const {};
+    final isAdmin = currentUser?.rol == 'ADMIN' || currentUser?.rol == 'SUPER_ADMIN';
+    if (!isAdmin) return const {};
+
     final occupied = <String, String>{};
     try {
       final results = await Future.wait([
@@ -941,25 +1004,14 @@ class TripRepository {
             .where('status', isEqualTo: 'En Ruta')
             .limit(60)
             .get(),
-        _firestore
-            .collection('usuarios')
-            .where('idEmpresa', isEqualTo: currentEmpresaId)
-            .limit(100)
-            .get(),
       ]);
-
-      final driverNames = <String, String>{};
-      for (final doc in results[2].docs) {
-        final nombre = (doc.data()['nombre'] ?? '').toString().trim();
-        if (nombre.isNotEmpty) driverNames[doc.id] = nombre;
-      }
 
       for (final doc in results[0].docs) {
         final d = doc.data();
         final choferId = (d['idChofer'] ?? '').toString();
         final plate = (d['patenteCamion'] ?? '').toString().trim().toUpperCase();
         if (plate.isNotEmpty && choferId != excludeDriverId) {
-          occupied[plate] = driverNames[choferId] ?? 'otro conductor';
+          occupied[plate] = 'otro conductor';
         }
       }
 
@@ -967,18 +1019,23 @@ class TripRepository {
         final d = doc.data();
         final choferId = (d['idChofer'] ?? '').toString();
         final plate = (d['vehicleId'] ?? '').toString().trim().toUpperCase();
-        if (plate.isNotEmpty && choferId != excludeDriverId && !occupied.containsKey(plate)) {
-          occupied[plate] = driverNames[choferId] ?? 'otro conductor';
+        final driverName = (d['driverName'] ?? '').toString().trim();
+        if (plate.isNotEmpty && choferId != excludeDriverId) {
+          if (!occupied.containsKey(plate) ||
+              (occupied[plate] == 'otro conductor' && driverName.isNotEmpty)) {
+            occupied[plate] = driverName.isNotEmpty ? driverName : 'otro conductor';
+          }
         }
       }
     } catch (_) {}
     return occupied;
   }
 
-  // ================= VEHÍCULOS =================
+  // ================= VEHÍCULOS Y CONFIGURACIÓN =================
 
   /// Escucha en tiempo real la lista de camiones registrados para esta empresa.
   Stream<List<VehicleModel>> watchVehicles() {
+    if (currentEmpresaId.isEmpty) return Stream.value(const <VehicleModel>[]);
     return _firestore
         .collection('vehiculos')
         .where('idEmpresa', isEqualTo: currentEmpresaId)
@@ -988,6 +1045,24 @@ class TripRepository {
           .map((doc) => VehicleModel.fromMap(doc.data(), doc.id))
           .toList();
     });
+  }
+
+  /// Actualiza datos operativos/combustible de un vehículo desde cabina sin depender de AdminRepository.
+  Future<void> updateVehicle(VehicleModel vehicle) async {
+    if (vehicle.id.isEmpty || currentEmpresaId.isEmpty) return;
+    await _firestore.collection('vehiculos').doc(vehicle.id).update(vehicle.toMap());
+  }
+
+  /// Escucha la configuración operacional de la empresa del usuario actual.
+  Stream<CompanyConfigModel?> watchCompanyConfig() {
+    if (currentEmpresaId.isEmpty) return Stream.value(null);
+    return _firestore
+        .collection('configuraciones_empresa')
+        .doc(currentEmpresaId)
+        .snapshots()
+        .map((doc) => doc.exists && doc.data() != null
+            ? CompanyConfigModel.fromMap(doc.data()!, doc.id)
+            : CompanyConfigModel(idEmpresa: currentEmpresaId));
   }
 
   // ================= VIÁTICOS =================
@@ -1056,7 +1131,7 @@ class TripRepository {
       await _firestore.collection('auditoria').doc(log.id).set(log.toMap());
     } catch (e) {
       // Fallo silencioso de auditoría para no bloquear la operación principal
-      debugPrint('Error al guardar log de auditoría: $e');
+      AppLogger.e('Error al guardar log de auditoría', e);
     }
   }
 }

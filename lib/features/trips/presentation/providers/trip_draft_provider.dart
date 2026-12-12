@@ -59,30 +59,41 @@ class TripDraft {
 class TripDraftNotifier extends Notifier<TripDraft> {
   static const _key = 'trip_draft';
   
+  bool _dirtyOrCleared = false;
+
   @override
   TripDraft build() {
+    _dirtyOrCleared = false;
     _loadFromPrefs();
     return TripDraft();
   }
 
   Future<void> _loadFromPrefs() async {
-    final prefs = await SharedPreferences.getInstance();
-    final jsonStr = prefs.getString(_key);
-    if (jsonStr != null) {
-      state = TripDraft.fromMap(json.decode(jsonStr));
-    }
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final jsonStr = prefs.getString(_key);
+      if (jsonStr != null && !_dirtyOrCleared) {
+        state = TripDraft.fromMap(json.decode(jsonStr));
+      }
+    } catch (_) {}
   }
 
   Future<void> updateDraft(TripDraft draft) async {
+    _dirtyOrCleared = true;
     state = draft;
-    final prefs = await SharedPreferences.getInstance();
-    await prefs.setString(_key, json.encode(draft.toMap()));
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setString(_key, json.encode(draft.toMap()));
+    } catch (_) {}
   }
 
   Future<void> clearDraft() async {
+    _dirtyOrCleared = true;
     state = TripDraft();
-    final prefs = await SharedPreferences.getInstance();
-    await prefs.remove(_key);
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.remove(_key);
+    } catch (_) {}
   }
 }
 

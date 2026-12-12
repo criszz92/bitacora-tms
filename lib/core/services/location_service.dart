@@ -8,6 +8,7 @@ import 'package:geolocator/geolocator.dart';
 import 'package:latlong2/latlong.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:cloud_firestore/cloud_firestore.dart';
+import '../utils/app_logger.dart';
 import '../../firebase_options.dart';
 
 /// Resultado detallado de la solicitud de permisos GPS.
@@ -34,6 +35,7 @@ class LocationService {
   /// Notifica al servicio GPS si CabinNavigatorScreen está activo en primer plano.
   /// Cuando está en primer plano se suspenden los envíos de puntos a Firestore, manteniendo el mismo stream hardware.
   static Future<void> setCabinForeground(bool active) async {
+    if (kIsWeb) return;
     final prefs = await SharedPreferences.getInstance();
     await prefs.setBool(_cabinForegroundKey, active);
     FlutterBackgroundService().invoke('setCabinForeground', {'active': active});
@@ -122,33 +124,33 @@ class LocationService {
     // 1. Verificar si el servicio de ubicación está habilitado
     final serviceEnabled = await Geolocator.isLocationServiceEnabled();
     if (!serviceEnabled) {
-      debugPrint('[GPS] Servicio de ubicación deshabilitado en el dispositivo.');
+      AppLogger.d('[GPS] Servicio de ubicación deshabilitado en el dispositivo.');
       return LocationPermissionResult.serviceDisabled;
     }
 
     // 2. Verificar permiso actual
     LocationPermission permission = await Geolocator.checkPermission();
-    debugPrint('[GPS] Permiso actual: $permission');
+    AppLogger.d('[GPS] Permiso actual: $permission');
 
     // 3. Si está denegado temporalmente, solicitamos
     if (permission == LocationPermission.denied) {
       permission = await Geolocator.requestPermission();
-      debugPrint('[GPS] Permiso tras solicitud: $permission');
+      AppLogger.d('[GPS] Permiso tras solicitud: $permission');
     }
 
     // 4. Clasificar el resultado
     if (permission == LocationPermission.deniedForever) {
-      debugPrint('[GPS] Permiso denegado permanentemente — se requiere ir a Ajustes.');
+      AppLogger.d('[GPS] Permiso denegado permanentemente — se requiere ir a Ajustes.');
       return LocationPermissionResult.deniedForever;
     }
 
     if (permission == LocationPermission.denied) {
-      debugPrint('[GPS] Permiso denegado temporalmente.');
+      AppLogger.d('[GPS] Permiso denegado temporalmente.');
       return LocationPermissionResult.denied;
     }
 
     // whileInUse o always → OK
-    debugPrint('[GPS] Permiso concedido: $permission');
+    AppLogger.d('[GPS] Permiso concedido: $permission');
     return LocationPermissionResult.granted;
   }
 
@@ -326,7 +328,7 @@ class LocationService {
             await batch.commit();
             pointsBuffer.clear();
           } catch (e) {
-            debugPrint("Error sincronizando lote GPS (sin conexión): $e");
+            AppLogger.e('[GPS] Error sincronizando lote GPS (sin conexión)', e);
             // Mantener hasta 2.500 puntos en buffer offline (~75 km de ruta en sombra celular sin pérdida de datos)
             if (pointsBuffer.length > 2500) {
               pointsBuffer.removeRange(0, 100);
@@ -349,20 +351,20 @@ class LocationService {
           "speed": position.speed,
         });
       }, onError: (error) {
-        debugPrint("[GPS] Error en position stream: $error");
+        AppLogger.e('[GPS] Error en position stream', error);
         if (service is AndroidServiceInstance) {
           service.setForegroundNotificationInfo(
             title: "Bitácora - Error GPS",
-            content: "Error al obtener ubicación: $error",
+            content: "No se pudo obtener la ubicación. Verifica el GPS.",
           );
         }
       });
     } catch (e) {
-      debugPrint("[GPS] Error crítico al iniciar stream: $e");
+      AppLogger.e('[GPS] Error crítico al iniciar stream', e);
       if (service is AndroidServiceInstance) {
         service.setForegroundNotificationInfo(
           title: "Bitácora - Error GPS",
-          content: "No se pudo iniciar el rastreo: $e",
+          content: "No se pudo iniciar el rastreo GPS.",
         );
       }
     }
@@ -373,6 +375,7 @@ class LocationService {
   static double _lastKnownDistance = 0.0;
 
   static Future<void> startTracking({required String tripId, required String empresaId}) async {
+    if (kIsWeb) return;
     final prefs = await SharedPreferences.getInstance();
     await prefs.setDouble(_distanceKey, 0.0);
     await prefs.setDouble(_lastLatKey, 0.0);
@@ -398,6 +401,7 @@ class LocationService {
   }
 
   static Future<double> stopTracking() async {
+    if (kIsWeb) return 0.0;
     final service = FlutterBackgroundService();
     
     // 1. Leer la distancia persistida ANTES de matar el servicio.
@@ -426,12 +430,32 @@ class LocationService {
     await prefs.remove(_lastLatKey);
     await prefs.remove(_lastLngKey);
     await prefs.remove(_currentTripIdKey);
+    await prefs.remove(_currentEmpresaIdKey);
     
     return distanceToReturn;
   }
 
+  /// Limpia claves de sesión GPS persistidas en SharedPreferences y suscripciones locales (`SEC-015`).
+  static Future<void> clearSessionPrefs() async {
+    _updateSubscription?.cancel();
+    _updateSubscription = null;
+    _fallbackGeoSub?.cancel();
+    _fallbackGeoSub = null;
+    _lastKnownDistance = 0.0;
+
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setBool(_trackingActiveKey, false);
+    await prefs.remove(_distanceKey);
+    await prefs.remove(_lastLatKey);
+    await prefs.remove(_lastLngKey);
+    await prefs.remove(_currentTripIdKey);
+    await prefs.remove(_currentEmpresaIdKey);
+    await prefs.remove(_cabinForegroundKey);
+  }
+
   /// Inicia el Foreground Service para evitar que Android mate la app mientras el chofer está en turno
   static Future<void> startKeepAlive({String? title, String? content}) async {
+    if (kIsWeb) return;
     final service = FlutterBackgroundService();
     final isRunning = await service.isRunning();
     if (!isRunning) {
@@ -445,6 +469,7 @@ class LocationService {
 
   /// Detiene el Foreground Service cuando se cierra el turno o la sesión
   static Future<void> stopKeepAlive() async {
+    if (kIsWeb) return;
     final service = FlutterBackgroundService();
     final isRunning = await service.isRunning();
     if (isRunning) {

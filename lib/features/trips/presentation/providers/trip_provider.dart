@@ -7,7 +7,9 @@ import '../../domain/models/shift_model.dart';
 import '../../domain/models/vehicle_model.dart';
 import '../../domain/models/viatico_model.dart';
 import '../../../auth/presentation/providers/auth_provider.dart';
+import '../../../admin/domain/models/company_config_model.dart';
 import '../../../admin/domain/models/incidencia_model.dart';
+import '../../domain/services/route_tariff_baseline_service.dart';
 
 // Provides the repository instance, re-creándose únicamente cuando cambia idEmpresa (o uid de sesión)
 final tripRepositoryProvider = Provider<TripRepository>((ref) {
@@ -73,6 +75,20 @@ final vehiclesProvider = StreamProvider<List<VehicleModel>>((ref) {
 final viaticosProvider = StreamProvider.autoDispose<List<ViaticoModel>>((ref) {
   final repo = ref.watch(tripRepositoryProvider);
   return repo.watchViaticos();
+});
+
+// Escucha en tiempo real la configuración de empresa para pantallas de cabina/chofer
+final driverCompanyConfigProvider = StreamProvider<CompanyConfigModel?>((ref) {
+  final repo = ref.watch(tripRepositoryProvider);
+  return repo.watchCompanyConfig();
+});
+
+// Línea base histórica de tarifas para formularios de cabina (scoped por idChofer para choferes)
+final driverRouteTariffBaselineProvider =
+    FutureProvider.autoDispose<Map<String, RouteTariffStats>>((ref) async {
+  final repo = ref.watch(tripRepositoryProvider);
+  final trips = await repo.getRecentTripsForBaseline(days: 90, limit: 200);
+  return RouteTariffBaselineService.buildRouteBaseline(trips);
 });
 
 // Escucha el camión específico que el conductor está operando en su jornada actual
@@ -152,11 +168,12 @@ final driverRoadMasterBundleProvider =
         .orderBy('startDate', descending: true)
         .limit(150)
         .get(),
-    // Índice exacto: jornadas (idEmpresa ASC, startTime DESC)
-    // Filtro idChofer + status=='Cerrada' aplicado en memoria al no existir índice (idEmpresa, idChofer, startTime DESC).
+    // Índice exacto: jornadas (idEmpresa ASC, idChofer ASC, startTime DESC)
+    // Filtro status=='Cerrada' aplicado en memoria.
     db
         .collection('jornadas')
         .where('idEmpresa', isEqualTo: scope.idEmpresa)
+        .where('idChofer', isEqualTo: scope.uid)
         .where('startTime', isGreaterThanOrEqualTo: monthStart)
         .where('startTime', isLessThan: monthEnd)
         .orderBy('startTime', descending: true)

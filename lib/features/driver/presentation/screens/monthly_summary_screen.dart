@@ -1,3 +1,4 @@
+import 'package:cloud_firestore/cloud_firestore.dart';
 import '../../../../core/utils/tms_backbone.dart';
 import '../../../../core/utils/chilean_financial_calculator.dart';
 import 'package:flutter/material.dart';
@@ -5,7 +6,6 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:url_launcher/url_launcher.dart';
 import 'package:intl/intl.dart';
 import 'package:bitacora/features/auth/presentation/providers/auth_provider.dart';
-import 'package:bitacora/features/admin/presentation/providers/admin_provider.dart';
 import 'package:bitacora/features/admin/domain/models/company_config_model.dart';
 import 'package:bitacora/features/trips/domain/models/trip_model.dart';
 import 'package:bitacora/features/trips/domain/models/vehicle_model.dart';
@@ -27,23 +27,52 @@ class _MonthlySummaryScreenState extends ConsumerState<MonthlySummaryScreen> {
   DateTime _selectedMonth = DateTime(DateTime.now().year, DateTime.now().month, 1);
   Future<List<TripModel>>? _monthlyTripsFuture;
   String? _monthlyTripsKey;
+  Future<UserModel?>? _targetDriverFuture;
+  String? _targetDriverUid;
 
   @override
   void initState() {
     super.initState();
-    final initialEmpresa = ref.read(currentUserProfileProvider).value?.idEmpresa ?? '';
-    if (initialEmpresa.isNotEmpty) {
-      _getOrCreateMonthlyTripsFuture(initialEmpresa);
+    final currentUser = ref.read(currentUserProfileProvider).value;
+    if (currentUser != null && currentUser.idEmpresa.isNotEmpty) {
+      final isAdmin = currentUser.rol == 'ADMIN' || currentUser.rol == 'SUPER_ADMIN';
+      final targetUid = isAdmin ? (widget.userId ?? currentUser.uid) : currentUser.uid;
+      _getOrCreateMonthlyTripsFuture(currentUser.idEmpresa, targetUid);
     }
   }
 
-  Future<List<TripModel>> _getOrCreateMonthlyTripsFuture(String idEmpresa) {
-    final key = '$idEmpresa|${_selectedMonth.year}-${_selectedMonth.month}';
+  Future<UserModel?> _getOrCreateTargetDriverFuture(UserModel currentUser, String targetUid) {
+    if (targetUid == currentUser.uid) {
+      return Future.value(currentUser);
+    }
+    if (_targetDriverFuture == null || _targetDriverUid != targetUid) {
+      _targetDriverUid = targetUid;
+      _targetDriverFuture = FirebaseFirestore.instance
+          .collection('usuarios')
+          .doc(targetUid)
+          .get()
+          .then((doc) {
+        if (!doc.exists || doc.data() == null) return null;
+        final loaded = UserModel.fromMap(doc.data()!, doc.id);
+        if (loaded.idEmpresa != currentUser.idEmpresa) return null;
+        return loaded;
+      });
+    }
+    return _targetDriverFuture!;
+  }
+
+  Future<List<TripModel>> _getOrCreateMonthlyTripsFuture(String idEmpresa, String targetUid) {
+    final key = '$idEmpresa|$targetUid|${_selectedMonth.year}-${_selectedMonth.month}';
     if (_monthlyTripsFuture == null || _monthlyTripsKey != key) {
       _monthlyTripsKey = key;
-      _monthlyTripsFuture = idEmpresa.isEmpty
+      // TODO(B03B): migrar a arrayContains('participantesUids') para relevos donde el chofer fue Tramo A
+      _monthlyTripsFuture = (idEmpresa.isEmpty || targetUid.isEmpty)
           ? Future.value(const <TripModel>[])
-          : ref.read(adminRepositoryProvider).getTripsForMonth(idEmpresa, _selectedMonth);
+          : ref.read(tripRepositoryProvider).getDriverTripsForMonth(
+                idEmpresa: idEmpresa,
+                idChofer: targetUid,
+                month: _selectedMonth,
+              );
     }
     return _monthlyTripsFuture!;
   }
@@ -55,14 +84,22 @@ class _MonthlySummaryScreenState extends ConsumerState<MonthlySummaryScreen> {
 
   @override
   Widget build(BuildContext context) {
-    final currentUserId = widget.userId ?? ref.watch(currentUserProfileProvider).value?.uid;
-    if (currentUserId == null) return const Scaffold(body: Center(child: CircularProgressIndicator()));
+    final currentUserAsync = ref.watch(currentUserProfileProvider);
+    final currentUser = currentUserAsync.value;
+    if (currentUser == null) {
+      return const Scaffold(body: Center(child: CircularProgressIndicator()));
+    }
 
-    // Necesitamos: Config de Empresa, Datos del Conductor, Vehículos y Viajes del Mes
-    final configAsync = ref.watch(companyConfigProvider);
-    final driversAsync = ref.watch(choferesProvider);
+    final isAdmin = currentUser.rol == 'ADMIN' || currentUser.rol == 'SUPER_ADMIN';
+    final targetUid = isAdmin && (widget.userId?.isNotEmpty ?? false)
+        ? widget.userId!
+        : currentUser.uid;
+
+    // Necesitamos: Config de Empresa, Datos del Conductor (propio o 1 doc puntual para Admin), Vehículos y Viajes del Mes
+    final configAsync = ref.watch(driverCompanyConfigProvider);
     final vehicles = ref.watch(vehiclesProvider).value ?? const <VehicleModel>[];
-    
+    final targetDriverFuture = _getOrCreateTargetDriverFuture(currentUser, targetUid);
+
     return Scaffold(
       backgroundColor: AppColors.background,
       appBar: AppBar(
@@ -79,20 +116,40 @@ class _MonthlySummaryScreenState extends ConsumerState<MonthlySummaryScreen> {
       ),
       body: configAsync.when(
         loading: () => const Center(child: CircularProgressIndicator(color: AppColors.primary)),
-        error: (e, s) => Center(child: Text('Error: $e', style: const TextStyle(color: Colors.red))),
-        data: (config) => driversAsync.when(
-          loading: () => const Center(child: CircularProgressIndicator(color: AppColors.primary)),
-          error: (e, s) => Center(child: Text('Error: $e', style: const TextStyle(color: Colors.red))),
-          data: (drivers) {
-            final driver = drivers.firstWhere((d) => d.uid == currentUserId, orElse: () => UserModel(uid: '', nombre: 'Desconocido', email: '', rol: 'CHOFER', idEmpresa: ''));
-            final monthlyTripsFuture = _getOrCreateMonthlyTripsFuture(driver.idEmpresa);
-            
+        error: (e, s) => const Center(
+          child: Text('Error cargando configuración de empresa.', style: TextStyle(color: Colors.red)),
+        ),
+        data: (config) => FutureBuilder<UserModel?>(
+          future: targetDriverFuture,
+          builder: (context, driverSnap) {
+            if (driverSnap.connectionState == ConnectionState.waiting && !driverSnap.hasData) {
+              return const Center(child: CircularProgressIndicator(color: AppColors.primary));
+            }
+            if (driverSnap.hasError) {
+              return const Center(
+                child: Text('No se pudo cargar el perfil del conductor.', style: TextStyle(color: Colors.red)),
+              );
+            }
+            final driver = driverSnap.data ??
+                (targetUid == currentUser.uid
+                    ? currentUser
+                    : UserModel(uid: '', nombre: 'Desconocido', email: '', rol: 'CHOFER', idEmpresa: ''));
+            final monthlyTripsFuture = _getOrCreateMonthlyTripsFuture(driver.idEmpresa, driver.uid);
+
             return FutureBuilder<List<TripModel>>(
               future: monthlyTripsFuture,
               builder: (context, snapshot) {
-                if (!snapshot.hasData) return const Center(child: CircularProgressIndicator(color: AppColors.primary));
-                
-                final trips = snapshot.data!.where((t) {
+                if (snapshot.connectionState == ConnectionState.waiting && !snapshot.hasData) {
+                  return const Center(child: CircularProgressIndicator(color: AppColors.primary));
+                }
+                if (snapshot.hasError) {
+                  return const Center(
+                    child: Text('Error al cargar los viajes del mes.', style: TextStyle(color: Colors.red)),
+                  );
+                }
+
+                // TODO(B03B): migrar a arrayContains('participantesUids') para relevos donde el chofer fue Tramo A
+                final trips = (snapshot.data ?? const <TripModel>[]).where((t) {
                   if (t.idChofer == driver.uid) return true;
                   final relays = t.tramosRelevo;
                   if (relays == null || relays.isEmpty) return false;
