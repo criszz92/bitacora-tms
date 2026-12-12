@@ -543,7 +543,7 @@
   - `git ls-files`: **13.025 archivos rastreados totales**, de los cuales **12.730 (97,7%) pertenecen a `functions/node_modules/`** y 1 a `android/build/reports/configuration-cache/.../configuration-cache-report.html`.
   - Raíz rastreada en Git: `Listado OS factura 14137.xlsx` (6,3 KB, facturación real), `ziyu_converted.csv` (2,1 KB, liquidación real \$1.308.840 — `SEC-011`), `clientes_limpio_mayusculas.txt` (72,5 KB, duplicado de `assets/`), `distancias_clientes_puertos.xlsx` (233 KB), `install_n8n_d.ps1` (script personal para `D:\n8n_servidor`), `PLAN_MAESTRO_BITACORA_TMS.md` (desactualizado oct-2026), `README.md` (plantilla vacía).
   - Raíz y carpetas locales sin rastrear en disco (alto riesgo de `git add .`):
-    - `JH-BZ-64.wlp` (configuración real Wialon de camión DAF XF 105.460 con teléfono SIM `+56934432276` e IMEI `862476052272803`).
+    - `JH-BZ-64.wlp` (configuración real Wialon de camión DAF XF 105.460 con teléfono SIM `[REDACTADO]` e IMEI [REDACTADO])
     - `backups/firestore_2026-11-25/` (15 JSON, 30.794 líneas de dump real de producción con usuarios, viajes, sueldos, gastos y liquidaciones).
     - `scratch/` (42 scripts temporales desechables: 19 `publish_*.js` con token OAuth GitHub `gho_...` hardcodeado —`SEC-011`—, 1 `check_wialon_geofences.py` con token Wialon, 1 `test_fcm.js`, 2 `*_firestore_v1_*.js` y 19 parches JS antiguos).
     - `docs/` antiguos: 4 rastreados (`AUDITORIA_COMPLETA_34_BLOQUES.md`, `AUDITORIA_SISTEMA_ACTUAL.md`, `MAPA_MAESTRO_FUNCIONES.md`, `PLAN_MAESTRO_TRABAJO.md`) + 1 sin rastrear (`audit_raw_blocks.json`, 1.350 L).
@@ -895,7 +895,7 @@
 | `backups/firestore_2026-11-25/*.json` (15 colecciones: `app_version`, `config_empresas`, `configuraciones_empresa`, `cotizaciones`, `empresas`, `gastos`, `incidencias`, `infraestructura_vial`, `jornadas`, `liquidaciones`, `service_requests`, `usuarios`, `vehiculos`, `viajes`, `viaticos`) | 15 | `ARCHIVAR` | NO | Dump completo real de producción (30.794 L con PII y facturación); sacar del workspace a almacenamiento cifrado (`ARQ-020`). |
 | `ziyu_converted.csv` | 1 | `ELIMINAR` | SÍ | Datos reales de liquidación Ziyu (\$1.308.840) rastreados en Git (`SEC-011`, `ARQ-020`). |
 | `Listado OS factura 14137.xlsx` | 1 | `ELIMINAR` | SÍ | Planilla real de factura rastreada en Git (`ARQ-020`). |
-| `JH-BZ-64.wlp` | 1 | `ELIMINAR` | NO | Export Wialon real del camión DAF `JH-BZ-64` con SIM `+56934432276` e IMEI (`ARQ-020`). |
+| `JH-BZ-64.wlp` | 1 | `ELIMINAR` | NO | Export Wialon real del camión DAF `JH-BZ-64` con SIM `[REDACTADO]` e IMEI (`[REDACTADO]`). |
 | `clientes_limpio_mayusculas.txt` | 1 | `ELIMINAR` | SÍ | Duplicado exacto en raíz de `assets/clientes_limpio_mayusculas.txt` (3.646 clientes reales, `ARQ-020`). |
 | `distancias_clientes_puertos.xlsx` | 1 | `ARCHIVAR` | SÍ | Planilla comercial de 233 KB; retirar de Git y resguardar fuera del repo (`ARQ-020`). |
 | `install_n8n_d.ps1` | 1 | `ELIMINAR` | SÍ | Script personal de instalación de n8n en `D:\n8n_servidor`, ajeno al proyecto (`ARQ-020`). |
