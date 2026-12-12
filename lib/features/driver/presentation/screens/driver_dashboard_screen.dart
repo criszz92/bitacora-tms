@@ -96,41 +96,70 @@ class ScheduledTripsQueueLogic {
   }
 }
 
-class DriverDashboardScreen extends ConsumerWidget {
+class DriverDashboardScreen extends ConsumerStatefulWidget {
+  const DriverDashboardScreen({super.key});
+
+  @override
+  ConsumerState<DriverDashboardScreen> createState() => _DriverDashboardScreenState();
+}
+
+class _DriverDashboardScreenState extends ConsumerState<DriverDashboardScreen> {
   static final Set<String> _notifiedChangeTripIds = <String>{};
   static bool _scheduledTripsInitialized = false;
   static Set<String> _knownScheduledTripIds = <String>{};
   static Set<String> _notifiedScheduledChangeIds = <String>{};
 
-  const DriverDashboardScreen({super.key});
+  String? _keepAliveShiftId;
+  String? _keepAlivePlate;
 
   @override
-  Widget build(BuildContext context, WidgetRef ref) {
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _runInitialDashboardChecks();
+    });
+  }
+
+  Future<void> _runInitialDashboardChecks() async {
+    if (!mounted) return;
+
+    final currentShift = ref.read(activeShiftProvider).value;
+    if (currentShift != null) {
+      _ensureKeepAliveStarted(currentShift);
+    }
+
+    final update = await AppUpdateService.checkForUpdate();
+    if (update != null && mounted) {
+      await AppUpdateService.runGuardedDialog(
+        () => AppUpdateDialog.show(context, update),
+      );
+    }
+  }
+
+  void _ensureKeepAliveStarted(ShiftModel shift) {
+    if (_keepAliveShiftId == shift.id && _keepAlivePlate == shift.patenteCamion) {
+      return;
+    }
+    _keepAliveShiftId = shift.id;
+    _keepAlivePlate = shift.patenteCamion;
+    LocationService.startKeepAlive(
+      title: 'Bitácora TMS - Jornada Activa',
+      content: 'Camión: ${shift.patenteCamion} • Monitoreo Activo',
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
     // Mantener la app viva en segundo plano (Foreground Service) mientras haya una jornada activa
     ref.listen<AsyncValue<ShiftModel?>>(activeShiftProvider, (previous, next) {
+      if (next.isLoading) return;
       final shift = next.value;
       if (shift != null) {
-        LocationService.startKeepAlive(
-          title: 'Bitácora TMS - Jornada Activa',
-          content: 'Camión: ${shift.patenteCamion} • Monitoreo Activo',
-        );
-      } else {
+        _ensureKeepAliveStarted(shift);
+      } else if (previous?.value != null || _keepAliveShiftId != null) {
+        _keepAliveShiftId = null;
+        _keepAlivePlate = null;
         LocationService.stopKeepAlive();
-      }
-    });
-
-    // Comprobar silenciosamente si existe una nueva versión de la app y verificar servicio background
-    WidgetsBinding.instance.addPostFrameCallback((_) async {
-      final update = await AppUpdateService.checkForUpdate();
-      if (update != null && context.mounted) {
-        AppUpdateDialog.show(context, update);
-      }
-      final currentShift = ref.read(activeShiftProvider).value;
-      if (currentShift != null) {
-        LocationService.startKeepAlive(
-          title: 'Bitácora TMS - Jornada Activa',
-          content: 'Camión: ${currentShift.patenteCamion} • Monitoreo Activo',
-        );
       }
     });
 
@@ -919,10 +948,16 @@ class DriverDashboardScreen extends ConsumerWidget {
                     subtitle: 'Verificar versión del sistema',
                     onTap: () async {
                       context.pop();
-                      final update = await AppUpdateService.checkForUpdate(ignorePostponed: true);
+                      final update = await AppUpdateService.checkForUpdate(
+                        ignorePostponed: true,
+                        force: true,
+                      );
                       if (context.mounted) {
                         if (update != null) {
-                          AppUpdateDialog.show(context, update);
+                          await AppUpdateService.runGuardedDialog(
+                            () => AppUpdateDialog.show(context, update),
+                            force: true,
+                          );
                         } else {
                           ScaffoldMessenger.of(context).showSnackBar(
                             const SnackBar(

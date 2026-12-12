@@ -9,9 +9,17 @@ import '../../domain/models/viatico_model.dart';
 import '../../../auth/presentation/providers/auth_provider.dart';
 import '../../../admin/domain/models/incidencia_model.dart';
 
-// Provides the repository instance, re-creándose si el usuario cambia
+// Provides the repository instance, re-creándose únicamente cuando cambia idEmpresa (o uid de sesión)
 final tripRepositoryProvider = Provider<TripRepository>((ref) {
-  final userProfile = ref.watch(currentUserProfileProvider).value;
+  final scope = ref.watch(
+    currentUserProfileProvider.select(
+      (u) => (idEmpresa: u.value?.idEmpresa, uid: u.value?.uid),
+    ),
+  );
+  final userProfile = ref.read(currentUserProfileProvider).value;
+  if (scope.idEmpresa == null || userProfile == null) {
+    return TripRepository(currentUser: null);
+  }
   return TripRepository(currentUser: userProfile);
 });
 

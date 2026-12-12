@@ -1,4 +1,5 @@
 import 'package:cloud_firestore/cloud_firestore.dart';
+import 'package:flutter/foundation.dart' show listEquals, mapEquals;
 
 class UserModel {
   final String uid;
@@ -224,4 +225,72 @@ class UserModel {
               : (porcentajeComisionPersonalizado ?? this.porcentajeComisionPersonalizado),
     );
   }
+
+  @override
+  bool operator ==(Object other) {
+    if (identical(this, other)) return true;
+    return other is UserModel &&
+        other.uid == uid &&
+        other.idEmpresa == idEmpresa &&
+        other.email == email &&
+        other.nombre == nombre &&
+        other.rol == rol &&
+        other.rut == rut &&
+        listEquals(other.licencias, licencias) &&
+        other.sueldoBase == sueldoBase &&
+        other.tipoContrato == tipoContrato &&
+        other.montoViaticoLocal == montoViaticoLocal &&
+        other.montoViaticoLargo == montoViaticoLargo &&
+        other.tasaAFP == tasaAFP &&
+        other.tasaSalud == tasaSalud &&
+        other.baseImponible == baseImponible &&
+        other.empresaAsumeLeyes == empresaAsumeLeyes &&
+        mapEquals(other.configuracionPagos, configuracionPagos) &&
+        other.patenteAsignada == patenteAsignada &&
+        other.fcmToken == fcmToken &&
+        other.fechaVencimientoLicencia == fechaVencimientoLicencia &&
+        other.fechaVencimientoCedula == fechaVencimientoCedula &&
+        other.fotoPerfilUrl == fotoPerfilUrl &&
+        other.estadoLaboral == estadoLaboral &&
+        other.ausenciaDesde == ausenciaDesde &&
+        other.ausenciaHasta == ausenciaHasta &&
+        other.motivoAusencia == motivoAusencia &&
+        other.tipoComision == tipoComision &&
+        other.porcentajeComisionPersonalizado == porcentajeComisionPersonalizado;
+  }
+
+  @override
+  int get hashCode => Object.hashAll([
+        uid,
+        idEmpresa,
+        email,
+        nombre,
+        rol,
+        rut,
+        licencias == null ? null : Object.hashAll(licencias!),
+        sueldoBase,
+        tipoContrato,
+        montoViaticoLocal,
+        montoViaticoLargo,
+        tasaAFP,
+        tasaSalud,
+        baseImponible,
+        empresaAsumeLeyes,
+        configuracionPagos == null
+            ? null
+            : Object.hashAllUnordered(
+                configuracionPagos!.entries.map((e) => Object.hash(e.key, e.value)),
+              ),
+        patenteAsignada,
+        fcmToken,
+        fechaVencimientoLicencia,
+        fechaVencimientoCedula,
+        fotoPerfilUrl,
+        estadoLaboral,
+        ausenciaDesde,
+        ausenciaHasta,
+        motivoAusencia,
+        tipoComision,
+        porcentajeComisionPersonalizado,
+      ]);
 }

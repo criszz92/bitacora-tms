@@ -11,6 +11,7 @@ import '../../../trips/domain/models/vehicle_model.dart';
 import '../../../trips/domain/models/viatico_model.dart';
 import '../../../auth/domain/models/user_model.dart';
 import '../../domain/models/liquidacion_model.dart';
+import '../../domain/models/client_tariff_model.dart';
 import '../../domain/models/company_config_model.dart';
 import '../../domain/models/incidencia_model.dart';
 import '../../../../core/utils/chilean_financial_calculator.dart';
@@ -221,6 +222,50 @@ final adminIncidenciasProvider = StreamProvider<List<IncidenciaModel>>((ref) {
   final user = ref.watch(currentUserProfileProvider).value;
   if (user == null) return Stream.value([]);
   return ref.read(adminRepositoryProvider).watchIncidencias(user.idEmpresa);
+});
+
+// ─── STREAMS AUTO-DISPOSE DE DESPACHO CENTRAL Y CLIENTES ─────────────────────
+
+/// Stream memoizado por empresa de clientes y tarifarios (reutilizado en Despacho y Tarifario).
+final companyClientsProvider =
+    StreamProvider.autoDispose.family<List<ClientTariffModel>, String>((ref, idEmpresa) {
+  if (idEmpresa.isEmpty) return Stream.value(const <ClientTariffModel>[]);
+  return FirebaseFirestore.instance
+      .collection('clientes')
+      .where('idEmpresa', isEqualTo: idEmpresa)
+      .limit(500)
+      .snapshots()
+      .map((snap) {
+    final list = snap.docs
+        .map((d) => ClientTariffModel.fromMap(d.data(), d.id))
+        .toList()
+      ..sort((a, b) => a.razonSocial.toLowerCase().compareTo(b.razonSocial.toLowerCase()));
+    return list;
+  });
+});
+
+/// Stream memoizado por empresa de jornadas recientes para disponibilidad en Despacho Central.
+final dispatchShiftsProvider =
+    StreamProvider.autoDispose.family<List<ShiftModel>, String>((ref, idEmpresa) {
+  if (idEmpresa.isEmpty) return Stream.value(const <ShiftModel>[]);
+  return FirebaseFirestore.instance
+      .collection('jornadas')
+      .where('idEmpresa', isEqualTo: idEmpresa)
+      .limit(150)
+      .snapshots()
+      .map((snap) => snap.docs.map((d) => ShiftModel.fromMap(d.data(), d.id)).toList());
+});
+
+/// Stream memoizado por empresa de viajes recientes para disponibilidad y cronograma en Despacho Central.
+final dispatchTripsProvider =
+    StreamProvider.autoDispose.family<List<TripModel>, String>((ref, idEmpresa) {
+  if (idEmpresa.isEmpty) return Stream.value(const <TripModel>[]);
+  return FirebaseFirestore.instance
+      .collection('viajes')
+      .where('idEmpresa', isEqualTo: idEmpresa)
+      .limit(150)
+      .snapshots()
+      .map((snap) => snap.docs.map((d) => TripModel.fromMap(d.data(), d.id)).toList());
 });
 
 // ─── CONFIGURACIÓN ───────────────────────────────────────────────────────────
