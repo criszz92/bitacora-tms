@@ -125,18 +125,6 @@ class AuthRepository {
     return code;
   }
 
-  /// Retorna todos los códigos de invitación generados por la empresa.
-  Stream<List<InvitationModel>> watchInvitationCodes(String idEmpresa) {
-    return _firestore
-        .collection('invitaciones')
-        .where('idEmpresa', isEqualTo: idEmpresa)
-        .orderBy('creadaEn', descending: true)
-        .snapshots()
-        .map((snap) => snap.docs
-            .map((doc) => InvitationModel.fromMap(doc.data(), doc.id))
-            .toList());
-  }
-
   // ─────────────────────────────────────────────
   // HELPERS PRIVADOS
   // ─────────────────────────────────────────────

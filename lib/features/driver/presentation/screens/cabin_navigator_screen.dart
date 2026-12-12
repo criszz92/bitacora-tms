@@ -717,9 +717,6 @@ class _CabinNavigatorScreenState extends ConsumerState<CabinNavigatorScreen>
     }).toList();
   }
 
-  bool canAutoAdvanceToFaena(double distanceToLoadingClientMeters) =>
-      distanceToLoadingClientMeters <= 300.0;
-
   bool _isHitoInTramoT2(String hito) {
     final h = hito.toLowerCase().trim();
     return h.contains('ruta a destino') ||

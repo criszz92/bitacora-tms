@@ -8,7 +8,6 @@ import '../../domain/models/vehicle_model.dart';
 import '../../domain/models/viatico_model.dart';
 import '../../../auth/presentation/providers/auth_provider.dart';
 import '../../../admin/domain/models/incidencia_model.dart';
-import '../../../admin/domain/models/service_request_model.dart';
 
 // Provides the repository instance, re-creándose si el usuario cambia
 final tripRepositoryProvider = Provider<TripRepository>((ref) {
@@ -56,22 +55,7 @@ final expensesProvider = StreamProvider<List<ExpenseModel>>((ref) {
   return repo.watchRecentExpenses();
 });
 
-// Calcula el total de gastos basado únicamente en la JORNADA ACTIVA
-final totalExpensesProvider = Provider<AsyncValue<double>>((ref) {
-  final expensesState = ref.watch(expensesProvider);
-  final activeShiftState = ref.watch(activeShiftProvider);
-
-  if (activeShiftState.value == null) {
-    return const AsyncValue.data(0.0);
-  }
-
-  return expensesState.whenData((expenses) {
-    final shiftExpenses = expenses.where((e) => e.idJornada == activeShiftState.value!.id);
-    return shiftExpenses.fold<double>(0.0, (acc, item) => acc + item.amount);
-  });
-});
-
-// Escucha en tiempo real los camiones registrados en la empresa (para ShiftStartScreen)
+// Escucha en tiempo real los camiones registrados en la empresa
 final vehiclesProvider = StreamProvider<List<VehicleModel>>((ref) {
   final repo = ref.watch(tripRepositoryProvider);
   return repo.watchVehicles();
@@ -81,11 +65,6 @@ final vehiclesProvider = StreamProvider<List<VehicleModel>>((ref) {
 final viaticosProvider = StreamProvider<List<ViaticoModel>>((ref) {
   final repo = ref.watch(tripRepositoryProvider);
   return repo.watchViaticos();
-});
-// Escucha las solicitudes de servicio asignadas por el coordinador al chofer
-final assignedRequestsProvider = StreamProvider<List<ServiceRequest>>((ref) {
-  final repo = ref.watch(tripRepositoryProvider);
-  return repo.watchAssignedRequests();
 });
 
 // Escucha el camión específico que el conductor está operando en su jornada actual

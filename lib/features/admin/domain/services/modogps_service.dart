@@ -308,7 +308,6 @@ class GpsHistoricalTrip {
 
 class ModoGpsService {
   static const String _defaultHost = 'https://hst-api.wialon.com';
-  static const String _fallbackToken = '3aa34629428b61af8799d9e152a0f80cA3A6711FC66B570D96EDE6FD7F69065E8F2379E1';
 
   final FirebaseFirestore _firestore = FirebaseFirestore.instance;
   String? _cachedEid;
@@ -358,12 +357,7 @@ class ModoGpsService {
     _lastLoginTime = null;
   }
 
-  void resetSession() {
-    _cachedEid = null;
-    _lastLoginTime = null;
-  }
-
-  Future<String> _getToken({String? idEmpresa}) async {
+  Future<String?> _getToken({String? idEmpresa}) async {
     // 1. Intentar desde la configuración de la empresa
     if (idEmpresa != null && idEmpresa.isNotEmpty) {
       try {
@@ -390,7 +384,7 @@ class ModoGpsService {
       debugPrint("ModoGPS: No se pudo leer token de secrets/modogps: $e");
     }
 
-    return _fallbackToken;
+    return null;
   }
 
   Future<String> _getHost() async {
@@ -406,7 +400,7 @@ class ModoGpsService {
     return _defaultHost;
   }
 
-  Future<String> _ensureSession({String? idEmpresa}) async {
+  Future<String?> _ensureSession({String? idEmpresa}) async {
     if (_cachedEid != null && _lastLoginTime != null) {
       if (DateTime.now().difference(_lastLoginTime!) < const Duration(hours: 2)) {
         return _cachedEid!;
@@ -414,6 +408,11 @@ class ModoGpsService {
     }
 
     final token = await _getToken(idEmpresa: idEmpresa);
+    if (token == null || token.isEmpty) {
+      debugPrint('[ModoGPS] Sin token configurado en Firestore para esta empresa.');
+      return null;
+    }
+
     final host = await _getHost();
     final loginUrl = '$host/wialon/ajax.html?svc=token/login&params=${Uri.encodeComponent(jsonEncode({'token': token}))}';
 
@@ -447,7 +446,8 @@ class ModoGpsService {
 
     try {
       final host = await _getHost();
-      var eid = await _ensureSession(idEmpresa: idEmpresa);
+      final eid = await _ensureSession(idEmpresa: idEmpresa);
+      if (eid == null) return [];
 
       final spec = {
         'spec': {
@@ -618,7 +618,8 @@ class ModoGpsService {
 
     try {
       final host = await _getHost();
-      String eid = await _ensureSession(idEmpresa: idEmpresa);
+      String? eid = await _ensureSession(idEmpresa: idEmpresa);
+      if (eid == null) return [];
 
       final searchParams = {
         'spec': {
@@ -640,6 +641,7 @@ class ModoGpsService {
       if (res['error'] == 1) {
         _cachedEid = null;
         eid = await _ensureSession(idEmpresa: idEmpresa);
+        if (eid == null) return [];
         searchUrl = '$host/wialon/ajax.html?svc=core/search_items&params=${Uri.encodeComponent(jsonEncode(searchParams))}&sid=$eid';
         res = await callWialon(searchUrl);
       }
@@ -763,6 +765,7 @@ class ModoGpsService {
     try {
       final host = await _getHost();
       var eid = await _ensureSession(idEmpresa: idEmpresa);
+      if (eid == null) return null;
       final cleanTarget = plate.replaceAll(RegExp(r'[^a-zA-Z0-9]'), '').toUpperCase();
 
       // 1. Buscar la unidad para obtener su ID numérico en Wialon
@@ -784,6 +787,7 @@ class ModoGpsService {
       if (uRes['error'] == 1) {
         _cachedEid = null;
         eid = await _ensureSession(idEmpresa: idEmpresa);
+        if (eid == null) return null;
         uUrl = '$host/wialon/ajax.html?svc=core/search_items&params=${Uri.encodeComponent(jsonEncode(specUnit))}&sid=$eid';
         uRes = await callWialon(uUrl);
       }
@@ -835,6 +839,7 @@ class ModoGpsService {
         if (mRes['error'] == 1) {
           _cachedEid = null;
           eid = await _ensureSession(idEmpresa: idEmpresa);
+          if (eid == null) return null;
           mUrl = '$host/wialon/ajax.html?svc=messages/load_interval&params=${Uri.encodeComponent(jsonEncode(loadParams))}&sid=$eid';
           mRes = await callWialon(mUrl);
         }

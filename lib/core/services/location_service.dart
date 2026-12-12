@@ -30,7 +30,6 @@ class LocationService {
   static StreamController<({double latitude, double longitude, double heading, double speed})>?
       _fallbackPosController;
   static StreamSubscription<Position>? _fallbackGeoSub;
-  static StreamSubscription<dynamic>? _ipcForwardSub;
 
   /// Notifica al servicio GPS si CabinNavigatorScreen está activo en primer plano.
   /// Cuando está en primer plano se suspenden los envíos de puntos a Firestore, manteniendo el mismo stream hardware.
@@ -109,8 +108,6 @@ class LocationService {
         if (_fallbackPosController?.hasListener == false) {
           _fallbackGeoSub?.cancel();
           _fallbackGeoSub = null;
-          _ipcForwardSub?.cancel();
-          _ipcForwardSub = null;
         }
       },
     );
@@ -154,13 +151,6 @@ class LocationService {
     debugPrint('[GPS] Permiso concedido: $permission');
     return LocationPermissionResult.granted;
   }
-
-  /// Abre la pantalla de ajustes del sistema para que el usuario
-  /// pueda habilitar los permisos de ubicación manualmente.
-  static Future<void> openAppSettings() async {
-    await Geolocator.openAppSettings();
-  }
-
 
   static Future<void> initializeService() async {
     final service = FlutterBackgroundService();

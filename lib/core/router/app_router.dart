@@ -6,14 +6,12 @@ import 'package:go_router/go_router.dart';
 import '../../features/driver/presentation/screens/driver_dashboard_screen.dart';
 import '../../features/admin/presentation/screens/admin_dashboard_screen.dart';
 import '../../features/trips/presentation/screens/expense_form_screen.dart';
-import '../../features/trips/presentation/screens/shift_start_screen.dart';
 import '../../features/trips/presentation/screens/trip_form_screen.dart';
 import '../../features/trips/presentation/screens/retro_trip_form_screen.dart';
 import '../../features/driver/presentation/screens/viaticos_request_screen.dart';
 import '../../features/auth/presentation/screens/login_screen.dart';
 import '../../features/auth/presentation/screens/register_profile_screen.dart';
 import '../../features/driver/presentation/screens/monthly_summary_screen.dart';
-import '../../features/admin/domain/models/service_request_model.dart';
 import '../../features/auth/presentation/providers/auth_provider.dart';
 
 final appRouterProvider = Provider<GoRouter>((ref) {
@@ -57,8 +55,7 @@ final appRouterProvider = Provider<GoRouter>((ref) {
                              state.matchedLocation == '/retro-trip' || 
                              state.matchedLocation == '/viaticos-request' || 
                              state.matchedLocation == '/monthly-summary' ||
-                             state.matchedLocation == '/fleet-chat' || 
-                             state.matchedLocation == '/start-shift';
+                             state.matchedLocation == '/fleet-chat';
         final isAdminPath = state.matchedLocation.startsWith('/admin');
 
         // REGLAS ESTRICTAS DE ROL
@@ -110,14 +107,9 @@ final appRouterProvider = Provider<GoRouter>((ref) {
         builder: (context, state) {
           final tipo = state.uri.queryParameters['tipo'] ?? 'operativo';
           return TripFormScreen(
-            preAssignment: state.extra is ServiceRequest ? state.extra as ServiceRequest : null,
             initialTipoMovimiento: tipo,
           );
         },
-      ),
-      GoRoute(
-        path: '/start-shift',
-        builder: (context, state) => const ShiftStartScreen(),
       ),
       GoRoute(
         path: '/retro-trip',

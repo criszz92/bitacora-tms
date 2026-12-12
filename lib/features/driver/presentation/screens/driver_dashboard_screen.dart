@@ -17,7 +17,6 @@ import '../../../trips/domain/models/vehicle_model.dart';
 import '../../../admin/domain/models/incidencia_model.dart';
 import 'package:uuid/uuid.dart';
 import 'package:intl/intl.dart';
-import '../../../admin/domain/models/service_request_model.dart';
 import '../../../admin/domain/services/modogps_service.dart';
 import '../../../admin/domain/models/infraestructura_vial_model.dart';
 import '../../../../core/utils/route_live_monitor.dart';
@@ -132,24 +131,6 @@ class DriverDashboardScreen extends ConsumerWidget {
           title: 'Bitácora TMS - Jornada Activa',
           content: 'Camión: ${currentShift.patenteCamion} • Monitoreo Activo',
         );
-      }
-    });
-
-    // Escuchar servicios asignados en tiempo real y disparar notificación de alta prioridad
-    ref.listen<AsyncValue<List<ServiceRequest>>>(assignedRequestsProvider, (previous, next) {
-      final prevList = previous?.value ?? [];
-      final currentList = next.value ?? [];
-      if (currentList.isNotEmpty) {
-        for (final req in currentList) {
-          final isNew = !prevList.any((p) => p.id == req.id);
-          if (isNew) {
-            PushNotificationService.showCustomNotification(
-              id: req.id.hashCode,
-              title: '📦 ¡Nuevo Servicio Asignado!',
-              body: '${req.clientName}: ${req.origin} -> ${req.destination}',
-            );
-          }
-        }
       }
     });
 
@@ -299,7 +280,6 @@ class DriverDashboardScreen extends ConsumerWidget {
           child: Column(
             mainAxisAlignment: MainAxisAlignment.center,
             children: [
-              _buildAssignedRequestBanner(context, ref), // Banner dinámico
               if (scheduledTrips.isNotEmpty) ...[
                 _buildScheduledTripsQueueSection(
                   context: context,
@@ -1097,7 +1077,6 @@ class DriverDashboardScreen extends ConsumerWidget {
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           _buildExpirationBanner(ref),
-          _buildAssignedRequestBanner(context, ref), // Banner dinámico
           Row(
             mainAxisAlignment: MainAxisAlignment.spaceBetween,
             children: [
@@ -3988,95 +3967,6 @@ class DriverDashboardScreen extends ConsumerWidget {
           ],
         ),
       ],
-    );
-  }
-
-  // ================= BANNER DE ASIGNACIÓN IA =================
-
-  Widget _buildAssignedRequestBanner(BuildContext context, WidgetRef ref) {
-    final assignedAsync = ref.watch(assignedRequestsProvider);
-
-    return assignedAsync.when(
-      data: (requests) {
-        if (requests.isEmpty) return const SizedBox.shrink();
-        
-        final ServiceRequest request = requests.first;
-        final shift = ref.read(activeShiftProvider).value;
-        final hasShift = shift != null;
-        
-        return Container(
-          width: double.infinity,
-          margin: const EdgeInsets.only(bottom: 20),
-          padding: const EdgeInsets.all(16),
-          decoration: BoxDecoration(
-            gradient: const LinearGradient(
-              colors: [Color(0xFF2196F3), Color(0xFF1976D2)],
-              begin: Alignment.topLeft,
-              end: Alignment.bottomRight,
-            ),
-            borderRadius: BorderRadius.circular(16),
-            boxShadow: [
-              BoxShadow(
-                color: Colors.blueAccent.withValues(alpha: 0.3),
-                blurRadius: 8,
-                offset: const Offset(0, 4),
-              ),
-            ],
-          ),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Row(
-                children: [
-                  const Icon(Icons.stars, color: Colors.white, size: 20),
-                  const SizedBox(width: 8),
-                  Text(
-                    'SOLICITUD DE ${request.clientName.toUpperCase()}',
-                    style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 11, letterSpacing: 1),
-                  ),
-                  const Spacer(),
-                  const Icon(Icons.arrow_forward_ios, color: Colors.white70, size: 12),
-                ],
-              ),
-              const SizedBox(height: 8),
-              Text(
-                '${request.origin} → ${request.destination}',
-                style: const TextStyle(color: Colors.white, fontSize: 15, fontWeight: FontWeight.bold),
-              ),
-              const SizedBox(height: 16),
-              SizedBox(
-                width: double.infinity,
-                child: ElevatedButton(
-                  style: ElevatedButton.styleFrom(
-                    backgroundColor: Colors.white,
-                    foregroundColor: Colors.blueAccent,
-                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-                    elevation: 0,
-                  ),
-                  onPressed: () {
-                    if (!hasShift) {
-                      ScaffoldMessenger.of(context).showSnackBar(
-                        const SnackBar(
-                          content: Text('⚠ Tienes un servicio asignado. Para verlo debes INICIAR JORNADA.'),
-                          backgroundColor: Colors.orange,
-                        ),
-                      );
-                    } else {
-                      context.push('/add-trip', extra: request);
-                    }
-                  },
-                  child: Text(
-                    hasShift ? 'ACEPTAR E INICIAR VIAJE' : 'INICIA JORNADA PARA VER VIAJE',
-                    style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 13),
-                  ),
-                ),
-              ),
-            ],
-          ),
-        );
-      },
-      loading: () => const SizedBox.shrink(),
-      error: (err, stack) => const SizedBox.shrink(),
     );
   }
 }

@@ -9,7 +9,6 @@ import '../../domain/models/shift_model.dart';
 import '../../domain/models/vehicle_model.dart';
 import '../../domain/models/viatico_model.dart';
 import '../../../auth/domain/models/user_model.dart';
-import '../../../admin/domain/models/service_request_model.dart';
 import '../../../admin/domain/models/incidencia_model.dart';
 import '../../../../core/models/audit_log_model.dart';
 import '../../../../core/utils/security_utils.dart';
@@ -494,20 +493,6 @@ class TripRepository {
     } catch (_) {}
   }
 
-  // Finaliza un viaje en ruta y actualiza atómicamente el odómetro del vehículo (Spark Plan)
-  Future<void> endTrip(String tripId, {double? totalKm, String? vehicleId}) async {
-    await _commitTripClosure(
-      tripId: tripId,
-      tripUpdates: {
-        'status': 'Finalizado',
-        'endDate': DateTime.now().toIso8601String(),
-        ...(totalKm != null ? {'totalKm': totalKm} : {}),
-      },
-      totalKm: totalKm,
-      vehicleId: vehicleId,
-    );
-  }
-
   // Finaliza un viaje con guía/contenedor y actualiza atómicamente el odómetro del vehículo (Spark Plan)
   Future<void> endTripWithGuide(
     String tripId,
@@ -968,16 +953,6 @@ class TripRepository {
     });
   }
 
-  /// Registra un nuevo camión en la empresa.
-  Future<void> addVehicle(VehicleModel vehicle) async {
-    await _firestore.collection('vehiculos').doc(vehicle.id).set(vehicle.toMap());
-  }
-
-  /// Elimina un camión de la empresa.
-  Future<void> deleteVehicle(String vehicleId) async {
-    await _firestore.collection('vehiculos').doc(vehicleId).delete();
-  }
-
   // ================= VIÁTICOS =================
 
   /// Guarda una rendición de viáticos en Firestore con estado 'pendiente'.
@@ -1018,26 +993,6 @@ class TripRepository {
       documentoId: sanitized.id,
       detalles: {'tipo': sanitized.tipo},
     );
-  }
-
-  // ================= ASIGNACIONES INTELIGENTES =================
-  
-  /// Escucha solicitudes asignadas a este chofer específico dentro de su empresa
-  Stream<List<ServiceRequest>> watchAssignedRequests() {
-    if (currentEmpresaId.isEmpty || currentChoferId.isEmpty) {
-      return Stream.value([]);
-    }
-    return _firestore
-        .collection('service_requests')
-        .where('idEmpresa', isEqualTo: currentEmpresaId)
-        .where('assignedTo', isEqualTo: currentChoferId)
-        .where('status', isEqualTo: 'assigned')
-        .snapshots()
-        .map((snap) => snap.docs.map((doc) => ServiceRequest.fromFirestore(doc)).toList());
-  }
-
-  Future<void> updateServiceRequestStatus(String requestId, String status) async {
-    await _firestore.collection('service_requests').doc(requestId).update({'status': status});
   }
 
   // ================= AUXILIARES DE SEGURIDAD =================

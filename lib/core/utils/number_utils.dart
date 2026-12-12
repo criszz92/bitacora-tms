@@ -14,9 +14,6 @@ class NumberUtils {
     return double.tryParse(cleaned);
   }
 
-  static TextInputFormatter get commaToPointFormatter =>
-      FilteringTextInputFormatter.allow(RegExp(r'[0-9.,]'));
-
   /// Formatea un número como moneda chilena con puntos de miles (ej: 1.500.000)
   static String formatCurrency(num? value) {
     if (value == null) return '0';

@@ -758,29 +758,6 @@ class CabinRoutingService {
     return resolved?.center;
   }
 
-  Future<void> saveOfficialRoute({
-    required String idEmpresa,
-    required String originName,
-    String clientName = '',
-    required String destinationName,
-    required List<LatLng> points,
-    required double distanceKm,
-    required double durationMinutes,
-  }) async {
-    if (points.length < 2) return;
-    final key = buildRouteKey(originName, destinationName);
-    await _firestore.collection('rutas_oficiales').doc(key).set({
-      'idEmpresa': idEmpresa,
-      'originName': originName,
-      'clientName': clientName,
-      'destinationName': destinationName,
-      'distanceKm': distanceKm,
-      'durationMinutes': durationMinutes,
-      'points': points.map((p) => {'lat': p.latitude, 'lng': p.longitude}).toList(),
-      'updatedAt': FieldValue.serverTimestamp(),
-    }, SetOptions(merge: true));
-  }
-
   /// Obtiene incidencias activas globales (anónimas, últimas 3 horas) para mostrarlas en el mapa.
   Future<List<RouteIncidentMarker>> fetchActiveIncidents() async {
     try {
