@@ -316,36 +316,33 @@ class _RetroTripFormScreenState extends ConsumerState<RetroTripFormScreen> {
   }
 
   Widget _buildVehicleSelector() {
-    return StreamBuilder<List<VehicleModel>>(
-      stream: ref.read(tripRepositoryProvider).watchVehicles(),
-      builder: (context, snapshot) {
-        final vehicles = (snapshot.data ?? []).where((v) => v.isTractocamion).toList();
-        return Autocomplete<String>(
-          optionsBuilder: (TextEditingValue textValue) {
-            if (textValue.text.isEmpty) return vehicles.map((v) => v.patente);
-            return vehicles
-                .where((v) => v.patente.toLowerCase().contains(textValue.text.toLowerCase()))
-                .map((v) => v.patente);
-          },
-          onSelected: (String selection) => _patenteCtrl.text = selection,
-          fieldViewBuilder: (ctx, ctrl, focusNode, onEditingComplete) {
-            return TextFormField(
-              controller: ctrl,
-              focusNode: focusNode,
-              textCapitalization: TextCapitalization.characters,
-              decoration: InputDecoration(
-                labelText: 'Patente del Camión',
-                hintText: 'Selecciona o escribe la patente',
-                filled: true,
-                fillColor: const Color(0xFF161A22),
-                border: OutlineInputBorder(borderRadius: BorderRadius.circular(12), borderSide: BorderSide.none),
-                prefixIcon: const Icon(Icons.local_shipping, color: Color(0xFFE0E0E0)),
-              ),
-              validator: (v) => (v == null || v.trim().isEmpty) ? 'La patente es obligatoria' : null,
-            );
-          },
+    final vehicles = (ref.watch(vehiclesProvider).value ?? const <VehicleModel>[])
+        .where((v) => v.isTractocamion)
+        .toList();
+    return Autocomplete<String>(
+      optionsBuilder: (TextEditingValue textValue) {
+        if (textValue.text.isEmpty) return vehicles.map((v) => v.patente);
+        return vehicles
+            .where((v) => v.patente.toLowerCase().contains(textValue.text.toLowerCase()))
+            .map((v) => v.patente);
+      },
+      onSelected: (String selection) => _patenteCtrl.text = selection,
+      fieldViewBuilder: (ctx, ctrl, focusNode, onEditingComplete) {
+        return TextFormField(
+          controller: ctrl,
+          focusNode: focusNode,
+          textCapitalization: TextCapitalization.characters,
+          decoration: InputDecoration(
+            labelText: 'Patente del Camión',
+            hintText: 'Selecciona o escribe la patente',
+            filled: true,
+            fillColor: const Color(0xFF161A22),
+            border: OutlineInputBorder(borderRadius: BorderRadius.circular(12), borderSide: BorderSide.none),
+            prefixIcon: const Icon(Icons.local_shipping, color: Color(0xFFE0E0E0)),
+          ),
+          validator: (v) => (v == null || v.trim().isEmpty) ? 'La patente es obligatoria' : null,
         );
-      }
+      },
     );
   }
 

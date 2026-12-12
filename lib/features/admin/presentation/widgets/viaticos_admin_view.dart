@@ -179,6 +179,12 @@ class ViaticosAdminView extends ConsumerWidget {
     final choferes = ref.read(choferesProvider).value ?? [];
     final chofer = choferes.firstWhere((c) => c.uid == v.idChofer, orElse: () => UserModel(uid: '', email: '', nombre: '', rol: '', idEmpresa: ''));
 
+    // Memoizar el Future fuera de StatefulBuilder para evitar re-consultas en cada rebuild del diálogo (`PRF-011`)
+    Future<List<TripModel>> loadTrips() => ref
+        .read(adminRepositoryProvider)
+        .getTripsForViatico(v.idEmpresa, v.idChofer, v.fechaInicio, v.fechaFin);
+    Future<List<TripModel>> tripsFuture = loadTrips();
+
     showDialog(
       context: context,
       builder: (ctx) => StatefulBuilder(
@@ -188,7 +194,7 @@ class ViaticosAdminView extends ConsumerWidget {
           content: SizedBox(
             width: adminResponsiveDialogWidth(ctx, 500),
             child: FutureBuilder<List<TripModel>>(
-              future: ref.read(adminRepositoryProvider).getTripsForViatico(v.idEmpresa, v.idChofer, v.fechaInicio, v.fechaFin),
+              future: tripsFuture,
               builder: (c, snap) {
                 if (snap.connectionState == ConnectionState.waiting) {
                   return const SizedBox(height: 100, child: Center(child: CircularProgressIndicator(color: Color(0xFFFFFFFF))));
@@ -260,7 +266,9 @@ class ViaticosAdminView extends ConsumerWidget {
                                   icon: Icon(Icons.edit, size: 16, color: context.palette.textMuted),
                                   tooltip: 'Editar KM y Guía',
                                   onPressed: () => _showEditKmAdminDialog(context, ref, t, () {
-                                    setDialogState(() {});
+                                    setDialogState(() {
+                                      tripsFuture = loadTrips();
+                                    });
                                   }),
                                 ),
                               ],

@@ -3055,6 +3055,7 @@ class _ControlTowerViewState extends ConsumerState<ControlTowerView> with Single
                 );
                 if (confirm == true) {
                   await ref.read(infraestructuraRepositoryProvider).eliminarPunto(p.id);
+                  ref.invalidate(puntosInfraestructuraProvider);
                   if (ctx.mounted) Navigator.pop(ctx);
                 }
               },
@@ -3443,6 +3444,7 @@ class _ControlTowerViewState extends ConsumerState<ControlTowerView> with Single
                                 );
 
                                 await ref.read(infraestructuraRepositoryProvider).guardarPunto(model);
+                                ref.invalidate(puntosInfraestructuraProvider);
                                 if (ctx.mounted) Navigator.pop(ctx);
                                 if (context.mounted) {
                                   ScaffoldMessenger.of(context).showSnackBar(

@@ -1,6 +1,5 @@
 import 'dart:async';
 import 'dart:math' as math;
-import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:geolocator/geolocator.dart';
@@ -131,7 +130,6 @@ class _CabinNavigatorScreenState extends ConsumerState<CabinNavigatorScreen>
   bool _showDirectFallbackBanner = false;
   DateTime? _offRouteSince;
   String? _lastSyncedHito;
-  StreamSubscription<DocumentSnapshot<Map<String, dynamic>>>? _tripDocSub;
   TripModel? _streamTrip;
   late String _liveClientName;
   late String _liveDestinationName;
@@ -167,94 +165,104 @@ class _CabinNavigatorScreenState extends ConsumerState<CabinNavigatorScreen>
       _isInsideClientGeofence = true;
     }
     LocationService.setCabinForeground(true);
-    _startTripLiveListener();
+    final initialTrip = widget.tripId.trim().isEmpty
+        ? null
+        : ref.read(activeTripProvider(widget.tripId));
+    if (initialTrip != null) {
+      _applyTripSync(initialTrip, fromInit: true);
+    }
     _initLocationAndRoute();
   }
 
-  void _startTripLiveListener() {
-    if (widget.tripId.trim().isEmpty) return;
-    _tripDocSub?.cancel();
-    _tripDocSub = FirebaseFirestore.instance
-        .collection('viajes')
-        .doc(widget.tripId)
-        .snapshots()
-        .listen((snap) {
-      if (!mounted || !snap.exists || snap.data() == null) return;
-      final trip = TripModel.fromMap(snap.data()!, snap.id);
-      final resolvedDest = CabinMissionSegments.resolveFinalDestination(
-        destination: trip.destination,
-        puntoDescarga: trip.puntoDescarga,
-      );
-      final newSig = CabinMissionSegments.routeSignatureFromTrip(trip);
-      final newWaypoints = (trip.paradasIntermedias ?? const <String>[])
-          .map((s) => s.trim())
-          .where((s) => s.isNotEmpty)
-          .map((s) => CabinWaypoint(name: s))
-          .toList();
+  /// Sincroniza ruta, paradas e hito del viaje activo a partir de `activeTripsProvider`
+  /// sin abrir un listener extra sobre `viajes/{tripId}` (`PRF-012`).
+  void _applyTripSync(TripModel trip, {bool fromInit = false}) {
+    final resolvedDest = CabinMissionSegments.resolveFinalDestination(
+      destination: trip.destination,
+      puntoDescarga: trip.puntoDescarga,
+    );
+    final newSig = CabinMissionSegments.routeSignatureFromTrip(trip);
+    final newWaypoints = (trip.paradasIntermedias ?? const <String>[])
+        .map((s) => s.trim())
+        .where((s) => s.isNotEmpty)
+        .map((s) => CabinWaypoint(name: s))
+        .toList();
 
-      final isFirstSync = _lastRouteSignature == null;
-      final routeChanged = !isFirstSync && newSig != _lastRouteSignature;
-      final hitoChanged = trip.hitoActual != null &&
-          trip.hitoActual!.trim().isNotEmpty &&
-          trip.hitoActual != _lastSyncedHito;
+    final isFirstSync = _lastRouteSignature == null;
+    final routeChanged = !isFirstSync && newSig != _lastRouteSignature;
+    final hitoChanged = trip.hitoActual != null &&
+        trip.hitoActual!.trim().isNotEmpty &&
+        trip.hitoActual != _lastSyncedHito;
 
-      _streamTrip = trip;
-      _lastRouteSignature = newSig;
+    _streamTrip = trip;
+    _lastRouteSignature = newSig;
 
-      if (isFirstSync) {
-        setState(() {
-          _liveClientName = trip.client;
-          _liveDestinationName = resolvedDest.isNotEmpty ? resolvedDest : widget.destinationName;
-          if (newWaypoints.isNotEmpty) {
-            _liveSourceWaypoints = newWaypoints;
-          }
-          if (trip.hitoActual != null && trip.hitoActual!.trim().isNotEmpty) {
-            _lastSyncedHito = trip.hitoActual;
-          }
-        });
-        return;
+    if (fromInit) {
+      _liveClientName = trip.client;
+      _liveDestinationName = resolvedDest.isNotEmpty ? resolvedDest : widget.destinationName;
+      if (newWaypoints.isNotEmpty) {
+        _liveSourceWaypoints = newWaypoints;
       }
+      if (trip.hitoActual != null && trip.hitoActual!.trim().isNotEmpty) {
+        _lastSyncedHito = trip.hitoActual;
+      }
+      return;
+    }
 
-      if (routeChanged) {
-        setState(() {
-          _liveClientName = trip.client;
-          _liveDestinationName = resolvedDest;
+    if (!mounted) return;
+
+    if (isFirstSync) {
+      setState(() {
+        _liveClientName = trip.client;
+        _liveDestinationName = resolvedDest.isNotEmpty ? resolvedDest : widget.destinationName;
+        if (newWaypoints.isNotEmpty) {
           _liveSourceWaypoints = newWaypoints;
-          _futureLegRouteCache.clear();
-          _activeRoutePoints = [];
-          _futureRoutePoints = [];
-          _futureRouteSegments = [];
-          _clientStops = [];
-          _destinationStop = null;
-          _clientGeofences = [];
-          _destinationGeofence = null;
-          _activeStopIndex = 0;
-          if (trip.hitoActual != null && trip.hitoActual!.trim().isNotEmpty) {
-            _lastSyncedHito = trip.hitoActual;
-          }
-        });
-        unawaited(_autoBuildTripRoute(hitoOverride: trip.hitoActual));
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(
-            content: Text('Ruta actualizada desde Despacho Central'),
-            backgroundColor: Color(0xFF1E3A8A),
-            duration: Duration(seconds: 3),
-          ),
-        );
-      } else if (hitoChanged) {
-        setState(() {
+        }
+        if (trip.hitoActual != null && trip.hitoActual!.trim().isNotEmpty) {
           _lastSyncedHito = trip.hitoActual;
-        });
-        unawaited(_autoBuildTripRoute(hitoOverride: trip.hitoActual));
-      }
-    });
+        }
+      });
+      return;
+    }
+
+    if (routeChanged) {
+      setState(() {
+        _liveClientName = trip.client;
+        _liveDestinationName = resolvedDest;
+        _liveSourceWaypoints = newWaypoints;
+        _futureLegRouteCache.clear();
+        _activeRoutePoints = [];
+        _futureRoutePoints = [];
+        _futureRouteSegments = [];
+        _clientStops = [];
+        _destinationStop = null;
+        _clientGeofences = [];
+        _destinationGeofence = null;
+        _activeStopIndex = 0;
+        if (trip.hitoActual != null && trip.hitoActual!.trim().isNotEmpty) {
+          _lastSyncedHito = trip.hitoActual;
+        }
+      });
+      unawaited(_autoBuildTripRoute(hitoOverride: trip.hitoActual));
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Ruta actualizada desde Despacho Central'),
+          backgroundColor: Color(0xFF1E3A8A),
+          duration: Duration(seconds: 3),
+        ),
+      );
+    } else if (hitoChanged) {
+      setState(() {
+        _lastSyncedHito = trip.hitoActual;
+      });
+      unawaited(_autoBuildTripRoute(hitoOverride: trip.hitoActual));
+    }
   }
 
   @override
   void dispose() {
     _puckAnimController.removeListener(_onPuckAnimTick);
     _puckAnimController.dispose();
-    _tripDocSub?.cancel();
     _posSub?.cancel();
     _directFallbackTimer?.cancel();
     LocationService.setCabinForeground(false);
@@ -729,6 +737,7 @@ class _CabinNavigatorScreenState extends ConsumerState<CabinNavigatorScreen>
   Future<ll.LatLng?> _resolveStopCoord(
     String stopName, {
     List<CabinWaypoint> presetWaypoints = const [],
+    bool skipGeofenceLookup = false,
   }) async {
     final cleanTarget = CabinRoutingService.normalizePlaceQuery(stopName).toUpperCase();
     for (final wp in presetWaypoints) {
@@ -741,6 +750,7 @@ class _CabinNavigatorScreenState extends ConsumerState<CabinNavigatorScreen>
       stopName,
       idEmpresa: _effectiveEmpresaId,
       currentPosition: _isValidCoord(_truckPosition) ? _truckPosition : null,
+      skipGeofenceLookup: skipGeofenceLookup,
     );
   }
 
@@ -789,6 +799,7 @@ class _CabinNavigatorScreenState extends ConsumerState<CabinNavigatorScreen>
         final fallbackPos = await _resolveStopCoord(
           clientText,
           presetWaypoints: presetValidWaypoints,
+          skipGeofenceLookup: true,
         );
         if (fallbackPos != null && _isValidCoord(fallbackPos)) {
           resolvedClients.add(
@@ -813,7 +824,11 @@ class _CabinNavigatorScreenState extends ConsumerState<CabinNavigatorScreen>
       if (resolvedDestGeo != null && _isValidCoord(resolvedDestGeo.center)) {
         resolvedDest = CabinWaypoint(name: destText, position: resolvedDestGeo.center);
       } else {
-        final dPos = await _resolveStopCoord(destText, presetWaypoints: presetValidWaypoints);
+        final dPos = await _resolveStopCoord(
+          destText,
+          presetWaypoints: presetValidWaypoints,
+          skipGeofenceLookup: true,
+        );
         if (dPos != null && _isValidCoord(dPos)) {
           resolvedDest = CabinWaypoint(name: destText, position: dPos);
         }
@@ -1345,7 +1360,7 @@ class _CabinNavigatorScreenState extends ConsumerState<CabinNavigatorScreen>
 
   @override
   Widget build(BuildContext context) {
-    final liveTrip = _streamTrip ?? ref.watch(activeTripProvider(widget.tripId));
+    final liveTrip = ref.watch(activeTripProvider(widget.tripId)) ?? _streamTrip;
     final currentHitoLabel = CabinMissionSegments.normalizeHitoLabel(
       liveTrip?.hitoActual ?? _lastSyncedHito ?? widget.initialStatusLabel,
     );
@@ -1362,12 +1377,18 @@ class _CabinNavigatorScreenState extends ConsumerState<CabinNavigatorScreen>
         ((distToActiveClient != null && distToActiveClient < 200.0) || _isInsideClientGeofence);
 
     ref.listen<TripModel?>(activeTripProvider(widget.tripId), (prev, next) {
-      if (next == null) return;
-      final newHito = next.hitoActual;
-      if (newHito != null && newHito != _lastSyncedHito) {
-        _lastSyncedHito = newHito;
-        unawaited(_autoBuildTripRoute(hitoOverride: newHito));
+      if (!mounted) return;
+      if (next == null) {
+        if (prev != null) {
+          _directFallbackTimer?.cancel();
+          setState(() {
+            _streamTrip = null;
+            _lastSyncedHito = 'Finalizado';
+          });
+        }
+        return;
       }
+      _applyTripSync(next);
     });
 
     final liveDestText = _liveDestinationName.trim();

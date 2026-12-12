@@ -1005,7 +1005,7 @@ class _TripFormScreenState extends ConsumerState<TripFormScreen> {
   // ─── Campo valor CLP con Detección Antifraude y Sugerencia Histórica ────────
 
   Widget _buildValueField() {
-    final baseline = ref.watch(routeTariffBaselineProvider);
+    final baseline = ref.watch(routeTariffBaselineProvider).value ?? const {};
     final destination = _destCtrl.text.isNotEmpty 
         ? _destCtrl.text 
         : _puntoDescargaCtrl.text;

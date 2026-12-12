@@ -493,6 +493,8 @@ class _DispatchCentralViewState extends ConsumerState<DispatchCentralView> {
   double? _estimatedDurationMinutes;
   double? _selectedTramoKmEstimados;
   String? _loadedOfficialRoutesEmpresa;
+  bool _isLoadingOfficialRoutes = false;
+  String? _loadingOfficialRoutesEmpresa;
   bool _isRecalculatingKm = false;
   final List<TextEditingController> _paradaCtrls = [];
 
@@ -709,95 +711,108 @@ class _DispatchCentralViewState extends ConsumerState<DispatchCentralView> {
   }
 
   Future<void> _ensureOfficialRoutesLoaded(String idEmpresa, {bool forceReload = false}) async {
-    if (!forceReload && _loadedOfficialRoutesEmpresa == idEmpresa && _geofenceCoords.isNotEmpty) return;
     if (idEmpresa.isEmpty) return;
-    _loadedOfficialRoutesEmpresa = idEmpresa;
+    if (!forceReload &&
+        ((_loadedOfficialRoutesEmpresa == idEmpresa && _geofenceCoords.isNotEmpty) ||
+            (_isLoadingOfficialRoutes && _loadingOfficialRoutesEmpresa == idEmpresa))) {
+      return;
+    }
+    _isLoadingOfficialRoutes = true;
+    _loadingOfficialRoutesEmpresa = idEmpresa;
 
-    final coords = <String, ({double lat, double lng})>{};
-    final displayNames = <String>{};
-    List<Map<String, dynamic>> officialRoutes = _officialRoutes;
-
-    // 1) CSV local institucional (100% inmune a CORS y a errores de red en Web)
     try {
-      final rawCsv = await rootBundle.loadString('assets/data/clientes_geocercas.csv');
-      final csvCoords = DispatchKmCascadeCalculator.parseClientesGeocercasCsv(rawCsv);
-      coords.addAll(csvCoords);
-      displayNames.addAll(csvCoords.keys);
-    } catch (_) {}
+      final coords = <String, ({double lat, double lng})>{};
+      final displayNames = <String>{};
+      List<Map<String, dynamic>> officialRoutes = _officialRoutes;
 
-    // Respaldo determinista portuario San Vicente / SVTI si no venía en CSV
-    coords.putIfAbsent('PUERTO SAN VICENTE', () => (lat: -36.7277, lng: -73.1286));
-    coords.putIfAbsent('PUERTO SVTI', () => (lat: -36.7277, lng: -73.1286));
-    displayNames.add('PUERTO SAN VICENTE');
+      // 1) CSV local institucional (100% inmune a CORS y a errores de red en Web)
+      try {
+        final rawCsv = await rootBundle.loadString('assets/data/clientes_geocercas.csv');
+        final csvCoords = DispatchKmCascadeCalculator.parseClientesGeocercasCsv(rawCsv);
+        coords.addAll(csvCoords);
+        displayNames.addAll(csvCoords.keys);
+      } catch (_) {}
 
-    // 2) Rutas Oficiales de la empresa en Firestore (try/catch independiente)
-    try {
-      final snap = await FirebaseFirestore.instance
-          .collection('rutas_oficiales')
-          .where('idEmpresa', isEqualTo: idEmpresa)
-          .limit(60)
-          .get();
-      officialRoutes = snap.docs.map((d) => d.data()).toList();
-    } catch (_) {}
+      // Respaldo determinista portuario San Vicente / SVTI si no venía en CSV
+      coords.putIfAbsent('PUERTO SAN VICENTE', () => (lat: -36.7277, lng: -73.1286));
+      coords.putIfAbsent('PUERTO SVTI', () => (lat: -36.7277, lng: -73.1286));
+      displayNames.add('PUERTO SAN VICENTE');
 
-    // 3) Infraestructura Vial en Firestore (try/catch independiente)
-    try {
-      final infraSnap = await FirebaseFirestore.instance.collection('infraestructura_vial').limit(200).get();
-      for (final doc in infraSnap.docs) {
-        final d = doc.data();
-        final name = (d['nombre'] ?? d['name'] ?? '').toString();
-        final lat = (d['lat'] as num?)?.toDouble() ?? (d['latitude'] as num?)?.toDouble();
-        final lng = (d['lng'] as num?)?.toDouble() ?? (d['longitude'] as num?)?.toDouble();
-        final key = DispatchKmCascadeCalculator.normalizePlace(name);
-        if (key.isNotEmpty && lat != null && lng != null) {
-          coords[key] = (lat: lat, lng: lng);
-          displayNames.add(key);
+      // 2) Rutas Oficiales de la empresa en Firestore (try/catch independiente)
+      try {
+        final snap = await FirebaseFirestore.instance
+            .collection('rutas_oficiales')
+            .where('idEmpresa', isEqualTo: idEmpresa)
+            .limit(60)
+            .get();
+        officialRoutes = snap.docs.map((d) => d.data()).toList();
+      } catch (_) {}
+
+      // 3) Infraestructura Vial en Firestore (try/catch independiente)
+      try {
+        final infraSnap = await FirebaseFirestore.instance.collection('infraestructura_vial').limit(200).get();
+        for (final doc in infraSnap.docs) {
+          final d = doc.data();
+          final name = (d['nombre'] ?? d['name'] ?? '').toString();
+          final lat = (d['lat'] as num?)?.toDouble() ?? (d['latitude'] as num?)?.toDouble();
+          final lng = (d['lng'] as num?)?.toDouble() ?? (d['longitude'] as num?)?.toDouble();
+          final key = DispatchKmCascadeCalculator.normalizePlace(name);
+          if (key.isNotEmpty && lat != null && lng != null) {
+            coords[key] = (lat: lat, lng: lng);
+            displayNames.add(key);
+          }
         }
-      }
-    } catch (_) {}
+      } catch (_) {}
 
-    // 4) Colección geocercas en Firestore (try/catch aislado para no abortar si no hay regla)
-    try {
-      final geosSnap = await FirebaseFirestore.instance.collection('geocercas').limit(200).get();
-      for (final doc in geosSnap.docs) {
-        final d = doc.data();
-        final name = (d['nombre'] ?? d['name'] ?? '').toString();
-        final lat = (d['lat'] as num?)?.toDouble() ?? (d['latitude'] as num?)?.toDouble();
-        final lng = (d['lng'] as num?)?.toDouble() ?? (d['longitude'] as num?)?.toDouble();
-        final key = DispatchKmCascadeCalculator.normalizePlace(name);
-        if (key.isNotEmpty && lat != null && lng != null) {
-          coords[key] = (lat: lat, lng: lng);
-          displayNames.add(key);
+      // 4) Colección geocercas en Firestore (try/catch aislado para no abortar si no hay regla)
+      try {
+        final geosSnap = await FirebaseFirestore.instance.collection('geocercas').limit(200).get();
+        for (final doc in geosSnap.docs) {
+          final d = doc.data();
+          final name = (d['nombre'] ?? d['name'] ?? '').toString();
+          final lat = (d['lat'] as num?)?.toDouble() ?? (d['latitude'] as num?)?.toDouble();
+          final lng = (d['lng'] as num?)?.toDouble() ?? (d['longitude'] as num?)?.toDouble();
+          final key = DispatchKmCascadeCalculator.normalizePlace(name);
+          if (key.isNotEmpty && lat != null && lng != null) {
+            coords[key] = (lat: lat, lng: lng);
+            displayNames.add(key);
+          }
         }
-      }
-    } catch (_) {}
+      } catch (_) {}
 
-    // 5) ModoGPS API (try/catch independiente + timeout 5s para evitar bloqueo por CORS en navegador)
-    try {
+      // 5) ModoGPS API (try/catch independiente + timeout 5s para evitar bloqueo por CORS en navegador)
+      try {
+        if (!mounted) return;
+        final modoGeos = await ref
+            .read(modoGpsServiceProvider)
+            .fetchGeofences(idEmpresa: idEmpresa)
+            .timeout(const Duration(seconds: 5), onTimeout: () => <GpsGeofence>[]);
+        for (final g in modoGeos) {
+          final key = DispatchKmCascadeCalculator.normalizePlace(g.name);
+          if (key.isNotEmpty) {
+            coords[key] = (lat: g.center.latitude, lng: g.center.longitude);
+            displayNames.add(key);
+          }
+        }
+      } catch (_) {}
+
+      final sortedNames = displayNames.toList()..sort();
       if (!mounted) return;
-      final modoGeos = await ref
-          .read(modoGpsServiceProvider)
-          .fetchGeofences(idEmpresa: idEmpresa)
-          .timeout(const Duration(seconds: 5), onTimeout: () => <GpsGeofence>[]);
-      for (final g in modoGeos) {
-        final key = DispatchKmCascadeCalculator.normalizePlace(g.name);
-        if (key.isNotEmpty) {
-          coords[key] = (lat: g.center.latitude, lng: g.center.longitude);
-          displayNames.add(key);
-        }
+      _loadedOfficialRoutesEmpresa = idEmpresa;
+      setState(() {
+        _officialRoutes = officialRoutes;
+        _geofenceCoords = coords;
+        _knownGeofenceNames = sortedNames;
+      });
+      if (_pendingRouteRestore) {
+        _pendingRouteRestore = false;
+        _onRouteStopsChanged(immediate: true);
       }
-    } catch (_) {}
-
-    final sortedNames = displayNames.toList()..sort();
-    if (!mounted) return;
-    setState(() {
-      _officialRoutes = officialRoutes;
-      _geofenceCoords = coords;
-      _knownGeofenceNames = sortedNames;
-    });
-    if (_pendingRouteRestore) {
-      _pendingRouteRestore = false;
-      _onRouteStopsChanged(immediate: true);
+    } finally {
+      if (_loadingOfficialRoutesEmpresa == idEmpresa) {
+        _isLoadingOfficialRoutes = false;
+        _loadingOfficialRoutesEmpresa = null;
+      }
     }
   }
 

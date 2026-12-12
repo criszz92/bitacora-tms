@@ -743,12 +743,17 @@ class CabinRoutingService {
     return RegExp(r'\b(BASE|CASA)\b').hasMatch(m);
   }
 
+  /// Geocodifica una parada delegando en [resolveStopGeofence].
+  /// Cuando [skipGeofenceLookup] es `true` (porque el llamador ya invocó `resolveStopGeofence`
+  /// y recibió `null`), omite inmediatamente la segunda consulta redundante (`PRF-011`).
   Future<LatLng?> geocodePlace(
     String query, {
     String idEmpresa = '',
     LatLng? currentPosition,
     List<GpsGeofence> preloadedGeofences = const [],
+    bool skipGeofenceLookup = false,
   }) async {
+    if (skipGeofenceLookup) return null;
     final resolved = await resolveStopGeofence(
       query,
       idEmpresa: idEmpresa,

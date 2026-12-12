@@ -57,8 +57,8 @@ final currentShiftTripsProvider = StreamProvider<List<TripModel>>((ref) {
   return repo.watchShiftTrips(activeShift.id);
 });
 
-// Escucha en tiempo real (Stream) los gastos de Firestore
-final expensesProvider = StreamProvider<List<ExpenseModel>>((ref) {
+// Escucha en tiempo real (Stream) los gastos de Firestore (autoDispose al cerrar pantalla)
+final expensesProvider = StreamProvider.autoDispose<List<ExpenseModel>>((ref) {
   final repo = ref.watch(tripRepositoryProvider);
   return repo.watchRecentExpenses();
 });
@@ -69,8 +69,8 @@ final vehiclesProvider = StreamProvider<List<VehicleModel>>((ref) {
   return repo.watchVehicles();
 });
 
-// Escucha en tiempo real las rendiciones de viáticos del chofer (para pintar el calendario)
-final viaticosProvider = StreamProvider<List<ViaticoModel>>((ref) {
+// Escucha en tiempo real las rendiciones de viáticos del chofer (autoDispose al cerrar pantalla)
+final viaticosProvider = StreamProvider.autoDispose<List<ViaticoModel>>((ref) {
   final repo = ref.watch(tripRepositoryProvider);
   return repo.watchViaticos();
 });
@@ -107,10 +107,16 @@ class DriverRoadMasterBundle {
 }
 
 /// Datos reales del conductor en el mes actual para calcular su Road Master Score.
-final driverRoadMasterBundleProvider = FutureProvider<DriverRoadMasterBundle>((ref) async {
-  final user = ref.watch(currentUserProfileProvider).value;
-  final vehicles = ref.watch(vehiclesProvider).value ?? const <VehicleModel>[];
-  if (user == null || user.idEmpresa.isEmpty) {
+/// Acotado al mes actual con `.limit(150)` por consulta y sin `ref.watch(vehiclesProvider)`
+/// para no re-disparar lecturas ante cada actualización de odómetro.
+final driverRoadMasterBundleProvider =
+    FutureProvider.autoDispose<DriverRoadMasterBundle>((ref) async {
+  final scope = ref.watch(
+    currentUserProfileProvider.select(
+      (u) => (idEmpresa: u.value?.idEmpresa ?? '', uid: u.value?.uid ?? ''),
+    ),
+  );
+  if (scope.idEmpresa.isEmpty || scope.uid.isEmpty) {
     return const DriverRoadMasterBundle(
       trips: [],
       shifts: [],
@@ -120,32 +126,71 @@ final driverRoadMasterBundleProvider = FutureProvider<DriverRoadMasterBundle>((r
     );
   }
 
+  List<VehicleModel> vehicles =
+      ref.read(vehiclesProvider).value ?? const <VehicleModel>[];
+  if (vehicles.isEmpty) {
+    try {
+      vehicles = await ref.read(vehiclesProvider.future);
+    } catch (_) {
+      vehicles = const <VehicleModel>[];
+    }
+  }
+
+  final now = DateTime.now();
+  final monthStart = DateTime(now.year, now.month, 1).toIso8601String();
+  final monthEnd = DateTime(now.year, now.month + 1, 1).toIso8601String();
+
   final db = FirebaseFirestore.instance;
   final results = await Future.wait([
+    // Índice exacto: viajes (idEmpresa ASC, idChofer ASC, startDate DESC)
     db
         .collection('viajes')
-        .where('idEmpresa', isEqualTo: user.idEmpresa)
-        .where('idChofer', isEqualTo: user.uid)
+        .where('idEmpresa', isEqualTo: scope.idEmpresa)
+        .where('idChofer', isEqualTo: scope.uid)
+        .where('startDate', isGreaterThanOrEqualTo: monthStart)
+        .where('startDate', isLessThan: monthEnd)
+        .orderBy('startDate', descending: true)
+        .limit(150)
         .get(),
+    // Índice exacto: jornadas (idEmpresa ASC, startTime DESC)
+    // Filtro idChofer + status=='Cerrada' aplicado en memoria al no existir índice (idEmpresa, idChofer, startTime DESC).
     db
         .collection('jornadas')
-        .where('idEmpresa', isEqualTo: user.idEmpresa)
-        .where('idChofer', isEqualTo: user.uid)
-        .where('status', isEqualTo: 'Cerrada')
+        .where('idEmpresa', isEqualTo: scope.idEmpresa)
+        .where('startTime', isGreaterThanOrEqualTo: monthStart)
+        .where('startTime', isLessThan: monthEnd)
+        .orderBy('startTime', descending: true)
+        .limit(150)
         .get(),
+    // Índice exacto: gastos (idEmpresa ASC, idChofer ASC, date DESC)
     db
         .collection('gastos')
-        .where('idEmpresa', isEqualTo: user.idEmpresa)
-        .where('idChofer', isEqualTo: user.uid)
+        .where('idEmpresa', isEqualTo: scope.idEmpresa)
+        .where('idChofer', isEqualTo: scope.uid)
+        .where('date', isGreaterThanOrEqualTo: monthStart)
+        .where('date', isLessThan: monthEnd)
+        .orderBy('date', descending: true)
+        .limit(150)
         .get(),
+    // Índice exacto: incidencias (idEmpresa ASC, idChofer ASC, fecha DESC)
     db
         .collection('incidencias')
-        .where('idEmpresa', isEqualTo: user.idEmpresa)
+        .where('idEmpresa', isEqualTo: scope.idEmpresa)
+        .where('idChofer', isEqualTo: scope.uid)
+        .where('fecha', isGreaterThanOrEqualTo: monthStart)
+        .where('fecha', isLessThan: monthEnd)
+        .orderBy('fecha', descending: true)
+        .limit(150)
         .get(),
   ]);
 
-  final trips = results[0].docs.map((d) => TripModel.fromMap(d.data(), d.id)).toList();
-  final shifts = results[1].docs.map((d) => ShiftModel.fromMap(d.data(), d.id)).toList();
+  final trips =
+      results[0].docs.map((d) => TripModel.fromMap(d.data(), d.id)).toList();
+  final shifts = results[1]
+      .docs
+      .map((d) => ShiftModel.fromMap(d.data(), d.id))
+      .where((s) => s.idChofer == scope.uid && s.status == 'Cerrada')
+      .toList();
   final fuelExpenses = results[2]
       .docs
       .map((d) => ExpenseModel.fromMap(d.data(), d.id))
@@ -154,7 +199,6 @@ final driverRoadMasterBundleProvider = FutureProvider<DriverRoadMasterBundle>((r
   final incidencias = results[3]
       .docs
       .map((d) => IncidenciaModel.fromMap(d.data(), d.id))
-      .where((i) => i.idChofer == user.uid)
       .toList();
 
   return DriverRoadMasterBundle(
@@ -166,8 +210,8 @@ final driverRoadMasterBundleProvider = FutureProvider<DriverRoadMasterBundle>((r
   );
 });
 
-/// Obtiene los destinos más frecuentes visitados por el chofer
-final frequentDestinationsProvider = FutureProvider<List<String>>((ref) async {
+/// Obtiene los destinos más frecuentes visitados por el chofer (autoDispose al cerrar formulario)
+final frequentDestinationsProvider = FutureProvider.autoDispose<List<String>>((ref) async {
   final repo = ref.watch(tripRepositoryProvider);
   return repo.getFrequentDestinations(limit: 6);
 });
