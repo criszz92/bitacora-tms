@@ -730,7 +730,11 @@ final expenseBreakdownProvider = Provider<AsyncValue<Map<String, double>>>((ref)
 final topClientsProvider = Provider<AsyncValue<List<MapEntry<String, double>>>>((ref) {
   final trips = ref.watch(monthlyTripsProvider).value ?? [];
   final Map<String, double> clientMap = {};
-  for (final t in trips) { clientMap[t.client.isEmpty ? 'Sin cliente' : t.client] = (clientMap[t.client] ?? 0) + t.value; }
+  for (final t in trips) {
+    if (!t.isRealizadoOperativo) continue;
+    final clientName = t.client.isEmpty ? 'Sin cliente' : t.client;
+    clientMap[clientName] = (clientMap[clientName] ?? 0) + t.value;
+  }
   final sorted = clientMap.entries.toList()..sort((a, b) => b.value.compareTo(a.value));
   return AsyncValue.data(sorted.take(5).toList());
 });
@@ -738,7 +742,11 @@ final topClientsProvider = Provider<AsyncValue<List<MapEntry<String, double>>>>(
 final topRoutesProvider = Provider<AsyncValue<List<MapEntry<String, int>>>>((ref) {
   final trips = ref.watch(monthlyTripsProvider).value ?? [];
   final Map<String, int> routeMap = {};
-  for (final t in trips) { final r = '${t.origin} → ${t.destination}'; routeMap[r] = (routeMap[r] ?? 0) + 1; }
+  for (final t in trips) {
+    if (!t.isRealizadoOperativo) continue;
+    final r = '${t.origin} → ${t.destination}';
+    routeMap[r] = (routeMap[r] ?? 0) + 1;
+  }
   final sorted = routeMap.entries.toList()..sort((a, b) => b.value.compareTo(a.value));
   return AsyncValue.data(sorted.take(5).toList());
 });

@@ -9,6 +9,7 @@ import 'package:url_launcher/url_launcher.dart';
 import '../../../../core/services/location_service.dart';
 import '../../../../core/utils/road_infrastructure_detector.dart';
 import '../../../auth/presentation/providers/auth_provider.dart';
+import '../../../trips/domain/models/trip_milestone.dart';
 import '../../../trips/domain/models/trip_model.dart';
 import '../../../trips/presentation/providers/trip_provider.dart';
 import '../../domain/services/cabin_routing_service.dart';
@@ -161,7 +162,7 @@ class _CabinNavigatorScreenState extends ConsumerState<CabinNavigatorScreen>
       _futureRouteSegments = [List<ll.LatLng>.from(_futureRoutePoints)];
     }
     _lastSyncedHito = CabinMissionSegments.normalizeHitoLabel(widget.initialStatusLabel);
-    if (_isHitoInFaena(widget.initialStatusLabel)) {
+    if (TripMilestone.fromRaw(widget.initialStatusLabel).isInFaena) {
       _isInsideClientGeofence = true;
     }
     LocationService.setCabinForeground(true);
@@ -409,15 +410,6 @@ class _CabinNavigatorScreenState extends ConsumerState<CabinNavigatorScreen>
     _puckAnimController.forward(from: 0.0);
   }
 
-  bool _isHitoInFaena(String hito) {
-    final h = hito.toLowerCase().trim();
-    return h.contains('en faena') ||
-        h.contains('faena') ||
-        h.contains('cargando') ||
-        h.contains('descargando') ||
-        h.contains('en cliente');
-  }
-
   Future<void> _triggerAutoMilestoneAdvance() async {
     if (_isAdvancingMilestone || !mounted) return;
     _isAdvancingMilestone = true;
@@ -442,7 +434,8 @@ class _CabinNavigatorScreenState extends ConsumerState<CabinNavigatorScreen>
     final currentHito = ref.read(activeTripProvider(widget.tripId))?.hitoActual ??
         _lastSyncedHito ??
         widget.initialStatusLabel;
-    final isT2 = _hasClientStop && _isHitoInTramoT2(currentHito);
+    final currentMilestone = TripMilestone.fromRaw(currentHito);
+    final isT2 = _hasClientStop && currentMilestone.isInTramoT2;
     final now = DateTime.now();
 
     if (!isT2 && _clientGeofences.isNotEmpty) {
@@ -457,7 +450,7 @@ class _CabinNavigatorScreenState extends ConsumerState<CabinNavigatorScreen>
           if (now.difference(_clientEntryCandidateAt!) >= const Duration(seconds: 10)) {
             _isInsideClientGeofence = true;
             _clientEntryCandidateAt = null;
-            if (!_isHitoInFaena(currentHito)) {
+            if (!currentMilestone.isInFaena) {
               unawaited(_triggerAutoMilestoneAdvance());
             }
           }
@@ -468,7 +461,7 @@ class _CabinNavigatorScreenState extends ConsumerState<CabinNavigatorScreen>
       }
 
       // Regla B: Salida del Cliente (> 500m fuera durante 8s continuos -> Siguiente Cliente o T2)
-      if (_isInsideClientGeofence || _isHitoInFaena(currentHito)) {
+      if (_isInsideClientGeofence || currentMilestone.isInFaena) {
         final distToClientCenter = Geolocator.distanceBetween(
           newPos.latitude,
           newPos.longitude,
@@ -502,7 +495,8 @@ class _CabinNavigatorScreenState extends ConsumerState<CabinNavigatorScreen>
 
     // Regla C: Llegada a Destino Final en T2 (10s continuos dentro de geocerca -> En Destino)
     if (isT2 &&
-        !currentHito.toLowerCase().contains('en destino') &&
+        !currentMilestone.shouldHighlightFinish &&
+        currentMilestone != TripMilestone.finalizado &&
         _destinationGeofence != null) {
       if (_destinationGeofence!.geofence.contains(newPos)) {
         _destEntryCandidateAt ??= now;
@@ -725,15 +719,6 @@ class _CabinNavigatorScreenState extends ConsumerState<CabinNavigatorScreen>
     }).toList();
   }
 
-  bool _isHitoInTramoT2(String hito) {
-    final h = hito.toLowerCase().trim();
-    return h.contains('ruta a destino') ||
-        h.contains('en destino') ||
-        h.contains('entrega') ||
-        h.contains('finaliz') ||
-        h.contains('retorno');
-  }
-
   Future<ll.LatLng?> _resolveStopCoord(
     String stopName, {
     List<CabinWaypoint> presetWaypoints = const [],
@@ -773,9 +758,10 @@ class _CabinNavigatorScreenState extends ConsumerState<CabinNavigatorScreen>
     final presetValidWaypoints = _liveSourceWaypoints.where((w) => _isValidCoord(w.position)).toList();
 
     final activeHito = hitoOverride ?? _lastSyncedHito ?? widget.initialStatusLabel;
+    final activeMilestone = TripMilestone.fromRaw(activeHito);
     final clientNames = _buildOrderedClientNames();
-    final isT2 = clientNames.isNotEmpty && _isHitoInTramoT2(activeHito);
-    if (_isHitoInFaena(activeHito)) {
+    final isT2 = clientNames.isNotEmpty && activeMilestone.isInTramoT2;
+    if (activeMilestone.isInFaena) {
       _isInsideClientGeofence = true;
     }
 
@@ -1169,18 +1155,19 @@ class _CabinNavigatorScreenState extends ConsumerState<CabinNavigatorScreen>
     if (_isAdvancingMilestone) return;
     setState(() => _isAdvancingMilestone = true);
     try {
+      final t2Hito = TripMilestone.enRutaDestino.persistedValue;
       await ref.read(tripRepositoryProvider).registrarHito(
             widget.tripId,
-            'En Tránsito a Destino',
+            t2Hito,
           );
       if (!mounted) return;
       setState(() {
-        _lastSyncedHito = 'En Tránsito a Destino';
+        _lastSyncedHito = t2Hito;
         _isInsideClientGeofence = false;
         _clientEntryCandidateAt = null;
         _clientExitCandidateAt = null;
       });
-      await _autoBuildTripRoute(hitoOverride: 'En Tránsito a Destino');
+      await _autoBuildTripRoute(hitoOverride: t2Hito);
     } finally {
       if (mounted) {
         setState(() => _isAdvancingMilestone = false);
@@ -1192,7 +1179,7 @@ class _CabinNavigatorScreenState extends ConsumerState<CabinNavigatorScreen>
     setState(() => _followTruck = false);
     final distToClient = _distanceToActiveClientMeters();
     final isNearT1 = _hasClientStop &&
-        !_isHitoInTramoT2(_lastSyncedHito ?? widget.initialStatusLabel) &&
+        !TripMilestone.fromRaw(_lastSyncedHito ?? widget.initialStatusLabel).isInTramoT2 &&
         ((distToClient != null && distToClient < 200.0) || _isInsideClientGeofence);
     if (isNearT1 && _isValidCoord(_displayTruckPosition)) {
       // Evitar zoom extremo sobre un trazo de 0.0 km cuando ya está dentro de la planta
@@ -1333,7 +1320,7 @@ class _CabinNavigatorScreenState extends ConsumerState<CabinNavigatorScreen>
     final currentHito = ref.read(activeTripProvider(widget.tripId))?.hitoActual ??
         _lastSyncedHito ??
         widget.initialStatusLabel;
-    final inT2 = _isHitoInTramoT2(currentHito);
+    final inT2 = TripMilestone.fromRaw(currentHito).isInTramoT2;
 
     if (!inT2 && _clientStops.isNotEmpty && _activeStopIndex < _clientStops.length - 1) {
       setState(() {
@@ -1365,7 +1352,7 @@ class _CabinNavigatorScreenState extends ConsumerState<CabinNavigatorScreen>
       liveTrip?.hitoActual ?? _lastSyncedHito ?? widget.initialStatusLabel,
     );
     final hasClientStop = _hasClientStop;
-    final isT2Active = hasClientStop && _isHitoInTramoT2(currentHitoLabel);
+    final isT2Active = hasClientStop && TripMilestone.fromRaw(currentHitoLabel).isInTramoT2;
     final hasMoreClientStops =
         !isT2Active && _clientStops.isNotEmpty && _activeStopIndex < _clientStops.length - 1;
     final activeClientLabel = _clientStops.isNotEmpty
@@ -1383,7 +1370,7 @@ class _CabinNavigatorScreenState extends ConsumerState<CabinNavigatorScreen>
           _directFallbackTimer?.cancel();
           setState(() {
             _streamTrip = null;
-            _lastSyncedHito = 'Finalizado';
+            _lastSyncedHito = TripMilestone.finalizado.persistedValue;
           });
         }
         return;

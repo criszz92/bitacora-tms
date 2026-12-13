@@ -1177,9 +1177,9 @@ class _FuelPerformanceViewState extends ConsumerState<FuelPerformanceView> {
                 shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
               ),
               onPressed: () async {
-                final odo = double.tryParse(odoController.text.trim()) ?? vehicle.currentOdometer;
-                final cap = double.tryParse(capacityController.text.trim()) ?? vehicle.capacidadEstanqueLitros;
-                final comp = double.tryParse(computerController.text.trim());
+                final odo = NumberUtils.parseClpInt(odoController.text)?.toDouble() ?? vehicle.currentOdometer;
+                final cap = NumberUtils.parseClDecimal(capacityController.text) ?? vehicle.capacidadEstanqueLitros;
+                final comp = NumberUtils.parseClDecimal(computerController.text);
 
                 final updatedVehicle = vehicle.copyWith(
                   currentOdometer: odo > 0 ? odo : vehicle.currentOdometer,

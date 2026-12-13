@@ -6,6 +6,7 @@ import '../../../trips/domain/models/vehicle_model.dart';
 import '../../domain/models/incidencia_model.dart';
 import 'package:intl/intl.dart';
 import 'package:bitacora/core/theme/app_theme.dart';
+import 'package:bitacora/core/utils/number_utils.dart';
 
 class MantenimientoAdminView extends ConsumerWidget {
   const MantenimientoAdminView({super.key});
@@ -498,8 +499,9 @@ class _FleetStatusTabState extends ConsumerState<_FleetStatusTab> {
       context: context,
       builder: (context) => StatefulBuilder(
         builder: (context, setState) {
-          final lastService = double.tryParse(lastServiceCtrl.text) ?? (vehicle.lastServiceOdometer ?? vehicle.currentOdometer);
-          final interval = double.tryParse(intervalCtrl.text) ?? 15000;
+          final lastService = NumberUtils.parseClpInt(lastServiceCtrl.text)?.toDouble() ??
+              (vehicle.lastServiceOdometer ?? vehicle.currentOdometer);
+          final interval = NumberUtils.parseClpInt(intervalCtrl.text)?.toDouble() ?? 15000;
           final calculatedNextKm = lastService + interval;
 
           return AlertDialog(
@@ -593,9 +595,10 @@ class _FleetStatusTabState extends ConsumerState<_FleetStatusTab> {
                   shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
                 ),
                 onPressed: () async {
-                  final newLastService = double.tryParse(lastServiceCtrl.text) ?? (vehicle.lastServiceOdometer ?? currentOdToUse);
-                  final newCurrent = double.tryParse(odometerCtrl.text) ?? currentOdToUse;
-                  final newInterval = double.tryParse(intervalCtrl.text) ?? 15000;
+                  final newLastService = NumberUtils.parseClpInt(lastServiceCtrl.text)?.toDouble() ??
+                      (vehicle.lastServiceOdometer ?? currentOdToUse);
+                  final newCurrent = NumberUtils.parseClpInt(odometerCtrl.text)?.toDouble() ?? currentOdToUse;
+                  final newInterval = NumberUtils.parseClpInt(intervalCtrl.text)?.toDouble() ?? 15000;
                   final newNextKm = newLastService + newInterval;
 
                   final updated = vehicle.copyWith(
@@ -829,7 +832,7 @@ class _IncidenciasTab extends ConsumerWidget {
           ElevatedButton(
             style: ElevatedButton.styleFrom(backgroundColor: Colors.blueAccent, foregroundColor: Colors.white),
             onPressed: () async {
-              final amount = double.tryParse(amountCtrl.text);
+              final amount = NumberUtils.parseClpInt(amountCtrl.text)?.toDouble();
               if (amount == null || amount <= 0) return;
               
               await ref.read(adminRepositoryProvider).convertIncidenciaToExpense(incidencia, amount);

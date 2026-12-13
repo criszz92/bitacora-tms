@@ -83,7 +83,10 @@ void main() {
         isFalse,
       );
       expect(CabinMissionSegments.normalizeHitoLabel(null), 'En Ruta a Origen');
-      expect(CabinMissionSegments.normalizeHitoLabel('En Planta / Carga'), 'En Planta / Carga');
+      expect(
+        CabinMissionSegments.normalizeHitoLabel('En Planta / Carga'),
+        'En Faena (Carga / Retiro)',
+      );
     });
   });
 }

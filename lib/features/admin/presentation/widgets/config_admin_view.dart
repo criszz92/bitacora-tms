@@ -12,6 +12,7 @@ import '../../../trips/domain/models/vehicle_model.dart';
 import 'csv_importer_dialog.dart';
 import 'commission_rule_banner.dart';
 import '../../../../core/services/app_update_service.dart';
+import '../../../../core/utils/number_utils.dart';
 import 'package:bitacora/core/theme/app_theme.dart';
 
 class ConfigAdminView extends ConsumerStatefulWidget {
@@ -205,23 +206,54 @@ class _ConfigAdminViewState extends ConsumerState<ConfigAdminView> {
       final currentConfig = ref.read(companyConfigProvider).value;
 
       final rawAnchor = _periodoInicioRemanenteCtrl.text.trim();
+      final rawComision = _comisionCtrl.text.trim();
+      final double parsedComision;
+      if (rawComision.isEmpty) {
+        parsedComision = 0.0;
+      } else {
+        final comVal = NumberUtils.parseClDecimal(rawComision);
+        if (comVal == null || comVal < 0 || comVal > 100) {
+          if (mounted) {
+            ScaffoldMessenger.of(context).showSnackBar(
+              const SnackBar(
+                content: Text('Comisión por Facturación inválida. Ingresa un porcentaje entre 0 y 100 (ej: 8,5).'),
+                backgroundColor: Colors.red,
+              ),
+            );
+          }
+          return;
+        }
+        parsedComision = comVal;
+      }
+
       final newConfig = CompanyConfigModel(
         idEmpresa: user.idEmpresa,
-        sueldoMinimo: double.tryParse(_sueldoMinimoCtrl.text.replaceAll('.', '')) ?? 539000,
-        umbralKilometrosViatico: double.tryParse(_umbralKmCtrl.text) ?? 100,
-        tasaSIS: double.tryParse(_tasaSISCtrl.text) ?? 1.49,
-        tasaMutual: double.tryParse(_tasaMutualCtrl.text) ?? 0.90,
-        porcentajeComision: double.tryParse(_comisionCtrl.text) ?? 10.0,
+        sueldoMinimo: NumberUtils.parseClpInt(_sueldoMinimoCtrl.text)?.toDouble() ??
+            (currentConfig?.sueldoMinimo ?? 539000),
+        umbralKilometrosViatico: NumberUtils.parseClDecimal(_umbralKmCtrl.text) ??
+            (currentConfig?.umbralKilometrosViatico ?? 100),
+        tasaSIS: NumberUtils.parseClDecimal(_tasaSISCtrl.text) ??
+            (currentConfig?.tasaSIS ?? 1.49),
+        tasaMutual: NumberUtils.parseClDecimal(_tasaMutualCtrl.text) ??
+            (currentConfig?.tasaMutual ?? 0.90),
+        porcentajeComision: parsedComision,
         tipoViatico: _tipoViatico,
-        valorUTM: double.tryParse(_utmCtrl.text.replaceAll('.', '')) ?? 65000,
-        precioDieselNeto: double.tryParse(_dieselNetoCtrl.text.replaceAll('.', '')) ?? 800,
-        diasLaboralesMes: int.tryParse(_diasLaboralesCtrl.text) ?? 22,
-        margenObjetivoCotizacion: double.tryParse(_margenObjetivoCtrl.text) ?? 25.0,
-        tasaPPM: double.tryParse(_ppmCtrl.text.replaceAll(',', '.')) ?? 1.5,
-        remanenteCreditoFiscalAcumulado: double.tryParse(_remanenteCtrl.text.replaceAll('.', '').replaceAll(',', '.')) ?? 0.0,
+        valorUTM: NumberUtils.parseClpInt(_utmCtrl.text)?.toDouble() ??
+            (currentConfig?.valorUTM ?? 65000),
+        precioDieselNeto: NumberUtils.parseClDecimal(_dieselNetoCtrl.text) ??
+            (currentConfig?.precioDieselNeto ?? 800),
+        diasLaboralesMes: NumberUtils.parseClpInt(_diasLaboralesCtrl.text) ??
+            (currentConfig?.diasLaboralesMes ?? 22),
+        margenObjetivoCotizacion: NumberUtils.parseClDecimal(_margenObjetivoCtrl.text) ??
+            (currentConfig?.margenObjetivoCotizacion ?? 25.0),
+        tasaPPM: NumberUtils.parseClDecimal(_ppmCtrl.text) ??
+            (currentConfig?.tasaPPM ?? 1.5),
+        remanenteCreditoFiscalAcumulado:
+            NumberUtils.parseClpInt(_remanenteCtrl.text)?.toDouble() ?? 0.0,
         periodoInicioRemanente: rawAnchor.isNotEmpty ? rawAnchor : currentConfig?.periodoInicioRemanente,
         cierresMigrados: currentConfig?.cierresMigrados ?? false,
-        porcentajeRecuperacionIepd: double.tryParse(_recuperacionIepdCtrl.text) ?? 80.0,
+        porcentajeRecuperacionIepd: NumberUtils.parseClDecimal(_recuperacionIepdCtrl.text) ??
+            (currentConfig?.porcentajeRecuperacionIepd ?? 80.0),
         maintenanceRules: _maintenanceRules,
         gastosRecurrentes: _recurringExpenses,
         mesesGastosFijosAplicados: currentConfig?.mesesGastosFijosAplicados ?? [],
@@ -284,8 +316,8 @@ class _ConfigAdminViewState extends ConsumerState<ConfigAdminView> {
             style: ElevatedButton.styleFrom(backgroundColor: Colors.orange),
             onPressed: () {
               final name = nameCtrl.text;
-              final cost = double.tryParse(costCtrl.text.replaceAll('.', '')) ?? 0.0;
-              final km = double.tryParse(kmCtrl.text.replaceAll('.', '')) ?? 0.0;
+              final cost = NumberUtils.parseClpInt(costCtrl.text)?.toDouble() ?? 0.0;
+              final km = NumberUtils.parseClDecimal(kmCtrl.text) ?? 0.0;
               
               if (name.isNotEmpty && km > 0) {
                 setState(() {
@@ -385,7 +417,7 @@ class _ConfigAdminViewState extends ConsumerState<ConfigAdminView> {
               style: ElevatedButton.styleFrom(backgroundColor: Colors.orange, foregroundColor: Colors.black),
               onPressed: () {
                 final name = nameCtrl.text.trim();
-                final monto = double.tryParse(montoCtrl.text.replaceAll('.', '')) ?? 0.0;
+                final monto = NumberUtils.parseClpInt(montoCtrl.text)?.toDouble() ?? 0.0;
                 
                 if (name.isNotEmpty && monto > 0) {
                   setState(() {
@@ -492,7 +524,9 @@ class _ConfigAdminViewState extends ConsumerState<ConfigAdminView> {
                             _buildTextField(_comisionCtrl, 'Comisión por Facturación (%)', 'Ej: 10.0'),
                             const SizedBox(height: 10),
                             CommissionRuleBanner(
-                              globalCompanyPercentage: double.tryParse(_comisionCtrl.text.replaceAll(',', '.')),
+                              globalCompanyPercentage: _comisionCtrl.text.trim().isEmpty
+                                  ? 0.0
+                                  : NumberUtils.parseClDecimal(_comisionCtrl.text),
                             ),
                             SizedBox(height: 16),
                             Row(
@@ -539,8 +573,8 @@ class _ConfigAdminViewState extends ConsumerState<ConfigAdminView> {
                             ),
                             SizedBox(height: 16),
                             DropdownButtonFormField<double>(
-                              initialValue: [80.0, 50.0, 31.0].contains(double.tryParse(_recuperacionIepdCtrl.text))
-                                  ? double.tryParse(_recuperacionIepdCtrl.text)
+                              initialValue: [80.0, 50.0, 31.0].contains(NumberUtils.parseClDecimal(_recuperacionIepdCtrl.text))
+                                  ? NumberUtils.parseClDecimal(_recuperacionIepdCtrl.text)
                                   : 80.0,
                               dropdownColor: context.palette.bgSurfaceElevated,
                               style: TextStyle(color: context.palette.textPrimary, fontSize: 13),

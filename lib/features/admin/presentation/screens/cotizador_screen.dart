@@ -77,14 +77,14 @@ class _CotizadorScreenState extends ConsumerState<CotizadorScreen> {
       clienteNombre: _clienteNombreCtrl.text,
       clienteRut: _clienteRutCtrl.text,
       clienteContacto: _clienteContactoCtrl.text,
-      kmPosicionamiento: NumberUtils.tryParseDouble(_kmPosicionamientoCtrl.text) ?? 0,
-      kmRuta: NumberUtils.tryParseDouble(_kmRutaCtrl.text) ?? 0,
-      tarifaPropuesta: NumberUtils.tryParseDouble(_tarifaCtrl.text) ?? 0,
-      precioDieselNetoManual: NumberUtils.tryParseDouble(_dieselCtrl.text),
-      peajes: NumberUtils.tryParseDouble(_peajesCtrl.text) ?? 0,
-      viaticoManual: NumberUtils.tryParseDouble(_viaticoCtrl.text) ?? 0,
-      diasViaje: int.tryParse(_diasCtrl.text) ?? 1,
-      margenObjetivoManual: NumberUtils.tryParseDouble(_margenCtrl.text),
+      kmPosicionamiento: NumberUtils.parseClDecimal(_kmPosicionamientoCtrl.text) ?? 0,
+      kmRuta: NumberUtils.parseClDecimal(_kmRutaCtrl.text) ?? 0,
+      tarifaPropuesta: NumberUtils.parseClpInt(_tarifaCtrl.text)?.toDouble() ?? 0,
+      precioDieselNetoManual: NumberUtils.parseClDecimal(_dieselCtrl.text),
+      peajes: NumberUtils.parseClpInt(_peajesCtrl.text)?.toDouble() ?? 0,
+      viaticoManual: NumberUtils.parseClpInt(_viaticoCtrl.text)?.toDouble() ?? 0,
+      diasViaje: NumberUtils.parseClpInt(_diasCtrl.text) ?? 1,
+      margenObjetivoManual: NumberUtils.parseClDecimal(_margenCtrl.text),
     );
   }
 

@@ -17,8 +17,12 @@ class ChileanFinancialCalculator {
     required CompanyConfigModel config,
     UserModel? driver,
     double? tramoComisionFija,
+    bool includeUnfinishedPreview = false,
   }) {
-    if (!trip.isOperativo) return 0.0;
+    final eligible = includeUnfinishedPreview
+        ? trip.isOperativo
+        : trip.isRealizadoOperativo;
+    if (!eligible) return 0.0;
     if (trip.comisionMontoCalculado != null) {
       return trip.comisionMontoCalculado!;
     }
@@ -28,7 +32,10 @@ class ChileanFinancialCalculator {
     if (driver?.tipoComision == 'sin_comision') {
       return 0.0;
     }
-    final commissionable = TmsBackbone.tripCommissionableAmount(trip);
+    final commissionable = TmsBackbone.tripCommissionableAmount(
+      trip,
+      includeUnfinishedPreview: includeUnfinishedPreview,
+    );
     if (driver?.tipoComision == 'porcentaje_personalizado' &&
         driver?.porcentajeComisionPersonalizado != null) {
       return commissionable * (driver!.porcentajeComisionPersonalizado! / 100);
@@ -50,7 +57,7 @@ class ChileanFinancialCalculator {
     // 1. Comisión por Facturación (cascada 3 niveles + snapshot histórico)
     double comision = 0;
     for (final trip in monthlyTrips) {
-      if (trip.idChofer == driver.uid && trip.isOperativo) {
+      if (trip.idChofer == driver.uid && trip.isRealizadoOperativo) {
         comision += resolveTripCommission(trip: trip, config: config, driver: driver);
       }
     }
@@ -88,11 +95,11 @@ class ChileanFinancialCalculator {
       cesantia = baseParaLeyesSociales * tasa;
     }
 
-    // 5. Viáticos (solo para viajes con ganancia/operativos)
+    // 5. Viáticos (solo para viajes operativos realizados)
     double viaticosTotales = 0;
     if (config.tipoViatico == 'POR_VIAJE') {
       for (final trip in monthlyTrips) {
-        if (trip.idChofer == driver.uid && trip.isOperativo) {
+        if (trip.idChofer == driver.uid && trip.isRealizadoOperativo) {
           final threshold = config.umbralKilometrosViatico;
           final isLongTrip = (trip.totalKm ?? 0) >= threshold;
           viaticosTotales += isLongTrip 
@@ -103,7 +110,7 @@ class ChileanFinancialCalculator {
     } else {
       final Map<String, List<TripModel>> tripsByDay = {};
       for (final trip in monthlyTrips) {
-        if (trip.idChofer == driver.uid && trip.isOperativo) {
+        if (trip.idChofer == driver.uid && trip.isRealizadoOperativo) {
           final dayKey = '${trip.startDate.year}-${trip.startDate.month}-${trip.startDate.day}';
           tripsByDay.putIfAbsent(dayKey, () => []).add(trip);
         }
@@ -154,7 +161,7 @@ class ChileanFinancialCalculator {
     // 1. Comisión (cascada 3 niveles + snapshot histórico)
     double comision = 0;
     for (final trip in monthlyTrips) {
-      if (trip.idChofer == driver.uid) {
+      if (trip.idChofer == driver.uid && trip.isRealizadoOperativo) {
         comision += resolveTripCommission(trip: trip, config: config, driver: driver);
       }
     }
@@ -246,13 +253,15 @@ class ChileanFinancialCalculator {
     final Map<String, double> kmPorVehiculo = {};
 
     for (final trip in monthlyTrips) {
-      if (trip.isOperativo) {
+      if (trip.isRealizadoOperativo) {
         totalIngresosNetos += trip.value + (trip.extraCostos ?? 0) + (trip.sobreEstadia ?? 0);
       }
-      final km = (trip.totalKm ?? 0);
-      totalKmFlota += km;
-      if (trip.vehicleId != null) {
-        kmPorVehiculo[trip.vehicleId!] = (kmPorVehiculo[trip.vehicleId!] ?? 0) + km;
+      if (TripModel.estadosRealizados.contains(trip.status)) {
+        final km = (trip.totalKm ?? 0);
+        totalKmFlota += km;
+        if (trip.vehicleId != null) {
+          kmPorVehiculo[trip.vehicleId!] = (kmPorVehiculo[trip.vehicleId!] ?? 0) + km;
+        }
       }
     }
 
@@ -271,7 +280,8 @@ class ChileanFinancialCalculator {
       for (final v in vehicles) {
         double kmUnidad = 0.0;
         for (final trip in monthlyTrips) {
-          if (TmsBackbone.matchesVehicle(trip.vehicleId, v)) {
+          if (TripModel.estadosRealizados.contains(trip.status) &&
+              TmsBackbone.matchesVehicle(trip.vehicleId, v)) {
             kmUnidad += (trip.totalKm ?? 0.0);
           }
         }
@@ -419,14 +429,17 @@ class ChileanFinancialCalculator {
     required CompanyConfigModel config,
     List<VehicleModel> vehicles = const [],
   }) {
-    if (allTrips.isEmpty) return [];
+    final realizedTrips = allTrips
+        .where((t) => TripModel.estadosRealizados.contains(t.status))
+        .toList();
+    if (realizedTrips.isEmpty) return [];
 
     final Map<String, double> vehicleTotalKm = {};
     final Map<String, double> vehicleDieselNetCost = {};
     final Map<String, double> vehicleGenericTollsCost = {}; 
     final Map<String, double> directTripTolls = {};
 
-    for (final trip in allTrips) {
+    for (final trip in realizedTrips) {
       final vid = TmsBackbone.canonicalVehicleKey(trip.vehicleId, vehicles);
       vehicleTotalKm[vid] = (vehicleTotalKm[vid] ?? 0) + (trip.totalKm ?? 0);
     }
@@ -460,7 +473,7 @@ class ChileanFinancialCalculator {
 
     for (final driver in allDrivers) {
       if (driver.rol == 'CHOFER') {
-        final driverTrips = allTrips.where((t) => t.idChofer == driver.uid).toList();
+        final driverTrips = realizedTrips.where((t) => t.idChofer == driver.uid).toList();
         
         final Set<String> uniqueDays = {};
         for (final t in driverTrips) {
@@ -479,7 +492,7 @@ class ChileanFinancialCalculator {
         double totalViaticos = 0;
         if (config.tipoViatico == 'POR_VIAJE') {
           for (final t in driverTrips) {
-            if (t.isOperativo) {
+            if (t.isRealizadoOperativo) {
               final v = ((t.totalKm ?? 0) >= config.umbralKilometrosViatico) ? (driver.montoViaticoLargo ?? 10000) : (driver.montoViaticoLocal ?? 6500);
               tripViaticos[t.id] = v;
               totalViaticos += v;
@@ -490,7 +503,7 @@ class ChileanFinancialCalculator {
         } else {
           final Map<String, List<TripModel>> tripsByDay = {};
           for (final t in driverTrips) {
-            if (t.isOperativo) {
+            if (t.isRealizadoOperativo) {
               final dayKey = '${t.startDate.year}-${t.startDate.month}-${t.startDate.day}';
               tripsByDay.putIfAbsent(dayKey, () => []).add(t);
             } else {
@@ -512,7 +525,7 @@ class ChileanFinancialCalculator {
         
         double totalComisiones = 0;
         for (final t in driverTrips) {
-          if (t.isOperativo) {
+          if (t.isRealizadoOperativo) {
             totalComisiones += resolveTripCommission(trip: t, config: config, driver: driver);
           }
         }
@@ -526,7 +539,7 @@ class ChileanFinancialCalculator {
     final driverById = {for (final d in allDrivers) d.uid: d};
     final Map<String, List<Map<String, double>>> routeStats = {};
 
-    for (final trip in allTrips) {
+    for (final trip in realizedTrips) {
       final routeKey = TmsBackbone.canonicalRoute(trip);
       final vid = TmsBackbone.canonicalVehicleKey(trip.vehicleId, vehicles);
       final matchedVehicle = TmsBackbone.findVehicle(trip.vehicleId, vehicles);
@@ -571,7 +584,9 @@ class ChileanFinancialCalculator {
       final effectiveMaintPerKm = TmsBackbone.resolveMaintenanceCostPerKm(matchedVehicle, config);
       double maintenanceCost = tripKm * effectiveMaintPerKm;
 
-      final facturableTotal = trip.isOperativo ? (trip.value + (trip.extraCostos ?? 0) + (trip.sobreEstadia ?? 0)) : 0.0;
+      final facturableTotal = trip.isRealizadoOperativo
+          ? (trip.value + (trip.extraCostos ?? 0) + (trip.sobreEstadia ?? 0))
+          : 0.0;
       routeStats.putIfAbsent(routeKey, () => []).add({
         'income': facturableTotal,
         'fuel': fuelNetCost,

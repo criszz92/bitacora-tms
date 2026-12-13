@@ -8,6 +8,7 @@ import '../../domain/models/infraestructura_vial_model.dart';
 import '../../domain/services/modogps_service.dart';
 import '../../../auth/presentation/providers/auth_provider.dart';
 import 'package:bitacora/core/theme/app_theme.dart';
+import 'package:bitacora/core/utils/number_utils.dart';
 import 'admin_responsive_header.dart';
 
 /// Diálogo y Asistente de Carga Masiva CSV para:
@@ -533,8 +534,8 @@ class _CsvImporterDialogState extends ConsumerState<CsvImporterDialog> with Sing
           final subtipo = idxTipo != -1 ? cols[idxTipo].trim() : 'troncal';
           final lat = double.tryParse(cols[idxLat].trim());
           final lng = double.tryParse(cols[idxLng].trim());
-          final t2 = idxT2 != -1 ? double.tryParse(cols[idxT2].trim()) ?? 0.0 : 0.0;
-          final tMas2 = idxTMas2 != -1 ? double.tryParse(cols[idxTMas2].trim()) ?? 0.0 : 0.0;
+          final t2 = idxT2 != -1 ? (NumberUtils.parseClpInt(cols[idxT2])?.toDouble() ?? 0.0) : 0.0;
+          final tMas2 = idxTMas2 != -1 ? (NumberUtils.parseClpInt(cols[idxTMas2])?.toDouble() ?? 0.0) : 0.0;
 
           if (lat != null && lng != null && lat != 0.0 && lng != 0.0) {
             final key = '${nombre.toUpperCase()}_${lat.toStringAsFixed(4)}_${lng.toStringAsFixed(4)}';
@@ -576,7 +577,7 @@ class _CsvImporterDialogState extends ConsumerState<CsvImporterDialog> with Sing
 
             // Buscar tarifas numéricas en las siguientes 5 líneas
             for (int k = i + 5; k < math.min(i + 12, lines.length); k++) {
-              final val = double.tryParse(lines[k].trim());
+              final val = NumberUtils.parseClpInt(lines[k])?.toDouble();
               if (val != null && val > 500) {
                 if (tMas2 == 0.0) {
                   tMas2 = val;

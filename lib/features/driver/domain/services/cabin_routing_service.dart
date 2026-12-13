@@ -6,6 +6,7 @@ import 'package:http/http.dart' as http;
 import 'package:latlong2/latlong.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import '../../../admin/domain/services/modogps_service.dart';
+import '../../../trips/domain/models/trip_milestone.dart';
 import '../../../trips/domain/models/trip_model.dart';
 
 class ResolvedStopGeofence {
@@ -887,10 +888,9 @@ class CabinMissionSegments {
     return raw.replaceAll('_', ' ').replaceAll(RegExp(r'\s+'), ' ').trim();
   }
 
-  /// Unifica el texto del hito mostrado entre el Dashboard y el Navegador.
+  /// Unifica el texto del hito mostrado entre el Dashboard y el Navegador usando [TripMilestone].
   static String normalizeHitoLabel(String? raw) {
-    final cleaned = (raw ?? '').trim();
-    return cleaned.isEmpty ? 'En Ruta a Origen' : cleaned;
+    return TripMilestone.fromRaw(raw).label;
   }
 
   /// Resuelve el destino final canónico del viaje (`puntoDescarga` o `destination`).
@@ -913,22 +913,11 @@ class CabinMissionSegments {
   }
 
   static bool isHitoInTramoT2(String? hito) {
-    final h = (hito ?? '').toLowerCase();
-    return h.contains('en tránsito a destino') ||
-        h.contains('en transito a destino') ||
-        h.contains('en ruta a destino') ||
-        h.contains('rumbo a puerto') ||
-        h.contains('en destino') ||
-        h.contains('finalizado');
+    return TripMilestone.fromRaw(hito).isInTramoT2;
   }
 
   static bool isHitoInFaena(String? hito) {
-    final h = (hito ?? '').toLowerCase();
-    return h.contains('en faena') ||
-        h.contains('en planta') ||
-        h.contains('en carga') ||
-        h.contains('en origen') ||
-        h.contains('cargando');
+    return TripMilestone.fromRaw(hito).isInFaena;
   }
 
   /// Verifica si el nombre de la geocerca satelital actual coincide con el cliente/planta de carga.
@@ -1011,8 +1000,9 @@ class CabinMissionSegments {
       return const [];
     }
 
-    final inT2 = isHitoInTramoT2(hitoActual);
-    final isFinalized = (hitoActual ?? '').toLowerCase().contains('finalizado');
+    final milestone = TripMilestone.fromRaw(hitoActual);
+    final inT2 = milestone.isInTramoT2;
+    final isFinalized = milestone == TripMilestone.finalizado;
 
     if (clientStops.isEmpty) {
       return [

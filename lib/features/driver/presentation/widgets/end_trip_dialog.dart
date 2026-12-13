@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:intl/intl.dart';
 import 'package:latlong2/latlong.dart' hide Path;
+import '../../../../core/utils/number_utils.dart';
 import '../../../../core/utils/road_infrastructure_detector.dart';
 import '../../../admin/data/repositories/infraestructura_repository.dart';
 import '../../../admin/domain/models/infraestructura_vial_model.dart';
@@ -35,7 +36,7 @@ class DetectedTollPass {
           text: initialAmount > 0 ? initialAmount.toInt().toString() : '0',
         );
 
-  double get amount => double.tryParse(amountController.text.trim().replaceAll('.', '').replaceAll(',', '.')) ?? 0.0;
+  double get amount => NumberUtils.parseClpInt(amountController.text)?.toDouble() ?? 0.0;
 
   void dispose() {
     amountController.dispose();
@@ -417,7 +418,7 @@ class EndTripDialogState extends ConsumerState<EndTripDialog> {
               style: ElevatedButton.styleFrom(backgroundColor: Colors.amberAccent, foregroundColor: Colors.black),
               onPressed: () {
                 final name = nameCtrl.text.trim();
-                final amount = double.tryParse(amountCtrl.text.trim()) ?? 0.0;
+                final amount = NumberUtils.parseClpInt(amountCtrl.text)?.toDouble() ?? 0.0;
                 if (name.isEmpty) return;
 
                 final model = selectedFromCatalog ??
@@ -930,7 +931,7 @@ class EndTripDialogState extends ConsumerState<EndTripDialog> {
                   if (val == null || val.trim().isEmpty) {
                     return 'Ingresa los kilómetros recorridos';
                   }
-                  final parsed = double.tryParse(val.replaceAll(',', '.').trim());
+                  final parsed = NumberUtils.parseClDecimal(val);
                   if (parsed == null || parsed < 0) {
                     return 'Ingresa un valor numérico válido';
                   }
@@ -961,7 +962,7 @@ class EndTripDialogState extends ConsumerState<EndTripDialog> {
 
                   setState(() => _isFinalizing = true);
 
-                  final parsedKm = double.tryParse(_kmCtrl.text.replaceAll(',', '.').trim()) ?? 0.0;
+                  final parsedKm = NumberUtils.parseClDecimal(_kmCtrl.text) ?? 0.0;
                   final activeShift = ref.read(activeShiftProvider).value;
 
                   try {

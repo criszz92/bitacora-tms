@@ -3,6 +3,7 @@ import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:geolocator/geolocator.dart';
 import 'package:uuid/uuid.dart';
 import '../../../../core/utils/app_logger.dart';
+import '../../domain/models/trip_milestone.dart';
 import '../../domain/models/trip_model.dart';
 import '../../domain/models/expense_model.dart';
 import '../../domain/models/shift_model.dart';
@@ -167,15 +168,18 @@ class TripRepository {
     String? vehicleId,
     String? patenteRemolque,
   }) async {
+    final now = DateTime.now();
+    final canonicalHito = TripMilestone.enRutaOrigen.persistedValue;
     final updates = <String, dynamic>{
       'idJornada': idJornada,
       'status': 'En Ruta',
-      'hitoActual': 'En Ruta a Origen',
-      'startDate': FieldValue.serverTimestamp(),
+      'hitoActual': canonicalHito,
+      'startDate': TripModel.serializeStartDate(now),
+      'startedAtServer': FieldValue.serverTimestamp(),
       'hitos': FieldValue.arrayUnion([
         {
-          'nombre': 'En Ruta a Origen',
-          'timestamp': DateTime.now().toIso8601String(),
+          'nombre': canonicalHito,
+          'timestamp': now.toIso8601String(),
           'origen': 'cabina_activacion_despacho',
         }
       ]),
@@ -334,21 +338,25 @@ class TripRepository {
       }
     }
 
+    final stopGeocerca = RouteMissionService.findGeofenceForClient(sanitizedStop) ??
+        RouteMissionService.findGeofenceForDestination(sanitizedStop);
+    final stopEvent = <String, dynamic>{
+      'nombre': 'Parada agregada: $sanitizedStop',
+      'tipo': 'parada_agregada',
+      'timestamp': DateTime.now().toIso8601String(),
+      'geocerca': ?stopGeocerca,
+    };
+
     final updates = <String, dynamic>{
       'paradasIntermedias': existingStops,
+      // Preserva `hitoActual` sin sobrescribirlo con texto libre (ARQ-004)
+      'hitos': FieldValue.arrayUnion([stopEvent]),
     };
     if (newTramos != null) {
       updates['tramos'] = newTramos;
     }
 
     await _firestore.collection('viajes').doc(tripId).update(updates);
-
-    await registrarHito(
-      tripId,
-      'Parada agregada: $sanitizedStop',
-      geocerca: RouteMissionService.findGeofenceForClient(sanitizedStop) ??
-          RouteMissionService.findGeofenceForDestination(sanitizedStop),
-    );
 
     await _logAction(
       accion: 'AGREGAR_PARADA_INTERMEDIA',
@@ -435,19 +443,27 @@ class TripRepository {
     await _queueHistoricalRecalcIfNeeded(expense.idEmpresa, expense.date);
   }
 
-  // Inicia un nuevo viaje (siempre parte en hito inicial 'Inicio', nunca en 'En Faena')
+  // Inicia un nuevo viaje con hito canónico de TripMilestone (nunca 'Inicio')
   Future<void> startTrip(TripModel trip) async {
-    final initialHito = (trip.hitoActual == null || trip.hitoActual!.trim().isEmpty)
-        ? 'Inicio'
-        : trip.hitoActual!;
+    final initialMilestone = (trip.hitoActual == null || trip.hitoActual!.trim().isEmpty)
+        ? switch (trip.status) {
+            'Borrador' => TripMilestone.borrador,
+            'Programado' => TripMilestone.asignado,
+            'Finalizado' => TripMilestone.finalizado,
+            'Cancelado' => TripMilestone.cancelado,
+            _ => TripMilestone.enRutaOrigen,
+          }
+        : TripMilestone.fromRaw(trip.hitoActual);
     // Sanitizar campos de texto
     final sanitizedTrip = trip.copyWith(
       origin: SecurityUtils.sanitizeText(trip.origin),
       destination: SecurityUtils.sanitizeText(trip.destination),
       comments: SecurityUtils.sanitizeText(trip.comments),
-      hitoActual: initialHito,
+      hitoActual: initialMilestone.persistedValue,
     );
-    await _firestore.collection('viajes').doc(sanitizedTrip.id).set(sanitizedTrip.toMap());
+    final payload = sanitizedTrip.toMap();
+    payload['startedAtServer'] = FieldValue.serverTimestamp();
+    await _firestore.collection('viajes').doc(sanitizedTrip.id).set(payload);
     await _queueHistoricalRecalcIfNeeded(sanitizedTrip.idEmpresa, sanitizedTrip.startDate);
   }
 
@@ -493,6 +509,67 @@ class TripRepository {
     return null;
   }
 
+  /// Sincroniza `tramos[].estado` (`'pendiente'` / `'en_ruta'` / `'completado'`)
+  /// con el [TripMilestone] actual sin perder timestamps previos (`ARQ-004`).
+  static List<Map<String, dynamic>> syncTramosForMilestone(
+    List<Map<String, dynamic>> tramos,
+    TripMilestone milestone,
+    String nowIso,
+  ) {
+    if (tramos.isEmpty) return tramos;
+    final updated = tramos.map((t) => Map<String, dynamic>.from(t)).toList();
+
+    switch (milestone) {
+      case TripMilestone.enDestinoDescarga:
+      case TripMilestone.retornoBase:
+      case TripMilestone.finalizado:
+        for (final leg in updated) {
+          leg['estado'] = 'completado';
+          leg['horaFin'] ??= nowIso;
+        }
+        return updated;
+
+      case TripMilestone.enRutaDestino:
+        for (int i = 0; i < updated.length; i++) {
+          if (i < updated.length - 1) {
+            updated[i]['estado'] = 'completado';
+            updated[i]['horaFin'] ??= nowIso;
+          } else {
+            updated[i]['estado'] = 'en_ruta';
+            updated[i]['horaInicio'] ??= nowIso;
+          }
+        }
+        return updated;
+
+      case TripMilestone.enRutaOrigen:
+      case TripMilestone.enFaenaCarga:
+        var activatedOne = false;
+        for (int i = 0; i < updated.length; i++) {
+          if (updated[i]['estado'] == 'completado') continue;
+          if (!activatedOne) {
+            updated[i]['estado'] = 'en_ruta';
+            updated[i]['horaInicio'] ??= nowIso;
+            activatedOne = true;
+          } else {
+            updated[i]['estado'] = 'pendiente';
+          }
+        }
+        return updated;
+
+      case TripMilestone.borrador:
+      case TripMilestone.asignado:
+        for (final leg in updated) {
+          if (leg['estado'] != 'completado') {
+            leg['estado'] = 'pendiente';
+          }
+        }
+        return updated;
+
+      case TripMilestone.cancelado:
+        return updated;
+    }
+  }
+
   Future<void> _commitTripClosure({
     required String tripId,
     required Map<String, dynamic> tripUpdates,
@@ -501,88 +578,124 @@ class TripRepository {
   }) async {
     final tripRef = _firestore.collection('viajes').doc(tripId);
     DocumentReference<Map<String, dynamic>>? vehicleRef;
-    Map<String, dynamic>? existingTripData;
 
     if (totalKm != null && totalKm > 0) {
-      final tripSnap = await tripRef.get();
-      existingTripData = tripSnap.data();
+      final preSnap = await tripRef.get();
+      final preData = preSnap.data();
 
       String? targetVehicleKey = vehicleId;
       String empresaId = currentEmpresaId;
-      if (existingTripData != null) {
-        targetVehicleKey ??= existingTripData['vehicleId'] as String?;
+      if (preData != null) {
+        targetVehicleKey ??= preData['vehicleId'] as String?;
         if (empresaId.isEmpty) {
-          empresaId = existingTripData['idEmpresa'] as String? ?? '';
+          empresaId = preData['idEmpresa'] as String? ?? '';
         }
       }
 
       vehicleRef = await _resolveVehicleRef(targetVehicleKey, empresaId);
     }
 
-    final finalTripUpdates = Map<String, dynamic>.from(tripUpdates);
-    if (existingTripData != null && totalKm != null && totalKm > 0) {
-      final rawRelays = (existingTripData['tramosRelevo'] as List?)
-          ?.whereType<Map>()
-          .map((m) => Map<String, dynamic>.from(m))
-          .toList();
-      if (rawRelays != null && rawRelays.isNotEmpty) {
-        double kmTramoA = 0.0;
-        for (final leg in rawRelays) {
-          if (leg['estadoTramo'] == 'cerrado_relevo') {
-            kmTramoA += (leg['kmRecorridos'] as num?)?.toDouble() ?? 0.0;
-          }
+    // TODO(B11): replicar guarda odometerApplied == true y status === 'Finalizado' en onTripFinished (functions/index.js)
+    String? recalcEmpresaId;
+    DateTime? recalcStartDate;
+
+    await _firestore.runTransaction<void>((tx) async {
+      final tripSnap = await tx.get(tripRef);
+      final existingTripData = tripSnap.data();
+      final nowIso = DateTime.now().toIso8601String();
+      final finalTripUpdates = Map<String, dynamic>.from(tripUpdates);
+
+      finalTripUpdates['hitoActual'] ??= TripMilestone.finalizado.persistedValue;
+
+      final rawTramos = existingTripData?['tramos'];
+      if (rawTramos is List && rawTramos.isNotEmpty) {
+        final tramosList = rawTramos
+            .whereType<Map>()
+            .map((m) => Map<String, dynamic>.from(m))
+            .toList();
+        if (tramosList.isNotEmpty) {
+          finalTripUpdates['tramos'] = syncTramosForMilestone(
+            tramosList,
+            TripMilestone.finalizado,
+            nowIso,
+          );
         }
-        final kmTramoB = (totalKm - kmTramoA) > 0 ? (totalKm - kmTramoA) : 0.0;
-        final comisionTotal = (existingTripData['comisionMontoCalculado'] as num?)?.toDouble() ?? 0.0;
+      }
 
-        bool hasOpenB = false;
-        final updatedRelays = rawRelays.map((leg) {
-          final copy = Map<String, dynamic>.from(leg);
-          if (copy['estadoTramo'] == 'en_curso_relevo') {
-            hasOpenB = true;
-            copy['kmRecorridos'] = kmTramoB;
-            copy['estadoTramo'] = 'cerrado_destino';
-            copy['fechaCierre'] = DateTime.now().toIso8601String();
+      double kmToApply = (totalKm != null && totalKm > 0) ? totalKm : 0.0;
+
+      if (existingTripData != null && totalKm != null && totalKm > 0) {
+        final rawRelays = (existingTripData['tramosRelevo'] as List?)
+            ?.whereType<Map>()
+            .map((m) => Map<String, dynamic>.from(m))
+            .toList();
+        if (rawRelays != null && rawRelays.isNotEmpty) {
+          double kmTramoA = 0.0;
+          for (final leg in rawRelays) {
+            if (leg['estadoTramo'] == 'cerrado_relevo') {
+              kmTramoA += (leg['kmRecorridos'] as num?)?.toDouble() ?? 0.0;
+            }
           }
-          final kmLeg = (copy['kmRecorridos'] as num?)?.toDouble() ?? 0.0;
-          final prop = totalKm > 0 ? (kmLeg / totalKm) : 0.0;
-          copy['proporcionKm'] = double.parse(prop.toStringAsFixed(4));
-          copy['comisionProporcional'] = double.parse((comisionTotal * prop).toStringAsFixed(0));
-          return copy;
-        }).toList();
+          final kmTramoB = (totalKm - kmTramoA) > 0 ? (totalKm - kmTramoA) : 0.0;
+          // TODO(B03B): acreditar kmTramoA al Tracto A al registrar relevo en registrarRelevoViaje
+          kmToApply = kmTramoB;
 
-        if (!hasOpenB) {
-          final propB = totalKm > 0 ? (kmTramoB / totalKm) : 0.0;
-          updatedRelays.add({
-            'conductorId': existingTripData['idChofer'] ?? '',
-            'patenteTracto': existingTripData['vehicleId'] ?? '',
-            'kmRecorridos': kmTramoB,
-            'estadoTramo': 'cerrado_destino',
-            'proporcionKm': double.parse(propB.toStringAsFixed(4)),
-            'comisionProporcional': double.parse((comisionTotal * propB).toStringAsFixed(0)),
-            'fechaCierre': DateTime.now().toIso8601String(),
+          final comisionTotal = (existingTripData['comisionMontoCalculado'] as num?)?.toDouble() ?? 0.0;
+
+          bool hasOpenB = false;
+          final updatedRelays = rawRelays.map((leg) {
+            final copy = Map<String, dynamic>.from(leg);
+            if (copy['estadoTramo'] == 'en_curso_relevo') {
+              hasOpenB = true;
+              copy['kmRecorridos'] = kmTramoB;
+              copy['estadoTramo'] = 'cerrado_destino';
+              copy['fechaCierre'] = nowIso;
+            }
+            final kmLeg = (copy['kmRecorridos'] as num?)?.toDouble() ?? 0.0;
+            final prop = totalKm > 0 ? (kmLeg / totalKm) : 0.0;
+            copy['proporcionKm'] = double.parse(prop.toStringAsFixed(4));
+            copy['comisionProporcional'] = double.parse((comisionTotal * prop).toStringAsFixed(0));
+            return copy;
+          }).toList();
+
+          if (!hasOpenB) {
+            final propB = totalKm > 0 ? (kmTramoB / totalKm) : 0.0;
+            updatedRelays.add({
+              'conductorId': existingTripData['idChofer'] ?? '',
+              'patenteTracto': existingTripData['vehicleId'] ?? '',
+              'kmRecorridos': kmTramoB,
+              'estadoTramo': 'cerrado_destino',
+              'proporcionKm': double.parse(propB.toStringAsFixed(4)),
+              'comisionProporcional': double.parse((comisionTotal * propB).toStringAsFixed(0)),
+              'fechaCierre': nowIso,
+            });
+          }
+          finalTripUpdates['tramosRelevo'] = updatedRelays;
+        }
+      }
+
+      final alreadyApplied = existingTripData?['odometerApplied'] == true;
+      if (!alreadyApplied && vehicleRef != null && totalKm != null && totalKm > 0) {
+        finalTripUpdates['odometerApplied'] = true;
+        finalTripUpdates['odometerKmApplied'] = kmToApply;
+        if (kmToApply > 0) {
+          tx.update(vehicleRef, {
+            'currentOdometer': FieldValue.increment(kmToApply),
           });
         }
-        finalTripUpdates['tramosRelevo'] = updatedRelays;
       }
-    }
 
-    final batch = _firestore.batch();
-    batch.update(tripRef, finalTripUpdates);
-    if (vehicleRef != null && totalKm != null && totalKm > 0) {
-      batch.update(vehicleRef, {
-        'currentOdometer': FieldValue.increment(totalKm),
-      });
-    }
-    await batch.commit();
+      tx.update(tripRef, finalTripUpdates);
+
+      if (existingTripData != null) {
+        recalcEmpresaId = existingTripData['idEmpresa']?.toString() ?? currentEmpresaId;
+        recalcStartDate = TmsBackbone.parseDate(existingTripData['startDate']);
+      }
+    });
 
     try {
-      final tripSnap = await tripRef.get();
-      final data = tripSnap.data();
-      if (data != null) {
-        final empId = data['idEmpresa']?.toString() ?? currentEmpresaId;
-        final startDt = TmsBackbone.parseDate(data['startDate']);
-        await _queueHistoricalRecalcIfNeeded(empId, startDt);
+      if (recalcEmpresaId != null && recalcStartDate != null) {
+        await _queueHistoricalRecalcIfNeeded(recalcEmpresaId!, recalcStartDate!);
       }
     } catch (_) {}
   }
@@ -602,6 +715,7 @@ class TripRepository {
       tripId: tripId,
       tripUpdates: {
         'status': 'Finalizado',
+        'hitoActual': TripMilestone.finalizado.persistedValue,
         'endDate': DateTime.now().toIso8601String(),
         ...(sanitizedGuide != null && sanitizedGuide.isNotEmpty ? {'guideNumber': sanitizedGuide} : {}),
         ...(sanitizedContainer != null && sanitizedContainer.isNotEmpty ? {'containerNumber': sanitizedContainer} : {}),
@@ -684,8 +798,8 @@ class TripRepository {
       updates['cargoType'] = tipoOperacion.trim() == 'carga_general' ? 'suelta' : 'completo';
     }
     if (fechaProgramada != null) {
-      updates['fechaProgramada'] = fechaProgramada.toIso8601String();
-      updates['startDate'] = fechaProgramada.toIso8601String();
+      updates['fechaProgramada'] = TripModel.serializeStartDate(fechaProgramada);
+      updates['startDate'] = TripModel.serializeStartDate(fechaProgramada);
     }
     if (origin != null && origin.trim().isNotEmpty) {
       updates['origin'] = SecurityUtils.sanitizeText(origin.trim());
@@ -816,7 +930,7 @@ class TripRepository {
   Future<void> anularDespacho(String tripId, {String? motivo}) async {
     final updates = <String, dynamic>{
       'status': 'Cancelado',
-      'hitoActual': 'Cancelado',
+      'hitoActual': TripMilestone.cancelado.persistedValue,
       'requiereConfirmacionCambio': false,
       'canceladoAt': FieldValue.serverTimestamp(),
       if (motivo != null && motivo.trim().isNotEmpty)
@@ -894,7 +1008,7 @@ class TripRepository {
     );
   }
 
-  // Registra un cambio de hito operativo en el viaje (ej: "En Antepuerto", "En Cliente", etc.)
+  // Registra un cambio de hito operativo canónico (TripMilestone), sincroniza tramos[].estado
   // y contabiliza los KM reales del Tramo 1 al avanzar a "En Ruta a Destino".
   Future<void> registrarHito(
     String tripId,
@@ -904,24 +1018,41 @@ class TripRepository {
     double? currentLat,
     double? currentLng,
   }) async {
+    final milestone = TripMilestone.fromRaw(nombreHito);
+    final canonicalHito = milestone.persistedValue;
+    final nowIso = DateTime.now().toIso8601String();
+
     final nuevoHito = <String, dynamic>{
-      'nombre': nombreHito,
-      'timestamp': DateTime.now().toIso8601String(),
+      'nombre': canonicalHito,
+      if (nombreHito.trim().isNotEmpty && nombreHito.trim() != canonicalHito)
+        'detalle': SecurityUtils.sanitizeText(nombreHito.trim()),
+      'timestamp': nowIso,
     };
     if (geocerca != null) {
       nuevoHito['geocerca'] = geocerca;
     }
 
     final updates = <String, dynamic>{
-      'hitoActual': nombreHito,
+      'hitoActual': canonicalHito,
       'hitos': FieldValue.arrayUnion([nuevoHito]),
     };
 
-    if (nombreHito.toLowerCase().contains('ruta a destino')) {
-      try {
-        final docSnap = await _firestore.collection('viajes').doc(tripId).get();
-        final data = docSnap.data();
-        if (data != null) {
+    try {
+      final docSnap = await _firestore.collection('viajes').doc(tripId).get();
+      final data = docSnap.data();
+      if (data != null) {
+        final rawTramos = data['tramos'];
+        if (rawTramos is List && rawTramos.isNotEmpty) {
+          final tramosList = rawTramos
+              .whereType<Map>()
+              .map((m) => Map<String, dynamic>.from(m))
+              .toList();
+          if (tramosList.isNotEmpty) {
+            updates['tramos'] = syncTramosForMilestone(tramosList, milestone, nowIso);
+          }
+        }
+
+        if (milestone == TripMilestone.enRutaDestino) {
           final odoInicio = (data['odometroInicioTramo'] as num?)?.toDouble();
           final latInicio = (data['latInicioTramo'] as num?)?.toDouble();
           final lngInicio = (data['lngInicioTramo'] as num?)?.toDouble();
@@ -941,8 +1072,10 @@ class TripRepository {
           final kmTramo1 = double.parse(math.max(odoDelta, gpsDelta).toStringAsFixed(1));
           updates['kmTramo1'] = kmTramo1;
         }
-      } catch (_) {}
+      }
+    } catch (_) {}
 
+    if (milestone == TripMilestone.enRutaDestino) {
       if (currentOdometerKm != null && currentOdometerKm > 0) {
         updates['odometroInicioTramo'] = currentOdometerKm;
       }
@@ -1128,7 +1261,9 @@ class TripRepository {
         fecha: DateTime.now(),
       );
 
-      await _firestore.collection('auditoria').doc(log.id).set(log.toMap());
+      final payload = log.toMap();
+      payload['fecha'] = FieldValue.serverTimestamp();
+      await _firestore.collection('auditoria').doc(log.id).set(payload);
     } catch (e) {
       // Fallo silencioso de auditoría para no bloquear la operación principal
       AppLogger.e('Error al guardar log de auditoría', e);
