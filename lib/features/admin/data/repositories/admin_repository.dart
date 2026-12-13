@@ -1,6 +1,10 @@
 import 'package:cloud_firestore/cloud_firestore.dart';
+import 'package:uuid/uuid.dart';
+import '../../../../core/models/audit_log_model.dart';
+import '../../../../core/utils/security_utils.dart';
 import '../../../../core/utils/tms_backbone.dart';
 import '../../domain/services/cierre_mensual_service.dart';
+import '../../../trips/domain/models/trip_milestone.dart';
 import '../../../trips/domain/models/trip_model.dart';
 import '../../../trips/domain/models/expense_model.dart';
 import '../../../trips/domain/models/shift_model.dart';
@@ -99,47 +103,529 @@ class AdminRepository {
         .map((s) => s.docs.map((d) => TripModel.fromMap(d.data(), d.id)).toList());
   }
 
+  Future<DocumentReference<Map<String, dynamic>>?> _resolveVehicleRef(
+    String? vehicleKey,
+    String empresaId,
+  ) async {
+    if (vehicleKey == null || vehicleKey.trim().isEmpty) return null;
+    final trimmed = vehicleKey.trim();
+
+    final directRef = _db.collection('vehiculos').doc(trimmed);
+    final directSnap = await directRef.get();
+    if (directSnap.exists) return directRef;
+
+    if (empresaId.isEmpty) return null;
+    final byPlate = await _db
+        .collection('vehiculos')
+        .where('idEmpresa', isEqualTo: empresaId)
+        .where('patente', isEqualTo: trimmed)
+        .limit(1)
+        .get();
+    if (byPlate.docs.isNotEmpty) return byPlate.docs.first.reference;
+
+    final normalizedKey = trimmed.replaceAll(RegExp(r'[^a-zA-Z0-9]'), '').toUpperCase();
+    final allEmpresa = await _db
+        .collection('vehiculos')
+        .where('idEmpresa', isEqualTo: empresaId)
+        .get();
+    for (final doc in allEmpresa.docs) {
+      final plate = (doc.data()['patente'] as String? ?? '')
+          .replaceAll(RegExp(r'[^a-zA-Z0-9]'), '')
+          .toUpperCase();
+      if (plate == normalizedKey) return doc.reference;
+    }
+    return null;
+  }
+
+  Map<String, dynamic> _buildAuditPayload({
+    required String id,
+    required String idEmpresa,
+    required String adminUid,
+    String? adminNombre,
+    required String accion,
+    required String coleccion,
+    required String documentoId,
+    required Map<String, dynamic> detalles,
+  }) {
+    final log = AuditLogModel(
+      id: id,
+      idUsuario: adminUid,
+      nombreUsuario: (adminNombre != null && adminNombre.trim().isNotEmpty)
+          ? adminNombre.trim()
+          : 'Administrador',
+      idEmpresa: idEmpresa,
+      accion: accion,
+      coleccion: coleccion,
+      documentoId: documentoId,
+      detalles: detalles,
+      fecha: DateTime.now(),
+    );
+    final payload = log.toMap();
+    payload['fecha'] = FieldValue.serverTimestamp();
+    return payload;
+  }
+
   Future<void> saveTrip(TripModel trip) async {
     if (trip.id.isEmpty) {
       final docRef = _db.collection('viajes').doc();
-      final newTrip = trip.copyWith(id: docRef.id);
+      final participants = trip.participantesUids.isNotEmpty
+          ? trip.participantesUids.toSet().toList()
+          : (trip.idChofer.trim().isNotEmpty ? <String>[trip.idChofer.trim()] : const <String>[]);
+      final newTrip = trip.copyWith(id: docRef.id, participantesUids: participants);
       await docRef.set(newTrip.toMap());
     } else {
-      await _db.collection('viajes').doc(trip.id).update(trip.toMap());
+      final docRef = _db.collection('viajes').doc(trip.id);
+      final existingSnap = await docRef.get();
+      final existingStatus = (existingSnap.data()?['status'] ?? '').toString();
+      if (TripModel.estadosInmutables.contains(existingStatus)) {
+        throw StateError(
+          'Viaje bloqueado por liquidación/facturación ($existingStatus). No puede modificarse.',
+        );
+      }
+      await docRef.update(trip.toMap());
     }
     await _queueHistoricalRecalcIfNeeded(trip.idEmpresa, trip.startDate);
   }
 
   Future<void> updateTripMap(String tripId, Map<String, dynamic> data) async {
-    await _db.collection('viajes').doc(tripId).update(data);
+    final docRef = _db.collection('viajes').doc(tripId);
+    final existingSnap = await docRef.get();
+    final existingData = existingSnap.data();
+    if (existingData != null) {
+      final existingStatus = (existingData['status'] ?? '').toString();
+      if (TripModel.estadosInmutables.contains(existingStatus)) {
+        throw StateError(
+          'Viaje bloqueado por liquidación/facturación ($existingStatus). No puede modificarse.',
+        );
+      }
+    }
+    await docRef.update(data);
     try {
-      final snap = await _db.collection('viajes').doc(tripId).get();
-      final docData = snap.data();
-      if (docData != null) {
-        final empId = docData['idEmpresa']?.toString() ?? '';
-        final startDt = TmsBackbone.parseDate(docData['startDate']);
+      final empId = existingData?['idEmpresa']?.toString() ?? data['idEmpresa']?.toString() ?? '';
+      final startRaw = data['startDate'] ?? existingData?['startDate'];
+      if (startRaw != null) {
+        final startDt = TmsBackbone.parseDate(startRaw);
         await _queueHistoricalRecalcIfNeeded(empId, startDt);
       }
     } catch (_) {}
   }
 
   Future<void> deleteTrip(String tripId) async {
+    final docRef = _db.collection('viajes').doc(tripId);
     String empId = '';
     DateTime? startDt;
-    try {
-      final snap = await _db.collection('viajes').doc(tripId).get();
-      final docData = snap.data();
-      if (docData != null) {
-        empId = docData['idEmpresa']?.toString() ?? '';
-        if (docData['startDate'] != null) {
-          startDt = TmsBackbone.parseDate(docData['startDate']);
-        }
+    final snap = await docRef.get();
+    final docData = snap.data();
+    if (docData != null) {
+      final existingStatus = (docData['status'] ?? '').toString();
+      if (TripModel.estadosInmutables.contains(existingStatus)) {
+        throw StateError(
+          'Viaje bloqueado por liquidación/facturación ($existingStatus). No puede eliminarse.',
+        );
       }
-    } catch (_) {}
-    await _db.collection('viajes').doc(tripId).delete();
+      empId = docData['idEmpresa']?.toString() ?? '';
+      if (docData['startDate'] != null) {
+        startDt = TmsBackbone.parseDate(docData['startDate']);
+      }
+    }
+    await docRef.delete();
     if (startDt != null) {
       await _queueHistoricalRecalcIfNeeded(empId, startDt);
     }
+  }
+
+  /// Elimina un borrador de despacho únicamente si su estado actual es `'Borrador'` (`ARQ-003`).
+  Future<void> deleteDraftTrip(String tripId) async {
+    final docRef = _db.collection('viajes').doc(tripId);
+    final snap = await docRef.get();
+    if (!snap.exists || snap.data() == null) return;
+    final status = (snap.data()!['status'] ?? '').toString();
+    if (status != 'Borrador') {
+      throw StateError(
+        'Solo se pueden eliminar borradores (estado actual: "$status").',
+      );
+    }
+    await docRef.delete();
+  }
+
+  /// Anula un despacho exigiendo `motivoCancelacion` obligatorio (>= 5 caracteres) (`ARQ-001`, `ARQ-005`).
+  Future<void> anularDespacho({
+    required String tripId,
+    required String motivo,
+    required String adminUid,
+    String? adminNombre,
+    String? idEmpresa,
+  }) async {
+    final cleanMotivo = SecurityUtils.sanitizeText(motivo.trim());
+    if (cleanMotivo.length < 5) {
+      throw ArgumentError(
+        'El motivo de cancelación es obligatorio y debe tener al menos 5 caracteres.',
+      );
+    }
+
+    final tripRef = _db.collection('viajes').doc(tripId);
+    final auditId = const Uuid().v4();
+    final auditRef = _db.collection('auditoria').doc(auditId);
+
+    await _db.runTransaction<void>((tx) async {
+      final snap = await tx.get(tripRef);
+      if (!snap.exists || snap.data() == null) {
+        throw StateError('El viaje no existe y no puede anularse.');
+      }
+      final data = snap.data()!;
+      final tripEmpresa = (data['idEmpresa'] ?? '').toString();
+      if (idEmpresa != null && idEmpresa.isNotEmpty && tripEmpresa != idEmpresa) {
+        throw StateError('El viaje no pertenece a la empresa activa.');
+      }
+      final status = (data['status'] ?? '').toString();
+      if (TripModel.estadosInmutables.contains(status)) {
+        throw StateError(
+          'Viaje bloqueado por liquidación/facturación ($status). No puede anularse.',
+        );
+      }
+
+      tx.update(tripRef, {
+        'status': 'Cancelado',
+        'hitoActual': TripMilestone.cancelado.persistedValue,
+        'requiereConfirmacionCambio': false,
+        'canceladoAt': FieldValue.serverTimestamp(),
+        'canceladoPor': adminUid,
+        'motivoCancelacion': cleanMotivo,
+        'updatedAt': FieldValue.serverTimestamp(),
+      });
+
+      tx.set(
+        auditRef,
+        _buildAuditPayload(
+          id: auditId,
+          idEmpresa: tripEmpresa.isNotEmpty ? tripEmpresa : (idEmpresa ?? ''),
+          adminUid: adminUid,
+          adminNombre: adminNombre,
+          accion: 'ANULACION_DESPACHO',
+          coleccion: 'viajes',
+          documentoId: tripId,
+          detalles: {'motivoCancelacion': cleanMotivo, 'estadoAnterior': status},
+        ),
+      );
+    });
+  }
+
+  /// Registra un relevo `'En Ruta'` de forma estrictamente transaccional (`ARQ-002`, `B03A` TODO):
+  /// actualiza `idChofer`/`driverName`/`vehicleId`/`idJornada`/`relevoInicioAt`/`tramosRelevo`/`participantesUids`,
+  /// acredita `kmTramoA` al `currentOdometer` del Tracto A en la misma transacción y audita la acción.
+  Future<void> registrarRelevoViaje({
+    required String tripId,
+    required String idEmpresa,
+    required String conductorAId,
+    required String conductorANombre,
+    required String patenteTractoA,
+    required double kmTramoA,
+    required String conductorBId,
+    required String conductorBNombre,
+    required String patenteTractoB,
+    required String adminUid,
+    String? adminNombre,
+    String? motivo,
+  }) async {
+    if (kmTramoA < 0 || !kmTramoA.isFinite) {
+      throw ArgumentError('Los kilómetros del Tramo A deben ser mayores o iguales a 0.');
+    }
+    if (conductorBId.trim().isEmpty) {
+      throw ArgumentError('Debe especificar el conductor de relevo (Conductor B).');
+    }
+
+    final tripRef = _db.collection('viajes').doc(tripId);
+    final preSnap = await tripRef.get();
+    final preData = preSnap.data();
+    final effectiveEmpresa =
+        idEmpresa.isNotEmpty ? idEmpresa : (preData?['idEmpresa'] ?? '').toString();
+
+    // Búsqueda previa (fuera de tx) de jornada activa del Chofer B y ref del Tracto A
+    String? activeShiftBId;
+    if (effectiveEmpresa.isNotEmpty) {
+      final shiftSnap = await _db
+          .collection('jornadas')
+          .where('idEmpresa', isEqualTo: effectiveEmpresa)
+          .where('idChofer', isEqualTo: conductorBId.trim())
+          .where('status', isEqualTo: 'Activa')
+          .limit(1)
+          .get();
+      if (shiftSnap.docs.isNotEmpty) {
+        activeShiftBId = shiftSnap.docs.first.id;
+      }
+    }
+
+    final vehicleARef = kmTramoA > 0
+        ? await _resolveVehicleRef(patenteTractoA.trim(), effectiveEmpresa)
+        : null;
+
+    final auditId = const Uuid().v4();
+    final auditRef = _db.collection('auditoria').doc(auditId);
+
+    await _db.runTransaction<void>((tx) async {
+      // TODAS las lecturas (tx.get) antes de cualquier escritura
+      final tripSnap = await tx.get(tripRef);
+      final vehicleASnap = vehicleARef != null ? await tx.get(vehicleARef) : null;
+
+      if (!tripSnap.exists || tripSnap.data() == null) {
+        throw StateError('El viaje no existe y no puede relevarse.');
+      }
+      final data = tripSnap.data()!;
+      final tripEmpresa = (data['idEmpresa'] ?? '').toString();
+      if (effectiveEmpresa.isNotEmpty && tripEmpresa != effectiveEmpresa) {
+        throw StateError('El viaje no pertenece a la empresa activa.');
+      }
+      final status = (data['status'] ?? '').toString();
+      if (TripModel.estadosInmutables.contains(status)) {
+        throw StateError(
+          'Viaje bloqueado por liquidación/facturación ($status). No puede registrarse relevo.',
+        );
+      }
+      if (status != 'En Ruta') {
+        throw StateError(
+          'Solo se puede registrar relevo en viajes En Ruta (estado actual: "$status").',
+        );
+      }
+
+      final existingRelays = ((data['tramosRelevo'] as List?) ?? const [])
+          .whereType<Map>()
+          .map((m) => Map<String, dynamic>.from(m))
+          .where((m) => m['estadoTramo'] != 'en_curso_relevo')
+          .toList();
+
+      final nowIso = TripModel.serializeStartDate(DateTime.now());
+      final applyOdoA = kmTramoA > 0 && vehicleARef != null && (vehicleASnap?.exists ?? false);
+      final cleanMotivo = motivo != null ? SecurityUtils.sanitizeText(motivo.trim()) : null;
+
+      existingRelays.add({
+        'conductorId': conductorAId.trim(),
+        'conductorNombre': SecurityUtils.sanitizeText(conductorANombre.trim()),
+        'patenteTracto': patenteTractoA.trim().toUpperCase(),
+        'kmRecorridos': kmTramoA,
+        'estadoTramo': 'cerrado_relevo',
+        'fechaRelevo': nowIso,
+        'odometerApplied': applyOdoA,
+        if (cleanMotivo != null && cleanMotivo.isNotEmpty) 'motivo': cleanMotivo,
+      });
+      existingRelays.add({
+        'conductorId': conductorBId.trim(),
+        'conductorNombre': SecurityUtils.sanitizeText(conductorBNombre.trim()),
+        'patenteTracto': patenteTractoB.trim().toUpperCase(),
+        'kmRecorridos': 0.0,
+        'estadoTramo': 'en_curso_relevo',
+        'fechaRelevo': nowIso,
+      });
+
+      final participants = <String>{};
+      final rawParticipants = data['participantesUids'];
+      if (rawParticipants is List) {
+        for (final p in rawParticipants) {
+          final s = p?.toString().trim() ?? '';
+          if (s.isNotEmpty) participants.add(s);
+        }
+      }
+      final prevChofer = (data['idChofer'] ?? '').toString().trim();
+      if (prevChofer.isNotEmpty) participants.add(prevChofer);
+      if (conductorAId.trim().isNotEmpty) participants.add(conductorAId.trim());
+      participants.add(conductorBId.trim());
+
+      // ESCRITURAS (todas después de los tx.get)
+      if (applyOdoA) {
+        tx.update(vehicleARef, {
+          'currentOdometer': FieldValue.increment(kmTramoA),
+        });
+      }
+
+      tx.update(tripRef, {
+        'idChofer': conductorBId.trim(),
+        'driverName': SecurityUtils.sanitizeText(conductorBNombre.trim()),
+        'vehicleId': patenteTractoB.trim().toUpperCase(),
+        'idJornada': activeShiftBId ?? '',
+        'relevoInicioAt': nowIso,
+        'tramosRelevo': existingRelays,
+        'participantesUids': participants.toList(),
+        'requiereConfirmacionCambio': true,
+        'cambioConfirmadoAt': null,
+        'updatedAt': FieldValue.serverTimestamp(),
+      });
+
+      tx.set(
+        auditRef,
+        _buildAuditPayload(
+          id: auditId,
+          idEmpresa: tripEmpresa.isNotEmpty ? tripEmpresa : effectiveEmpresa,
+          adminUid: adminUid,
+          adminNombre: adminNombre,
+          accion: 'RELEVO_EN_RUTA',
+          coleccion: 'viajes',
+          documentoId: tripId,
+          detalles: {
+            'conductorAId': conductorAId.trim(),
+            'patenteTractoA': patenteTractoA.trim().toUpperCase(),
+            'kmTramoA': kmTramoA,
+            'odometerAppliedA': applyOdoA,
+            'conductorBId': conductorBId.trim(),
+            'patenteTractoB': patenteTractoB.trim().toUpperCase(),
+            if (cleanMotivo != null && cleanMotivo.isNotEmpty) 'motivo': cleanMotivo,
+          },
+        ),
+      );
+    });
+  }
+
+  /// Aprueba un viaje retroactivo en estado `'Pendiente_Aprobacion'` (`CNT-016`):
+  /// lo pasa a `'Finalizado'`, suma `totalKm` al odómetro del vehículo una sola vez (`odometerApplied`)
+  /// y registra auditoría de forma atómica.
+  Future<void> aprobarRetroViaje({
+    required String tripId,
+    required String adminUid,
+    String? adminNombre,
+    String? idEmpresa,
+  }) async {
+    final tripRef = _db.collection('viajes').doc(tripId);
+    final preSnap = await tripRef.get();
+    final preData = preSnap.data();
+    final effectiveEmpresa =
+        (idEmpresa != null && idEmpresa.isNotEmpty) ? idEmpresa : (preData?['idEmpresa'] ?? '').toString();
+    final preVehicleKey = preData?['vehicleId']?.toString();
+    final preKm = (preData?['totalKm'] as num?)?.toDouble() ?? 0.0;
+    final vehicleRef = preKm > 0
+        ? await _resolveVehicleRef(preVehicleKey, effectiveEmpresa)
+        : null;
+
+    final auditId = const Uuid().v4();
+    final auditRef = _db.collection('auditoria').doc(auditId);
+
+    String? recalcEmpresa;
+    DateTime? recalcStartDate;
+
+    await _db.runTransaction<void>((tx) async {
+      // TODAS las lecturas (tx.get) antes de cualquier escritura
+      final tripSnap = await tx.get(tripRef);
+      final vehicleSnap = vehicleRef != null ? await tx.get(vehicleRef) : null;
+
+      if (!tripSnap.exists || tripSnap.data() == null) {
+        throw StateError('El viaje retroactivo no existe.');
+      }
+      final data = tripSnap.data()!;
+      final tripEmpresa = (data['idEmpresa'] ?? '').toString();
+      if (idEmpresa != null && idEmpresa.isNotEmpty && tripEmpresa != idEmpresa) {
+        throw StateError('El viaje no pertenece a la empresa activa.');
+      }
+      final status = (data['status'] ?? '').toString();
+      if (status != 'Pendiente_Aprobacion') {
+        throw StateError(
+          'Solo se pueden aprobar viajes en estado Pendiente_Aprobacion (actual: "$status").',
+        );
+      }
+
+      final alreadyApplied = data['odometerApplied'] == true;
+      final totalKm = (data['totalKm'] as num?)?.toDouble() ?? 0.0;
+      final applyOdo =
+          !alreadyApplied && totalKm > 0 && vehicleRef != null && (vehicleSnap?.exists ?? false);
+
+      final updates = <String, dynamic>{
+        'status': 'Finalizado',
+        'hitoActual': TripMilestone.finalizado.persistedValue,
+        'aprobadoPor': adminUid,
+        'aprobadoEn': FieldValue.serverTimestamp(),
+        'updatedAt': FieldValue.serverTimestamp(),
+      };
+      if (applyOdo) {
+        updates['odometerApplied'] = true;
+        updates['odometerKmApplied'] = totalKm;
+        tx.update(vehicleRef, {
+          'currentOdometer': FieldValue.increment(totalKm),
+        });
+      }
+
+      tx.update(tripRef, updates);
+      tx.set(
+        auditRef,
+        _buildAuditPayload(
+          id: auditId,
+          idEmpresa: tripEmpresa.isNotEmpty ? tripEmpresa : effectiveEmpresa,
+          adminUid: adminUid,
+          adminNombre: adminNombre,
+          accion: 'APROBACION_RETRO_VIAJE',
+          coleccion: 'viajes',
+          documentoId: tripId,
+          detalles: {
+            'totalKm': totalKm,
+            'odometerApplied': applyOdo,
+          },
+        ),
+      );
+
+      recalcEmpresa = tripEmpresa;
+      recalcStartDate = TmsBackbone.parseDate(data['startDate']);
+    });
+
+    if (recalcEmpresa != null && recalcStartDate != null) {
+      await _queueHistoricalRecalcIfNeeded(recalcEmpresa!, recalcStartDate!);
+    }
+  }
+
+  /// Rechaza un viaje retroactivo en `'Pendiente_Aprobacion'` (`CNT-016`):
+  /// exige motivo (>= 5 chars), lo pasa a `'Cancelado'` sin tocar odómetro y audita.
+  Future<void> rechazarRetroViaje({
+    required String tripId,
+    required String adminUid,
+    required String motivo,
+    String? adminNombre,
+    String? idEmpresa,
+  }) async {
+    final cleanMotivo = SecurityUtils.sanitizeText(motivo.trim());
+    if (cleanMotivo.length < 5) {
+      throw ArgumentError(
+        'El motivo de rechazo es obligatorio y debe tener al menos 5 caracteres.',
+      );
+    }
+
+    final tripRef = _db.collection('viajes').doc(tripId);
+    final auditId = const Uuid().v4();
+    final auditRef = _db.collection('auditoria').doc(auditId);
+
+    await _db.runTransaction<void>((tx) async {
+      final tripSnap = await tx.get(tripRef);
+      if (!tripSnap.exists || tripSnap.data() == null) {
+        throw StateError('El viaje retroactivo no existe.');
+      }
+      final data = tripSnap.data()!;
+      final tripEmpresa = (data['idEmpresa'] ?? '').toString();
+      if (idEmpresa != null && idEmpresa.isNotEmpty && tripEmpresa != idEmpresa) {
+        throw StateError('El viaje no pertenece a la empresa activa.');
+      }
+      final status = (data['status'] ?? '').toString();
+      if (status != 'Pendiente_Aprobacion') {
+        throw StateError(
+          'Solo se pueden rechazar viajes en estado Pendiente_Aprobacion (actual: "$status").',
+        );
+      }
+
+      tx.update(tripRef, {
+        'status': 'Cancelado',
+        'hitoActual': TripMilestone.cancelado.persistedValue,
+        'canceladoPor': adminUid,
+        'canceladoAt': FieldValue.serverTimestamp(),
+        'motivoCancelacion': cleanMotivo,
+        'updatedAt': FieldValue.serverTimestamp(),
+      });
+
+      tx.set(
+        auditRef,
+        _buildAuditPayload(
+          id: auditId,
+          idEmpresa: tripEmpresa.isNotEmpty ? tripEmpresa : (idEmpresa ?? ''),
+          adminUid: adminUid,
+          adminNombre: adminNombre,
+          accion: 'RECHAZO_RETRO_VIAJE',
+          coleccion: 'viajes',
+          documentoId: tripId,
+          detalles: {'motivoCancelacion': cleanMotivo},
+        ),
+      );
+    });
   }
 
   /// Retorna los viajes OS pendientes de liquidar (que no estén Liquidados ni en Ruta)
@@ -348,11 +834,15 @@ class AdminRepository {
   }
 
   /// Marca una rendición como pagada. El stream del conductor se actualiza en tiempo real.
+  /// Exige `montoTotal > 0` (`ARQ-005` / `SEC-033`: jamás persistir pago en `$0`).
   Future<void> markViaticoPaid(String viaticoId, double montoTotal) async {
+    if (montoTotal <= 0 || !montoTotal.isFinite) {
+      throw ArgumentError('El monto del viático a pagar debe ser mayor a \$0.');
+    }
     await _db.collection('viaticos').doc(viaticoId).update({
       'estado': 'pagado',
       'montoTotal': montoTotal,
-      'fechaPago': DateTime.now().toIso8601String(),
+      'fechaPago': FieldValue.serverTimestamp(),
     });
   }
 
@@ -484,13 +974,19 @@ class AdminRepository {
     await batch.commit();
   }
 
-  /// Marca la liquidación y todos sus viajes como 'Pagada'
-  Future<void> markLiquidacionPaid(String liqId, List<String> tripIds) async {
+  /// Marca la liquidación y todos sus viajes como 'Pagada' guardando `fechaPago` como `Timestamp` (`ARQ-005`).
+  Future<void> markLiquidacionPaid(
+    String liqId,
+    List<String> tripIds, {
+    DateTime? fechaPago,
+  }) async {
     final batch = _db.batch();
-    
+
     batch.update(_db.collection('liquidaciones').doc(liqId), {
       'estado': 'pagada',
-      'fechaPago': DateTime.now().toIso8601String(),
+      'fechaPago': fechaPago != null
+          ? Timestamp.fromDate(fechaPago)
+          : FieldValue.serverTimestamp(),
     });
 
     for (final tripId in tripIds) {
@@ -543,15 +1039,39 @@ class AdminRepository {
     }
   }
 
-  Future<void> updateIncidenciaEstado(String id, String nuevoEstado, {DateTime? fechaResolucion, DateTime? fechaIngresoTaller}) async {
+  Future<void> updateIncidenciaEstado(
+    String id,
+    String nuevoEstado, {
+    DateTime? fechaResolucion,
+    DateTime? fechaIngresoTaller,
+  }) async {
+    final docRef = _db.collection('incidencias').doc(id);
+    final existingSnap = await docRef.get();
+    final existingData = existingSnap.data();
+
     final Map<String, dynamic> data = {'estado': nuevoEstado};
-    if (fechaResolucion != null) data['fechaResolucion'] = fechaResolucion.toIso8601String();
-    if (fechaIngresoTaller != null) data['fechaIngresoTaller'] = fechaIngresoTaller.toIso8601String();
-    await _db.collection('incidencias').doc(id).update(data);
+    final lower = nuevoEstado.trim().toLowerCase();
+
+    if (fechaIngresoTaller != null) {
+      data['fechaIngresoTaller'] = Timestamp.fromDate(fechaIngresoTaller);
+    } else if ((lower == 'en taller' || lower == 'en_taller') &&
+        existingData?['fechaIngresoTaller'] == null) {
+      data['fechaIngresoTaller'] = FieldValue.serverTimestamp();
+    }
+
+    if (fechaResolucion != null) {
+      data['fechaResolucion'] = Timestamp.fromDate(fechaResolucion);
+    } else if (lower == 'solucionado' ||
+        lower == 'resuelta' ||
+        lower == 'cerrada') {
+      data['fechaResolucion'] = FieldValue.serverTimestamp();
+    }
+
+    await docRef.update(data);
   }
 
   Future<void> convertIncidenciaToExpense(
-    IncidenciaModel incidencia, 
+    IncidenciaModel incidencia,
     double amount, {
     DateTime? fechaResolucion,
     DateTime? fechaIngresoTaller,
@@ -575,14 +1095,16 @@ class AdminRepository {
 
     final batch = _db.batch();
     batch.set(docRef, expense.toMap());
-    
+
     final Map<String, dynamic> incUpdate = {
       'estado': 'Solucionado',
       'costoReparacion': amount,
-      'fechaResolucion': (fechaResolucion ?? DateTime.now()).toIso8601String(),
+      'fechaResolucion': fechaResolucion != null
+          ? Timestamp.fromDate(fechaResolucion)
+          : FieldValue.serverTimestamp(),
     };
     if (fechaIngresoTaller != null) {
-      incUpdate['fechaIngresoTaller'] = fechaIngresoTaller.toIso8601String();
+      incUpdate['fechaIngresoTaller'] = Timestamp.fromDate(fechaIngresoTaller);
     }
     if (tallerProveedor != null) incUpdate['tallerProveedor'] = tallerProveedor;
     if (numeroFactura != null) incUpdate['numeroFactura'] = numeroFactura;

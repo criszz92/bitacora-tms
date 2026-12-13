@@ -16,6 +16,7 @@ import '../../../../core/utils/number_utils.dart';
 import '../../../auth/domain/models/user_model.dart';
 import '../../../auth/presentation/providers/auth_provider.dart';
 import '../../../trips/domain/models/shift_model.dart';
+import '../../../trips/domain/models/trip_milestone.dart';
 import '../../../trips/domain/models/trip_model.dart';
 import '../../../trips/domain/models/vehicle_model.dart';
 import '../../../trips/domain/models/vehicle_spec_catalog.dart';
@@ -456,6 +457,8 @@ class DispatchCentralView extends ConsumerStatefulWidget {
 
 class _DispatchCentralViewState extends ConsumerState<DispatchCentralView> {
   int _leftTab = 0; // 0 = Camiones, 1 = Conductores
+  int _rightPanelTab = 0; // 0 = Cronograma Diario, 1 = Borradores
+  String? _editingDraftTripId;
   String _tipoOperacion = 'importacion'; // 'importacion' | 'exportacion' | 'carga_general'
   DateTime _fechaProgramada = DateTime.now();
   DateTime _scheduleDate = DateTime.now();
@@ -1132,6 +1135,7 @@ class _DispatchCentralViewState extends ConsumerState<DispatchCentralView> {
     _isHydratingDraft = true;
     try {
       setState(() {
+        _editingDraftTripId = null;
         _tipoOperacion = 'importacion';
         _selectedClientId = null;
         _selectedTramoId = null;
@@ -1309,6 +1313,211 @@ class _DispatchCentralViewState extends ConsumerState<DispatchCentralView> {
     return true;
   }
 
+  /// Carga un borrador existente en el formulario de despacho conservando su `_editingDraftTripId`
+  /// para actualizar el mismo documento al guardar o despachar (`ARQ-003`).
+  void _loadDraftTripIntoForm(
+    TripModel draft,
+    List<ClientTariffModel> clients,
+    CompanyConfigModel? config,
+  ) {
+    _isHydratingDraft = true;
+    try {
+      final matchedClient = clients.where((c) {
+        final normDraft = draft.mandante.trim().toLowerCase();
+        final normClient = draft.client.trim().toLowerCase();
+        return c.razonSocial.trim().toLowerCase() == normDraft ||
+            c.razonSocial.trim().toLowerCase() == normClient;
+      }).firstOrNull;
+
+      setState(() {
+        _editingDraftTripId = draft.id;
+        _tipoOperacion = ['importacion', 'exportacion', 'carga_general'].contains(draft.tipoOperacion)
+            ? draft.tipoOperacion
+            : 'carga_general';
+        _selectedClientId = matchedClient?.id;
+        _selectedTramoId = null;
+        _selectedDriverId = draft.idChofer.trim().isNotEmpty ? draft.idChofer.trim() : null;
+        _selectedTractorPlate = (draft.vehicleId?.trim().isNotEmpty ?? false)
+            ? draft.vehicleId!.trim().toUpperCase()
+            : null;
+        _selectedTrailerPlate = (draft.patenteRemolque?.trim().isNotEmpty ?? false)
+            ? draft.patenteRemolque!.trim().toUpperCase()
+            : null;
+        _tramoComisionFija = draft.comisionTipoAplicado == 'fijo_tramo'
+            ? draft.comisionMontoCalculado
+            : null;
+        _originCtrl.text = draft.origin;
+        _clientPlantaCtrl.text = draft.client;
+        _destinationCtrl.text = draft.puntoDescarga ?? draft.destination;
+        _containerCtrl.text = draft.containerNumber ?? '';
+        _guideCtrl.text = draft.guideNumber ?? '';
+        final fare = draft.tarifaFlete ?? draft.value;
+        _tarifaCtrl.text = fare > 0 ? fare.toStringAsFixed(0) : '';
+        _pesoCargaCtrl.text = (draft.pesoCargaTon != null && draft.pesoCargaTon! > 0)
+            ? draft.pesoCargaTon!.toStringAsFixed(1)
+            : '';
+        _fechaProgramada = draft.fechaProgramada ?? draft.startDate;
+        _hasCustomDate = true;
+
+        for (final c in _paradaCtrls) {
+          c.removeListener(_onFormControllerChanged);
+          c.dispose();
+        }
+        _paradaCtrls.clear();
+        for (final stop in (draft.paradasIntermedias ?? const <String>[])) {
+          final ctrl = TextEditingController(text: stop);
+          ctrl.addListener(_onFormControllerChanged);
+          _paradaCtrls.add(ctrl);
+        }
+        _formVersion++;
+      });
+    } finally {
+      _isHydratingDraft = false;
+    }
+    _onRouteStopsChanged(immediate: true);
+    _syncDraftToProvider();
+  }
+
+  /// Valida y despacha inmediatamente un borrador desde la pestaña `"Borradores"` (`ARQ-003`).
+  /// Si faltan campos mínimos obligatorios, retoma el borrador en el formulario con aviso claro.
+  Future<void> _dispatchDraftNow({
+    required BuildContext context,
+    required TripModel draft,
+    required List<ClientTariffModel> clients,
+    required List<FleetUnitStatus> fleetStatuses,
+    required List<DriverAvailabilityStatus> driverStatuses,
+    required CompanyConfigModel? config,
+  }) async {
+    final missing = <String>[];
+    final dest = (draft.puntoDescarga ?? draft.destination).trim();
+    final fare = draft.tarifaFlete ?? draft.value;
+    if (draft.client.trim().isEmpty) missing.add('Cliente/Planta');
+    if (dest.isEmpty) missing.add('Destino');
+    if (draft.idChofer.trim().isEmpty) missing.add('Conductor');
+    if ((draft.vehicleId ?? '').trim().isEmpty) missing.add('Tractocamión');
+    if (fare <= 0) missing.add('Tarifa > \$0');
+
+    final tipo = draft.tipoOperacion;
+    if (tipo == 'importacion') {
+      final cont = (draft.containerNumber ?? '').trim().toUpperCase();
+      if (!_iso6346Regex.hasMatch(cont)) missing.add('Contenedor ISO 6346');
+      if ((draft.guideNumber ?? '').trim().isEmpty) missing.add('N° Guía');
+    } else if (tipo == 'carga_general') {
+      if ((draft.guideNumber ?? '').trim().isEmpty) missing.add('N° Guía');
+    }
+
+    final drvStatus = driverStatuses.where((d) => d.driver.uid == draft.idChofer).firstOrNull;
+    if (drvStatus != null && drvStatus.bloqueado) {
+      missing.add('Conductor bloqueado/ausente');
+    }
+    final unitStatus = fleetStatuses.where((f) => f.vehicle.patente == draft.vehicleId).firstOrNull;
+    if (unitStatus != null && unitStatus.isBlocked) {
+      missing.add('Unidad bloqueada/taller');
+    }
+
+    if (missing.isNotEmpty) {
+      _loadDraftTripIntoForm(draft, clients, config);
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+              'Faltan campos para despachar (${missing.join(', ')}). Borrador abierto en el formulario.',
+            ),
+            backgroundColor: Colors.orange.shade800,
+            duration: const Duration(seconds: 4),
+          ),
+        );
+      }
+      return;
+    }
+
+    try {
+      final refDate = draft.fechaProgramada ?? draft.startDate;
+      await FirebaseFirestore.instance.collection('viajes').doc(draft.id).update({
+        'status': 'Programado',
+        'hitoActual': TripMilestone.asignado.persistedValue,
+        'startDate': TripModel.serializeStartDate(refDate),
+        'participantesUids': <String>[draft.idChofer.trim()],
+        'updatedAt': FieldValue.serverTimestamp(),
+      });
+      if (_editingDraftTripId == draft.id) {
+        _resetForm(config: config, showFeedback: false);
+      }
+      if (context.mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text('Borrador despachado y enviado a cabina (${draft.vehicleId ?? ''}).'),
+            backgroundColor: const Color(0xFF059669),
+          ),
+        );
+      }
+    } catch (e) {
+      if (context.mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Error al despachar borrador: $e'), backgroundColor: Colors.red),
+        );
+      }
+    }
+  }
+
+  Future<void> _confirmAndDeleteDraft(
+    BuildContext context,
+    TripModel draft,
+    CompanyConfigModel? config,
+  ) async {
+    if (draft.status != 'Borrador') return;
+    final confirm = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        backgroundColor: ctx.palette.bgSurface,
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
+        title: Text(
+          '¿Eliminar borrador?',
+          style: TextStyle(color: ctx.palette.textPrimary, fontWeight: FontWeight.bold),
+        ),
+        content: Text(
+          'Se eliminará permanentemente el borrador "${draft.client.isNotEmpty ? draft.client : 'Sin cliente'} → ${draft.puntoDescarga ?? draft.destination}".',
+          style: TextStyle(color: ctx.palette.textSecondary, fontSize: 13),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: const Text('Cancelar'),
+          ),
+          ElevatedButton(
+            style: ElevatedButton.styleFrom(
+              backgroundColor: ctx.palette.dangerText,
+              foregroundColor: Colors.white,
+            ),
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const Text('Eliminar Borrador'),
+          ),
+        ],
+      ),
+    );
+    if (confirm != true) return;
+    try {
+      await ref.read(adminRepositoryProvider).deleteDraftTrip(draft.id);
+      if (_editingDraftTripId == draft.id) {
+        _resetForm(config: config, showFeedback: false);
+      }
+      if (context.mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('Borrador eliminado.'),
+            backgroundColor: Color(0xFF059669),
+          ),
+        );
+      }
+    } catch (e) {
+      if (context.mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('No se pudo eliminar el borrador: $e'), backgroundColor: Colors.red),
+        );
+      }
+    }
+  }
+
   Future<void> _submitDispatch({
     required String idEmpresa,
     required bool asDraft,
@@ -1321,12 +1530,14 @@ class _DispatchCentralViewState extends ConsumerState<DispatchCentralView> {
       final tarifa = NumberUtils.parseClpInt(_tarifaCtrl.text)?.toDouble() ?? 0.0;
       final preview = _computeCommissionPreview(tarifa: tarifa, config: config, driver: driver);
       final paradas = _paradaCtrls.map((c) => c.text.trim()).where((s) => s.isNotEmpty).toList();
-      final docId = const Uuid().v4();
+      final isUpdatingDraft = _editingDraftTripId != null && _editingDraftTripId!.isNotEmpty;
+      final docId = isUpdatingDraft ? _editingDraftTripId! : const Uuid().v4();
+      final cleanDriverId = (_selectedDriverId ?? '').trim();
 
       final trip = TripModel(
         id: docId,
         idEmpresa: idEmpresa,
-        idChofer: _selectedDriverId ?? '',
+        idChofer: cleanDriverId,
         idJornada: '',
         origin: _originCtrl.text.trim().isNotEmpty ? _originCtrl.text.trim() : 'BASE',
         destination: _destinationCtrl.text.trim(),
@@ -1344,7 +1555,9 @@ class _DispatchCentralViewState extends ConsumerState<DispatchCentralView> {
         comments: '',
         vehicleId: _selectedTractorPlate,
         patenteRemolque: _selectedTrailerPlate,
-        hitoActual: asDraft ? 'Borrador' : 'Asignado',
+        hitoActual: asDraft
+            ? TripMilestone.borrador.persistedValue
+            : TripMilestone.asignado.persistedValue,
         paradasIntermedias: paradas.isNotEmpty ? paradas : null,
         origenRegistro: 'web_despacho',
         tipoOperacion: _tipoOperacion,
@@ -1352,17 +1565,31 @@ class _DispatchCentralViewState extends ConsumerState<DispatchCentralView> {
         comisionTipoAplicado: preview.tipo,
         comisionPorcentajeAplicado: preview.porcentaje,
         comisionMontoCalculado: preview.monto,
+        participantesUids: cleanDriverId.isNotEmpty ? <String>[cleanDriverId] : const <String>[],
         pesoCargaTon: NumberUtils.parseClDecimal(_pesoCargaCtrl.text),
       );
 
-      await FirebaseFirestore.instance.collection('viajes').doc(docId).set(trip.toMap());
+      final payload = trip.toMap();
+      if (driver != null && driver.nombre.trim().isNotEmpty) {
+        payload['driverName'] = driver.nombre.trim();
+      }
+      payload['updatedAt'] = FieldValue.serverTimestamp();
+
+      final docRef = FirebaseFirestore.instance.collection('viajes').doc(docId);
+      if (isUpdatingDraft) {
+        await docRef.update(payload);
+      } else {
+        await docRef.set(payload);
+      }
 
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
             content: Text(
               asDraft
-                  ? 'Borrador de despacho guardado correctamente.'
+                  ? (isUpdatingDraft
+                      ? 'Borrador actualizado correctamente.'
+                      : 'Borrador de despacho guardado correctamente.')
                   : 'Servicio asignado y enviado a cabina (${_selectedTractorPlate ?? ''}).',
             ),
             backgroundColor: const Color(0xFF059669),
@@ -1457,6 +1684,9 @@ class _DispatchCentralViewState extends ConsumerState<DispatchCentralView> {
       trips: trips,
       drivers: drivers,
       vehicles: vehicles,
+      clients: clients,
+      fleetStatuses: fleetStatuses,
+      driverStatuses: driverStatuses,
       config: config,
       selectedDriver: selectedDriver,
     );
@@ -1903,10 +2133,29 @@ class _DispatchCentralViewState extends ConsumerState<DispatchCentralView> {
                 crossAxisAlignment: WrapCrossAlignment.center,
                 children: [
                   Text(
-                    'Nueva Asignación de Servicio',
+                    _editingDraftTripId != null
+                        ? 'Retomando Borrador de Servicio'
+                        : 'Nueva Asignación de Servicio',
                     style: TextStyle(color: titleColor, fontSize: 20, fontWeight: FontWeight.bold),
                   ),
-                  if (hasDraftData)
+                  if (_editingDraftTripId != null)
+                    Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 3),
+                      decoration: BoxDecoration(
+                        color: context.palette.infoSoft,
+                        borderRadius: BorderRadius.circular(999),
+                        border: Border.all(color: context.palette.infoText.withValues(alpha: 0.45)),
+                      ),
+                      child: Text(
+                        'Editando borrador #${_editingDraftTripId!.substring(0, math.min(6, _editingDraftTripId!.length))}',
+                        style: TextStyle(
+                          color: context.palette.infoText,
+                          fontSize: 11,
+                          fontWeight: FontWeight.w700,
+                        ),
+                      ),
+                    )
+                  else if (hasDraftData)
                     Container(
                       padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 3),
                       decoration: BoxDecoration(
@@ -3295,6 +3544,38 @@ class _DispatchCentralViewState extends ConsumerState<DispatchCentralView> {
                               ],
                             ),
                           ),
+                          if (trip.isBloqueadoPorLiquidacion) ...[
+                            const SizedBox(height: 14),
+                            Container(
+                              width: double.infinity,
+                              padding: const EdgeInsets.all(10),
+                              decoration: BoxDecoration(
+                                color: ctx.palette.dangerSoft,
+                                borderRadius: BorderRadius.circular(10),
+                                border: Border.all(color: ctx.palette.dangerText.withValues(alpha: 0.4)),
+                              ),
+                              child: Row(
+                                children: [
+                                  Icon(Icons.lock_outline, size: 16, color: ctx.palette.dangerText),
+                                  const SizedBox(width: 8),
+                                  Expanded(
+                                    child: Text(
+                                      'Viaje bloqueado por liquidación/facturación (${trip.status}). Solo lectura.',
+                                      style: TextStyle(
+                                        color: ctx.palette.dangerText,
+                                        fontSize: 11.5,
+                                        fontWeight: FontWeight.w700,
+                                      ),
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                          ],
+                          if (trip.tramosRelevo != null && trip.tramosRelevo!.isNotEmpty) ...[
+                            const SizedBox(height: 16),
+                            _buildRelayHistoryBlock(ctx, trip.tramosRelevo!),
+                          ],
                         ],
                       ),
                     ),
@@ -3306,61 +3587,125 @@ class _DispatchCentralViewState extends ConsumerState<DispatchCentralView> {
                     padding: const EdgeInsets.fromLTRB(20, 12, 20, 16),
                     child: Row(
                       children: [
-                        TextButton.icon(
-                          style: TextButton.styleFrom(
-                            foregroundColor: ctx.palette.dangerText,
-                            backgroundColor: ctx.palette.dangerSoft,
-                            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-                            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
-                          ),
-                          onPressed: saving
-                              ? null
-                              : () async {
-                                  final confirm = await showDialog<bool>(
-                                    context: ctx,
-                                    builder: (c2) => AlertDialog(
-                                      backgroundColor: c2.palette.bgSurface,
-                                      title: Text('¿Anular este servicio?',
-                                          style: TextStyle(color: c2.palette.textPrimary, fontWeight: FontWeight.bold)),
-                                      content: Text(
-                                        'El servicio pasará a estado Cancelado y se retirará automáticamente de la cola del conductor en cabina.',
-                                        style: TextStyle(color: c2.palette.textSecondary, fontSize: 13),
-                                      ),
-                                      actions: [
-                                        TextButton(
-                                          onPressed: () => Navigator.pop(c2, false),
-                                          child: const Text('Volver'),
-                                        ),
-                                        ElevatedButton(
-                                          style: ElevatedButton.styleFrom(
-                                            backgroundColor: c2.palette.dangerText,
-                                            foregroundColor: Colors.white,
+                        Tooltip(
+                          message: trip.isBloqueadoPorLiquidacion
+                              ? 'Viaje bloqueado por liquidación/facturación'
+                              : 'Anular servicio con motivo obligatorio',
+                          child: TextButton.icon(
+                            style: TextButton.styleFrom(
+                              foregroundColor: ctx.palette.dangerText,
+                              backgroundColor: ctx.palette.dangerSoft,
+                              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+                              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                            ),
+                            onPressed: (saving || trip.isBloqueadoPorLiquidacion)
+                                ? null
+                                : () async {
+                                    final motivoCtrl = TextEditingController();
+                                    final formKey = GlobalKey<FormState>();
+                                    final motivoConfirmado = await showDialog<String>(
+                                      context: ctx,
+                                      builder: (c2) => AlertDialog(
+                                        backgroundColor: c2.palette.bgSurface,
+                                        title: Text(
+                                          '¿Anular este servicio?',
+                                          style: TextStyle(
+                                            color: c2.palette.textPrimary,
+                                            fontWeight: FontWeight.bold,
                                           ),
-                                          onPressed: () => Navigator.pop(c2, true),
-                                          child: const Text('Confirmar Anulación'),
                                         ),
-                                      ],
-                                    ),
-                                  );
-                                  if (confirm != true) return;
-                                  setDlgState(() => saving = true);
-                                  try {
-                                    await ref.read(tripRepositoryProvider).anularDespacho(trip.id);
-                                    if (ctx.mounted) {
-                                      Navigator.pop(ctx);
-                                      ScaffoldMessenger.of(context).showSnackBar(
-                                        const SnackBar(
-                                          content: Text('Servicio anulado y retirado de la cola en cabina.'),
-                                          backgroundColor: Colors.orange,
+                                        content: Form(
+                                          key: formKey,
+                                          child: Column(
+                                            mainAxisSize: MainAxisSize.min,
+                                            crossAxisAlignment: CrossAxisAlignment.start,
+                                            children: [
+                                              Text(
+                                                'El servicio pasará a estado Cancelado y se detendrá en cabina.',
+                                                style: TextStyle(
+                                                  color: c2.palette.textSecondary,
+                                                  fontSize: 13,
+                                                ),
+                                              ),
+                                              const SizedBox(height: 12),
+                                              TextFormField(
+                                                controller: motivoCtrl,
+                                                maxLines: 2,
+                                                style: TextStyle(
+                                                  color: c2.palette.textPrimary,
+                                                  fontSize: 13,
+                                                ),
+                                                decoration: _deco(
+                                                  c2,
+                                                  'Motivo de cancelación *',
+                                                  hint: 'Ej: Cliente reprogramó ventana de carga',
+                                                ),
+                                                validator: (v) {
+                                                  if (v == null || v.trim().length < 5) {
+                                                    return 'Ingresa un motivo de al menos 5 caracteres.';
+                                                  }
+                                                  return null;
+                                                },
+                                              ),
+                                            ],
+                                          ),
                                         ),
-                                      );
+                                        actions: [
+                                          TextButton(
+                                            onPressed: () => Navigator.pop(c2),
+                                            child: const Text('Volver'),
+                                          ),
+                                          ElevatedButton(
+                                            style: ElevatedButton.styleFrom(
+                                              backgroundColor: c2.palette.dangerText,
+                                              foregroundColor: Colors.white,
+                                            ),
+                                            onPressed: () {
+                                              if (!formKey.currentState!.validate()) return;
+                                              Navigator.pop(c2, motivoCtrl.text.trim());
+                                            },
+                                            child: const Text('Confirmar Anulación'),
+                                          ),
+                                        ],
+                                      ),
+                                    );
+                                    motivoCtrl.dispose();
+                                    if (motivoConfirmado == null || motivoConfirmado.length < 5) return;
+                                    setDlgState(() => saving = true);
+                                    try {
+                                      final currentUser = ref.read(currentUserProfileProvider).value;
+                                      await ref.read(adminRepositoryProvider).anularDespacho(
+                                            tripId: trip.id,
+                                            motivo: motivoConfirmado,
+                                            adminUid: currentUser?.uid ?? '',
+                                            adminNombre: currentUser?.nombre,
+                                            idEmpresa: trip.idEmpresa,
+                                          );
+                                      if (ctx.mounted) {
+                                        Navigator.pop(ctx);
+                                        ScaffoldMessenger.of(context).showSnackBar(
+                                          const SnackBar(
+                                            content: Text('Servicio anulado y retirado de la cola en cabina.'),
+                                            backgroundColor: Colors.orange,
+                                          ),
+                                        );
+                                      }
+                                    } catch (e) {
+                                      if (context.mounted) {
+                                        ScaffoldMessenger.of(context).showSnackBar(
+                                          SnackBar(
+                                            content: Text('No se pudo anular: $e'),
+                                            backgroundColor: Colors.red,
+                                          ),
+                                        );
+                                      }
+                                    } finally {
+                                      if (ctx.mounted) setDlgState(() => saving = false);
                                     }
-                                  } finally {
-                                    if (ctx.mounted) setDlgState(() => saving = false);
-                                  }
-                                },
-                          icon: const Icon(Icons.cancel_outlined, size: 16),
-                          label: const Text('Anular Servicio', style: TextStyle(fontWeight: FontWeight.w700, fontSize: 12)),
+                                  },
+                            icon: const Icon(Icons.cancel_outlined, size: 16),
+                            label: const Text('Anular Servicio', style: TextStyle(fontWeight: FontWeight.w700, fontSize: 12)),
+                          ),
                         ),
                         const Spacer(),
                         TextButton(
@@ -3368,61 +3713,75 @@ class _DispatchCentralViewState extends ConsumerState<DispatchCentralView> {
                           child: const Text('Cancelar'),
                         ),
                         const SizedBox(width: 8),
-                        ElevatedButton.icon(
-                          style: ElevatedButton.styleFrom(
-                            backgroundColor: const Color(0xFFD97706),
-                            foregroundColor: Colors.white,
-                            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
-                            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
-                          ),
-                          onPressed: saving
-                              ? null
-                              : () async {
-                                  setDlgState(() => saving = true);
-                                  try {
-                                    final paradas = paradasCtrl.text
-                                        .split(',')
-                                        .map((s) => s.trim())
-                                        .where((s) => s.isNotEmpty)
-                                        .toList();
-                                    await ref.read(tripRepositoryProvider).editarDespachoEnVivo(
-                                          tripId: trip.id,
-                                          tipoOperacion: editTipoOp,
-                                          fechaProgramada: editDate,
-                                          origin: originCtrl.text.trim(),
-                                          client: clientCtrl.text.trim(),
-                                          destination: destCtrl.text.trim(),
-                                          paradasIntermedias: paradas,
-                                          idChofer: selectedDriverId ?? '',
-                                          driverName: selectedDriver?.nombre,
-                                          vehicleId: selectedPlate ?? trip.vehicleId,
-                                          patenteRemolque: selectedTrailer ?? '',
-                                          tarifaFlete: parsedTarifa,
-                                          pesoCargaTon: parsedPeso ?? 0.0,
-                                          containerNumber: containerCtrl.text.trim(),
-                                          guideNumber: guideCtrl.text.trim(),
-                                          comisionTipoAplicado: comTipo,
-                                          comisionPorcentajeAplicado: comPct,
-                                          comisionMontoCalculado: calcComision,
-                                          marcarConfirmacionCambio: (selectedDriverId ?? '').isNotEmpty,
+                        Tooltip(
+                          message: trip.isBloqueadoPorLiquidacion
+                              ? 'Viaje bloqueado por liquidación/facturación'
+                              : '',
+                          child: ElevatedButton.icon(
+                            style: ElevatedButton.styleFrom(
+                              backgroundColor: const Color(0xFFD97706),
+                              foregroundColor: Colors.white,
+                              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+                              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                            ),
+                            onPressed: (saving || trip.isBloqueadoPorLiquidacion)
+                                ? null
+                                : () async {
+                                    setDlgState(() => saving = true);
+                                    try {
+                                      final paradas = paradasCtrl.text
+                                          .split(',')
+                                          .map((s) => s.trim())
+                                          .where((s) => s.isNotEmpty)
+                                          .toList();
+                                      await ref.read(tripRepositoryProvider).editarDespachoEnVivo(
+                                            tripId: trip.id,
+                                            tipoOperacion: editTipoOp,
+                                            fechaProgramada: editDate,
+                                            origin: originCtrl.text.trim(),
+                                            client: clientCtrl.text.trim(),
+                                            destination: destCtrl.text.trim(),
+                                            paradasIntermedias: paradas,
+                                            idChofer: selectedDriverId ?? '',
+                                            driverName: selectedDriver?.nombre,
+                                            vehicleId: selectedPlate ?? trip.vehicleId,
+                                            patenteRemolque: selectedTrailer ?? '',
+                                            tarifaFlete: parsedTarifa,
+                                            pesoCargaTon: parsedPeso ?? 0.0,
+                                            containerNumber: containerCtrl.text.trim(),
+                                            guideNumber: guideCtrl.text.trim(),
+                                            comisionTipoAplicado: comTipo,
+                                            comisionPorcentajeAplicado: comPct,
+                                            comisionMontoCalculado: calcComision,
+                                            marcarConfirmacionCambio: (selectedDriverId ?? '').isNotEmpty,
+                                          );
+                                      if (ctx.mounted) {
+                                        Navigator.pop(ctx);
+                                        ScaffoldMessenger.of(context).showSnackBar(
+                                          const SnackBar(
+                                            content: Text('Servicio actualizado y notificado a cabina.'),
+                                            backgroundColor: Color(0xFF059669),
+                                          ),
                                         );
-                                    if (ctx.mounted) {
-                                      Navigator.pop(ctx);
-                                      ScaffoldMessenger.of(context).showSnackBar(
-                                        const SnackBar(
-                                          content: Text('Servicio actualizado y notificado a cabina.'),
-                                          backgroundColor: Color(0xFF059669),
-                                        ),
-                                      );
+                                      }
+                                    } catch (e) {
+                                      if (context.mounted) {
+                                        ScaffoldMessenger.of(context).showSnackBar(
+                                          SnackBar(
+                                            content: Text('Error al actualizar servicio: $e'),
+                                            backgroundColor: Colors.red,
+                                          ),
+                                        );
+                                      }
+                                    } finally {
+                                      if (ctx.mounted) setDlgState(() => saving = false);
                                     }
-                                  } finally {
-                                    if (ctx.mounted) setDlgState(() => saving = false);
-                                  }
-                                },
-                          icon: const Icon(Icons.save_rounded, size: 16),
-                          label: const Text(
-                            'Guardar Cambios y Notificar a Cabina',
-                            style: TextStyle(fontWeight: FontWeight.bold, fontSize: 12.5),
+                                  },
+                            icon: const Icon(Icons.save_rounded, size: 16),
+                            label: const Text(
+                              'Guardar Cambios y Notificar a Cabina',
+                              style: TextStyle(fontWeight: FontWeight.bold, fontSize: 12.5),
+                            ),
                           ),
                         ),
                       ],
@@ -3445,17 +3804,97 @@ class _DispatchCentralViewState extends ConsumerState<DispatchCentralView> {
     guideCtrl.dispose();
   }
 
+  Widget _buildRelayHistoryBlock(BuildContext ctx, List<Map<String, dynamic>> rawRelays) {
+    final sorted = List<Map<String, dynamic>>.from(rawRelays)
+      ..sort((a, b) {
+        final fa = (a['fechaRelevo'] ?? a['fechaCierre'] ?? '').toString();
+        final fb = (b['fechaRelevo'] ?? b['fechaCierre'] ?? '').toString();
+        return fa.compareTo(fb);
+      });
+    return Container(
+      width: double.infinity,
+      padding: const EdgeInsets.all(12),
+      decoration: BoxDecoration(
+        color: ctx.palette.bgSurfaceElevated,
+        borderRadius: BorderRadius.circular(10),
+        border: Border.all(color: ctx.palette.borderSubtle),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Icon(Icons.swap_horiz_rounded, size: 15, color: ctx.palette.accentText),
+              const SizedBox(width: 6),
+              Text(
+                'HISTORIAL DE RELEVOS (${sorted.length})',
+                style: TextStyle(
+                  color: ctx.palette.textMuted,
+                  fontSize: 10.5,
+                  fontWeight: FontWeight.w800,
+                  letterSpacing: 0.8,
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 8),
+          ...sorted.map((leg) {
+            final nombre = (leg['conductorNombre'] ?? leg['conductorId'] ?? 'Conductor').toString();
+            final plate = (leg['patenteTracto'] ?? 'S/P').toString();
+            final km = (leg['kmRecorridos'] as num?)?.toDouble() ?? 0.0;
+            final fechaRaw = leg['fechaRelevo'] ?? leg['fechaCierre'];
+            final parsedDate = fechaRaw is String ? DateTime.tryParse(fechaRaw) : null;
+            final dateLabel = parsedDate != null ? DateFormat('dd/MM HH:mm').format(parsedDate) : '—';
+            final estado = (leg['estadoTramo'] ?? '').toString();
+            final isActiveLeg = estado == 'en_curso_relevo';
+            return Padding(
+              padding: const EdgeInsets.only(bottom: 5),
+              child: Row(
+                children: [
+                  Icon(
+                    isActiveLeg ? Icons.play_circle_outline : Icons.check_circle_outline,
+                    size: 13,
+                    color: isActiveLeg ? ctx.palette.accentText : ctx.palette.successText,
+                  ),
+                  const SizedBox(width: 6),
+                  Expanded(
+                    child: Text(
+                      '$nombre · $plate',
+                      style: TextStyle(
+                        color: ctx.palette.textPrimary,
+                        fontSize: 11.5,
+                        fontWeight: FontWeight.w600,
+                      ),
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                  ),
+                  Text(
+                    '${km.toStringAsFixed(1)} km · $dateLabel',
+                    style: TextStyle(color: ctx.palette.textSecondary, fontSize: 11),
+                  ),
+                ],
+              ),
+            );
+          }),
+        ],
+      ),
+    );
+  }
+
   Future<void> _showRelayDialog(
     BuildContext context,
     TripModel trip,
     List<UserModel> drivers,
     List<VehicleModel> vehicles,
   ) async {
+    if (trip.isBloqueadoPorLiquidacion || trip.status != 'En Ruta') return;
     final kmACtrl = TextEditingController();
+    final motivoCtrl = TextEditingController();
     final tractos = vehicles.where((v) => v.isTractocamion && v.estadoOperativo == 'disponible').toList();
     String? conductorBId;
     String selectedPlateB = trip.vehicleId ?? (tractos.isNotEmpty ? tractos.first.patente : '');
     final conductorA = drivers.where((d) => d.uid == trip.idChofer).firstOrNull;
+    bool saving = false;
 
     await showDialog(
       context: context,
@@ -3471,69 +3910,92 @@ class _DispatchCentralViewState extends ConsumerState<DispatchCentralView> {
                 mainAxisSize: MainAxisSize.min,
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                Text(
-                  'Conductor A actual: ${conductorA?.nombre ?? 'Sin asignar'} (${trip.vehicleId ?? 'Sin unidad'})',
-                  style: TextStyle(color: ctx.palette.textSecondary, fontSize: 12.5),
-                ),
-                const SizedBox(height: 12),
-                DropdownButtonFormField<String?>(
-                  initialValue: conductorBId,
-                  dropdownColor: ctx.palette.bgSurface,
-                  style: TextStyle(color: ctx.palette.textPrimary, fontSize: 13),
-                  decoration: _deco(ctx, 'Conductor B (Relevo) *'),
-                  items: drivers
-                      .where((d) => d.uid != trip.idChofer && d.estadoLaboral == 'activo')
-                      .map((d) => DropdownMenuItem<String?>(value: d.uid, child: Text(d.nombre)))
-                      .toList(),
-                  onChanged: (v) => setDlgState(() => conductorBId = v),
-                ),
-                const SizedBox(height: 12),
-                DropdownButtonFormField<String>(
-                  initialValue: tractos.any((t) => t.patente == selectedPlateB)
-                      ? selectedPlateB
-                      : (tractos.isNotEmpty ? tractos.first.patente : null),
-                  dropdownColor: ctx.palette.bgSurface,
-                  style: TextStyle(color: ctx.palette.textPrimary, fontSize: 13),
-                  decoration: _deco(ctx, 'Tractocamión para Tramo B'),
-                  items: tractos.map((v) => DropdownMenuItem(value: v.patente, child: Text(v.displayName))).toList(),
-                  onChanged: (v) {
-                    if (v != null) setDlgState(() => selectedPlateB = v);
-                  },
-                ),
-                const SizedBox(height: 12),
-                _txt(ctx, kmACtrl, 'KM Recorridos por Conductor A hasta posta *', isNumber: true),
-              ],
-            ),
+                  Text(
+                    'Conductor A actual: ${conductorA?.nombre ?? 'Sin asignar'} (${trip.vehicleId ?? 'Sin unidad'})',
+                    style: TextStyle(color: ctx.palette.textSecondary, fontSize: 12.5),
+                  ),
+                  const SizedBox(height: 12),
+                  DropdownButtonFormField<String?>(
+                    initialValue: conductorBId,
+                    dropdownColor: ctx.palette.bgSurface,
+                    style: TextStyle(color: ctx.palette.textPrimary, fontSize: 13),
+                    decoration: _deco(ctx, 'Conductor B (Relevo) *'),
+                    items: drivers
+                        .where((d) => d.uid != trip.idChofer && d.estadoLaboral == 'activo')
+                        .map((d) => DropdownMenuItem<String?>(value: d.uid, child: Text(d.nombre)))
+                        .toList(),
+                    onChanged: (v) => setDlgState(() => conductorBId = v),
+                  ),
+                  const SizedBox(height: 12),
+                  DropdownButtonFormField<String>(
+                    initialValue: tractos.any((t) => t.patente == selectedPlateB)
+                        ? selectedPlateB
+                        : (tractos.isNotEmpty ? tractos.first.patente : null),
+                    dropdownColor: ctx.palette.bgSurface,
+                    style: TextStyle(color: ctx.palette.textPrimary, fontSize: 13),
+                    decoration: _deco(ctx, 'Tractocamión para Tramo B'),
+                    items: tractos.map((v) => DropdownMenuItem(value: v.patente, child: Text(v.displayName))).toList(),
+                    onChanged: (v) {
+                      if (v != null) setDlgState(() => selectedPlateB = v);
+                    },
+                  ),
+                  const SizedBox(height: 12),
+                  _txt(ctx, kmACtrl, 'KM Recorridos por Conductor A hasta posta *', isNumber: true),
+                  const SizedBox(height: 12),
+                  _txt(ctx, motivoCtrl, 'Motivo / Posta de relevo (opcional)'),
+                ],
+              ),
             ),
           ),
           actions: [
-            TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Cancelar')),
+            TextButton(onPressed: saving ? null : () => Navigator.pop(ctx), child: const Text('Cancelar')),
             ElevatedButton(
               style: ElevatedButton.styleFrom(backgroundColor: const Color(0xFFD97706), foregroundColor: Colors.white),
-              onPressed: () async {
-                final kmA = NumberUtils.parseClDecimal(kmACtrl.text) ?? -1;
-                if (conductorBId == null || kmA < 0) return;
-                final conductorB = drivers.firstWhere((d) => d.uid == conductorBId);
-                await ref.read(tripRepositoryProvider).registrarRelevoViaje(
-                      tripId: trip.id,
-                      conductorAId: trip.idChofer,
-                      conductorANombre: conductorA?.nombre ?? 'Conductor A',
-                      patenteTractoA: trip.vehicleId ?? '',
-                      kmTramoA: kmA,
-                      conductorBId: conductorB.uid,
-                      conductorBNombre: conductorB.nombre,
-                      patenteTractoB: selectedPlateB,
-                    );
-                if (ctx.mounted) {
-                  Navigator.pop(ctx);
-                  ScaffoldMessenger.of(context).showSnackBar(
-                    SnackBar(
-                      content: Text('Relevo registrado hacia ${conductorB.nombre}.'),
-                      backgroundColor: const Color(0xFF059669),
-                    ),
-                  );
-                }
-              },
+              onPressed: saving
+                  ? null
+                  : () async {
+                      final kmA = NumberUtils.parseClDecimal(kmACtrl.text) ?? -1;
+                      if (conductorBId == null || kmA < 0) return;
+                      setDlgState(() => saving = true);
+                      try {
+                        final conductorB = drivers.firstWhere((d) => d.uid == conductorBId);
+                        final currentUser = ref.read(currentUserProfileProvider).value;
+                        await ref.read(adminRepositoryProvider).registrarRelevoViaje(
+                              tripId: trip.id,
+                              idEmpresa: trip.idEmpresa,
+                              conductorAId: trip.idChofer,
+                              conductorANombre: conductorA?.nombre ?? 'Conductor A',
+                              patenteTractoA: trip.vehicleId ?? '',
+                              kmTramoA: kmA,
+                              conductorBId: conductorB.uid,
+                              conductorBNombre: conductorB.nombre,
+                              patenteTractoB: selectedPlateB,
+                              adminUid: currentUser?.uid ?? '',
+                              adminNombre: currentUser?.nombre,
+                              motivo: motivoCtrl.text.trim().isNotEmpty ? motivoCtrl.text.trim() : null,
+                            );
+                        if (ctx.mounted) {
+                          Navigator.pop(ctx);
+                          ScaffoldMessenger.of(context).showSnackBar(
+                            SnackBar(
+                              content: Text('Relevo registrado hacia ${conductorB.nombre}.'),
+                              backgroundColor: const Color(0xFF059669),
+                            ),
+                          );
+                        }
+                      } catch (e) {
+                        if (context.mounted) {
+                          ScaffoldMessenger.of(context).showSnackBar(
+                            SnackBar(
+                              content: Text('No se pudo registrar el relevo: $e'),
+                              backgroundColor: Colors.red,
+                            ),
+                          );
+                        }
+                      } finally {
+                        if (ctx.mounted) setDlgState(() => saving = false);
+                      }
+                    },
               child: const Text('Confirmar Relevo'),
             ),
           ],
@@ -3541,6 +4003,7 @@ class _DispatchCentralViewState extends ConsumerState<DispatchCentralView> {
       ),
     );
     kmACtrl.dispose();
+    motivoCtrl.dispose();
   }
 
   Widget _buildRightColumn({
@@ -3551,12 +4014,20 @@ class _DispatchCentralViewState extends ConsumerState<DispatchCentralView> {
     required List<TripModel> trips,
     required List<UserModel> drivers,
     required List<VehicleModel> vehicles,
+    required List<ClientTariffModel> clients,
+    required List<FleetUnitStatus> fleetStatuses,
+    required List<DriverAvailabilityStatus> driverStatuses,
     required CompanyConfigModel? config,
     required UserModel? selectedDriver,
   }) {
     final dayStart = DateTime(_scheduleDate.year, _scheduleDate.month, _scheduleDate.day);
     final dayEnd = dayStart.add(const Duration(days: 1));
+    final draftServices = trips
+        .where((t) => t.status == 'Borrador')
+        .toList()
+      ..sort((a, b) => b.startDate.compareTo(a.startDate));
     final dayServices = trips.where((t) {
+      if (t.status == 'Borrador') return false;
       final refDate = t.fechaProgramada ?? t.startDate;
       return !refDate.isBefore(dayStart) && refDate.isBefore(dayEnd);
     }).toList()
@@ -3882,70 +4353,244 @@ class _DispatchCentralViewState extends ConsumerState<DispatchCentralView> {
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
                       Row(
-                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
                         children: [
-                          Text(
-                            'Cronograma Diario',
-                            style: TextStyle(color: titleColor, fontSize: 15, fontWeight: FontWeight.bold),
+                          Expanded(
+                            child: _tabButton(
+                              context,
+                              label: 'Cronograma (${dayServices.length})',
+                              active: _rightPanelTab == 0,
+                              onTap: () => setState(() => _rightPanelTab = 0),
+                            ),
                           ),
-                          Row(
-                            children: [
-                              IconButton(
-                                icon: Icon(Icons.chevron_left, size: 18, color: context.palette.textSecondary),
-                                constraints: const BoxConstraints(minWidth: 28, minHeight: 28),
-                                padding: EdgeInsets.zero,
-                                onPressed: () => setState(
-                                  () => _scheduleDate = _scheduleDate.subtract(const Duration(days: 1)),
-                                ),
-                              ),
-                              InkWell(
-                                onTap: () async {
-                                  final picked = await showDatePicker(
-                                    context: context,
-                                    initialDate: _scheduleDate,
-                                    firstDate: DateTime(2024),
-                                    lastDate: DateTime.now().add(const Duration(days: 180)),
-                                  );
-                                  if (picked != null) setState(() => _scheduleDate = picked);
-                                },
-                                child: Text(
-                                  DateFormat('dd/MM/yyyy').format(_scheduleDate),
-                                  style: TextStyle(
-                                    color: context.palette.accentText,
-                                    fontWeight: FontWeight.bold,
-                                    fontSize: 12.5,
+                          const SizedBox(width: 8),
+                          Expanded(
+                            child: _tabButton(
+                              context,
+                              label: 'Borradores (${draftServices.length})',
+                              active: _rightPanelTab == 1,
+                              onTap: () => setState(() => _rightPanelTab = 1),
+                            ),
+                          ),
+                        ],
+                      ),
+                      if (_rightPanelTab == 0) ...[
+                        const SizedBox(height: 10),
+                        Row(
+                          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                          children: [
+                            Text(
+                              'Cronograma Diario',
+                              style: TextStyle(color: titleColor, fontSize: 14, fontWeight: FontWeight.bold),
+                            ),
+                            Row(
+                              children: [
+                                IconButton(
+                                  icon: Icon(Icons.chevron_left, size: 18, color: context.palette.textSecondary),
+                                  constraints: const BoxConstraints(minWidth: 28, minHeight: 28),
+                                  padding: EdgeInsets.zero,
+                                  onPressed: () => setState(
+                                    () => _scheduleDate = _scheduleDate.subtract(const Duration(days: 1)),
                                   ),
                                 ),
-                              ),
-                              IconButton(
-                                icon: Icon(Icons.chevron_right, size: 18, color: context.palette.textSecondary),
-                                constraints: const BoxConstraints(minWidth: 28, minHeight: 28),
-                                padding: EdgeInsets.zero,
-                                onPressed: () => setState(
-                                  () => _scheduleDate = _scheduleDate.add(const Duration(days: 1)),
+                                InkWell(
+                                  onTap: () async {
+                                    final picked = await showDatePicker(
+                                      context: context,
+                                      initialDate: _scheduleDate,
+                                      firstDate: DateTime(2024),
+                                      lastDate: DateTime.now().add(const Duration(days: 180)),
+                                    );
+                                    if (picked != null) setState(() => _scheduleDate = picked);
+                                  },
+                                  child: Text(
+                                    DateFormat('dd/MM/yyyy').format(_scheduleDate),
+                                    style: TextStyle(
+                                      color: context.palette.accentText,
+                                      fontWeight: FontWeight.bold,
+                                      fontSize: 12.5,
+                                    ),
+                                  ),
                                 ),
-                              ),
-                            ],
-                          ),
-                        ],
-                      ),
-                      const SizedBox(height: 8),
-                      Wrap(
-                        spacing: 6,
-                        runSpacing: 6,
-                        children: [
-                          _turnChip('Todos (${dayServices.length})', 'todos'),
-                          _turnChip('AM 06-14h', 'am'),
-                          _turnChip('PM 14-22h', 'pm'),
-                          _turnChip('Noche 22-06h', 'noche'),
-                        ],
-                      ),
+                                IconButton(
+                                  icon: Icon(Icons.chevron_right, size: 18, color: context.palette.textSecondary),
+                                  constraints: const BoxConstraints(minWidth: 28, minHeight: 28),
+                                  padding: EdgeInsets.zero,
+                                  onPressed: () => setState(
+                                    () => _scheduleDate = _scheduleDate.add(const Duration(days: 1)),
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ],
+                        ),
+                        const SizedBox(height: 8),
+                        Wrap(
+                          spacing: 6,
+                          runSpacing: 6,
+                          children: [
+                            _turnChip('Todos (${dayServices.length})', 'todos'),
+                            _turnChip('AM 06-14h', 'am'),
+                            _turnChip('PM 14-22h', 'pm'),
+                            _turnChip('Noche 22-06h', 'noche'),
+                          ],
+                        ),
+                      ] else ...[
+                        const SizedBox(height: 8),
+                        Text(
+                          'Borradores guardados listos para retomar o despachar.',
+                          style: TextStyle(color: context.palette.textSecondary, fontSize: 11.5),
+                        ),
+                      ],
                     ],
                   ),
                 ),
                 Divider(color: cardBorder, height: 1),
                 Expanded(
-                  child: filteredServices.isEmpty
+                  child: _rightPanelTab == 1
+                      ? (draftServices.isEmpty
+                          ? Center(
+                              child: Text(
+                                'No hay borradores guardados.',
+                                style: TextStyle(color: context.palette.textMuted, fontSize: 13),
+                              ),
+                            )
+                          : ListView.separated(
+                              padding: const EdgeInsets.all(12),
+                              itemCount: draftServices.length,
+                              separatorBuilder: (_, _) => const SizedBox(height: 8),
+                              itemBuilder: (ctx, i) {
+                                final d = draftServices[i];
+                                final refTime = d.fechaProgramada ?? d.startDate;
+                                final fare = d.tarifaFlete ?? d.value;
+                                final isBeingEdited = _editingDraftTripId == d.id;
+                                return Container(
+                                  padding: const EdgeInsets.all(12),
+                                  decoration: BoxDecoration(
+                                    color: context.palette.bgSurfaceElevated,
+                                    borderRadius: BorderRadius.circular(12),
+                                    border: Border.all(
+                                      color: isBeingEdited ? const Color(0xFFD97706) : cardBorder,
+                                      width: isBeingEdited ? 1.5 : 1.0,
+                                    ),
+                                  ),
+                                  child: Column(
+                                    crossAxisAlignment: CrossAxisAlignment.start,
+                                    children: [
+                                      Row(
+                                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                                        children: [
+                                          Text(
+                                            DateFormat('dd/MM · HH:mm').format(refTime),
+                                            style: TextStyle(
+                                              color: context.palette.accentText,
+                                              fontWeight: FontWeight.bold,
+                                              fontSize: 11.5,
+                                            ),
+                                          ),
+                                          Container(
+                                            padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
+                                            decoration: BoxDecoration(
+                                              color: context.palette.accentSoft,
+                                              borderRadius: BorderRadius.circular(6),
+                                            ),
+                                            child: Text(
+                                              isBeingEdited ? 'Editando' : 'Borrador',
+                                              style: TextStyle(
+                                                color: context.palette.accentText,
+                                                fontSize: 10.5,
+                                                fontWeight: FontWeight.bold,
+                                              ),
+                                            ),
+                                          ),
+                                        ],
+                                      ),
+                                      const SizedBox(height: 4),
+                                      Text(
+                                        '${d.client.isNotEmpty ? d.client : 'Sin cliente'} → ${d.puntoDescarga ?? d.destination}',
+                                        style: TextStyle(
+                                          color: titleColor,
+                                          fontWeight: FontWeight.bold,
+                                          fontSize: 13,
+                                        ),
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
+                                      ),
+                                      const SizedBox(height: 4),
+                                      Row(
+                                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                                        children: [
+                                          Expanded(
+                                            child: Text(
+                                              '${d.vehicleId ?? 'Sin unidad'} · ${driverNames[d.idChofer] ?? 'Sin chofer'}',
+                                              style: TextStyle(color: context.palette.textSecondary, fontSize: 11.5),
+                                              overflow: TextOverflow.ellipsis,
+                                            ),
+                                          ),
+                                          Text(
+                                            fare > 0 ? '\$${_clp.format(fare)}' : 'Tarifa pendiente',
+                                            style: TextStyle(
+                                              color: fare > 0
+                                                  ? const Color(0xFF059669)
+                                                  : context.palette.textMuted,
+                                              fontWeight: FontWeight.bold,
+                                              fontSize: 11.5,
+                                            ),
+                                          ),
+                                        ],
+                                      ),
+                                      const SizedBox(height: 8),
+                                      Wrap(
+                                        spacing: 6,
+                                        runSpacing: 4,
+                                        alignment: WrapAlignment.end,
+                                        children: [
+                                          TextButton.icon(
+                                            style: TextButton.styleFrom(
+                                              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                                              minimumSize: Size.zero,
+                                              tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                                            ),
+                                            onPressed: () => _loadDraftTripIntoForm(d, clients, config),
+                                            icon: const Icon(Icons.edit_note_rounded, size: 14),
+                                            label: const Text('Retomar en Despacho', style: TextStyle(fontSize: 11)),
+                                          ),
+                                          TextButton.icon(
+                                            style: TextButton.styleFrom(
+                                              foregroundColor: const Color(0xFF059669),
+                                              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                                              minimumSize: Size.zero,
+                                              tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                                            ),
+                                            onPressed: () => _dispatchDraftNow(
+                                              context: context,
+                                              draft: d,
+                                              clients: clients,
+                                              fleetStatuses: fleetStatuses,
+                                              driverStatuses: driverStatuses,
+                                              config: config,
+                                            ),
+                                            icon: const Icon(Icons.send_rounded, size: 13),
+                                            label: const Text('Despachar ahora', style: TextStyle(fontSize: 11, fontWeight: FontWeight.bold)),
+                                          ),
+                                          TextButton.icon(
+                                            style: TextButton.styleFrom(
+                                              foregroundColor: context.palette.dangerText,
+                                              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                                              minimumSize: Size.zero,
+                                              tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                                            ),
+                                            onPressed: () => _confirmAndDeleteDraft(context, d, config),
+                                            icon: const Icon(Icons.delete_outline, size: 13),
+                                            label: const Text('Eliminar', style: TextStyle(fontSize: 11)),
+                                          ),
+                                        ],
+                                      ),
+                                    ],
+                                  ),
+                                );
+                              },
+                            ))
+                      : (filteredServices.isEmpty
                       ? Center(
                           child: Text(
                             'Sin servicios en este bloque horario.',
@@ -3963,13 +4608,9 @@ class _DispatchCentralViewState extends ConsumerState<DispatchCentralView> {
                             final conflicts = conflictsByTrip[t.id] ?? const <String>[];
                             final sLow = t.status.toLowerCase();
                             final isCancelled = sLow == 'cancelado';
+                            final isLocked = t.isBloqueadoPorLiquidacion;
                             final isDarkTheme = Theme.of(context).brightness == Brightness.dark;
-                            final canRelay = !isCancelled &&
-                                (sLow == 'en ruta' ||
-                                    sLow == 'en tránsito' ||
-                                    sLow == 'en transito' ||
-                                    sLow == 'programado' ||
-                                    sLow == 'asignado');
+                            final canRelay = !isCancelled && !isLocked && sLow == 'en ruta';
 
                             return Opacity(
                               opacity: isCancelled ? 0.72 : 1.0,
@@ -4004,6 +4645,37 @@ class _DispatchCentralViewState extends ConsumerState<DispatchCentralView> {
                                         ),
                                         Row(
                                           children: [
+                                            if (t.tramosRelevo != null && t.tramosRelevo!.isNotEmpty)
+                                              Padding(
+                                                padding: const EdgeInsets.only(right: 6),
+                                                child: Container(
+                                                  padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1),
+                                                  decoration: BoxDecoration(
+                                                    color: context.palette.accentSoft,
+                                                    borderRadius: BorderRadius.circular(5),
+                                                  ),
+                                                  child: Text(
+                                                    'Relevo (${t.tramosRelevo!.length})',
+                                                    style: TextStyle(
+                                                      color: context.palette.accentText,
+                                                      fontSize: 9.5,
+                                                      fontWeight: FontWeight.bold,
+                                                    ),
+                                                  ),
+                                                ),
+                                              ),
+                                            if (isLocked)
+                                              Padding(
+                                                padding: const EdgeInsets.only(right: 6),
+                                                child: Tooltip(
+                                                  message: 'Viaje bloqueado por liquidación/facturación',
+                                                  child: Icon(
+                                                    Icons.lock_outline,
+                                                    size: 13,
+                                                    color: context.palette.dangerText,
+                                                  ),
+                                                ),
+                                              ),
                                             if (!isCancelled && t.requiereConfirmacionCambio)
                                               Padding(
                                                 padding: const EdgeInsets.only(right: 6),
@@ -4115,15 +4787,22 @@ class _DispatchCentralViewState extends ConsumerState<DispatchCentralView> {
                                       Row(
                                         mainAxisAlignment: MainAxisAlignment.end,
                                         children: [
-                                          TextButton.icon(
-                                            style: TextButton.styleFrom(
-                                              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
-                                              minimumSize: Size.zero,
-                                              tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                                          Tooltip(
+                                            message: isLocked
+                                                ? 'Viaje bloqueado por liquidación/facturación'
+                                                : 'Editar servicio',
+                                            child: TextButton.icon(
+                                              style: TextButton.styleFrom(
+                                                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+                                                minimumSize: Size.zero,
+                                                tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                                              ),
+                                              onPressed: isLocked
+                                                  ? null
+                                                  : () => _showLiveEditDialog(context, t, drivers, vehicles, config),
+                                              icon: Icon(isLocked ? Icons.lock_outline : Icons.edit_outlined, size: 13),
+                                              label: Text(isLocked ? 'Bloqueado' : 'Editar', style: const TextStyle(fontSize: 11)),
                                             ),
-                                            onPressed: () => _showLiveEditDialog(context, t, drivers, vehicles, config),
-                                            icon: const Icon(Icons.edit_outlined, size: 13),
-                                            label: const Text('Editar', style: TextStyle(fontSize: 11)),
                                           ),
                                           if (canRelay) ...[
                                             const SizedBox(width: 4),
@@ -4147,7 +4826,7 @@ class _DispatchCentralViewState extends ConsumerState<DispatchCentralView> {
                               ),
                             );
                           },
-                        ),
+                        )),
                 ),
               ],
             ),

@@ -1,3 +1,5 @@
+import 'dart:async';
+import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import '../widgets/end_trip_dialog.dart';
@@ -111,6 +113,122 @@ class _DriverDashboardScreenState extends ConsumerState<DriverDashboardScreen> {
 
   String? _keepAliveShiftId;
   String? _keepAlivePlate;
+  final Set<String> _dismissedCancelledTripIds = <String>{};
+  final Map<String, TripModel> _detectedCancelledTrips = <String, TripModel>{};
+  final Set<String> _checkedDisappearedTripIds = <String>{};
+
+  Future<void> _checkIfDisappearedTripWasCancelled(String tripId) async {
+    if (tripId.isEmpty ||
+        _dismissedCancelledTripIds.contains(tripId) ||
+        _checkedDisappearedTripIds.contains(tripId)) {
+      return;
+    }
+    _checkedDisappearedTripIds.add(tripId);
+    try {
+      final snap = await FirebaseFirestore.instance.collection('viajes').doc(tripId).get();
+      if (!mounted || !snap.exists || snap.data() == null) return;
+      final trip = TripModel.fromMap(snap.data()!, snap.id);
+      if (trip.status == 'Cancelado' && !_dismissedCancelledTripIds.contains(trip.id)) {
+        setState(() {
+          _detectedCancelledTrips[trip.id] = trip;
+        });
+      }
+    } catch (_) {
+      // Si el viaje fue reasignado y no aplica lectura por isOwner(), ignorar silenciosamente
+    }
+  }
+
+  List<TripModel> _collectVisibleCancelledTrips(List<TripModel> shiftTrips) {
+    final byId = <String, TripModel>{};
+    for (final t in shiftTrips) {
+      if (t.status == 'Cancelado' && !_dismissedCancelledTripIds.contains(t.id)) {
+        byId[t.id] = t;
+      }
+    }
+    for (final entry in _detectedCancelledTrips.entries) {
+      if (!_dismissedCancelledTripIds.contains(entry.key)) {
+        byId[entry.key] = entry.value;
+      }
+    }
+    return byId.values.toList();
+  }
+
+  Widget _buildCancelledAlertsBanner(List<TripModel> cancelledTrips) {
+    if (cancelledTrips.isEmpty) return const SizedBox.shrink();
+    return Column(
+      children: cancelledTrips.map((trip) {
+        final motivo = (trip.motivoCancelacion ?? '').trim();
+        return Container(
+          width: double.infinity,
+          margin: const EdgeInsets.only(bottom: 12),
+          padding: const EdgeInsets.all(14),
+          decoration: BoxDecoration(
+            color: const Color(0xFF450A0A).withValues(alpha: 0.92),
+            borderRadius: BorderRadius.circular(14),
+            border: Border.all(color: Colors.redAccent.withValues(alpha: 0.8), width: 1.4),
+          ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                children: [
+                  const Icon(Icons.cancel_rounded, color: Colors.redAccent, size: 20),
+                  const SizedBox(width: 8),
+                  const Expanded(
+                    child: Text(
+                      'SERVICIO ANULADO',
+                      style: TextStyle(
+                        color: Colors.redAccent,
+                        fontWeight: FontWeight.w900,
+                        fontSize: 13.5,
+                        letterSpacing: 0.8,
+                      ),
+                    ),
+                  ),
+                  TextButton(
+                    style: TextButton.styleFrom(
+                      foregroundColor: Colors.white,
+                      backgroundColor: Colors.redAccent.withValues(alpha: 0.25),
+                      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                      minimumSize: Size.zero,
+                      tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+                    ),
+                    onPressed: () {
+                      setState(() {
+                        _dismissedCancelledTripIds.add(trip.id);
+                        _detectedCancelledTrips.remove(trip.id);
+                      });
+                    },
+                    child: const Text(
+                      'Entendido',
+                      style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.bold),
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 6),
+              Text(
+                '${trip.origin} ➔ ${trip.puntoDescarga ?? trip.destination}',
+                style: const TextStyle(
+                  color: Colors.white,
+                  fontSize: 13,
+                  fontWeight: FontWeight.w700,
+                ),
+              ),
+              const SizedBox(height: 4),
+              Text(
+                motivo.isNotEmpty
+                    ? 'Motivo: $motivo'
+                    : 'Este servicio fue anulado desde Despacho Central.',
+                style: const TextStyle(color: Colors.white70, fontSize: 12),
+              ),
+            ],
+          ),
+        );
+      }).toList(),
+    );
+  }
 
   @override
   void initState() {
@@ -163,10 +281,32 @@ class _DriverDashboardScreenState extends ConsumerState<DriverDashboardScreen> {
       }
     });
 
+    // Detectar si un viaje activo desapareció (posible anulación en ruta ARQ-001)
+    ref.listen<AsyncValue<List<TripModel>>>(activeTripsProvider, (previous, next) {
+      final prevList = previous?.value;
+      final currList = next.value;
+      if (prevList == null || currList == null) return;
+      final currIds = currList.map((t) => t.id).toSet();
+      for (final t in prevList) {
+        if (!currIds.contains(t.id)) {
+          unawaited(_checkIfDisappearedTripWasCancelled(t.id));
+        }
+      }
+    });
+
     // Escuchar viajes programados desde Despacho Central (activo en Jornada Cerrada y Abierta)
     ref.listen<AsyncValue<List<TripModel>>>(scheduledTripsProvider, (previous, next) {
       final currentList = next.value;
       if (currentList == null) return;
+      final prevList = previous?.value;
+      if (prevList != null) {
+        final currIds = currentList.map((t) => t.id).toSet();
+        for (final t in prevList) {
+          if (!currIds.contains(t.id)) {
+            unawaited(_checkIfDisappearedTripWasCancelled(t.id));
+          }
+        }
+      }
       final res = ScheduledTripsQueueLogic.detectNewOrChangedDispatches(
         currentTrips: currentList,
         knownIds: _knownScheduledTripIds,
@@ -302,6 +442,8 @@ class _DriverDashboardScreenState extends ConsumerState<DriverDashboardScreen> {
   // ================= PANTALLA DE BLOQUEO =================
   Widget _buildNoShiftView(BuildContext context, WidgetRef ref) {
     final scheduledTrips = ref.watch(scheduledTripsProvider).value ?? const <TripModel>[];
+    final activeTrips = ref.watch(activeTripsProvider).value ?? const <TripModel>[];
+    final cancelledAlerts = _collectVisibleCancelledTrips(const <TripModel>[]);
     return SafeArea(
       child: Center(
         child: SingleChildScrollView(
@@ -309,6 +451,13 @@ class _DriverDashboardScreenState extends ConsumerState<DriverDashboardScreen> {
           child: Column(
             mainAxisAlignment: MainAxisAlignment.center,
             children: [
+              if (cancelledAlerts.isNotEmpty) _buildCancelledAlertsBanner(cancelledAlerts),
+              if (activeTrips.isNotEmpty) ...[
+                ...activeTrips.map((t) => Padding(
+                      padding: const EdgeInsets.only(bottom: 12),
+                      child: _buildTripCard(context, ref, t, t.vehicleId ?? ''),
+                    )),
+              ],
               if (scheduledTrips.isNotEmpty) ...[
                 _buildScheduledTripsQueueSection(
                   context: context,
@@ -1106,12 +1255,24 @@ class _DriverDashboardScreenState extends ConsumerState<DriverDashboardScreen> {
 
   // ================= DASHBOARD REAL MÓVIL =================
   Widget _buildDashboardContent(BuildContext context, WidgetRef ref, AsyncValue<List<TripModel>> shiftTripsAsync, ShiftModel shift) {
+    final activeTrips = ref.watch(activeTripsProvider).value ?? const <TripModel>[];
+    final shiftTripsList = shiftTripsAsync.value ?? const <TripModel>[];
+    final cancelledAlerts = _collectVisibleCancelledTrips(shiftTripsList);
+    // Fusión deduplicada: garantiza que un viaje relevado/reasignado 'En Ruta' aparezca de inmediato
+    // en cabina del Chofer B aunque su idJornada original fuera distinto (ARQ-002).
+    final mergedById = <String, TripModel>{
+      for (final t in shiftTripsList) t.id: t,
+      for (final t in activeTrips) t.id: t,
+    };
+    final mergedTrips = mergedById.values.toList();
+
     return Padding(
       padding: const EdgeInsets.all(16.0),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           _buildExpirationBanner(ref),
+          _buildCancelledAlertsBanner(cancelledAlerts),
           Row(
             mainAxisAlignment: MainAxisAlignment.spaceBetween,
             children: [
@@ -1288,13 +1449,14 @@ class _DriverDashboardScreenState extends ConsumerState<DriverDashboardScreen> {
           const SizedBox(height: 8),
           Expanded(
             child: shiftTripsAsync.when(
-              data: (trips) {
-                if (trips.isEmpty) {
+              data: (_) {
+                final visibleTrips = mergedTrips.where((t) => t.status != 'Cancelado').toList();
+                if (visibleTrips.isEmpty) {
                   return const Center(
                     child: Text('No hay viajes registrados en esta jornada', style: TextStyle(color: AppColors.textSecondary)),
                   );
                 }
-                final sorted = List<TripModel>.from(trips)..sort((a, b) {
+                final sorted = List<TripModel>.from(visibleTrips)..sort((a, b) {
                   if (a.status == 'En Ruta' && b.status != 'En Ruta') return -1;
                   if (a.status != 'En Ruta' && b.status == 'En Ruta') return 1;
                   return b.startDate.compareTo(a.startDate);
@@ -1302,7 +1464,13 @@ class _DriverDashboardScreenState extends ConsumerState<DriverDashboardScreen> {
                 return ListView.builder(
                   itemCount: sorted.length,
                   itemBuilder: (context, index) {
-                    return _buildTripCard(context, ref, sorted[index], shift.patenteCamion);
+                    final item = sorted[index];
+                    return _buildTripCard(
+                      context,
+                      ref,
+                      item,
+                      (item.vehicleId?.isNotEmpty == true) ? item.vehicleId! : shift.patenteCamion,
+                    );
                   },
                 );
               },

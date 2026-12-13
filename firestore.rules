@@ -356,11 +356,15 @@ service cloud.firestore {
     // ─── 5. OPERACIÓN MULTI-TENANT (SEC-003, SEC-005, SEC-007, SEC-008, SEC-024, SEC-028) ───
 
     match /viajes/{docId} {
-      allow read: if isActiveUser() && isSameEmpresa() && (isCompanyAdmin() || isOwner());
+      allow read: if isActiveUser() && isSameEmpresa() && (
+        isCompanyAdmin() ||
+        isOwner() ||
+        request.auth.uid in resource.data.get('participantesUids', [])
+      );
 
       allow create: if isActiveUser() &&
         isCreatingForSameEmpresa() &&
-        request.resource.data.keys().size() <= 60 &&
+        request.resource.data.keys().size() <= 75 &&
         ('value' in request.resource.data) &&
         request.resource.data.value is number &&
         request.resource.data.value >= 0 &&
@@ -374,9 +378,11 @@ service cloud.firestore {
         validOptionalString(request.resource.data, 'guideNumber', 120) &&
         validOptionalString(request.resource.data, 'containerNumber', 40) &&
         validOptionalString(request.resource.data, 'hitoActual', 200) &&
+        validOptionalString(request.resource.data, 'motivoCancelacion', 500) &&
         validOptionalList(request.resource.data, 'paradasIntermedias', 30) &&
         validOptionalList(request.resource.data, 'hitos', 100) &&
-        validOptionalList(request.resource.data, 'tramos', 30) && (
+        validOptionalList(request.resource.data, 'tramos', 30) &&
+        validOptionalList(request.resource.data, 'participantesUids', 20) && (
           isCompanyAdmin() ||
           (
             request.resource.data.get('idChofer', '') == request.auth.uid &&
@@ -389,11 +395,16 @@ service cloud.firestore {
             (!('liquidacionId' in request.resource.data) || request.resource.data.liquidacionId == null) &&
             (!('tarifaFlete' in request.resource.data) || request.resource.data.tarifaFlete == null) &&
             (!('extraCostos' in request.resource.data) || request.resource.data.extraCostos == null) &&
-            (!('sobreEstadia' in request.resource.data) || request.resource.data.sobreEstadia == null)
+            (!('sobreEstadia' in request.resource.data) || request.resource.data.sobreEstadia == null) &&
+            (!('aprobadoPor' in request.resource.data) || request.resource.data.aprobadoPor == null) &&
+            (!('aprobadoEn' in request.resource.data) || request.resource.data.aprobadoEn == null) &&
+            (!('canceladoPor' in request.resource.data) || request.resource.data.canceladoPor == null) &&
+            (!('canceladoAt' in request.resource.data) || request.resource.data.canceladoAt == null) &&
+            (!('motivoCancelacion' in request.resource.data) || request.resource.data.motivoCancelacion == null)
           )
         );
 
-      allow update: if request.resource.data.keys().size() <= 60 &&
+      allow update: if request.resource.data.keys().size() <= 75 &&
         validOptionalString(request.resource.data, 'origin', 500) &&
         validOptionalString(request.resource.data, 'destination', 500) &&
         validOptionalString(request.resource.data, 'client', 500) &&
@@ -403,15 +414,17 @@ service cloud.firestore {
         validOptionalString(request.resource.data, 'guideNumber', 120) &&
         validOptionalString(request.resource.data, 'containerNumber', 40) &&
         validOptionalString(request.resource.data, 'hitoActual', 200) &&
+        validOptionalString(request.resource.data, 'motivoCancelacion', 500) &&
         validOptionalList(request.resource.data, 'paradasIntermedias', 30) &&
         validOptionalList(request.resource.data, 'hitos', 100) &&
-        validOptionalList(request.resource.data, 'tramos', 30) && (
+        validOptionalList(request.resource.data, 'tramos', 30) &&
+        validOptionalList(request.resource.data, 'participantesUids', 20) && (
           (isCompanyAdmin() && isEmpresaImmutable()) ||
           (
             isActiveUser() &&
             isEmpresaImmutable() &&
             isOwner() &&
-            !(resource.data.get('status', '') in ['Finalizado', 'Cancelado', 'Liquidada', 'Facturada', 'Pagada']) &&
+            !(resource.data.get('status', '') in ['Finalizado', 'Cancelado', 'Liquidada', 'Facturada', 'Pagada', 'Pendiente_Aprobacion']) &&
             !(request.resource.data.get('status', '') in ['Liquidada', 'Facturada', 'Pagada']) &&
             !request.resource.data.diff(resource.data).affectedKeys().hasAny([
               'value',
@@ -427,7 +440,13 @@ service cloud.firestore {
               'comisionTipoAplicado',
               'origenRegistro',
               'estadoLiquidacion',
-              'liquidacionId'
+              'liquidacionId',
+              'aprobadoPor',
+              'aprobadoEn',
+              'participantesUids',
+              'canceladoPor',
+              'canceladoAt',
+              'motivoCancelacion'
             ])
           )
         );

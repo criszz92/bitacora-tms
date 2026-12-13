@@ -5,6 +5,7 @@ import 'package:intl/intl.dart';
 import 'package:latlong2/latlong.dart' hide Path;
 import '../../../../core/utils/number_utils.dart';
 import '../../../../core/utils/road_infrastructure_detector.dart';
+import '../../../../core/utils/tms_backbone.dart';
 import '../../../admin/data/repositories/infraestructura_repository.dart';
 import '../../../admin/domain/models/infraestructura_vial_model.dart';
 import '../../../admin/domain/services/modogps_service.dart';
@@ -72,13 +73,43 @@ class EndTripDialogState extends ConsumerState<EndTripDialog> {
   List<DetectedTollPass> _detectedTolls = [];
   List<PuntoInfraestructuraModel> _allAvailablePeajes = [];
 
+  bool get _isRelayedTrip =>
+      widget.trip.relevoInicioAt != null ||
+      (widget.trip.tramosRelevo != null && widget.trip.tramosRelevo!.isNotEmpty);
+
+  DateTime get _effectiveIntervalStart {
+    if (widget.trip.relevoInicioAt != null) {
+      return widget.trip.relevoInicioAt!;
+    }
+    final relays = widget.trip.tramosRelevo;
+    if (relays != null && relays.isNotEmpty) {
+      final activeLeg = relays.where((m) => m['estadoTramo'] == 'en_curso_relevo').firstOrNull;
+      final candidate = activeLeg ?? relays.last;
+      final parsed = TmsBackbone.parseNullableDate(candidate['fechaRelevo']);
+      if (parsed != null) return parsed;
+    }
+    return widget.trip.startDate;
+  }
+
+  double get _kmTramoA {
+    final relays = widget.trip.tramosRelevo;
+    if (relays == null || relays.isEmpty) return 0.0;
+    double sum = 0.0;
+    for (final leg in relays) {
+      if (leg['estadoTramo'] == 'cerrado_relevo') {
+        sum += (leg['kmRecorridos'] as num?)?.toDouble() ?? 0.0;
+      }
+    }
+    return sum;
+  }
+
   @override
   void initState() {
     super.initState();
     _guideCtrl = TextEditingController(text: widget.trip.guideNumber ?? '');
     _containerCtrl = TextEditingController(text: widget.trip.containerNumber ?? '');
     _kmCtrl = TextEditingController(
-      text: (widget.trip.totalKm != null && widget.trip.totalKm! > 0)
+      text: (!_isRelayedTrip && widget.trip.totalKm != null && widget.trip.totalKm! > 0)
           ? widget.trip.totalKm!.toStringAsFixed(1)
           : '',
     );
@@ -117,7 +148,7 @@ class EndTripDialogState extends ConsumerState<EndTripDialog> {
       final modoGps = ref.read(modoGpsServiceProvider);
       final activeShift = ref.read(activeShiftProvider).value;
       final endTime = widget.trip.endDate ?? DateTime.now();
-      final startTime = widget.trip.startDate;
+      final startTime = _effectiveIntervalStart;
 
       // 1. Cargar catálogo universal de peajes
       try {
@@ -128,17 +159,32 @@ class EndTripDialogState extends ConsumerState<EndTripDialog> {
         debugPrint('[Peajes] Error cargando catálogo de peajes: $e');
       }
 
-      // 2. Cargar gastos existentes para este viaje (para no duplicar si ya rindió un peaje)
+      // 2. Cargar gastos existentes para este viaje usando el índice compuesto existente
+      //    `gastos (idEmpresa ASC, idChofer ASC, date DESC)` compatible con rules (isOwner + isSameEmpresa).
       final existingPeajeNames = <String>[];
       try {
-        final existingGastos = await FirebaseFirestore.instance
-            .collection('gastos')
-            .where('tripId', isEqualTo: widget.trip.id)
-            .where('type', isEqualTo: 'Peaje')
-            .get();
-        for (final doc in existingGastos.docs) {
-          final desc = (doc.data()['description'] ?? '').toString().toLowerCase();
-          existingPeajeNames.add(desc);
+        final targetEmpresa =
+            widget.trip.idEmpresa.isNotEmpty ? widget.trip.idEmpresa : (activeShift?.idEmpresa ?? '');
+        final targetChofer = widget.trip.idChofer;
+        if (targetEmpresa.isNotEmpty && targetChofer.isNotEmpty) {
+          final lowerDateIso = widget.trip.startDate
+              .subtract(const Duration(days: 1))
+              .toIso8601String();
+          final existingGastos = await FirebaseFirestore.instance
+              .collection('gastos')
+              .where('idEmpresa', isEqualTo: targetEmpresa)
+              .where('idChofer', isEqualTo: targetChofer)
+              .where('date', isGreaterThanOrEqualTo: lowerDateIso)
+              .orderBy('date', descending: true)
+              .limit(50)
+              .get();
+          for (final doc in existingGastos.docs) {
+            final data = doc.data();
+            if (data['tripId'] != widget.trip.id) continue;
+            if ((data['type'] ?? '').toString() != 'Peaje') continue;
+            final desc = (data['description'] ?? '').toString().toLowerCase();
+            existingPeajeNames.add(desc);
+          }
         }
       } catch (e) {
         debugPrint('[Peajes] Error consultando gastos existentes: $e');
@@ -713,7 +759,7 @@ class EndTripDialogState extends ConsumerState<EndTripDialog> {
   @override
   Widget build(BuildContext context) {
     final timeFmt = DateFormat('HH:mm');
-    final startTimeStr = timeFmt.format(widget.trip.startDate);
+    final startTimeStr = timeFmt.format(_effectiveIntervalStart);
     final endTimeStr = timeFmt.format(DateTime.now());
 
     return AlertDialog(
@@ -762,6 +808,35 @@ class EndTripDialogState extends ConsumerState<EndTripDialog> {
                 ),
               ),
               const SizedBox(height: 12),
+
+              if (_isRelayedTrip) ...[
+                Container(
+                  width: double.infinity,
+                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                  decoration: BoxDecoration(
+                    color: Colors.amber.withValues(alpha: 0.14),
+                    borderRadius: BorderRadius.circular(8),
+                    border: Border.all(color: Colors.amberAccent.withValues(alpha: 0.45)),
+                  ),
+                  child: Row(
+                    children: [
+                      const Icon(Icons.swap_horiz_rounded, size: 16, color: Colors.amberAccent),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: Text(
+                          'Tramo de relevo (Tramo B): se registran únicamente los KM recorridos desde el relevo ($startTimeStr hrs).',
+                          style: const TextStyle(
+                            color: Colors.amberAccent,
+                            fontSize: 11.5,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                const SizedBox(height: 10),
+              ],
 
               // Banner de recomendación GPS
               if (_isLoadingGps)
@@ -912,7 +987,9 @@ class EndTripDialogState extends ConsumerState<EndTripDialog> {
                 keyboardType: const TextInputType.numberWithOptions(decimal: true),
                 style: const TextStyle(color: Colors.white, fontSize: 16, fontWeight: FontWeight.bold),
                 decoration: InputDecoration(
-                  labelText: 'Kilómetros recorridos',
+                  labelText: _isRelayedTrip
+                      ? 'Kilómetros del Tramo B (Relevo)'
+                      : 'Kilómetros recorridos',
                   labelStyle: const TextStyle(color: Colors.grey, fontSize: 13),
                   suffixText: 'KM',
                   suffixStyle: const TextStyle(color: Colors.greenAccent, fontWeight: FontWeight.bold),
@@ -967,10 +1044,13 @@ class EndTripDialogState extends ConsumerState<EndTripDialog> {
 
                   try {
                     // 1. Finalizar viaje y registrar odómetro / guía
+                    final isRelay = _isRelayedTrip;
+                    final kmTramoA = isRelay ? _kmTramoA : 0.0;
                     await ref.read(tripRepositoryProvider).endTripWithGuide(
                       widget.trip.id,
                       _guideCtrl.text.trim(),
-                      totalKm: parsedKm,
+                      totalKm: isRelay ? (kmTramoA + parsedKm) : parsedKm,
+                      kmTramoB: isRelay ? parsedKm : null,
                       containerNumber: _containerCtrl.text.trim().isNotEmpty ? _containerCtrl.text.trim().toUpperCase() : null,
                       vehicleId: widget.trip.vehicleId ?? widget.targetPlate,
                     );

@@ -761,6 +761,25 @@ class _IncidenciasTab extends ConsumerWidget {
           ),
           SizedBox(height: 12),
           Text(incidencia.descripcion, style: TextStyle(color: context.palette.textSecondary)),
+          if (incidencia.fechaIngresoTaller != null || incidencia.fechaResolucion != null) ...[
+            const SizedBox(height: 8),
+            Wrap(
+              spacing: 12,
+              runSpacing: 4,
+              children: [
+                if (incidencia.fechaIngresoTaller != null)
+                  Text(
+                    'Ingreso taller: ${DateFormat('dd/MM HH:mm').format(incidencia.fechaIngresoTaller!)}',
+                    style: const TextStyle(color: Colors.orangeAccent, fontSize: 11),
+                  ),
+                if (incidencia.fechaResolucion != null)
+                  Text(
+                    'Resuelto: ${DateFormat('dd/MM HH:mm').format(incidencia.fechaResolucion!)}',
+                    style: TextStyle(color: context.palette.successText, fontSize: 11),
+                  ),
+              ],
+            ),
+          ],
           const SizedBox(height: 16),
           Row(
             children: [

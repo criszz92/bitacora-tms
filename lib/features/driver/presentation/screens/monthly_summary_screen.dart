@@ -65,7 +65,7 @@ class _MonthlySummaryScreenState extends ConsumerState<MonthlySummaryScreen> {
     final key = '$idEmpresa|$targetUid|${_selectedMonth.year}-${_selectedMonth.month}';
     if (_monthlyTripsFuture == null || _monthlyTripsKey != key) {
       _monthlyTripsKey = key;
-      // TODO(B03B): migrar a arrayContains('participantesUids') para relevos donde el chofer fue Tramo A
+      // Doble consulta fusionada y deduplicada por trip.id (idChofer + participantesUids arrayContains)
       _monthlyTripsFuture = (idEmpresa.isEmpty || targetUid.isEmpty)
           ? Future.value(const <TripModel>[])
           : ref.read(tripRepositoryProvider).getDriverTripsForMonth(
@@ -148,9 +148,10 @@ class _MonthlySummaryScreenState extends ConsumerState<MonthlySummaryScreen> {
                   );
                 }
 
-                // TODO(B03B): migrar a arrayContains('participantesUids') para relevos donde el chofer fue Tramo A
+                // Incluye viajes asignados al conductor (legacy y actuales) y relevos vía participantesUids / tramosRelevo
                 final trips = (snapshot.data ?? const <TripModel>[]).where((t) {
                   if (t.idChofer == driver.uid) return true;
+                  if (t.participantesUids.contains(driver.uid)) return true;
                   final relays = t.tramosRelevo;
                   if (relays == null || relays.isEmpty) return false;
                   return relays.any((leg) => leg['conductorId'] == driver.uid);

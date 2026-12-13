@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:math' as math;
+import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:geolocator/geolocator.dart';
@@ -124,6 +125,7 @@ class _CabinNavigatorScreenState extends ConsumerState<CabinNavigatorScreen>
   DateTime? _clientExitCandidateAt;
   DateTime? _destEntryCandidateAt;
   bool _isAdvancingMilestone = false;
+  bool _handledTripRevocation = false;
 
   String _maneuverText = 'Calculando ruta...';
   String _routeSummaryText = '';
@@ -257,6 +259,111 @@ class _CabinNavigatorScreenState extends ConsumerState<CabinNavigatorScreen>
         _lastSyncedHito = trip.hitoActual;
       });
       unawaited(_autoBuildTripRoute(hitoOverride: trip.hitoActual));
+    }
+  }
+
+  /// Detiene la guía activa, informa al conductor con un diálogo claro y sale de Cabina
+  /// de forma segura ante anulación o reasignación/relevo en ruta (`ARQ-001`).
+  Future<void> _handleTripRevocation({
+    required bool cancelled,
+    String? motivo,
+  }) async {
+    if (_handledTripRevocation || !mounted) return;
+    _handledTripRevocation = true;
+
+    _posSub?.cancel();
+    _directFallbackTimer?.cancel();
+    _voiceService.stop();
+    LocationService.setCabinForeground(false);
+
+    final cleanMotivo = (motivo ?? '').trim();
+    final title = cancelled ? 'Servicio Anulado' : 'Servicio Reasignado / Relevado';
+    final body = cancelled
+        ? (cleanMotivo.isNotEmpty
+            ? 'Este servicio fue anulado desde Despacho Central.\n\nMotivo: $cleanMotivo'
+            : 'Este servicio fue anulado desde Despacho Central. La guía en cabina se ha detenido.')
+        : 'Este servicio fue reasignado o relevado a otro conductor desde Despacho Central. La guía en cabina se ha detenido.';
+
+    await showDialog<void>(
+      context: context,
+      barrierDismissible: false,
+      builder: (ctx) => AlertDialog(
+        backgroundColor: const Color(0xFF161B22),
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+        title: Row(
+          children: [
+            Icon(
+              cancelled ? Icons.cancel_rounded : Icons.swap_horiz_rounded,
+              color: cancelled ? Colors.redAccent : Colors.amberAccent,
+              size: 24,
+            ),
+            const SizedBox(width: 10),
+            Expanded(
+              child: Text(
+                title,
+                style: const TextStyle(
+                  color: Colors.white,
+                  fontSize: 17,
+                  fontWeight: FontWeight.bold,
+                ),
+              ),
+            ),
+          ],
+        ),
+        content: Text(
+          body,
+          style: const TextStyle(color: Colors.white70, fontSize: 13.5, height: 1.4),
+        ),
+        actions: [
+          ElevatedButton(
+            style: ElevatedButton.styleFrom(
+              backgroundColor: cancelled ? Colors.redAccent : Colors.amberAccent,
+              foregroundColor: cancelled ? Colors.white : Colors.black,
+              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+            ),
+            onPressed: () => Navigator.of(ctx).pop(),
+            child: const Text('Entendido', style: TextStyle(fontWeight: FontWeight.bold)),
+          ),
+        ],
+      ),
+    );
+
+    if (mounted) {
+      await Navigator.of(context).maybePop();
+    }
+  }
+
+  /// Verificación puntual (1 sola lectura) cuando el viaje desaparece de `activeTripsProvider`
+  /// para distinguir entre cierre normal, anulación o relevo/reasignación (`ARQ-001`).
+  Future<void> _verifyRevocationOnDisappear() async {
+    if (_handledTripRevocation || !mounted || widget.tripId.trim().isEmpty) return;
+    final currentUid = ref.read(currentUserProfileProvider).value?.uid ?? '';
+    try {
+      final snap = await FirebaseFirestore.instance
+          .collection('viajes')
+          .doc(widget.tripId)
+          .get();
+      if (!mounted || _handledTripRevocation) return;
+      if (!snap.exists || snap.data() == null) {
+        await _handleTripRevocation(cancelled: true);
+        return;
+      }
+      final data = snap.data()!;
+      final status = (data['status'] ?? '').toString();
+      final driverId = (data['idChofer'] ?? '').toString();
+      final motivo = data['motivoCancelacion']?.toString();
+
+      if (status == 'Cancelado') {
+        await _handleTripRevocation(cancelled: true, motivo: motivo);
+      } else if (currentUid.isNotEmpty && driverId != currentUid) {
+        await _handleTripRevocation(cancelled: false);
+      }
+    } catch (_) {
+      // Si las rules rechazan la lectura tras una reasignación legacy sin participantesUids,
+      // asumimos reasignación y detenemos la guía de forma segura.
+      if (mounted && !_handledTripRevocation) {
+        await _handleTripRevocation(cancelled: false);
+      }
     }
   }
 
@@ -1364,15 +1471,24 @@ class _CabinNavigatorScreenState extends ConsumerState<CabinNavigatorScreen>
         ((distToActiveClient != null && distToActiveClient < 200.0) || _isInsideClientGeofence);
 
     ref.listen<TripModel?>(activeTripProvider(widget.tripId), (prev, next) {
-      if (!mounted) return;
+      if (!mounted || _handledTripRevocation) return;
+      final currentUid = ref.read(currentUserProfileProvider).value?.uid ?? '';
       if (next == null) {
         if (prev != null) {
           _directFallbackTimer?.cancel();
           setState(() {
             _streamTrip = null;
-            _lastSyncedHito = TripMilestone.finalizado.persistedValue;
           });
+          unawaited(_verifyRevocationOnDisappear());
         }
+        return;
+      }
+      if (next.status == 'Cancelado') {
+        unawaited(_handleTripRevocation(cancelled: true, motivo: next.motivoCancelacion));
+        return;
+      }
+      if (currentUid.isNotEmpty && next.idChofer != currentUid) {
+        unawaited(_handleTripRevocation(cancelled: false));
         return;
       }
       _applyTripSync(next);

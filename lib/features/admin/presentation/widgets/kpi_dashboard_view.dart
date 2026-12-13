@@ -73,6 +73,7 @@ class KpiDashboardView extends ConsumerWidget {
           ),
           const SizedBox(height: 40),
           _buildOperationalAuditAlerts(trips, vehicles),
+          _buildPendingRetroTripsSection(context, ref, trips, vehicles),
           Row(
             mainAxisAlignment: MainAxisAlignment.spaceBetween,
             children: [
@@ -740,6 +741,238 @@ class KpiDashboardView extends ConsumerWidget {
     );
   }
 
+  // --- BANDEJA COMPACTA DE RETRO-VIAJES PENDIENTES DE APROBACIÓN (CNT-016) ---
+
+  Widget _buildPendingRetroTripsSection(
+    BuildContext context,
+    WidgetRef ref,
+    List<TripModel> trips,
+    List<VehicleModel> vehicles,
+  ) {
+    final pending = trips.where((t) => t.status == 'Pendiente_Aprobacion').toList();
+    if (pending.isEmpty) return const SizedBox.shrink();
+
+    final choferes = ref.watch(choferesProvider).value ?? const [];
+    final driverNames = {for (final c in choferes) c.uid: c.nombre};
+    final currentUser = ref.read(currentUserProfileProvider).value;
+
+    return Container(
+      width: double.infinity,
+      margin: const EdgeInsets.only(bottom: 28),
+      padding: const EdgeInsets.all(16),
+      decoration: BoxDecoration(
+        color: Colors.amber.withValues(alpha: 0.08),
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(color: Colors.amber.withValues(alpha: 0.45), width: 1.2),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              const Icon(Icons.pending_actions_rounded, color: Colors.amber, size: 20),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Text(
+                  'Viajes Retroactivos Pendientes de Aprobación (${pending.length})',
+                  style: TextStyle(
+                    color: AppTheme.primaryText(context),
+                    fontWeight: FontWeight.bold,
+                    fontSize: 15,
+                  ),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 6),
+          Text(
+            'Estos viajes fueron registrados retroactivamente por conductores y no impactan KPIs, F29 ni odómetros hasta ser aprobados.',
+            style: TextStyle(color: AppTheme.secondaryText(context), fontSize: 12),
+          ),
+          const SizedBox(height: 12),
+          ...pending.map((trip) {
+            final driverName = driverNames[trip.idChofer] ?? 'Conductor';
+            final plate = trip.vehicleId ?? 'S/P';
+            return Container(
+              margin: const EdgeInsets.only(bottom: 8),
+              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+              decoration: AppTheme.panelDecoration(context, radius: 10),
+              child: Row(
+                children: [
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          '${DateFormat('dd/MM/yyyy').format(trip.startDate)} · ${trip.displayRoute3Steps}',
+                          style: TextStyle(
+                            color: AppTheme.primaryText(context),
+                            fontWeight: FontWeight.bold,
+                            fontSize: 13,
+                          ),
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                        const SizedBox(height: 3),
+                        Text(
+                          '$driverName · $plate · ${(trip.totalKm ?? 0).toStringAsFixed(0)} km · ${_fmt(trip.value)}'
+                          '${trip.comments.isNotEmpty ? ' · ${trip.comments}' : ''}',
+                          style: TextStyle(color: AppTheme.secondaryText(context), fontSize: 11.5),
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(width: 12),
+                  TextButton.icon(
+                    style: TextButton.styleFrom(
+                      foregroundColor: Colors.redAccent,
+                      backgroundColor: Colors.redAccent.withValues(alpha: 0.12),
+                      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+                    ),
+                    onPressed: () => _showRejectRetroTripDialog(
+                      context: context,
+                      ref: ref,
+                      trip: trip,
+                      adminUid: currentUser?.uid ?? '',
+                      adminNombre: currentUser?.nombre,
+                    ),
+                    icon: const Icon(Icons.close_rounded, size: 15),
+                    label: const Text('Rechazar', style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold)),
+                  ),
+                  const SizedBox(width: 8),
+                  ElevatedButton.icon(
+                    style: ElevatedButton.styleFrom(
+                      backgroundColor: const Color(0xFF059669),
+                      foregroundColor: Colors.white,
+                      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+                    ),
+                    onPressed: () async {
+                      try {
+                        await ref.read(adminRepositoryProvider).aprobarRetroViaje(
+                              tripId: trip.id,
+                              adminUid: currentUser?.uid ?? '',
+                              adminNombre: currentUser?.nombre,
+                              idEmpresa: trip.idEmpresa,
+                            );
+                        if (context.mounted) {
+                          ScaffoldMessenger.of(context).showSnackBar(
+                            const SnackBar(
+                              content: Text('✓ Viaje retroactivo aprobado y odómetro actualizado.'),
+                              backgroundColor: Color(0xFF059669),
+                            ),
+                          );
+                        }
+                      } catch (e) {
+                        if (context.mounted) {
+                          ScaffoldMessenger.of(context).showSnackBar(
+                            SnackBar(content: Text('Error al aprobar viaje: $e'), backgroundColor: Colors.red),
+                          );
+                        }
+                      }
+                    },
+                    icon: const Icon(Icons.check_rounded, size: 15),
+                    label: const Text('Aprobar', style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold)),
+                  ),
+                ],
+              ),
+            );
+          }),
+        ],
+      ),
+    );
+  }
+
+  Future<void> _showRejectRetroTripDialog({
+    required BuildContext context,
+    required WidgetRef ref,
+    required TripModel trip,
+    required String adminUid,
+    String? adminNombre,
+  }) async {
+    final motivoCtrl = TextEditingController();
+    final formKey = GlobalKey<FormState>();
+    final motivo = await showDialog<String>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        backgroundColor: ctx.palette.bgSurface,
+        title: Text(
+          'Rechazar Viaje Retroactivo',
+          style: TextStyle(color: ctx.palette.textPrimary, fontWeight: FontWeight.bold),
+        ),
+        content: Form(
+          key: formKey,
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                '${trip.origin} → ${trip.destination} (${DateFormat('dd/MM/yyyy').format(trip.startDate)})',
+                style: TextStyle(color: ctx.palette.textSecondary, fontSize: 12.5),
+              ),
+              const SizedBox(height: 12),
+              TextFormField(
+                controller: motivoCtrl,
+                maxLines: 2,
+                style: TextStyle(color: ctx.palette.textPrimary, fontSize: 13),
+                decoration: InputDecoration(
+                  labelText: 'Motivo del rechazo *',
+                  hintText: 'Ej: Servicio duplicado o sin respaldo de guía',
+                  filled: true,
+                  fillColor: ctx.palette.bgSurfaceElevated,
+                  border: OutlineInputBorder(borderRadius: BorderRadius.circular(10)),
+                ),
+                validator: (v) {
+                  if (v == null || v.trim().length < 5) {
+                    return 'Ingresa un motivo de al menos 5 caracteres.';
+                  }
+                  return null;
+                },
+              ),
+            ],
+          ),
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Cancelar')),
+          ElevatedButton(
+            style: ElevatedButton.styleFrom(backgroundColor: Colors.redAccent, foregroundColor: Colors.white),
+            onPressed: () {
+              if (!formKey.currentState!.validate()) return;
+              Navigator.pop(ctx, motivoCtrl.text.trim());
+            },
+            child: const Text('Confirmar Rechazo'),
+          ),
+        ],
+      ),
+    );
+    motivoCtrl.dispose();
+    if (motivo == null || motivo.length < 5) return;
+    try {
+      await ref.read(adminRepositoryProvider).rechazarRetroViaje(
+            tripId: trip.id,
+            adminUid: adminUid,
+            motivo: motivo,
+            adminNombre: adminNombre,
+            idEmpresa: trip.idEmpresa,
+          );
+      if (context.mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('Viaje retroactivo rechazado (Cancelado sin afectar odómetro).'),
+            backgroundColor: Colors.orange,
+          ),
+        );
+      }
+    } catch (e) {
+      if (context.mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Error al rechazar viaje: $e'), backgroundColor: Colors.red),
+        );
+      }
+    }
+  }
+
   // --- LISTAS Y DIÁLOGOS DE MÁXIMA ESTABILIDAD Y SEGURIDAD NUMÉRICA ---
 
   Widget _buildTripsList(List<TripModel> trips, BuildContext context, WidgetRef ref, List<VehicleModel> vehicles) {
@@ -766,8 +999,22 @@ class KpiDashboardView extends ConsumerWidget {
             SizedBox(width: 12),
             Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
               Row(children: [
-                Expanded(child: Text(t.displayRoute3Steps, style: TextStyle(fontWeight: FontWeight.w500, fontSize: 13), overflow: TextOverflow.ellipsis)), 
-                SizedBox(width: 8), 
+                Expanded(child: Text(t.displayRoute3Steps, style: TextStyle(fontWeight: FontWeight.w500, fontSize: 13), overflow: TextOverflow.ellipsis)),
+                if (t.isBloqueadoPorLiquidacion) ...[
+                  const SizedBox(width: 6),
+                  Tooltip(
+                    message: 'Viaje bloqueado por liquidación/facturación (${t.status})',
+                    child: Icon(Icons.lock_outline, size: 13, color: Colors.amber),
+                  ),
+                ],
+                if (t.status == 'Pendiente_Aprobacion') ...[
+                  const SizedBox(width: 6),
+                  _infoBadge('Pend. Aprob.', Colors.amber),
+                ] else if (t.status == 'Cancelado') ...[
+                  const SizedBox(width: 6),
+                  _infoBadge('Cancelado', Colors.redAccent),
+                ],
+                SizedBox(width: 8),
                 Text(vehicle.patente, style: TextStyle(color: context.palette.textMuted, fontSize: 10))
               ]),
               Row(children: [
@@ -1195,12 +1442,127 @@ class KpiDashboardView extends ConsumerWidget {
                   ),
                   SizedBox(width: 12),
                   Text('Editar Viaje', style: TextStyle(color: context.palette.textPrimary, fontSize: 22, fontWeight: FontWeight.bold)),
+                  if (t is TripModel && t.isBloqueadoPorLiquidacion) ...[
+                    const SizedBox(width: 10),
+                    Tooltip(
+                      message: 'Viaje bloqueado por liquidación/facturación',
+                      child: _infoBadge('Bloqueado (${t.status})', Colors.amber),
+                    ),
+                  ],
                 ],
               ),
-              TextButton(onPressed: () async {
-                final confirm = await _showDeleteConfirm(context, 'viaje');
-                if (confirm) { await ref.read(adminRepositoryProvider).deleteTrip(t.id); if (ctx.mounted) Navigator.pop(ctx); }
-              }, child: Text('Eliminar', style: TextStyle(color: Colors.redAccent))),
+              Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  if (t is TripModel && t.status != 'Cancelado')
+                    Tooltip(
+                      message: t.isBloqueadoPorLiquidacion
+                          ? 'Viaje bloqueado por liquidación/facturación'
+                          : 'Anular servicio con motivo obligatorio',
+                      child: TextButton(
+                        onPressed: t.isBloqueadoPorLiquidacion
+                            ? null
+                            : () async {
+                                final motivoCtrl = TextEditingController();
+                                final formKey = GlobalKey<FormState>();
+                                final motivo = await showDialog<String>(
+                                  context: context,
+                                  builder: (c2) => AlertDialog(
+                                    backgroundColor: c2.palette.bgSurface,
+                                    title: Text('Anular Viaje', style: TextStyle(color: c2.palette.textPrimary, fontWeight: FontWeight.bold)),
+                                    content: Form(
+                                      key: formKey,
+                                      child: TextFormField(
+                                        controller: motivoCtrl,
+                                        maxLines: 2,
+                                        style: TextStyle(color: c2.palette.textPrimary, fontSize: 13),
+                                        decoration: InputDecoration(
+                                          labelText: 'Motivo de cancelación *',
+                                          hintText: 'Ej: Servicio suspendido por mandante',
+                                          filled: true,
+                                          fillColor: c2.palette.bgSurfaceElevated,
+                                          border: OutlineInputBorder(borderRadius: BorderRadius.circular(10)),
+                                        ),
+                                        validator: (v) => (v == null || v.trim().length < 5)
+                                            ? 'Ingresa un motivo de al menos 5 caracteres.'
+                                            : null,
+                                      ),
+                                    ),
+                                    actions: [
+                                      TextButton(onPressed: () => Navigator.pop(c2), child: const Text('Cancelar')),
+                                      ElevatedButton(
+                                        style: ElevatedButton.styleFrom(backgroundColor: Colors.redAccent, foregroundColor: Colors.white),
+                                        onPressed: () {
+                                          if (!formKey.currentState!.validate()) return;
+                                          Navigator.pop(c2, motivoCtrl.text.trim());
+                                        },
+                                        child: const Text('Confirmar Anulación'),
+                                      ),
+                                    ],
+                                  ),
+                                );
+                                motivoCtrl.dispose();
+                                if (motivo == null || motivo.length < 5) return;
+                                try {
+                                  final curUser = ref.read(currentUserProfileProvider).value;
+                                  await ref.read(adminRepositoryProvider).anularDespacho(
+                                        tripId: t.id,
+                                        motivo: motivo,
+                                        adminUid: curUser?.uid ?? '',
+                                        adminNombre: curUser?.nombre,
+                                        idEmpresa: t.idEmpresa,
+                                      );
+                                  if (ctx.mounted) Navigator.pop(ctx);
+                                } catch (e) {
+                                  if (context.mounted) {
+                                    ScaffoldMessenger.of(context).showSnackBar(
+                                      SnackBar(content: Text('No se pudo anular: $e'), backgroundColor: Colors.redAccent),
+                                    );
+                                  }
+                                }
+                              },
+                        child: Text(
+                          'Anular',
+                          style: TextStyle(
+                            color: t.isBloqueadoPorLiquidacion ? Colors.grey : Colors.orangeAccent,
+                          ),
+                        ),
+                      ),
+                    ),
+                  Tooltip(
+                    message: (t is TripModel && t.isBloqueadoPorLiquidacion)
+                        ? 'Viaje bloqueado por liquidación/facturación'
+                        : 'Eliminar viaje',
+                    child: TextButton(
+                      onPressed: (t is TripModel && t.isBloqueadoPorLiquidacion)
+                          ? null
+                          : () async {
+                              final confirm = await _showDeleteConfirm(context, 'viaje');
+                              if (confirm) {
+                                try {
+                                  await ref.read(adminRepositoryProvider).deleteTrip(t.id);
+                                  if (ctx.mounted) Navigator.pop(ctx);
+                                } catch (e) {
+                                  if (context.mounted) {
+                                    ScaffoldMessenger.of(context).showSnackBar(
+                                      SnackBar(content: Text('No se pudo eliminar: $e'), backgroundColor: Colors.redAccent),
+                                    );
+                                  }
+                                }
+                              }
+                            },
+                      child: Text(
+                        'Eliminar',
+                        style: TextStyle(
+                          color: (t is TripModel && t.isBloqueadoPorLiquidacion)
+                              ? Colors.grey
+                              : Colors.redAccent,
+                        ),
+                      ),
+                    ),
+                  ),
+                ],
+              ),
             ]),
             SizedBox(height: 20),
             Expanded(
@@ -1509,6 +1871,63 @@ class KpiDashboardView extends ConsumerWidget {
                                       ],
                                     ),
                                   )),
+                                if (t is TripModel && t.tramosRelevo != null && t.tramosRelevo!.isNotEmpty) ...[
+                                  const SizedBox(height: 16),
+                                  Text(
+                                    'Historial de Relevos (${t.tramosRelevo!.length}):',
+                                    style: TextStyle(
+                                      color: context.palette.textSecondary,
+                                      fontSize: 11,
+                                      fontWeight: FontWeight.bold,
+                                    ),
+                                  ),
+                                  const SizedBox(height: 8),
+                                  ...(() {
+                                    final sortedRelays = List<Map<String, dynamic>>.from(t.tramosRelevo!)
+                                      ..sort((a, b) {
+                                        final fa = (a['fechaRelevo'] ?? a['fechaCierre'] ?? '').toString();
+                                        final fb = (b['fechaRelevo'] ?? b['fechaCierre'] ?? '').toString();
+                                        return fa.compareTo(fb);
+                                      });
+                                    return sortedRelays.map((leg) {
+                                      final driverName = (leg['conductorNombre'] ?? leg['conductorId'] ?? 'Conductor').toString();
+                                      final plate = (leg['patenteTracto'] ?? 'S/P').toString();
+                                      final km = (leg['kmRecorridos'] as num?)?.toDouble() ?? 0.0;
+                                      final dt = TmsBackbone.parseNullableDate(leg['fechaRelevo'] ?? leg['fechaCierre']);
+                                      final dateStr = dt != null ? timeFmt.format(dt) : '—';
+                                      return Container(
+                                        margin: const EdgeInsets.only(bottom: 6),
+                                        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                                        decoration: BoxDecoration(
+                                          color: Colors.amber.withValues(alpha: 0.08),
+                                          borderRadius: BorderRadius.circular(8),
+                                          border: Border.all(color: Colors.amber.withValues(alpha: 0.25)),
+                                        ),
+                                        child: Row(
+                                          children: [
+                                            const Icon(Icons.swap_horiz_rounded, size: 14, color: Colors.amber),
+                                            const SizedBox(width: 8),
+                                            Expanded(
+                                              child: Text(
+                                                '$driverName · $plate',
+                                                style: TextStyle(
+                                                  color: context.palette.textPrimary,
+                                                  fontSize: 11.5,
+                                                  fontWeight: FontWeight.bold,
+                                                ),
+                                                overflow: TextOverflow.ellipsis,
+                                              ),
+                                            ),
+                                            Text(
+                                              '${km.toStringAsFixed(1)} km · $dateStr',
+                                              style: const TextStyle(color: Colors.amber, fontSize: 11, fontWeight: FontWeight.bold),
+                                            ),
+                                          ],
+                                        ),
+                                      );
+                                    });
+                                  })(),
+                                ],
                               ],
                             ),
                           );
@@ -1523,28 +1942,39 @@ class KpiDashboardView extends ConsumerWidget {
             Row(mainAxisAlignment: MainAxisAlignment.end, children: [
               TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Cancelar', style: TextStyle(color: Colors.grey))),
               const SizedBox(width: 12),
-              ElevatedButton(onPressed: () async {
-                try {
-                  final map = (t as dynamic).toMap();
-                  map['startDate'] = TripModel.serializeStartDate(t.startDate);
-                  map['origin'] = originCtrl.text; map['destination'] = destCtrl.text; map['client'] = clientCtrl.text;
-                  map['value'] = NumberUtils.parseClpInt(valueCtrl.text)?.toDouble() ?? 0.0; 
-                  map['extraCostos'] = NumberUtils.parseClpInt(extraCtrl.text)?.toDouble() ?? 0.0;
-                  map['sobreEstadia'] = NumberUtils.parseClpInt(sobreEstadiaCtrl.text)?.toDouble() ?? 0.0;
-                  map['containerNumber'] = containerCtrl.text;
-                  map['guideNumber'] = guideCtrl.text; 
-                  map['vehicleId'] = selectedVehicle;
-                  map['totalKm'] = NumberUtils.parseClDecimal(kmCtrl.text) ?? 0.0;
-                  await ref.read(adminRepositoryProvider).updateTripMap(t.id, map);
-                  if (ctx.mounted) Navigator.pop(ctx);
-                } catch (e) {
-                  if (context.mounted) {
-                    ScaffoldMessenger.of(context).showSnackBar(
-                      SnackBar(content: Text('Error al actualizar viaje: $e'), backgroundColor: Colors.redAccent),
-                    );
-                  }
-                }
-              }, style: ElevatedButton.styleFrom(backgroundColor: Colors.white, foregroundColor: Colors.black, shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)), padding: const EdgeInsets.symmetric(horizontal: 32, vertical: 16)), child: const Text('Guardar', style: TextStyle(fontWeight: FontWeight.bold))),
+              Tooltip(
+                message: (t is TripModel && t.isBloqueadoPorLiquidacion)
+                    ? 'Viaje bloqueado por liquidación/facturación'
+                    : '',
+                child: ElevatedButton(
+                  onPressed: (t is TripModel && t.isBloqueadoPorLiquidacion)
+                      ? null
+                      : () async {
+                          try {
+                            final map = (t as dynamic).toMap();
+                            map['startDate'] = TripModel.serializeStartDate(t.startDate);
+                            map['origin'] = originCtrl.text; map['destination'] = destCtrl.text; map['client'] = clientCtrl.text;
+                            map['value'] = NumberUtils.parseClpInt(valueCtrl.text)?.toDouble() ?? 0.0;
+                            map['extraCostos'] = NumberUtils.parseClpInt(extraCtrl.text)?.toDouble() ?? 0.0;
+                            map['sobreEstadia'] = NumberUtils.parseClpInt(sobreEstadiaCtrl.text)?.toDouble() ?? 0.0;
+                            map['containerNumber'] = containerCtrl.text;
+                            map['guideNumber'] = guideCtrl.text;
+                            map['vehicleId'] = selectedVehicle;
+                            map['totalKm'] = NumberUtils.parseClDecimal(kmCtrl.text) ?? 0.0;
+                            await ref.read(adminRepositoryProvider).updateTripMap(t.id, map);
+                            if (ctx.mounted) Navigator.pop(ctx);
+                          } catch (e) {
+                            if (context.mounted) {
+                              ScaffoldMessenger.of(context).showSnackBar(
+                                SnackBar(content: Text('Error al actualizar viaje: $e'), backgroundColor: Colors.redAccent),
+                              );
+                            }
+                          }
+                        },
+                  style: ElevatedButton.styleFrom(backgroundColor: Colors.white, foregroundColor: Colors.black, shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)), padding: const EdgeInsets.symmetric(horizontal: 32, vertical: 16)),
+                  child: const Text('Guardar', style: TextStyle(fontWeight: FontWeight.bold)),
+                ),
+              ),
             ]),
           ],
         )),
