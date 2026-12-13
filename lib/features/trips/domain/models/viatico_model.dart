@@ -50,7 +50,7 @@ class ViaticoModel {
       estado: map['estado'] ?? 'pendiente',
       creadoEn: TmsBackbone.parseDate(map['creadoEn']),
       montoTotal: (map['montoTotal'] as num?)?.toDouble(),
-      fechaPago: map['fechaPago'] != null ? DateTime.parse(map['fechaPago']) : null,
+      fechaPago: TmsBackbone.parseNullableDate(map['fechaPago']),
     );
   }
 }

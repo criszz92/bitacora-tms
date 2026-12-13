@@ -3,6 +3,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import '../providers/trip_provider.dart';
+import '../../domain/models/trip_milestone.dart';
 import '../../domain/models/trip_model.dart';
 import '../../domain/models/vehicle_model.dart';
 import '../../domain/services/fuzzy_search_service.dart';
@@ -10,6 +11,7 @@ import '../../domain/services/container_validator.dart';
 import '../../../auth/presentation/providers/auth_provider.dart';
 import '../../../../core/theme/app_theme.dart';
 import '../../../../core/utils/number_utils.dart';
+import '../../../../core/utils/tms_backbone.dart';
 
 /// Pantalla para registrar un viaje que el conductor olvidó ingresar en su momento.
 /// No requiere jornada activa y permite seleccionar la fecha manualmente.
@@ -32,7 +34,9 @@ class _RetroTripFormScreenState extends ConsumerState<RetroTripFormScreen> {
   final _valueCtrl = TextEditingController();
   final _kmCtrl = TextEditingController();
   final _patenteCtrl = TextEditingController();
+  final _motivoCtrl = TextEditingController();
 
+  VehicleModel? _selectedVehicle;
   DateTime _selectedDate = DateTime.now();
   bool _isZiyu = true;
   bool _isLoading = false;
@@ -62,6 +66,7 @@ class _RetroTripFormScreenState extends ConsumerState<RetroTripFormScreen> {
     _valueCtrl.dispose();
     _kmCtrl.dispose();
     _patenteCtrl.dispose();
+    _motivoCtrl.dispose();
     super.dispose();
   }
 
@@ -86,15 +91,54 @@ class _RetroTripFormScreenState extends ConsumerState<RetroTripFormScreen> {
     if (picked != null) setState(() => _selectedDate = picked);
   }
 
+  VehicleModel? _matchCompanyVehicle(String rawPlate, List<VehicleModel> vehicles) {
+    final norm = TmsBackbone.normalizePlate(rawPlate);
+    if (norm.isEmpty) return null;
+    for (final v in vehicles) {
+      if (TmsBackbone.normalizePlate(v.patente) == norm) {
+        return v;
+      }
+    }
+    return null;
+  }
+
   Future<void> _submit() async {
     if (!_formKey.currentState!.validate()) return;
+
+    final user = ref.read(currentUserProfileProvider).value;
+    if (user == null) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Sin sesión activa.'), backgroundColor: Colors.red),
+      );
+      return;
+    }
+
+    final vehicles = (ref.read(vehiclesProvider).value ?? const <VehicleModel>[])
+        .where((v) => v.isTractocamion)
+        .toList();
+    final matchedVehicle =
+        _selectedVehicle ?? _matchCompanyVehicle(_patenteCtrl.text, vehicles);
+    if (matchedVehicle == null ||
+        TmsBackbone.normalizePlate(matchedVehicle.patente) !=
+            TmsBackbone.normalizePlate(_patenteCtrl.text)) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Debes seleccionar una patente válida registrada en la flota de tu empresa.'),
+          backgroundColor: Colors.red,
+        ),
+      );
+      return;
+    }
+
     setState(() => _isLoading = true);
 
     try {
-      final user = ref.read(currentUserProfileProvider).value;
-      if (user == null) throw Exception('Sin sesión activa.');
-
+      final isAdmin = user.rol == 'ADMIN' || user.rol == 'SUPER_ADMIN';
       final value = NumberUtils.parseClpInt(_valueCtrl.text)?.toDouble() ?? 0.0;
+      final motivoText = _motivoCtrl.text.trim();
+      final comments = motivoText.isNotEmpty
+          ? 'Registro retroactivo: $motivoText'
+          : 'Registro retroactivo';
 
       final newTrip = TripModel(
         id: 'RETRO-${DateTime.now().millisecondsSinceEpoch}',
@@ -109,23 +153,36 @@ class _RetroTripFormScreenState extends ConsumerState<RetroTripFormScreen> {
             : ContainerValidator.format(_containerCtrl.text),
         guideNumber: _guideCtrl.text.trim().isEmpty ? null : _guideCtrl.text.trim(),
         startDate: _selectedDate,
-        status: 'Finalizado',  // Los viajes retroactivos se guardan directamente como finalizados
+        endDate: _selectedDate,
+        status: isAdmin ? 'Finalizado' : 'Pendiente_Aprobacion',
+        hitoActual: TripMilestone.finalizado.persistedValue,
         client: _clientCtrl.text.trim(),
         mandante: _mandanteCtrl.text.trim(),
         value: value,
         billingType: _isZiyu ? 'OS' : 'OT',
         totalKm: NumberUtils.parseClDecimal(_kmCtrl.text),
-        vehicleId: _patenteCtrl.text.trim(),
-        comments: 'Registro retroactivo',
+        vehicleId: matchedVehicle.patente.trim().toUpperCase(),
+        comments: comments,
+        origenRegistro: isAdmin ? 'retro_admin' : 'retro_chofer',
+        participantesUids: <String>[user.uid],
+        odometerApplied: false,
       );
 
-      await ref.read(tripRepositoryProvider).startTrip(newTrip);
+      await ref.read(tripRepositoryProvider).registerRetroTrip(
+            trip: newTrip,
+            isAdmin: isAdmin,
+            registradoPor: user.uid,
+          );
 
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(
-            content: Text('✓ Viaje registrado correctamente'),
-            backgroundColor: Color(0xFF161A22),
+          SnackBar(
+            content: Text(
+              isAdmin
+                  ? '✓ Viaje retroactivo registrado y cerrado correctamente'
+                  : '✓ Viaje retroactivo enviado para aprobación del administrador',
+            ),
+            backgroundColor: const Color(0xFF161A22),
           ),
         );
         context.pop();
@@ -255,6 +312,35 @@ class _RetroTripFormScreenState extends ConsumerState<RetroTripFormScreen> {
             _buildFuzzyField(label: 'Mandante', controller: _mandanteCtrl, icon: Icons.account_tree_outlined, isRequired: true, alwaysPinMedlog: true),
             const SizedBox(height: 14),
             _buildValueField(),
+            const SizedBox(height: 14),
+            Builder(
+              builder: (_) {
+                final user = ref.watch(currentUserProfileProvider).value;
+                final isAdmin = user?.rol == 'ADMIN' || user?.rol == 'SUPER_ADMIN';
+                return TextFormField(
+                  controller: _motivoCtrl,
+                  maxLines: 2,
+                  decoration: InputDecoration(
+                    labelText: isAdmin
+                        ? 'Observaciones del registro (opcional)'
+                        : 'Motivo del registro retroactivo *',
+                    hintText: 'Ej: Sin cobertura al terminar el servicio en puerto',
+                    filled: true,
+                    fillColor: const Color(0xFF161A22),
+                    border: OutlineInputBorder(
+                      borderRadius: BorderRadius.circular(12),
+                      borderSide: BorderSide.none,
+                    ),
+                    prefixIcon: const Icon(Icons.notes_outlined, color: Colors.grey),
+                  ),
+                  validator: isAdmin
+                      ? null
+                      : (v) => (v == null || v.trim().length < 5)
+                          ? 'Indica el motivo del registro retroactivo (mín. 5 caracteres)'
+                          : null,
+                );
+              },
+            ),
             const SizedBox(height: 40),
 
             // ── BOTÓN GUARDAR ─────────────────────────────────────────────────
@@ -321,27 +407,57 @@ class _RetroTripFormScreenState extends ConsumerState<RetroTripFormScreen> {
         .where((v) => v.isTractocamion)
         .toList();
     return Autocomplete<String>(
+      initialValue: TextEditingValue(text: _patenteCtrl.text),
       optionsBuilder: (TextEditingValue textValue) {
-        if (textValue.text.isEmpty) return vehicles.map((v) => v.patente);
+        final query = TmsBackbone.normalizePlate(textValue.text);
+        if (query.isEmpty) return vehicles.map((v) => v.patente);
         return vehicles
-            .where((v) => v.patente.toLowerCase().contains(textValue.text.toLowerCase()))
+            .where((v) => TmsBackbone.normalizePlate(v.patente).contains(query))
             .map((v) => v.patente);
       },
-      onSelected: (String selection) => _patenteCtrl.text = selection,
+      onSelected: (String selection) {
+        final matched = _matchCompanyVehicle(selection, vehicles);
+        setState(() {
+          _selectedVehicle = matched;
+          _patenteCtrl.text = matched?.patente ?? selection.trim().toUpperCase();
+        });
+      },
       fieldViewBuilder: (ctx, ctrl, focusNode, onEditingComplete) {
+        if (ctrl.text != _patenteCtrl.text && !focusNode.hasFocus) {
+          ctrl.text = _patenteCtrl.text;
+        }
         return TextFormField(
           controller: ctrl,
           focusNode: focusNode,
           textCapitalization: TextCapitalization.characters,
+          onChanged: (val) {
+            final normalized = val.trim().toUpperCase();
+            final matched = _matchCompanyVehicle(normalized, vehicles);
+            _patenteCtrl.text = matched?.patente ?? normalized;
+            if (_selectedVehicle?.id != matched?.id) {
+              setState(() => _selectedVehicle = matched);
+            }
+          },
+          onEditingComplete: onEditingComplete,
           decoration: InputDecoration(
             labelText: 'Patente del Camión',
-            hintText: 'Selecciona o escribe la patente',
+            hintText: 'Selecciona o escribe una patente de la flota',
             filled: true,
             fillColor: const Color(0xFF161A22),
             border: OutlineInputBorder(borderRadius: BorderRadius.circular(12), borderSide: BorderSide.none),
             prefixIcon: const Icon(Icons.local_shipping, color: Color(0xFFE0E0E0)),
+            suffixIcon: _selectedVehicle != null
+                ? const Icon(Icons.check_circle, color: Colors.greenAccent, size: 20)
+                : null,
           ),
-          validator: (v) => (v == null || v.trim().isEmpty) ? 'La patente es obligatoria' : null,
+          validator: (v) {
+            if (v == null || v.trim().isEmpty) return 'La patente es obligatoria';
+            final matched = _matchCompanyVehicle(v, vehicles);
+            if (matched == null) {
+              return 'Selecciona una patente válida de la flota de la empresa';
+            }
+            return null;
+          },
         );
       },
     );

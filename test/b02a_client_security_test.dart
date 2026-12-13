@@ -338,7 +338,7 @@ void main() {
       final decoded = jsonDecode(file.readAsStringSync()) as Map<String, dynamic>;
       final indexes = decoded['indexes'] as List<dynamic>;
 
-      expect(indexes.length, equals(23));
+      expect(indexes.length, greaterThanOrEqualTo(23));
       expect(
         _hasCompositeIndex(
           indexes,

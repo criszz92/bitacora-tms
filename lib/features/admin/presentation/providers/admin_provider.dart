@@ -347,13 +347,15 @@ final dispatchShiftsProvider =
       .map((snap) => snap.docs.map((d) => ShiftModel.fromMap(d.data(), d.id)).toList());
 });
 
-/// Stream memoizado por empresa de viajes recientes para disponibilidad y cronograma en Despacho Central.
+/// Stream memoizado por empresa de viajes recientes para disponibilidad, cronograma y borradores en Despacho Central.
+/// Usa el índice compuesto `viajes (idEmpresa ASC, startDate DESC)` para priorizar servicios y borradores recientes.
 final dispatchTripsProvider =
     StreamProvider.autoDispose.family<List<TripModel>, String>((ref, idEmpresa) {
   if (idEmpresa.isEmpty) return Stream.value(const <TripModel>[]);
   return FirebaseFirestore.instance
       .collection('viajes')
       .where('idEmpresa', isEqualTo: idEmpresa)
+      .orderBy('startDate', descending: true)
       .limit(150)
       .snapshots()
       .map((snap) => snap.docs.map((d) => TripModel.fromMap(d.data(), d.id)).toList());

@@ -265,13 +265,21 @@ class ViaticosAdminView extends ConsumerWidget {
                                 Text('Viático: $viaticoLabel', style: TextStyle(color: context.palette.successText, fontSize: 12, fontWeight: FontWeight.bold)),
                                 SizedBox(width: 4),
                                 IconButton(
-                                  icon: Icon(Icons.edit, size: 16, color: context.palette.textMuted),
-                                  tooltip: 'Editar KM y Guía',
-                                  onPressed: () => _showEditKmAdminDialog(context, ref, t, () {
-                                    setDialogState(() {
-                                      tripsFuture = loadTrips();
-                                    });
-                                  }),
+                                  icon: Icon(
+                                    t.isBloqueadoPorLiquidacion ? Icons.lock_outline : Icons.edit,
+                                    size: 16,
+                                    color: t.isBloqueadoPorLiquidacion ? Colors.amber : context.palette.textMuted,
+                                  ),
+                                  tooltip: t.isBloqueadoPorLiquidacion
+                                      ? 'Viaje bloqueado por liquidación/facturación'
+                                      : 'Editar KM y Guía',
+                                  onPressed: t.isBloqueadoPorLiquidacion
+                                      ? null
+                                      : () => _showEditKmAdminDialog(context, ref, t, () {
+                                            setDialogState(() {
+                                              tripsFuture = loadTrips();
+                                            });
+                                          }),
                                 ),
                               ],
                             ),
@@ -411,14 +419,37 @@ class ViaticosAdminView extends ConsumerWidget {
         return;
       }
 
-      await ref.read(adminRepositoryProvider).markViaticoPaid(v.id, montoTotal);
-      if (context.mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(
-            content: Text('✓ Viático marcado como pagado. El conductor lo verá en verde.'),
-            backgroundColor: Colors.green,
-          ),
-        );
+      if (montoTotal <= 0) {
+        if (context.mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(
+              content: Text('El monto calculado del viático es \$0. No se puede marcar como pagado.'),
+              backgroundColor: Colors.redAccent,
+            ),
+          );
+        }
+        return;
+      }
+
+      try {
+        await ref.read(adminRepositoryProvider).markViaticoPaid(v.id, montoTotal);
+        if (context.mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(
+              content: Text('✓ Viático marcado como pagado. El conductor lo verá en verde.'),
+              backgroundColor: Colors.green,
+            ),
+          );
+        }
+      } catch (e) {
+        if (context.mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(
+              content: Text('Error al registrar pago de viático: $e'),
+              backgroundColor: Colors.redAccent,
+            ),
+          );
+        }
       }
     }
   }

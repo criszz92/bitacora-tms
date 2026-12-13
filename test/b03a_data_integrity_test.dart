@@ -427,12 +427,16 @@ void main() {
       final tramosAfter = List<Map<String, dynamic>>.from(tripAfter1['tramos'] as List);
       expect(tramosAfter.every((t) => t['estado'] == 'completado'), isTrue);
 
-      // Segunda invocación (idempotencia): NO vuelve a incrementar currentOdometer
-      await repo.endTripWithGuide(
-        trip.id,
-        'GUIA-1001',
-        totalKm: 350.0,
-        vehicleId: 'JH-BZ-64',
+      // Segunda invocación sobre viaje ya Finalizado (ARQ-001 + idempotencia):
+      // aborta con StateError y NO vuelve a incrementar currentOdometer
+      await expectLater(
+        () => repo.endTripWithGuide(
+          trip.id,
+          'GUIA-1001',
+          totalKm: 350.0,
+          vehicleId: 'JH-BZ-64',
+        ),
+        throwsStateError,
       );
 
       final vehAfter2 = (await db.collection('vehiculos').doc('VEH-1').get()).data()!;

@@ -52,12 +52,21 @@ class TripModel {
   final bool requiereConfirmacionCambio;
   final DateTime? cambioConfirmadoAt;
   final List<Map<String, dynamic>>? tramosRelevo;
+  final List<String> participantesUids;
+  final DateTime? relevoInicioAt;
+  final String? motivoCancelacion;
   final double? pesoCargaTon;
   final bool odometerApplied;
   final double? odometerKmApplied;
 
   static const Set<String> estadosRealizados = {
     'Finalizado',
+    'Liquidada',
+    'Facturada',
+    'Pagada',
+  };
+
+  static const Set<String> estadosInmutables = {
     'Liquidada',
     'Facturada',
     'Pagada',
@@ -71,6 +80,7 @@ class TripModel {
   bool get isOperativo => tipoMovimiento == 'operativo';
   bool get isRealizadoOperativo =>
       isOperativo && estadosRealizados.contains(status);
+  bool get isBloqueadoPorLiquidacion => estadosInmutables.contains(status);
   bool get isRetiroAnticipado => tipoMovimiento == 'retiro_anticipado';
   bool get isMantenimiento => tipoMovimiento == 'traslado_mantenimiento';
   bool get generaGanancia => isOperativo;
@@ -183,6 +193,9 @@ class TripModel {
     this.requiereConfirmacionCambio = false,
     this.cambioConfirmadoAt,
     this.tramosRelevo,
+    this.participantesUids = const [],
+    this.relevoInicioAt,
+    this.motivoCancelacion,
     this.pesoCargaTon,
     this.odometerApplied = false,
     this.odometerKmApplied,
@@ -237,6 +250,9 @@ class TripModel {
       'requiereConfirmacionCambio': requiereConfirmacionCambio,
       if (cambioConfirmadoAt != null) 'cambioConfirmadoAt': cambioConfirmadoAt!.toIso8601String(),
       if (tramosRelevo != null) 'tramosRelevo': tramosRelevo,
+      'participantesUids': participantesUids,
+      if (relevoInicioAt != null) 'relevoInicioAt': serializeStartDate(relevoInicioAt!),
+      if (motivoCancelacion != null) 'motivoCancelacion': motivoCancelacion,
       if (pesoCargaTon != null) 'pesoCargaTon': pesoCargaTon,
       'odometerApplied': odometerApplied,
       if (odometerKmApplied != null) 'odometerKmApplied': odometerKmApplied,
@@ -301,6 +317,14 @@ class TripModel {
               (map['tramosRelevo'] as List).whereType<Map>().map((m) => Map<String, dynamic>.from(m)),
             )
           : null,
+      participantesUids: map['participantesUids'] is List
+          ? (map['participantesUids'] as List)
+              .map((e) => e?.toString().trim() ?? '')
+              .where((s) => s.isNotEmpty)
+              .toList()
+          : const [],
+      relevoInicioAt: TmsBackbone.parseNullableDate(map['relevoInicioAt']),
+      motivoCancelacion: map['motivoCancelacion'] as String?,
       pesoCargaTon: (map['pesoCargaTon'] as num?)?.toDouble(),
       odometerApplied: map['odometerApplied'] as bool? ?? false,
       odometerKmApplied: (map['odometerKmApplied'] as num?)?.toDouble(),
@@ -351,6 +375,9 @@ class TripModel {
     bool? requiereConfirmacionCambio,
     DateTime? cambioConfirmadoAt,
     List<Map<String, dynamic>>? tramosRelevo,
+    List<String>? participantesUids,
+    DateTime? relevoInicioAt,
+    String? motivoCancelacion,
     double? pesoCargaTon,
     bool? odometerApplied,
     double? odometerKmApplied,
@@ -404,6 +431,9 @@ class TripModel {
       requiereConfirmacionCambio: requiereConfirmacionCambio ?? this.requiereConfirmacionCambio,
       cambioConfirmadoAt: cambioConfirmadoAt ?? this.cambioConfirmadoAt,
       tramosRelevo: tramosRelevo ?? this.tramosRelevo,
+      participantesUids: participantesUids ?? this.participantesUids,
+      relevoInicioAt: relevoInicioAt ?? this.relevoInicioAt,
+      motivoCancelacion: motivoCancelacion ?? this.motivoCancelacion,
       pesoCargaTon: pesoCargaTon ?? this.pesoCargaTon,
       odometerApplied: odometerApplied ?? this.odometerApplied,
       odometerKmApplied: odometerKmApplied ?? this.odometerKmApplied,
