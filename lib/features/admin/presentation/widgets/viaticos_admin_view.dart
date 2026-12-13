@@ -7,6 +7,7 @@ import '../../../trips/presentation/providers/trip_provider.dart';
 import '../../../auth/domain/models/user_model.dart';
 import '../../../../core/utils/tms_backbone.dart';
 import '../../../../core/utils/app_logger.dart';
+import '../../../../core/utils/number_utils.dart';
 import 'package:bitacora/core/theme/app_theme.dart';
 import 'admin_responsive_header.dart';
 
@@ -477,7 +478,7 @@ class ViaticosAdminView extends ConsumerWidget {
                   fillColor: Colors.black26,
                 ),
                 validator: (v) {
-                  if (v == null || double.tryParse(v.replaceAll(',', '.').trim()) == null) {
+                  if (v == null || NumberUtils.parseClDecimal(v) == null) {
                     return 'Ingresa un valor numérico válido';
                   }
                   return null;
@@ -495,7 +496,7 @@ class ViaticosAdminView extends ConsumerWidget {
             style: ElevatedButton.styleFrom(backgroundColor: Colors.white, foregroundColor: Colors.black),
             onPressed: () async {
               if (!formKey.currentState!.validate()) return;
-              final km = double.tryParse(kmCtrl.text.replaceAll(',', '.').trim()) ?? 0.0;
+              final km = NumberUtils.parseClDecimal(kmCtrl.text) ?? 0.0;
               await ref.read(tripRepositoryProvider).updateTripDetails(
                 t.id,
                 totalKm: km,

@@ -992,7 +992,7 @@ class KpiDashboardView extends ConsumerWidget {
                     }
                     return;
                   }
-                  final expense = ExpenseModel(id: '', idEmpresa: idEmpresa, idChofer: profile?.uid ?? 'ADMIN', idJornada: 'ADMIN', amount: NumberUtils.tryParseDouble(montoCtrl.text) ?? 0, type: type, litros: NumberUtils.tryParseDouble(litrosCtrl.text), date: selectedDate, description: descCtrl.text, status: 'Pagado', vehicleId: selectedVehicle, tripId: selectedTripId, isExento: isExento);
+                  final expense = ExpenseModel(id: '', idEmpresa: idEmpresa, idChofer: profile?.uid ?? 'ADMIN', idJornada: 'ADMIN', amount: NumberUtils.parseClpInt(montoCtrl.text)?.toDouble() ?? 0, type: type, litros: NumberUtils.parseClDecimal(litrosCtrl.text), date: selectedDate, description: descCtrl.text, status: 'Pagado', vehicleId: selectedVehicle, tripId: selectedTripId, isExento: isExento);
                   await ref.read(adminRepositoryProvider).saveExpense(expense);
                   if (ctx.mounted) Navigator.pop(ctx);
               }, style: ElevatedButton.styleFrom(backgroundColor: Colors.white, foregroundColor: Colors.black, shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)), padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 16)), child: const Text('Guardar')),
@@ -1107,14 +1107,14 @@ class KpiDashboardView extends ConsumerWidget {
                     cargoType: 'Carga General',
                     client: clientCtrl.text,
                     mandante: clientCtrl.text,
-                    value: NumberUtils.tryParseDouble(valueCtrl.text) ?? 0.0,
+                    value: NumberUtils.parseClpInt(valueCtrl.text)?.toDouble() ?? 0.0,
                     billingType: 'OT',
-                    extraCostos: NumberUtils.tryParseDouble(extraCtrl.text) ?? 0.0,
-                    sobreEstadia: NumberUtils.tryParseDouble(sobreEstadiaCtrl.text) ?? 0.0,
+                    extraCostos: NumberUtils.parseClpInt(extraCtrl.text)?.toDouble() ?? 0.0,
+                    sobreEstadia: NumberUtils.parseClpInt(sobreEstadiaCtrl.text)?.toDouble() ?? 0.0,
                     containerNumber: containerCtrl.text,
                     guideNumber: guideCtrl.text,
                     vehicleId: selectedVehicle,
-                    totalKm: NumberUtils.tryParseDouble(kmCtrl.text) ?? 0.0,
+                    totalKm: NumberUtils.parseClDecimal(kmCtrl.text) ?? 0.0,
                     comments: 'Registrado manualmente por ADMIN',
                   );
                   await ref.read(adminRepositoryProvider).saveTrip(newTrip);
@@ -1230,7 +1230,7 @@ class KpiDashboardView extends ConsumerWidget {
                               origin: originCtrl.text,
                               client: clientCtrl.text,
                               destination: destCtrl.text,
-                              enteredValue: NumberUtils.tryParseDouble(valueCtrl.text) ?? 0,
+                              enteredValue: NumberUtils.parseClpInt(valueCtrl.text)?.toDouble() ?? 0,
                             );
                             final suggested = baseline.getSuggestedTariff(
                               origin: originCtrl.text,
@@ -1526,14 +1526,15 @@ class KpiDashboardView extends ConsumerWidget {
               ElevatedButton(onPressed: () async {
                 try {
                   final map = (t as dynamic).toMap();
+                  map['startDate'] = TripModel.serializeStartDate(t.startDate);
                   map['origin'] = originCtrl.text; map['destination'] = destCtrl.text; map['client'] = clientCtrl.text;
-                  map['value'] = NumberUtils.tryParseDouble(valueCtrl.text) ?? 0.0; 
-                  map['extraCostos'] = NumberUtils.tryParseDouble(extraCtrl.text) ?? 0.0;
-                  map['sobreEstadia'] = NumberUtils.tryParseDouble(sobreEstadiaCtrl.text) ?? 0.0;
+                  map['value'] = NumberUtils.parseClpInt(valueCtrl.text)?.toDouble() ?? 0.0; 
+                  map['extraCostos'] = NumberUtils.parseClpInt(extraCtrl.text)?.toDouble() ?? 0.0;
+                  map['sobreEstadia'] = NumberUtils.parseClpInt(sobreEstadiaCtrl.text)?.toDouble() ?? 0.0;
                   map['containerNumber'] = containerCtrl.text;
                   map['guideNumber'] = guideCtrl.text; 
                   map['vehicleId'] = selectedVehicle;
-                  map['totalKm'] = NumberUtils.tryParseDouble(kmCtrl.text) ?? 0.0;
+                  map['totalKm'] = NumberUtils.parseClDecimal(kmCtrl.text) ?? 0.0;
                   await ref.read(adminRepositoryProvider).updateTripMap(t.id, map);
                   if (ctx.mounted) Navigator.pop(ctx);
                 } catch (e) {
@@ -1670,14 +1671,14 @@ class KpiDashboardView extends ConsumerWidget {
               const SizedBox(width: 12),
               ElevatedButton(onPressed: () async {
                 final updated = e.copyWith(
-                  amount: NumberUtils.tryParseDouble(montoCtrl.text) ?? 0,
+                  amount: NumberUtils.parseClpInt(montoCtrl.text)?.toDouble() ?? 0,
                   type: type,
                   description: descCtrl.text,
                   vehicleId: selectedVehicle,
                   clearVehicleId: selectedVehicle == null,
                   tripId: selectedTripId,
                   clearTripId: selectedTripId == null,
-                  litros: NumberUtils.tryParseDouble(litrosCtrl.text),
+                  litros: NumberUtils.parseClDecimal(litrosCtrl.text),
                   date: selectedDate,
                   isExento: isExento,
                 );

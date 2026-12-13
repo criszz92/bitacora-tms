@@ -52,7 +52,7 @@ class CierreMensualModel {
     this.viajesCount = 0,
   });
 
-  Map<String, dynamic> toMap() {
+  Map<String, dynamic> toMap({bool useServerTimestamp = false}) {
     return {
       'idEmpresa': idEmpresa,
       'monthKey': monthKey,
@@ -62,7 +62,9 @@ class CierreMensualModel {
       'remanenteAnterior': remanenteAnterior,
       'nuevoRemanenteFavor': nuevoRemanenteFavor,
       'ppm': ppm,
-      'updatedAt': updatedAt.toIso8601String(),
+      'updatedAt': useServerTimestamp
+          ? FieldValue.serverTimestamp()
+          : updatedAt.toIso8601String(),
       'ingresosNetos': ingresosNetos,
       'gastosNetos': gastosNetos,
       'costosPersonal': costosPersonal,
@@ -631,7 +633,10 @@ class CierreMensualService {
       final mEnd = DateTime(mStart.year, mStart.month + 1, 1);
 
       final mTrips = allTrips
-          .where((t) => !t.startDate.isBefore(mStart) && t.startDate.isBefore(mEnd))
+          .where((t) =>
+              !t.startDate.isBefore(mStart) &&
+              t.startDate.isBefore(mEnd) &&
+              TripModel.estadosRealizados.contains(t.status))
           .toList();
       final mExpenses = allExpenses
           .where((e) => !e.date.isBefore(mStart) && e.date.isBefore(mEnd))
@@ -672,7 +677,7 @@ class CierreMensualService {
           totalF29Pagar: summary['totalF29Pagar'] ?? 0.0,
           flujoCajaReal: summary['flujoCajaReal'] ?? 0.0,
           flujoCajaSinIva: summary['flujoCajaSinIva'] ?? 0.0,
-          viajesCount: mTrips.length,
+          viajesCount: mTrips.where((t) => t.isRealizadoOperativo).length,
         ),
       );
 
@@ -765,7 +770,7 @@ class CierreMensualService {
     final ops = <void Function(WriteBatch batch)>[];
     for (final c in cierres) {
       final ref = _db.collection('cierres_mensuales').doc(docIdFor(idEmpresa, c.monthKey));
-      ops.add((batch) => batch.set(ref, c.toMap()));
+      ops.add((batch) => batch.set(ref, c.toMap(useServerTimestamp: true)));
     }
 
     if (markMigratedConfig) {

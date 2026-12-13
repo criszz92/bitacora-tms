@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:intl/intl.dart';
+import '../../../../core/utils/number_utils.dart';
 import '../../../admin/domain/services/modogps_service.dart';
 import '../../../trips/domain/models/shift_model.dart';
 import '../../../trips/domain/models/trip_model.dart';
@@ -78,7 +79,7 @@ class EndShiftDialogState extends ConsumerState<EndShiftDialog> {
   @override
   Widget build(BuildContext context) {
     final tripsKm = widget.completedTrips.fold(0.0, (acc, t) => acc + (t.totalKm ?? 0.0));
-    final enteredOdo = int.tryParse(_ctrl.text.trim());
+    final enteredOdo = NumberUtils.parseClpInt(_ctrl.text);
     final bool hasValidOdo = enteredOdo != null && enteredOdo >= widget.shift.startOdometer;
     
     final int deltaOdo = hasValidOdo ? (enteredOdo - widget.shift.startOdometer) : 0;

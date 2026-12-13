@@ -432,9 +432,11 @@ class AdminRepository {
         }
       }
 
-      // 2. Guardar liquidación
+      // 2. Guardar liquidación con marca de auditoría de servidor (SEC-032)
       final liqRef = _db.collection('liquidaciones').doc(liq.id);
-      transaction.set(liqRef, liq.toMap());
+      final liqPayload = liq.toMap();
+      liqPayload['createdAtServer'] = FieldValue.serverTimestamp();
+      transaction.set(liqRef, liqPayload);
 
       // 3. Actualizar estado de los viajes a 'Liquidada'
       for (final tripId in liq.tripIds) {
@@ -472,6 +474,7 @@ class AdminRepository {
     batch.update(_db.collection('liquidaciones').doc(liqId), {
       'estado': 'facturada',
       'nroFactura': nroFactura,
+      'updatedAt': FieldValue.serverTimestamp(),
     });
 
     for (final tripId in tripIds) {
@@ -644,10 +647,12 @@ class AdminRepository {
 
   /// Guarda o actualiza la configuración de la empresa.
   Future<void> updateCompanyConfig(CompanyConfigModel config) async {
+    final payload = config.toMap();
+    payload['updatedAt'] = FieldValue.serverTimestamp();
     await _db
         .collection('configuraciones_empresa')
         .doc(config.idEmpresa)
-        .set(config.toMap(), SetOptions(merge: true));
+        .set(payload, SetOptions(merge: true));
   }
 
   /// Sincroniza el historial de UTM en la configuración de la empresa.
@@ -663,10 +668,19 @@ class AdminRepository {
         currentMap[key] = value;
       });
       
-      await docRef.update({'utmHistory': currentMap});
+      await docRef.update({
+        'utmHistory': currentMap,
+        'utmUpdatedAt': FieldValue.serverTimestamp(),
+      });
     } else {
       // Si no existe el doc, lo creamos solo con el historial (fallback raro)
-      await docRef.set({'utmHistory': newHistory}, SetOptions(merge: true));
+      await docRef.set(
+        {
+          'utmHistory': newHistory,
+          'utmUpdatedAt': FieldValue.serverTimestamp(),
+        },
+        SetOptions(merge: true),
+      );
     }
   }
 
@@ -717,7 +731,9 @@ class AdminRepository {
         numeroCotizacion: assignedNum,
       );
 
-      transaction.set(docRef, updatedCotizacion.toMap());
+      final cotPayload = updatedCotizacion.toMap();
+      cotPayload['createdAt'] = FieldValue.serverTimestamp();
+      transaction.set(docRef, cotPayload);
     });
 
     return cotizacion.copyWith(id: docRef.id, numeroCotizacion: assignedNum);
@@ -743,17 +759,24 @@ class AdminRepository {
       updatedData['numeroCotizacion'] = data['numeroCotizacion'];
       updatedData['creadoPor'] = data['creadoPor'];
       updatedData['idEmpresa'] = data['idEmpresa'];
+      updatedData['updatedAt'] = FieldValue.serverTimestamp();
       
       await docRef.update(updatedData);
     }
   }
 
   Future<void> softDeleteCotizacion(String id) async {
-    await _db.collection('cotizaciones').doc(id).update({'eliminada': true});
+    await _db.collection('cotizaciones').doc(id).update({
+      'eliminada': true,
+      'updatedAt': FieldValue.serverTimestamp(),
+    });
   }
 
   Future<void> updateCotizacionStatus(String id, String newStatus) async {
-    await _db.collection('cotizaciones').doc(id).update({'estado': newStatus});
+    await _db.collection('cotizaciones').doc(id).update({
+      'estado': newStatus,
+      'updatedAt': FieldValue.serverTimestamp(),
+    });
   }
 
   /// Escucha cotizaciones recientes acotadas a [limit] documentos (`PRF-012`).

@@ -204,9 +204,16 @@ class TmsBackbone {
   }
 
   /// Monto comisionable único de un viaje:
-  /// Solo viajes operativos; incluye valor base + extraCostos + sobreEstadia.
-  static double tripCommissionableAmount(TripModel trip) {
-    if (!trip.isOperativo) return 0.0;
+  /// Solo viajes operativos realizados (o preview de despacho si `includeUnfinishedPreview`);
+  /// incluye valor base + extraCostos + sobreEstadia.
+  static double tripCommissionableAmount(
+    TripModel trip, {
+    bool includeUnfinishedPreview = false,
+  }) {
+    final eligible = includeUnfinishedPreview
+        ? trip.isOperativo
+        : trip.isRealizadoOperativo;
+    if (!eligible) return 0.0;
     return trip.value + (trip.extraCostos ?? 0.0) + (trip.sobreEstadia ?? 0.0);
   }
 
@@ -244,7 +251,7 @@ class TmsBackbone {
 
     if (config.tipoViatico == 'POR_VIAJE') {
       for (final t in trips) {
-        if (t.isOperativo) {
+        if (t.isRealizadoOperativo) {
           final v = (t.totalKm ?? 0.0) >= threshold ? largo : local;
           perTrip[t.id] = v;
           total += v;
@@ -257,7 +264,7 @@ class TmsBackbone {
 
     final Map<String, List<TripModel>> tripsByDay = {};
     for (final t in trips) {
-      if (t.isOperativo) {
+      if (t.isRealizadoOperativo) {
         final dayKey = '${t.startDate.year}-${t.startDate.month}-${t.startDate.day}';
         tripsByDay.putIfAbsent(dayKey, () => []).add(t);
       } else {
@@ -333,8 +340,12 @@ class TmsBackbone {
     }
 
     // 4. Bonificación por excelencia (0 incidencias y >=15 viajes o >=10.000 km)
+    // Excluye viajes en curso, cancelados, borradores y programados.
     final driverTrips = trips
-        .where((t) => t.idChofer == idChofer && t.status != 'En Ruta' && inPeriod(t.startDate))
+        .where((t) =>
+            t.idChofer == idChofer &&
+            TripModel.estadosRealizados.contains(t.status) &&
+            inPeriod(t.startDate))
         .toList();
     final totalKm = driverTrips.fold<double>(0.0, (acc, t) => acc + (t.totalKm ?? 0.0));
     if (driverIncidencias.isEmpty && (driverTrips.length >= 15 || totalKm >= 10000.0)) {

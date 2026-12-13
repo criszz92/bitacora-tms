@@ -12,6 +12,7 @@ import '../../domain/services/route_tariff_baseline_service.dart';
 import '../../../auth/presentation/providers/auth_provider.dart';
 import '../providers/trip_draft_provider.dart';
 import '../../../../core/theme/app_theme.dart';
+import '../../../../core/utils/number_utils.dart';
 import '../../../driver/presentation/widgets/smart_unit_selector.dart';
 import '../../domain/models/vehicle_model.dart';
 
@@ -182,8 +183,8 @@ class _TripFormScreenState extends ConsumerState<TripFormScreen> {
       final isRetiro = _tipoMovimiento == 'retiro_anticipado';
       final isMantenimiento = _tipoMovimiento == 'traslado_mantenimiento';
 
-      // Parsea el valor eliminando separadores de miles (0 para movimientos no operativos)
-      final value = isOperativo ? (double.tryParse(_valueCtrl.text.replaceAll('.', '')) ?? 0.0) : 0.0;
+      // Parsea el valor CLP de forma estricta (0 para movimientos no operativos)
+      final value = isOperativo ? (NumberUtils.parseClpInt(_valueCtrl.text)?.toDouble() ?? 0.0) : 0.0;
       final client = isOperativo
           ? _clientCtrl.text.trim()
           : (_clientCtrl.text.trim().isNotEmpty
@@ -1017,7 +1018,7 @@ class _TripFormScreenState extends ConsumerState<TripFormScreen> {
     );
     final suggested = suggestedStats?.suggestedTariff;
 
-    final rawVal = double.tryParse(_valueCtrl.text.replaceAll('.', '')) ?? 0.0;
+    final rawVal = NumberUtils.parseClpInt(_valueCtrl.text)?.toDouble() ?? 0.0;
     final anomaly = rawVal > 0 
         ? RouteTariffBaselineService.evaluateTariff(
             mandante: _mandanteCtrl.text,
@@ -1158,6 +1159,7 @@ class _ThousandsSeparatorFormatter extends TextInputFormatter {
     if (newValue.text.isEmpty) return newValue;
 
     final digits = newValue.text.replaceAll('.', '');
+    if (!RegExp(r'^\d+$').hasMatch(digits)) return oldValue;
     final number = int.tryParse(digits);
     if (number == null) return oldValue;
 

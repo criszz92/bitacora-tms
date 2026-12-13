@@ -9,6 +9,7 @@ import '../../domain/services/fuzzy_search_service.dart';
 import '../../domain/services/container_validator.dart';
 import '../../../auth/presentation/providers/auth_provider.dart';
 import '../../../../core/theme/app_theme.dart';
+import '../../../../core/utils/number_utils.dart';
 
 /// Pantalla para registrar un viaje que el conductor olvidó ingresar en su momento.
 /// No requiere jornada activa y permite seleccionar la fecha manualmente.
@@ -93,7 +94,7 @@ class _RetroTripFormScreenState extends ConsumerState<RetroTripFormScreen> {
       final user = ref.read(currentUserProfileProvider).value;
       if (user == null) throw Exception('Sin sesión activa.');
 
-      final value = double.tryParse(_valueCtrl.text.replaceAll('.', '')) ?? 0.0;
+      final value = NumberUtils.parseClpInt(_valueCtrl.text)?.toDouble() ?? 0.0;
 
       final newTrip = TripModel(
         id: 'RETRO-${DateTime.now().millisecondsSinceEpoch}',
@@ -113,7 +114,7 @@ class _RetroTripFormScreenState extends ConsumerState<RetroTripFormScreen> {
         mandante: _mandanteCtrl.text.trim(),
         value: value,
         billingType: _isZiyu ? 'OS' : 'OT',
-        totalKm: double.tryParse(_kmCtrl.text.trim()),
+        totalKm: NumberUtils.parseClDecimal(_kmCtrl.text),
         vehicleId: _patenteCtrl.text.trim(),
         comments: 'Registro retroactivo',
       );
@@ -567,6 +568,7 @@ class _ThousandsSeparatorFormatter extends TextInputFormatter {
   TextEditingValue formatEditUpdate(TextEditingValue oldValue, TextEditingValue newValue) {
     if (newValue.text.isEmpty) return newValue;
     final digits = newValue.text.replaceAll('.', '');
+    if (!RegExp(r'^\d+$').hasMatch(digits)) return oldValue;
     final number = int.tryParse(digits);
     if (number == null) return oldValue;
     final formatted = _formatWithDots(number);

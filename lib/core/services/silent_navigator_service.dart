@@ -2,6 +2,7 @@ import 'dart:async';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:latlong2/latlong.dart';
+import '../../features/trips/domain/models/trip_milestone.dart';
 import '../../features/trips/domain/models/trip_model.dart';
 import '../../features/trips/presentation/providers/trip_provider.dart';
 import '../../features/admin/domain/services/modogps_service.dart';
@@ -166,8 +167,9 @@ class SilentNavigatorService {
     currentLeg['desnivelNegativoM'] = elevation['descentMeters'];
     updatedTramos[currentIdx] = currentLeg;
 
-    // Determinar siguiente hito operativo sugerido
-    String nuevoHito = trip.hitoActual ?? 'En Tránsito';
+    // Determinar siguiente hito operativo canónico (TripMilestone)
+    TripMilestone nextMilestone = TripMilestone.fromRaw(trip.hitoActual);
+    String? nextDestName;
 
     // Si hay un siguiente tramo en la misión, pasarlo a EN RUTA
     if (currentIdx + 1 < updatedTramos.length) {
@@ -175,21 +177,26 @@ class SilentNavigatorService {
       nextLeg['estado'] = 'en_ruta';
       nextLeg['horaInicio'] = nowStr;
       updatedTramos[currentIdx + 1] = nextLeg;
+      nextDestName = nextLeg['destino']?.toString();
 
       if (currentLeg['tipo'] == 'posicionamiento_vacio') {
-        nuevoHito = 'En Planta / Esperando Carga';
+        nextMilestone = TripMilestone.enFaenaCarga;
       } else {
-        nuevoHito = 'En Ruta a ${nextLeg['destino']}';
+        nextMilestone = TripMilestone.enRutaDestino;
       }
     } else {
       // Era el último tramo de la misión
-      nuevoHito = 'En Destino Final / Puerto';
+      nextMilestone = TripMilestone.enDestinoDescarga;
     }
+
+    final canonicalHito = nextMilestone.persistedValue;
 
     // Registrar hito en el historial del viaje
     final hitos = List<Map<String, dynamic>>.from(trip.hitos ?? []);
     hitos.add({
-      'hito': nuevoHito,
+      'nombre': canonicalHito,
+      'hito': canonicalHito,
+      if (nextDestName != null && nextDestName.trim().isNotEmpty) 'destino': nextDestName.trim(),
       'timestamp': nowStr,
       'origen': 'navegador_silencioso_confirmado',
       'tramoId': tramoId,
@@ -198,7 +205,7 @@ class SilentNavigatorService {
     // Actualizar en Firestore
     await _firestore.collection('viajes').doc(trip.id).update({
       'tramos': updatedTramos,
-      'hitoActual': nuevoHito,
+      'hitoActual': canonicalHito,
       'hitos': hitos,
     });
 

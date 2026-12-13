@@ -53,8 +53,24 @@ class TripModel {
   final DateTime? cambioConfirmadoAt;
   final List<Map<String, dynamic>>? tramosRelevo;
   final double? pesoCargaTon;
+  final bool odometerApplied;
+  final double? odometerKmApplied;
+
+  static const Set<String> estadosRealizados = {
+    'Finalizado',
+    'Liquidada',
+    'Facturada',
+    'Pagada',
+  };
+
+  /// Serializa `startDate` siempre como ISO-8601 local (sin sufijo `Z`),
+  /// compatible con queries de rango mensuales `"YYYY-MM-01T00:00:00.000"` e índices compuestos.
+  static String serializeStartDate(DateTime dt) =>
+      (dt.isUtc ? dt.toLocal() : dt).toIso8601String();
 
   bool get isOperativo => tipoMovimiento == 'operativo';
+  bool get isRealizadoOperativo =>
+      isOperativo && estadosRealizados.contains(status);
   bool get isRetiroAnticipado => tipoMovimiento == 'retiro_anticipado';
   bool get isMantenimiento => tipoMovimiento == 'traslado_mantenimiento';
   bool get generaGanancia => isOperativo;
@@ -168,6 +184,8 @@ class TripModel {
     this.cambioConfirmadoAt,
     this.tramosRelevo,
     this.pesoCargaTon,
+    this.odometerApplied = false,
+    this.odometerKmApplied,
   });
 
   Map<String, dynamic> toMap() {
@@ -178,7 +196,7 @@ class TripModel {
       'origin': origin,
       'destination': destination,
       'status': status,
-      'startDate': startDate.toIso8601String(),
+      'startDate': serializeStartDate(startDate),
       'endDate': endDate?.toIso8601String(),
       'cargoType': cargoType,
       'containerNumber': containerNumber,
@@ -220,6 +238,8 @@ class TripModel {
       if (cambioConfirmadoAt != null) 'cambioConfirmadoAt': cambioConfirmadoAt!.toIso8601String(),
       if (tramosRelevo != null) 'tramosRelevo': tramosRelevo,
       if (pesoCargaTon != null) 'pesoCargaTon': pesoCargaTon,
+      'odometerApplied': odometerApplied,
+      if (odometerKmApplied != null) 'odometerKmApplied': odometerKmApplied,
     };
   }
 
@@ -248,7 +268,7 @@ class TripModel {
       extraCostos: map['extraCostos']?.toDouble(),
       sobreEstadia: map['sobreEstadia']?.toDouble(),
       kmEditadoPor: map['kmEditadoPor'],
-      kmEditadoEn: map['kmEditadoEn'] != null ? DateTime.parse(map['kmEditadoEn']) : null,
+      kmEditadoEn: TmsBackbone.parseNullableDate(map['kmEditadoEn']),
       hitoActual: map['hitoActual'],
       hitos: map['hitos'] != null ? List<Map<String, dynamic>>.from(map['hitos']) : null,
       tipoMovimiento: map['tipoMovimiento'] ?? 'operativo',
@@ -282,6 +302,8 @@ class TripModel {
             )
           : null,
       pesoCargaTon: (map['pesoCargaTon'] as num?)?.toDouble(),
+      odometerApplied: map['odometerApplied'] as bool? ?? false,
+      odometerKmApplied: (map['odometerKmApplied'] as num?)?.toDouble(),
     );
   }
 
@@ -330,6 +352,8 @@ class TripModel {
     DateTime? cambioConfirmadoAt,
     List<Map<String, dynamic>>? tramosRelevo,
     double? pesoCargaTon,
+    bool? odometerApplied,
+    double? odometerKmApplied,
   }) {
     return TripModel(
       id: id ?? this.id,
@@ -381,6 +405,8 @@ class TripModel {
       cambioConfirmadoAt: cambioConfirmadoAt ?? this.cambioConfirmadoAt,
       tramosRelevo: tramosRelevo ?? this.tramosRelevo,
       pesoCargaTon: pesoCargaTon ?? this.pesoCargaTon,
+      odometerApplied: odometerApplied ?? this.odometerApplied,
+      odometerKmApplied: odometerKmApplied ?? this.odometerKmApplied,
     );
   }
 }

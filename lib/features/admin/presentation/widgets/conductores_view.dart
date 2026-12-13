@@ -10,6 +10,7 @@ import '../../../trips/domain/models/vehicle_model.dart';
 import '../../domain/models/company_config_model.dart';
 import '../../../auth/presentation/providers/auth_provider.dart';
 import 'package:bitacora/core/theme/app_theme.dart';
+import 'package:bitacora/core/utils/number_utils.dart';
 import 'commission_rule_banner.dart';
 
 class ConductoresView extends ConsumerStatefulWidget {
@@ -975,7 +976,7 @@ class _DriverEditFormState extends State<_DriverEditForm> {
           Builder(
             builder: (context) {
               final globalPct = widget.config?.porcentajeComision ?? 0.0;
-              final customPct = double.tryParse(_comisionPersonalizadaController.text.replaceAll(',', '.'));
+              final customPct = NumberUtils.parseClDecimal(_comisionPersonalizadaController.text);
               final preview = switch (_tipoComision) {
                 'sin_comision' => 'Regla activa hoy: 0% (Sin comisión · Sueldo fijo)',
                 'porcentaje_personalizado' =>
@@ -1103,12 +1104,12 @@ class _DriverEditFormState extends State<_DriverEditForm> {
         rol: widget.chofer.rol,
         rut: _rutController.text,
         licencias: _selectedLicenses,
-        sueldoBase: double.tryParse(_sueldoController.text),
+        sueldoBase: NumberUtils.parseClpInt(_sueldoController.text)?.toDouble(),
         tipoContrato: _tipoContrato,
-        montoViaticoLocal: double.tryParse(_viaticoLocalController.text),
-        montoViaticoLargo: double.tryParse(_viaticoLargoController.text),
-        tasaAFP: double.tryParse(_tasaAFPController.text),
-        tasaSalud: double.tryParse(_tasaSaludController.text),
+        montoViaticoLocal: NumberUtils.parseClpInt(_viaticoLocalController.text)?.toDouble(),
+        montoViaticoLargo: NumberUtils.parseClpInt(_viaticoLargoController.text)?.toDouble(),
+        tasaAFP: NumberUtils.parseClDecimal(_tasaAFPController.text),
+        tasaSalud: NumberUtils.parseClDecimal(_tasaSaludController.text),
         baseImponible: _baseImponible,
         empresaAsumeLeyes: _empresaAsumeLeyes,
         configuracionPagos: _toggles,
@@ -1125,7 +1126,7 @@ class _DriverEditFormState extends State<_DriverEditForm> {
             : (_motivoAusenciaController.text.trim().isEmpty ? null : _motivoAusenciaController.text.trim()),
         tipoComision: _tipoComision,
         porcentajeComisionPersonalizado: _tipoComision == 'porcentaje_personalizado'
-            ? double.tryParse(_comisionPersonalizadaController.text.replaceAll(',', '.'))
+            ? NumberUtils.parseClDecimal(_comisionPersonalizadaController.text)
             : null,
       );
       widget.onSaved(updated);

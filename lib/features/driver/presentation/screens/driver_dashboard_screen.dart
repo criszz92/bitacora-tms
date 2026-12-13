@@ -9,6 +9,7 @@ import '../../domain/services/cabin_routing_service.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import '../../../trips/presentation/providers/trip_provider.dart';
+import '../../../trips/domain/models/trip_milestone.dart';
 import '../../../trips/domain/models/trip_model.dart';
 import '../../../trips/domain/models/shift_model.dart';
 import '../../../auth/presentation/providers/auth_provider.dart';
@@ -2520,14 +2521,16 @@ class _DriverDashboardScreenState extends ConsumerState<DriverDashboardScreen> {
             // Hito Operativo Actual y Avance Rápido (1 solo toque)
             Builder(
               builder: (context) {
-                final normalizedHito = CabinMissionSegments.normalizeHitoLabel(trip.hitoActual);
-                final hitoLow = normalizedHito.toLowerCase();
-                final isInitialStage =
-                    hitoLow == 'inicio' || hitoLow.contains('en ruta a origen') || hitoLow.contains('tránsito inicial');
+                final currentMilestone = TripMilestone.fromRaw(trip.hitoActual);
+                final normalizedHito = currentMilestone.label;
+                final isInitialStage = currentMilestone == TripMilestone.asignado ||
+                    currentMilestone == TripMilestone.enRutaOrigen;
                 final gpsUnitNow = ref.watch(singleVehicleGpsProvider(targetPlate)).value;
                 final alreadyInsideLoadingPlant = isInitialStage &&
                     CabinMissionSegments.geofenceMatchesTarget(gpsUnitNow?.currentGeofence, trip.client);
-                final effectiveNextHito = alreadyInsideLoadingPlant ? 'En Planta / Carga' : nextHito;
+                final effectiveNextHito = alreadyInsideLoadingPlant
+                    ? TripMilestone.enFaenaCarga.persistedValue
+                    : nextHito;
 
                 return Container(
                   padding: const EdgeInsets.all(10),
@@ -2569,7 +2572,7 @@ class _DriverDashboardScreenState extends ConsumerState<DriverDashboardScreen> {
                               onPressed: () async {
                                 final liveTrip = ref.read(activeTripProvider(trip.id)) ?? trip;
                                 final dynamicNext = alreadyInsideLoadingPlant
-                                    ? 'En Planta / Carga'
+                                    ? TripMilestone.enFaenaCarga.persistedValue
                                     : _getNextHito(liveTrip.hitoActual);
                                 await ref.read(tripRepositoryProvider).registrarHito(liveTrip.id, dynamicNext);
                                 if (context.mounted) {
@@ -2590,7 +2593,7 @@ class _DriverDashboardScreenState extends ConsumerState<DriverDashboardScreen> {
                               ),
                               label: Text(
                                 alreadyInsideLoadingPlant
-                                    ? 'Confirmar: En Planta / Carga'
+                                    ? 'Confirmar: ${TripMilestone.enFaenaCarga.label}'
                                     : 'Avanzar: $effectiveNextHito',
                                 style: const TextStyle(fontSize: 11.5, fontWeight: FontWeight.bold),
                                 overflow: TextOverflow.ellipsis,
@@ -2632,7 +2635,7 @@ class _DriverDashboardScreenState extends ConsumerState<DriverDashboardScreen> {
                     child: Builder(
                       builder: (context) {
                         final isAtDestination =
-                            (trip.hitoActual ?? '').toLowerCase().contains('en destino');
+                            TripMilestone.fromRaw(trip.hitoActual).shouldHighlightFinish;
                         return Container(
                           height: 48,
                           decoration: BoxDecoration(
@@ -2881,37 +2884,52 @@ class _DriverDashboardScreenState extends ConsumerState<DriverDashboardScreen> {
   }
 
   String _getNextHito(String? current) {
-    if (current == null || current.trim().isEmpty || current.toLowerCase() == 'inicio') {
-      return 'En Tránsito a Carga';
-    }
-    final c = current.toLowerCase();
-    if (c.contains('base') || c.contains('inicial') || c.contains('tránsito a puerto') || c.contains('tránsito a carga')) {
-      return 'En Faena (Carga / Retiro)';
-    } else if (c.contains('faena') || c.contains('antepuerto') || c.contains('retiro') || c.contains('puerto')) {
-      return 'En Ruta a Destino';
-    } else if (c.contains('ruta a destino') || c.contains('tránsito a cliente') || c.contains('cliente 1')) {
-      return 'Llegada a Destino (Descarga)';
-    } else if (c.contains('llegada') || c.contains('destino') || c.contains('descarga') || c.contains('devolución')) {
-      return 'Retorno a Base / Cierre';
-    }
-    return 'En Tránsito a Carga';
+    final currentMilestone = TripMilestone.fromRaw(current);
+    return (currentMilestone.next ?? currentMilestone).persistedValue;
   }
 
   Future<void> _showChangeHitoModal(BuildContext context, WidgetRef ref, TripModel trip) async {
+    final currentMilestone = TripMilestone.fromRaw(trip.hitoActual);
     final macroHitos = [
-      {'nombre': 'En Tránsito Inicial / A Carga', 'icon': Icons.directions_bus_outlined, 'desc': 'Traslado inicial hacia punto de retiro o faena'},
-      {'nombre': 'En Faena / Carga / Operación', 'icon': Icons.storefront_outlined, 'desc': 'En cliente o terminal cargando o realizando faena'},
-      {'nombre': 'En Ruta a Destino', 'icon': Icons.route_outlined, 'desc': 'Viaje por carretera con carga hacia destino final'},
-      {'nombre': 'Llegada a Destino (Descarga)', 'icon': Icons.done_all_rounded, 'desc': 'En planta de descarga o entrega de contenedor'},
+      {
+        'milestone': TripMilestone.enRutaOrigen,
+        'nombre': TripMilestone.enRutaOrigen.persistedValue,
+        'icon': Icons.directions_bus_outlined,
+        'desc': 'Traslado inicial hacia punto de retiro o faena',
+      },
+      {
+        'milestone': TripMilestone.enFaenaCarga,
+        'nombre': TripMilestone.enFaenaCarga.persistedValue,
+        'icon': Icons.storefront_outlined,
+        'desc': 'En cliente o terminal cargando o realizando faena',
+      },
+      {
+        'milestone': TripMilestone.enRutaDestino,
+        'nombre': TripMilestone.enRutaDestino.persistedValue,
+        'icon': Icons.route_outlined,
+        'desc': 'Viaje por carretera con carga hacia destino final',
+      },
+      {
+        'milestone': TripMilestone.enDestinoDescarga,
+        'nombre': TripMilestone.enDestinoDescarga.persistedValue,
+        'icon': Icons.done_all_rounded,
+        'desc': 'En planta de descarga o entrega de contenedor',
+      },
+      {
+        'milestone': TripMilestone.retornoBase,
+        'nombre': TripMilestone.retornoBase.persistedValue,
+        'icon': Icons.home_rounded,
+        'desc': 'Regreso a base o cierre del ciclo de viaje',
+      },
     ];
 
     final hitosDetallados = [
-      {'nombre': 'En Base (Preparación)', 'icon': Icons.home_work_outlined},
-      {'nombre': 'En Antepuerto (Espera / Stacking)', 'icon': Icons.hourglass_top_rounded},
-      {'nombre': 'En Puerto / Depósito (Retiro de Vacío)', 'icon': Icons.archive_outlined},
-      {'nombre': 'En Cliente 2 (Consolidación / Punto Adicional)', 'icon': Icons.add_business_outlined},
-      {'nombre': 'En Puerto / Depósito (Entrega de Contenedor)', 'icon': Icons.unarchive_outlined},
-      {'nombre': 'Retorno a Base / Cierre de Ciclo', 'icon': Icons.home_rounded},
+      {'milestone': TripMilestone.asignado, 'nombre': 'En Base (Preparación)', 'icon': Icons.home_work_outlined},
+      {'milestone': TripMilestone.enFaenaCarga, 'nombre': 'En Antepuerto (Espera / Stacking)', 'icon': Icons.hourglass_top_rounded},
+      {'milestone': TripMilestone.enFaenaCarga, 'nombre': 'En Puerto / Depósito (Retiro de Vacío)', 'icon': Icons.archive_outlined},
+      {'milestone': TripMilestone.enFaenaCarga, 'nombre': 'En Cliente 2 (Consolidación / Punto Adicional)', 'icon': Icons.add_business_outlined},
+      {'milestone': TripMilestone.enDestinoDescarga, 'nombre': 'En Puerto / Depósito (Entrega de Contenedor)', 'icon': Icons.unarchive_outlined},
+      {'milestone': TripMilestone.retornoBase, 'nombre': 'Retorno a Base / Cierre de Ciclo', 'icon': Icons.home_rounded},
     ];
 
     await showModalBottomSheet(
@@ -2970,7 +2988,8 @@ class _DriverDashboardScreenState extends ConsumerState<DriverDashboardScreen> {
                   ),
                   const SizedBox(height: 6),
                   ...macroHitos.map((item) {
-                    final isSelected = trip.hitoActual == item['nombre'];
+                    final milestone = item['milestone'] as TripMilestone;
+                    final isSelected = currentMilestone == milestone;
                     return ListTile(
                       dense: true,
                       leading: Icon(item['icon'] as IconData, color: isSelected ? Colors.greenAccent : Colors.white70),
@@ -2989,7 +3008,7 @@ class _DriverDashboardScreenState extends ConsumerState<DriverDashboardScreen> {
                       trailing: isSelected ? const Icon(Icons.check_circle, color: Colors.greenAccent, size: 18) : null,
                       onTap: () async {
                         Navigator.pop(ctx);
-                        await ref.read(tripRepositoryProvider).registrarHito(trip.id, item['nombre'] as String);
+                        await ref.read(tripRepositoryProvider).registrarHito(trip.id, milestone.persistedValue);
                       },
                     );
                   }),
@@ -3000,7 +3019,8 @@ class _DriverDashboardScreenState extends ConsumerState<DriverDashboardScreen> {
                   ),
                   const SizedBox(height: 4),
                   ...hitosDetallados.map((item) {
-                    final isSelected = trip.hitoActual == item['nombre'];
+                    final milestone = item['milestone'] as TripMilestone;
+                    final isSelected = currentMilestone == milestone;
                     return ListTile(
                       dense: true,
                       leading: Icon(item['icon'] as IconData, size: 18, color: isSelected ? Colors.amber : Colors.white60),
@@ -3011,7 +3031,7 @@ class _DriverDashboardScreenState extends ConsumerState<DriverDashboardScreen> {
                       trailing: isSelected ? const Icon(Icons.check_circle, color: Colors.amber, size: 16) : null,
                       onTap: () async {
                         Navigator.pop(ctx);
-                        await ref.read(tripRepositoryProvider).registrarHito(trip.id, item['nombre'] as String);
+                        await ref.read(tripRepositoryProvider).registrarHito(trip.id, milestone.persistedValue);
                       },
                     );
                   }),

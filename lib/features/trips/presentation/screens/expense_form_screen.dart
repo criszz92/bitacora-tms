@@ -122,13 +122,13 @@ class _ExpenseFormScreenState extends ConsumerState<ExpenseFormScreen> {
         return;
       }
 
-      final amountValue = NumberUtils.tryParseDouble(_amountController.text) ?? 0.0;
-      final litrosValue = _isCombustible ? NumberUtils.tryParseDouble(_litrosController.text) : null;
+      final amountValue = NumberUtils.parseClpInt(_amountController.text)?.toDouble() ?? 0.0;
+      final litrosValue = _isCombustible ? NumberUtils.parseClDecimal(_litrosController.text) : null;
       final odoValue = (_isCombustible && _destinoCombustible == 'CAMION')
-          ? NumberUtils.tryParseDouble(_odometerController.text)
+          ? NumberUtils.parseClpInt(_odometerController.text)?.toDouble()
           : null;
       final horoValue = (_isCombustible && _destinoCombustible == 'AUXILIAR')
-          ? NumberUtils.tryParseDouble(_horometroController.text)
+          ? NumberUtils.parseClDecimal(_horometroController.text)
           : null;
 
       // Buscar el vehículo motorizado correspondiente y la rampla auxiliar si aplica
@@ -151,7 +151,7 @@ class _ExpenseFormScreenState extends ConsumerState<ExpenseFormScreen> {
       double intermediateLiters = 0.0;
       double? variacionComputadorPct;
       final computerL100km = _isCombustible
-          ? NumberUtils.tryParseDouble(_onboardComputerController.text)
+          ? NumberUtils.parseClDecimal(_onboardComputerController.text)
           : null;
 
       if (_isCombustible && _isFullTank && matchedVehicle != null) {
@@ -648,7 +648,7 @@ class _ExpenseFormScreenState extends ConsumerState<ExpenseFormScreen> {
                     if (value == null || value.isEmpty) {
                       return 'Por favor ingrese un monto';
                     }
-                    if (NumberUtils.tryParseDouble(value) == null) {
+                    if (NumberUtils.parseClpInt(value) == null) {
                       return 'Monto inválido';
                     }
                     return null;
@@ -687,7 +687,7 @@ class _ExpenseFormScreenState extends ConsumerState<ExpenseFormScreen> {
                       if (_isCombustible && (value == null || value.isEmpty)) {
                         return 'Ingrese litros';
                       }
-                      if (value != null && value.isNotEmpty && NumberUtils.tryParseDouble(value) == null) {
+                      if (value != null && value.isNotEmpty && NumberUtils.parseClDecimal(value) == null) {
                         return 'Formato inválido';
                       }
                       return null;

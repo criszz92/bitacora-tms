@@ -12,6 +12,7 @@ import 'package:latlong2/latlong.dart';
 import 'package:uuid/uuid.dart';
 import 'package:bitacora/core/theme/app_theme.dart';
 import '../../../../core/utils/chilean_financial_calculator.dart';
+import '../../../../core/utils/number_utils.dart';
 import '../../../auth/domain/models/user_model.dart';
 import '../../../auth/presentation/providers/auth_provider.dart';
 import '../../../trips/domain/models/shift_model.dart';
@@ -552,7 +553,7 @@ class _DispatchCentralViewState extends ConsumerState<DispatchCentralView> {
       guideNumber: _guideCtrl.text,
       tarifaFlete: _tarifaCtrl.text,
       pesoCargaTon: _pesoCargaCtrl.text,
-      fechaProgramadaIso: _hasCustomDate ? _fechaProgramada.toIso8601String() : null,
+      fechaProgramadaIso: _hasCustomDate ? TripModel.serializeStartDate(_fechaProgramada) : null,
       hasCustomDate: _hasCustomDate,
       selectedDriverId: _selectedDriverId,
       selectedTractorPlate: _selectedTractorPlate,
@@ -1255,6 +1256,7 @@ class _DispatchCentralViewState extends ConsumerState<DispatchCentralView> {
       config: safeConfig,
       driver: driver,
       tramoComisionFija: _tramoComisionFija,
+      includeUnfinishedPreview: true,
     );
 
     if (_tramoComisionFija != null && _tramoComisionFija! > 0) {
@@ -1295,7 +1297,7 @@ class _DispatchCentralViewState extends ConsumerState<DispatchCentralView> {
     final isFuture = _fechaProgramada.isAfter(DateTime.now().add(const Duration(minutes: 15)));
     if (selectedUnitStatus.isEnRuta && !isFuture) return false;
 
-    final tarifa = double.tryParse(_tarifaCtrl.text.replaceAll('.', '').replaceAll(',', '.')) ?? 0.0;
+    final tarifa = NumberUtils.parseClpInt(_tarifaCtrl.text)?.toDouble() ?? 0.0;
     if (tarifa <= 0) return false;
 
     if (_tipoOperacion == 'importacion') {
@@ -1316,7 +1318,7 @@ class _DispatchCentralViewState extends ConsumerState<DispatchCentralView> {
   }) async {
     setState(() => _isSubmitting = true);
     try {
-      final tarifa = double.tryParse(_tarifaCtrl.text.replaceAll('.', '').replaceAll(',', '.')) ?? 0.0;
+      final tarifa = NumberUtils.parseClpInt(_tarifaCtrl.text)?.toDouble() ?? 0.0;
       final preview = _computeCommissionPreview(tarifa: tarifa, config: config, driver: driver);
       final paradas = _paradaCtrls.map((c) => c.text.trim()).where((s) => s.isNotEmpty).toList();
       final docId = const Uuid().v4();
@@ -1350,7 +1352,7 @@ class _DispatchCentralViewState extends ConsumerState<DispatchCentralView> {
         comisionTipoAplicado: preview.tipo,
         comisionPorcentajeAplicado: preview.porcentaje,
         comisionMontoCalculado: preview.monto,
-        pesoCargaTon: double.tryParse(_pesoCargaCtrl.text.trim().replaceAll(',', '.')),
+        pesoCargaTon: NumberUtils.parseClDecimal(_pesoCargaCtrl.text),
       );
 
       await FirebaseFirestore.instance.collection('viajes').doc(docId).set(trip.toMap());
@@ -1863,7 +1865,7 @@ class _DispatchCentralViewState extends ConsumerState<DispatchCentralView> {
     required List<TripModel> trips,
     bool embeddedInScroll = false,
   }) {
-    final tarifa = double.tryParse(_tarifaCtrl.text.replaceAll('.', '').replaceAll(',', '.')) ?? 0.0;
+    final tarifa = NumberUtils.parseClpInt(_tarifaCtrl.text)?.toDouble() ?? 0.0;
     final preview = _computeCommissionPreview(
       tarifa: tarifa,
       config: config,
@@ -2346,7 +2348,7 @@ class _DispatchCentralViewState extends ConsumerState<DispatchCentralView> {
               final selectedTramo = selectedClient?.tramosContratados
                   .where((t) => t.id == _selectedTramoId)
                   .firstOrNull;
-              final pesoCarga = double.tryParse(_pesoCargaCtrl.text.trim().replaceAll(',', '.'));
+              final pesoCarga = NumberUtils.parseClDecimal(_pesoCargaCtrl.text);
 
               final compatWarning = VehicleSpecCatalog.evaluateTrailerCompatibilityWarning(
                 tipoOperacion: _tipoOperacion,
@@ -2620,15 +2622,15 @@ class _DispatchCentralViewState extends ConsumerState<DispatchCentralView> {
           const SizedBox(height: 12),
           Builder(
             builder: (context) {
-              final kmEst = double.tryParse(_kmEstimadosCtrl.text.replaceAll('.', '').replaceAll(',', '.')) ?? 0.0;
-              final peajes = double.tryParse(_peajesEstCtrl.text.replaceAll('.', '').replaceAll(',', '.')) ?? 0.0;
-              final dieselPrice = double.tryParse(_dieselRefCtrl.text.replaceAll('.', '').replaceAll(',', '.')) ??
+              final kmEst = NumberUtils.parseClDecimal(_kmEstimadosCtrl.text) ?? 0.0;
+              final peajes = NumberUtils.parseClpInt(_peajesEstCtrl.text)?.toDouble() ?? 0.0;
+              final dieselPrice = NumberUtils.parseClDecimal(_dieselRefCtrl.text) ??
                   (config?.precioDieselNeto ?? 800.0);
               final selectedTruck = selectedUnitStatus?.vehicle;
               final selectedTrailer = trailers.where((r) => r.patente == _selectedTrailerPlate).firstOrNull;
               final rend = (selectedTruck?.rendimientoKmPorLitro ?? 2.5).clamp(0.5, 20.0);
               final dieselEst = kmEst > 0 ? (kmEst / rend) * dieselPrice : 0.0;
-              final horasAux = double.tryParse(_horasAuxCtrl.text.replaceAll(',', '.')) ?? 0.0;
+              final horasAux = NumberUtils.parseClDecimal(_horasAuxCtrl.text) ?? 0.0;
               final dieselAuxEst = (selectedTrailer != null && selectedTrailer.tieneEquipoAuxiliar && horasAux > 0)
                   ? horasAux * selectedTrailer.consumoHoraAuxiliar * dieselPrice
                   : 0.0;
@@ -2862,8 +2864,8 @@ class _DispatchCentralViewState extends ConsumerState<DispatchCentralView> {
           final selectedDriver = drivers.where((d) => d.uid == selectedDriverId).firstOrNull;
           final selectedTruck = tractos.where((v) => v.patente == selectedPlate).firstOrNull;
           final selectedRampla = ramplas.where((r) => r.patente == selectedTrailer).firstOrNull;
-          final parsedTarifa = double.tryParse(tarifaCtrl.text.replaceAll('.', '').replaceAll(',', '.')) ?? 0.0;
-          final parsedPeso = double.tryParse(pesoCtrl.text.trim().replaceAll(',', '.'));
+          final parsedTarifa = NumberUtils.parseClpInt(tarifaCtrl.text)?.toDouble() ?? 0.0;
+          final parsedPeso = NumberUtils.parseClDecimal(pesoCtrl.text);
 
           // Recalcular vista previa de comisión (respetando fijo tramo si venía en el viaje, o % conductor/empresa)
           final safeConfig = config ?? CompanyConfigModel(idEmpresa: trip.idEmpresa);
@@ -2893,6 +2895,7 @@ class _DispatchCentralViewState extends ConsumerState<DispatchCentralView> {
             ),
             config: safeConfig,
             driver: selectedDriver,
+            includeUnfinishedPreview: true,
           );
           final String comTipo;
           final double? comPct;
@@ -3508,7 +3511,7 @@ class _DispatchCentralViewState extends ConsumerState<DispatchCentralView> {
             ElevatedButton(
               style: ElevatedButton.styleFrom(backgroundColor: const Color(0xFFD97706), foregroundColor: Colors.white),
               onPressed: () async {
-                final kmA = double.tryParse(kmACtrl.text.replaceAll(',', '.')) ?? -1;
+                final kmA = NumberUtils.parseClDecimal(kmACtrl.text) ?? -1;
                 if (conductorBId == null || kmA < 0) return;
                 final conductorB = drivers.firstWhere((d) => d.uid == conductorBId);
                 await ref.read(tripRepositoryProvider).registrarRelevoViaje(
@@ -3566,8 +3569,8 @@ class _DispatchCentralViewState extends ConsumerState<DispatchCentralView> {
     }).toList();
 
     final driverNames = {for (final d in drivers) d.uid: d.nombre};
-    final kmEst = double.tryParse(_kmEstimadosCtrl.text.replaceAll('.', '').replaceAll(',', '.')) ?? 0.0;
-    final peajesEst = double.tryParse(_peajesEstCtrl.text.replaceAll('.', '').replaceAll(',', '.')) ?? 0.0;
+    final kmEst = NumberUtils.parseClDecimal(_kmEstimadosCtrl.text) ?? 0.0;
+    final peajesEst = NumberUtils.parseClpInt(_peajesEstCtrl.text)?.toDouble() ?? 0.0;
     final estMins = (_estimatedDurationMinutes != null && _estimatedDurationMinutes! > 0)
         ? _estimatedDurationMinutes!.round()
         : (kmEst > 0 ? ((kmEst / 60.0) * 60.0).round() : 0);

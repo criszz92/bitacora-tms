@@ -10,6 +10,7 @@ import 'package:bitacora/features/trips/domain/models/vehicle_model.dart';
 import 'package:bitacora/features/trips/domain/models/vehicle_spec_catalog.dart';
 import 'package:bitacora/features/trips/presentation/widgets/axle_schematic_widget.dart';
 import 'package:bitacora/core/theme/app_theme.dart';
+import 'package:bitacora/core/utils/number_utils.dart';
 import 'admin_responsive_header.dart';
 
 /// Valida que una patente contenga únicamente caracteres seguros (`A-Z`, `0-9`, `-`)
@@ -1310,10 +1311,10 @@ class _FlotaAdminViewState extends ConsumerState<FlotaAdminView> {
                   }
                   return;
                 }
-                final anio = int.tryParse(anioCtrl.text.trim());
-                final ejes = int.tryParse(ejesCtrl.text.trim());
-                final capTon = double.tryParse(capTonCtrl.text.trim().replaceAll(',', '.'));
-                final tara = double.tryParse(taraCtrl.text.trim().replaceAll(',', '.'));
+                final anio = NumberUtils.parseClpInt(anioCtrl.text);
+                final ejes = NumberUtils.parseClpInt(ejesCtrl.text);
+                final capTon = NumberUtils.parseClDecimal(capTonCtrl.text);
+                final tara = NumberUtils.parseClDecimal(taraCtrl.text);
 
                 final specs = <String, dynamic>{};
                 if (selectedEjesMop != null) {
@@ -1329,8 +1330,9 @@ class _FlotaAdminViewState extends ConsumerState<FlotaAdminView> {
                 } else if (selectedSubtipo == 'Plana / Abierta') {
                   specs['tipoPiso'] = tipoPiso;
                   specs['barandas'] = barandas;
-                  if (double.tryParse(largoCtrl.text.trim().replaceAll(',', '.')) != null) {
-                    specs['largoM'] = double.parse(largoCtrl.text.trim().replaceAll(',', '.'));
+                  final parsedLargo = NumberUtils.parseClDecimal(largoCtrl.text);
+                  if (parsedLargo != null) {
+                    specs['largoM'] = parsedLargo;
                   }
                   specs['pinasTwistLocks'] = pinasTwistLocks;
                   specs['siderEncarpado'] = siderEncarpado;
@@ -1343,62 +1345,75 @@ class _FlotaAdminViewState extends ConsumerState<FlotaAdminView> {
                     specs.remove('capacidadesContenedor');
                   }
                 } else if (selectedSubtipo == 'Furgón / Cerrado') {
-                  if (int.tryParse(palletsCtrl.text.trim()) != null) {
-                    specs['capacidadPallets'] = int.parse(palletsCtrl.text.trim());
+                  final parsedPallets = NumberUtils.parseClpInt(palletsCtrl.text);
+                  if (parsedPallets != null) {
+                    specs['capacidadPallets'] = parsedPallets;
                   }
-                  if (double.tryParse(m3Ctrl.text.trim().replaceAll(',', '.')) != null) {
-                    specs['capacidadM3'] = double.parse(m3Ctrl.text.trim().replaceAll(',', '.'));
+                  final parsedM3 = NumberUtils.parseClDecimal(m3Ctrl.text);
+                  if (parsedM3 != null) {
+                    specs['capacidadM3'] = parsedM3;
                   }
-                  if (double.tryParse(largoCtrl.text.trim().replaceAll(',', '.')) != null) {
-                    specs['largoM'] = double.parse(largoCtrl.text.trim().replaceAll(',', '.'));
+                  final parsedLargo = NumberUtils.parseClDecimal(largoCtrl.text);
+                  if (parsedLargo != null) {
+                    specs['largoM'] = parsedLargo;
                   }
                   specs['tipoPuerta'] = tipoPuerta;
                   specs['rampaHidraulica'] = rampaHidraulica;
                 } else if (selectedSubtipo == 'Frigorífico / Reefer') {
-                  if (int.tryParse(palletsCtrl.text.trim()) != null) {
-                    specs['capacidadPallets'] = int.parse(palletsCtrl.text.trim());
+                  final parsedPallets = NumberUtils.parseClpInt(palletsCtrl.text);
+                  if (parsedPallets != null) {
+                    specs['capacidadPallets'] = parsedPallets;
                   }
-                  if (double.tryParse(m3Ctrl.text.trim().replaceAll(',', '.')) != null) {
-                    specs['capacidadM3'] = double.parse(m3Ctrl.text.trim().replaceAll(',', '.'));
+                  final parsedM3 = NumberUtils.parseClDecimal(m3Ctrl.text);
+                  if (parsedM3 != null) {
+                    specs['capacidadM3'] = parsedM3;
                   }
-                  if (double.tryParse(tempMinCtrl.text.trim().replaceAll(',', '.')) != null) {
-                    specs['tempMinC'] = double.parse(tempMinCtrl.text.trim().replaceAll(',', '.'));
+                  final parsedTempMin = NumberUtils.parseClDecimal(tempMinCtrl.text, allowNegative: true);
+                  if (parsedTempMin != null) {
+                    specs['tempMinC'] = parsedTempMin;
                   }
-                  if (double.tryParse(tempMaxCtrl.text.trim().replaceAll(',', '.')) != null) {
-                    specs['tempMaxC'] = double.parse(tempMaxCtrl.text.trim().replaceAll(',', '.'));
+                  final parsedTempMax = NumberUtils.parseClDecimal(tempMaxCtrl.text, allowNegative: true);
+                  if (parsedTempMax != null) {
+                    specs['tempMaxC'] = parsedTempMax;
                   }
                   specs['equipoFrioPropio'] = equipoFrioPropio;
                   specs['biTemperatura'] = biTemperatura;
                   specs['rampaHidraulica'] = rampaHidraulica;
                 } else if (selectedSubtipo == 'Tolva / Batea') {
-                  if (double.tryParse(m3Ctrl.text.trim().replaceAll(',', '.')) != null) {
-                    specs['capacidadM3'] = double.parse(m3Ctrl.text.trim().replaceAll(',', '.'));
+                  final parsedM3 = NumberUtils.parseClDecimal(m3Ctrl.text);
+                  if (parsedM3 != null) {
+                    specs['capacidadM3'] = parsedM3;
                   }
                   specs['tipoDescarga'] = tipoDescargaTolva;
                   specs['material'] = materialTolva;
                   specs['carpa'] = carpaTolva;
                   specs['cargasPermitidas'] = cargasTolvaSel.toList();
                 } else if (selectedSubtipo == 'Estanque / Cisterna') {
-                  if (double.tryParse(litrosEstanqueCtrl.text.trim().replaceAll(',', '.')) != null) {
-                    specs['capacidadLitros'] = double.parse(litrosEstanqueCtrl.text.trim().replaceAll(',', '.'));
+                  final parsedLitros = NumberUtils.parseClDecimal(litrosEstanqueCtrl.text);
+                  if (parsedLitros != null) {
+                    specs['capacidadLitros'] = parsedLitros;
                   }
-                  if (int.tryParse(compartimentosCtrl.text.trim()) != null) {
-                    specs['compartimentos'] = int.parse(compartimentosCtrl.text.trim());
+                  final parsedComp = NumberUtils.parseClpInt(compartimentosCtrl.text);
+                  if (parsedComp != null) {
+                    specs['compartimentos'] = parsedComp;
                   }
                   specs['tipoCarga'] = tipoCargaEstanque;
                   specs['sistemaDescarga'] = sistemaDescargaEstanque;
                 } else if (selectedSubtipo == 'Cama Baja / Lowboy') {
                   specs['configuracionCamaBaja'] = configCamaBaja;
-                  if (double.tryParse(largoCamaCtrl.text.trim().replaceAll(',', '.')) != null) {
-                    specs['largoCamaM'] = double.parse(largoCamaCtrl.text.trim().replaceAll(',', '.'));
+                  final parsedLargoCama = NumberUtils.parseClDecimal(largoCamaCtrl.text);
+                  if (parsedLargoCama != null) {
+                    specs['largoCamaM'] = parsedLargoCama;
                   }
-                  if (double.tryParse(anchoCamaCtrl.text.trim().replaceAll(',', '.')) != null) {
-                    specs['anchoM'] = double.parse(anchoCamaCtrl.text.trim().replaceAll(',', '.'));
+                  final parsedAnchoCama = NumberUtils.parseClDecimal(anchoCamaCtrl.text);
+                  if (parsedAnchoCama != null) {
+                    specs['anchoM'] = parsedAnchoCama;
                   }
                   specs['ejeDireccionable'] = ejeDireccionable;
                 } else if (selectedSubtipo == 'Forestal / Atrilera') {
-                  if (int.tryParse(atrilesCtrl.text.trim()) != null) {
-                    specs['cantidadAtriles'] = int.parse(atrilesCtrl.text.trim());
+                  final parsedAtriles = NumberUtils.parseClpInt(atrilesCtrl.text);
+                  if (parsedAtriles != null) {
+                    specs['cantidadAtriles'] = parsedAtriles;
                   }
                   specs['largoTroza'] = largoTroza;
                   specs['gruaAutocargable'] = gruaAutocargable;
@@ -1412,13 +1427,13 @@ class _FlotaAdminViewState extends ConsumerState<FlotaAdminView> {
                         : 'Equipo Frío / Reefer')
                     : null;
                 final double? ramplaCapAux =
-                    ramplaTieneAux ? (double.tryParse(auxCapCtrl.text.trim().replaceAll(',', '.')) ?? 200.0) : null;
+                    ramplaTieneAux ? (NumberUtils.parseClDecimal(auxCapCtrl.text) ?? 200.0) : null;
                 final double ramplaConsumoAux =
-                    ramplaTieneAux ? (double.tryParse(auxConsumoCtrl.text.trim().replaceAll(',', '.')) ?? 2.5) : 2.5;
+                    ramplaTieneAux ? (NumberUtils.parseClDecimal(auxConsumoCtrl.text) ?? 2.5) : 2.5;
                 final double? ramplaHorometro =
-                    ramplaTieneAux ? double.tryParse(auxHorometroCtrl.text.trim().replaceAll(',', '.')) : null;
+                    ramplaTieneAux ? NumberUtils.parseClDecimal(auxHorometroCtrl.text) : null;
                 final double? ramplaUltHorometro =
-                    ramplaTieneAux ? double.tryParse(auxUltHorometroCtrl.text.trim().replaceAll(',', '.')) : null;
+                    ramplaTieneAux ? NumberUtils.parseClDecimal(auxUltHorometroCtrl.text) : null;
 
                 final model = ramplaAEditar == null
                     ? VehicleModel(
@@ -2281,13 +2296,13 @@ class _FlotaAdminViewState extends ConsumerState<FlotaAdminView> {
 
               if (!formKey.currentState!.validate()) return;
 
-              final capEstanque = double.tryParse(estanqueCtrl.text.trim()) ?? 600.0;
+              final capEstanque = NumberUtils.parseClDecimal(estanqueCtrl.text) ?? 600.0;
 
-              final rendKm = double.tryParse(rendimientoCtrl.text.trim()) ?? 2.5;
+              final rendKm = NumberUtils.parseClDecimal(rendimientoCtrl.text) ?? 2.5;
 
-              final ralentiConsumo = double.tryParse(ralentiConsumoCtrl.text.trim()) ?? 2.0;
+              final ralentiConsumo = NumberUtils.parseClDecimal(ralentiConsumoCtrl.text) ?? 2.0;
 
-              final ralentiAlerta = int.tryParse(ralentiAlertaCtrl.text.trim()) ?? 20;
+              final ralentiAlerta = NumberUtils.parseClpInt(ralentiAlertaCtrl.text) ?? 20;
 
               final bool allowMotorAux =
                   (selectedSubtipoVehiculo == 'Camión Rígido' && carroceriaRigido == 'Frigorífico') ||
@@ -2295,16 +2310,16 @@ class _FlotaAdminViewState extends ConsumerState<FlotaAdminView> {
                       (usoVan == 'Refrigerado' || usoVan == 'Congelado'));
               final bool effectiveTieneAux = allowMotorAux && tieneAuxiliar;
 
-              final capAux = effectiveTieneAux ? double.tryParse(capAuxiliarCtrl.text.trim()) : null;
+              final capAux = effectiveTieneAux ? NumberUtils.parseClDecimal(capAuxiliarCtrl.text) : null;
 
-              final consumoAux = effectiveTieneAux ? (double.tryParse(consumoAuxCtrl.text.trim()) ?? 2.5) : 2.5;
+              final consumoAux = effectiveTieneAux ? (NumberUtils.parseClDecimal(consumoAuxCtrl.text) ?? 2.5) : 2.5;
 
 
 
-              final costoMaint = double.tryParse(costoMantenimientoCtrl.text.trim());
-              final ejes = int.tryParse(ejesCtrl.text.trim());
-              final capTon = double.tryParse(capTonCtrl.text.trim().replaceAll(',', '.'));
-              final tara = double.tryParse(taraCtrl.text.trim().replaceAll(',', '.'));
+              final costoMaint = NumberUtils.parseClDecimal(costoMantenimientoCtrl.text);
+              final ejes = NumberUtils.parseClpInt(ejesCtrl.text);
+              final capTon = NumberUtils.parseClDecimal(capTonCtrl.text);
+              final tara = NumberUtils.parseClDecimal(taraCtrl.text);
 
               final motorSpecs = <String, dynamic>{};
               if (selectedSubtipoVehiculo == 'Tractocamión') {
@@ -2317,37 +2332,45 @@ class _FlotaAdminViewState extends ConsumerState<FlotaAdminView> {
                 motorSpecs['ejeRetractil'] = ejeRetractil;
               } else if (selectedSubtipoVehiculo == 'Camión Rígido') {
                 motorSpecs['carroceria'] = carroceriaRigido;
-                if (double.tryParse(largoUtilCtrl.text.trim().replaceAll(',', '.')) != null) {
-                  motorSpecs['largoUtilM'] = double.parse(largoUtilCtrl.text.trim().replaceAll(',', '.'));
+                final parsedLargoUtil = NumberUtils.parseClDecimal(largoUtilCtrl.text);
+                if (parsedLargoUtil != null) {
+                  motorSpecs['largoUtilM'] = parsedLargoUtil;
                 }
-                if (double.tryParse(capM3Ctrl.text.trim().replaceAll(',', '.')) != null) {
-                  motorSpecs['capacidadM3'] = double.parse(capM3Ctrl.text.trim().replaceAll(',', '.'));
+                final parsedCapM3 = NumberUtils.parseClDecimal(capM3Ctrl.text);
+                if (parsedCapM3 != null) {
+                  motorSpecs['capacidadM3'] = parsedCapM3;
                 }
-                if (int.tryParse(capPalletsCtrl.text.trim()) != null) {
-                  motorSpecs['capacidadPallets'] = int.parse(capPalletsCtrl.text.trim());
+                final parsedCapPallets = NumberUtils.parseClpInt(capPalletsCtrl.text);
+                if (parsedCapPallets != null) {
+                  motorSpecs['capacidadPallets'] = parsedCapPallets;
                 }
                 motorSpecs['engancheTrasero'] = engancheRigido;
                 motorSpecs['rampaHidraulica'] = rampaHidraulica;
               } else if (selectedSubtipoVehiculo == 'Furgón / Van Carga') {
                 motorSpecs['usoVan'] = usoVan;
-                if (double.tryParse(capM3Ctrl.text.trim().replaceAll(',', '.')) != null) {
-                  motorSpecs['capacidadM3'] = double.parse(capM3Ctrl.text.trim().replaceAll(',', '.'));
+                final parsedCapM3 = NumberUtils.parseClDecimal(capM3Ctrl.text);
+                if (parsedCapM3 != null) {
+                  motorSpecs['capacidadM3'] = parsedCapM3;
                 }
-                if (int.tryParse(capPalletsCtrl.text.trim()) != null) {
-                  motorSpecs['capacidadPallets'] = int.parse(capPalletsCtrl.text.trim());
+                final parsedCapPallets = NumberUtils.parseClpInt(capPalletsCtrl.text);
+                if (parsedCapPallets != null) {
+                  motorSpecs['capacidadPallets'] = parsedCapPallets;
                 }
                 motorSpecs['rampaHidraulica'] = rampaHidraulica;
                 if (usoVan != 'Carga Seca') {
-                  if (double.tryParse(vanTempMinCtrl.text.trim().replaceAll(',', '.')) != null) {
-                    motorSpecs['tempMinC'] = double.parse(vanTempMinCtrl.text.trim().replaceAll(',', '.'));
+                  final parsedVanMin = NumberUtils.parseClDecimal(vanTempMinCtrl.text, allowNegative: true);
+                  if (parsedVanMin != null) {
+                    motorSpecs['tempMinC'] = parsedVanMin;
                   }
-                  if (double.tryParse(vanTempMaxCtrl.text.trim().replaceAll(',', '.')) != null) {
-                    motorSpecs['tempMaxC'] = double.parse(vanTempMaxCtrl.text.trim().replaceAll(',', '.'));
+                  final parsedVanMax = NumberUtils.parseClDecimal(vanTempMaxCtrl.text, allowNegative: true);
+                  if (parsedVanMax != null) {
+                    motorSpecs['tempMaxC'] = parsedVanMax;
                   }
                 }
               } else if (selectedSubtipoVehiculo == 'Transporte de Pasajeros') {
-                if (int.tryParse(asientosCtrl.text.trim()) != null) {
-                  motorSpecs['cantidadAsientos'] = int.parse(asientosCtrl.text.trim());
+                final parsedAsientos = NumberUtils.parseClpInt(asientosCtrl.text);
+                if (parsedAsientos != null) {
+                  motorSpecs['cantidadAsientos'] = parsedAsientos;
                 }
                 motorSpecs['aireAcondicionado'] = aireAcondicionado;
                 motorSpecs['estandarMinero'] = estandarMinero;
@@ -2365,7 +2388,7 @@ class _FlotaAdminViewState extends ConsumerState<FlotaAdminView> {
                       patente: patenteCtrl.text.trim().toUpperCase(),
                       marca: marcaCtrl.text.trim().isEmpty ? null : marcaCtrl.text.trim(),
                       modelo: modeloCtrl.text.trim().isEmpty ? null : modeloCtrl.text.trim(),
-                      anio: int.tryParse(anioCtrl.text.trim()),
+                      anio: NumberUtils.parseClpInt(anioCtrl.text),
                       categoriaPeaje: selectedCategoria,
                       rendimientoKmPorLitro: rendKm,
                       costoMantenimientoPorKm: costoMaint,
@@ -2391,7 +2414,7 @@ class _FlotaAdminViewState extends ConsumerState<FlotaAdminView> {
                       patente: patenteCtrl.text.trim().toUpperCase(),
                       marca: marcaCtrl.text.trim().isEmpty ? null : marcaCtrl.text.trim(),
                       modelo: modeloCtrl.text.trim().isEmpty ? null : modeloCtrl.text.trim(),
-                      anio: int.tryParse(anioCtrl.text.trim()),
+                      anio: NumberUtils.parseClpInt(anioCtrl.text),
                       categoriaPeaje: selectedCategoria,
                       rendimientoKmPorLitro: rendKm,
                       costoMantenimientoPorKm: costoMaint,
