@@ -10,12 +10,18 @@ import '../../../trips/presentation/providers/trip_provider.dart';
 class EndShiftDialog extends ConsumerStatefulWidget {
   final ShiftModel shift;
   final List<TripModel> completedTrips;
+  final List<TripModel> openTrips;
 
   const EndShiftDialog({
     super.key,
     required this.shift,
     required this.completedTrips,
+    this.openTrips = const [],
   });
+
+  /// Sentinel interno para permitir al conductor declarar explícitamente que no tiene motivo,
+  /// persistiendo `unregisteredReason: null` para que Road Master Score evalúe > 50 km sin justificación (`CNT-036`).
+  static const String noReasonSentinel = '__SIN_MOTIVO__';
 
   @override
   ConsumerState<EndShiftDialog> createState() => EndShiftDialogState();
@@ -25,7 +31,8 @@ class EndShiftDialogState extends ConsumerState<EndShiftDialog> {
   final _ctrl = TextEditingController();
   bool _isLoadingGps = true;
   double? _gpsTotalKm;
-  String _unregisteredReason = 'Retorno a Base vacío';
+  // CNT-036: Sin motivo preseleccionado por defecto; exige selección explícita cuando unregisteredKm > 50 km.
+  String? _unregisteredReason;
   bool _isSubmitting = false;
 
   final List<String> _reasonOptions = [
@@ -34,6 +41,7 @@ class EndShiftDialogState extends ConsumerState<EndShiftDialog> {
     'Carga de Combustible / Servicios',
     'Movimiento Operacional en Patio',
     'Otro movimiento autorizado',
+    EndShiftDialog.noReasonSentinel,
   ];
 
   @override
@@ -60,13 +68,10 @@ class EndShiftDialogState extends ConsumerState<EndShiftDialog> {
       );
       if (mounted) {
         setState(() {
-          _gpsTotalKm = dist;
+          _gpsTotalKm = (dist != null && dist.isFinite && dist >= 0) ? dist : null;
           _isLoadingGps = false;
-          // Si el chofer aún no ha tipeado y el GPS arrojó distancia positiva, sugerir el odómetro calculado
-          if (_ctrl.text.isEmpty && dist != null && dist > 0) {
-            final suggested = widget.shift.startOdometer + dist.round();
-            _ctrl.text = suggested.toString();
-          }
+          // CNT-036: NO pre-llenar `_ctrl.text` con el estimado GPS (distorsionaba variación a 0%);
+          // el valor GPS se muestra únicamente como referencia en helperText.
         });
       }
     } catch (_) {
@@ -78,17 +83,40 @@ class EndShiftDialogState extends ConsumerState<EndShiftDialog> {
 
   @override
   Widget build(BuildContext context) {
-    final tripsKm = widget.completedTrips.fold(0.0, (acc, t) => acc + (t.totalKm ?? 0.0));
+    final activeFromProvider = (ref.watch(activeTripsProvider).value ?? const <TripModel>[])
+        .where((t) => t.status == 'En Ruta');
+    final openById = <String, TripModel>{};
+    for (final t in widget.openTrips) {
+      if (t.status == 'En Ruta') openById[t.id] = t;
+    }
+    for (final t in activeFromProvider) {
+      openById[t.id] = t;
+    }
+    final openTrips = openById.values.toList();
+    final bool hasOpenTrips = openTrips.isNotEmpty;
+
+    final tripsKm = widget.completedTrips.fold(0.0, (acc, t) {
+      final km = t.totalKm ?? 0.0;
+      return acc + (km.isFinite && km > 0 ? km : 0.0);
+    });
     final enteredOdo = NumberUtils.parseClpInt(_ctrl.text);
     final bool hasValidOdo = enteredOdo != null && enteredOdo >= widget.shift.startOdometer;
     
     final int deltaOdo = hasValidOdo ? (enteredOdo - widget.shift.startOdometer) : 0;
     final double unregisteredKm = (hasValidOdo && deltaOdo > tripsKm) ? (deltaOdo - tripsKm) : 0.0;
+    final bool hasOverReportedTripsKm = hasValidOdo && tripsKm > (deltaOdo + 2.0);
+    final bool requiresManualReason = unregisteredKm > 50.0 && _unregisteredReason == null;
     
     double? variationPercent;
-    if (hasValidOdo && deltaOdo > 0 && _gpsTotalKm != null && _gpsTotalKm! > 0) {
-      variationPercent = ((deltaOdo - _gpsTotalKm!).abs() / deltaOdo) * 100.0;
+    if (hasValidOdo && deltaOdo > 0 && _gpsTotalKm != null && _gpsTotalKm!.isFinite && _gpsTotalKm! > 0) {
+      final rawVar = ((deltaOdo - _gpsTotalKm!).abs() / deltaOdo) * 100.0;
+      if (rawVar.isFinite) variationPercent = rawVar;
     }
+
+    final rawDurationMin = DateTime.now().difference(widget.shift.startTime).inMinutes;
+    final safeDurationMin = rawDurationMin > 0 ? rawDurationMin : 0;
+    final durH = safeDurationMin ~/ 60;
+    final durM = safeDurationMin % 60;
 
     final numberFormat = NumberFormat('#,###');
 
@@ -131,7 +159,7 @@ class EndShiftDialogState extends ConsumerState<EndShiftDialog> {
               mainAxisAlignment: MainAxisAlignment.spaceBetween,
               children: [
                 Text('Camión: ${widget.shift.patenteCamion}', style: const TextStyle(fontWeight: FontWeight.bold, color: Colors.white, fontSize: 12)),
-                Text('Inicio: ${DateFormat('HH:mm').format(widget.shift.startTime)} hrs', style: const TextStyle(color: Colors.white60, fontSize: 11)),
+                Text('Inicio: ${DateFormat('HH:mm').format(widget.shift.startTime)} · ${durH}h ${durM}m', style: const TextStyle(color: Colors.white60, fontSize: 11)),
               ],
             ),
           ),
@@ -144,6 +172,53 @@ class EndShiftDialogState extends ConsumerState<EndShiftDialog> {
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
+              // 0. Bloqueo CNT-036 si existen viajes 'En Ruta' abiertos
+              if (hasOpenTrips) ...[
+                Container(
+                  padding: const EdgeInsets.all(12),
+                  decoration: BoxDecoration(
+                    color: Colors.redAccent.withValues(alpha: 0.16),
+                    borderRadius: BorderRadius.circular(12),
+                    border: Border.all(color: Colors.redAccent.withValues(alpha: 0.6)),
+                  ),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Row(
+                        children: [
+                          const Icon(Icons.block, color: Colors.redAccent, size: 18),
+                          const SizedBox(width: 8),
+                          Expanded(
+                            child: Text(
+                              'Cierre bloqueado: ${openTrips.length} viaje(s) En Ruta abierto(s)',
+                              style: const TextStyle(
+                                color: Colors.redAccent,
+                                fontWeight: FontWeight.bold,
+                                fontSize: 12.5,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 6),
+                      const Text(
+                        'Debes finalizar todos los viajes activos antes de cerrar tu jornada laboral:',
+                        style: TextStyle(color: Colors.white70, fontSize: 11),
+                      ),
+                      const SizedBox(height: 4),
+                      ...openTrips.take(3).map(
+                            (t) => Text(
+                              '• ${t.origin} ➔ ${t.destination}',
+                              style: const TextStyle(color: Colors.white, fontSize: 11, fontWeight: FontWeight.w600),
+                              overflow: TextOverflow.ellipsis,
+                            ),
+                          ),
+                    ],
+                  ),
+                ),
+                const SizedBox(height: 14),
+              ],
+
               // 1. Odómetro Inicial (Verificado)
               Container(
                 padding: const EdgeInsets.all(12),
@@ -184,7 +259,9 @@ class EndShiftDialogState extends ConsumerState<EndShiftDialog> {
                   hintText: 'Ingresa el kilometraje actual',
                   helperText: _isLoadingGps
                       ? 'Consultando telemetría GPS...'
-                      : (_gpsTotalKm != null ? 'GPS estimó aprox. ${numberFormat.format(widget.shift.startOdometer + _gpsTotalKm!.round())} KM' : null),
+                      : (_gpsTotalKm != null
+                          ? 'Ref. GPS: ~${numberFormat.format(widget.shift.startOdometer + _gpsTotalKm!.round())} KM (ingresa la lectura real del tablero)'
+                          : null),
                   helperStyle: const TextStyle(color: Colors.amberAccent, fontSize: 11),
                   filled: true,
                   fillColor: const Color(0xFF222632),
@@ -220,38 +297,78 @@ class EndShiftDialogState extends ConsumerState<EndShiftDialog> {
                 const SizedBox(height: 12),
 
                 // 4. Alerta de Kilómetros No Registrados (Km Muertos)
+                if (hasOverReportedTripsKm) ...[
+                  Container(
+                    padding: const EdgeInsets.all(10),
+                    decoration: BoxDecoration(
+                      color: Colors.amber.withValues(alpha: 0.12),
+                      borderRadius: BorderRadius.circular(10),
+                      border: Border.all(color: Colors.amberAccent.withValues(alpha: 0.5)),
+                    ),
+                    child: Row(
+                      children: [
+                        const Icon(Icons.info_outline, color: Colors.amberAccent, size: 16),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: Text(
+                            'Los KM de viajes (${tripsKm.toStringAsFixed(1)} KM) superan el delta de tablero ($deltaOdo KM). Verifica el odómetro final.',
+                            style: const TextStyle(color: Colors.amberAccent, fontSize: 11),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(height: 12),
+                ],
                 if (unregisteredKm > 2.0) ...[
                   Container(
                     padding: const EdgeInsets.all(12),
                     decoration: BoxDecoration(
-                      color: Colors.amber.withValues(alpha: 0.12),
+                      color: (unregisteredKm > 50.0 ? Colors.redAccent : Colors.amber).withValues(alpha: 0.12),
                       borderRadius: BorderRadius.circular(12),
-                      border: Border.all(color: Colors.amber.withValues(alpha: 0.5), width: 1),
+                      border: Border.all(
+                        color: (unregisteredKm > 50.0 ? Colors.redAccent : Colors.amber).withValues(alpha: 0.55),
+                        width: 1,
+                      ),
                     ),
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
                         Row(
                           children: [
-                            const Icon(Icons.alt_route, color: Colors.amberAccent, size: 18),
+                            Icon(
+                              Icons.alt_route,
+                              color: unregisteredKm > 50.0 ? Colors.redAccent : Colors.amberAccent,
+                              size: 18,
+                            ),
                             const SizedBox(width: 8),
                             Expanded(
                               child: Text(
                                 '+${unregisteredKm.toStringAsFixed(1)} KM no registrados en viajes',
-                                style: const TextStyle(fontWeight: FontWeight.bold, color: Colors.amberAccent, fontSize: 13),
+                                style: TextStyle(
+                                  fontWeight: FontWeight.bold,
+                                  color: unregisteredKm > 50.0 ? Colors.redAccent : Colors.amberAccent,
+                                  fontSize: 13,
+                                ),
                               ),
                             ),
                           ],
                         ),
                         const SizedBox(height: 6),
-                        const Text(
-                          'Diferencia entre el rodaje de tablero y los viajes formalizados. Se justificará como:',
-                          style: TextStyle(color: Colors.white70, fontSize: 11),
+                        Text(
+                          unregisteredKm > 50.0
+                              ? 'Supera 50 KM sin registrar. Selecciona manualmente el motivo correspondiente (obligatorio):'
+                              : 'Diferencia entre el rodaje de tablero y los viajes formalizados. Selecciona motivo (opcional):',
+                          style: const TextStyle(color: Colors.white70, fontSize: 11),
                         ),
                         const SizedBox(height: 8),
-                        DropdownButtonFormField<String>(
+                        DropdownButtonFormField<String?>(
                           initialValue: _unregisteredReason,
                           dropdownColor: const Color(0xFF1E222B),
+                          hint: const Text(
+                            'Seleccionar motivo manualmente...',
+                            style: TextStyle(color: Colors.white54, fontSize: 12),
+                          ),
                           decoration: InputDecoration(
                             isDense: true,
                             contentPadding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
@@ -260,10 +377,17 @@ class EndShiftDialogState extends ConsumerState<EndShiftDialog> {
                             border: OutlineInputBorder(borderRadius: BorderRadius.circular(8), borderSide: BorderSide.none),
                           ),
                           style: const TextStyle(color: Colors.white, fontSize: 12),
-                          items: _reasonOptions.map((opt) => DropdownMenuItem(value: opt, child: Text(opt))).toList(),
-                          onChanged: (val) {
-                            if (val != null) setState(() => _unregisteredReason = val);
-                          },
+                          items: _reasonOptions
+                              .map((opt) => DropdownMenuItem<String?>(
+                                    value: opt,
+                                    child: Text(
+                                      opt == EndShiftDialog.noReasonSentinel
+                                          ? 'Sin justificación / No especificado'
+                                          : opt,
+                                    ),
+                                  ))
+                              .toList(),
+                          onChanged: (val) => setState(() => _unregisteredReason = val),
                         ),
                       ],
                     ),
@@ -271,21 +395,21 @@ class EndShiftDialogState extends ConsumerState<EndShiftDialog> {
                   const SizedBox(height: 12),
                 ],
 
-                // 5. Badge de % de Variación Tablero vs GPS
+                // 5. Badge de % de Variación Tablero vs GPS (umbral rojo > 10% alineado con Road Master Score — CNT-036)
                 if (variationPercent != null) ...[
                   Container(
                     padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
                     decoration: BoxDecoration(
                       color: variationPercent <= 3.0
                           ? Colors.green.withValues(alpha: 0.15)
-                          : (variationPercent <= 8.0
+                          : (variationPercent <= 10.0
                               ? Colors.amber.withValues(alpha: 0.15)
                               : Colors.red.withValues(alpha: 0.18)),
                       borderRadius: BorderRadius.circular(10),
                       border: Border.all(
                         color: variationPercent <= 3.0
                             ? Colors.greenAccent.withValues(alpha: 0.5)
-                            : (variationPercent <= 8.0
+                            : (variationPercent <= 10.0
                                 ? Colors.amberAccent.withValues(alpha: 0.5)
                                 : Colors.redAccent.withValues(alpha: 0.6)),
                       ),
@@ -295,10 +419,10 @@ class EndShiftDialogState extends ConsumerState<EndShiftDialog> {
                         Icon(
                           variationPercent <= 3.0
                               ? Icons.verified
-                              : (variationPercent <= 8.0 ? Icons.info_outline : Icons.warning_amber),
+                              : (variationPercent <= 10.0 ? Icons.info_outline : Icons.warning_amber),
                           color: variationPercent <= 3.0
                               ? Colors.greenAccent
-                              : (variationPercent <= 8.0 ? Colors.amberAccent : Colors.redAccent),
+                              : (variationPercent <= 10.0 ? Colors.amberAccent : Colors.redAccent),
                           size: 18,
                         ),
                         const SizedBox(width: 8),
@@ -306,13 +430,13 @@ class EndShiftDialogState extends ConsumerState<EndShiftDialog> {
                           child: Text(
                             variationPercent <= 3.0
                                 ? 'Variación ${variationPercent.toStringAsFixed(1)}% • Tablero y GPS se condicen perfectamente'
-                                : (variationPercent <= 8.0
+                                : (variationPercent <= 10.0
                                     ? 'Variación ${variationPercent.toStringAsFixed(1)}% • Tolerancia normal de rodado'
-                                    : 'Variación alta (${variationPercent.toStringAsFixed(1)}%) • Revisa si el odómetro final coincide con el camión'),
+                                    : 'Variación alta (${variationPercent.toStringAsFixed(1)}%) • Supera 10% (impacta Road Master Score)'),
                             style: TextStyle(
                               color: variationPercent <= 3.0
                                   ? Colors.greenAccent
-                                  : (variationPercent <= 8.0 ? Colors.amberAccent : Colors.redAccent),
+                                  : (variationPercent <= 10.0 ? Colors.amberAccent : Colors.redAccent),
                               fontSize: 11,
                               fontWeight: FontWeight.bold,
                             ),
@@ -361,20 +485,25 @@ class EndShiftDialogState extends ConsumerState<EndShiftDialog> {
             padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
             shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
           ),
-          onPressed: (!hasValidOdo || _isSubmitting)
+          onPressed: (!hasValidOdo || hasOpenTrips || requiresManualReason || _isSubmitting)
               ? null
               : () async {
                   setState(() => _isSubmitting = true);
                   final messenger = ScaffoldMessenger.of(context);
                   final nav = Navigator.of(context);
                   try {
+                    final resolvedReason = (unregisteredKm > 2.0 &&
+                            _unregisteredReason != null &&
+                            _unregisteredReason != EndShiftDialog.noReasonSentinel)
+                        ? _unregisteredReason
+                        : null;
                     await ref.read(tripRepositoryProvider).endShift(
                       widget.shift.id,
                       enteredOdo,
                       tripsKm: tripsKm,
                       totalGpsKm: _gpsTotalKm,
                       unregisteredKm: unregisteredKm > 0 ? unregisteredKm : 0.0,
-                      unregisteredReason: unregisteredKm > 2.0 ? _unregisteredReason : null,
+                      unregisteredReason: resolvedReason,
                       odometerVariationPercent: variationPercent,
                     );
                     if (mounted) {

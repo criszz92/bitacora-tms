@@ -783,6 +783,50 @@ class AdminRepository {
         .map((s) => s.docs.map((d) => ExpenseModel.fromMap(d.data(), d.id)).toList());
   }
 
+  /// Ventana acotada de gastos recientes (por defecto 90 días, máx. [limit] docs) para
+  /// Estanque Digital sin corte artificial de fin de mes (`CNT-034`).
+  /// Usa el índice compuesto ya desplegado `gastos (idEmpresa ASC, date ASC)`.
+  Stream<List<ExpenseModel>> watchRecentExpensesWindow(
+    String idEmpresa, {
+    int days = 90,
+    int limit = 400,
+  }) {
+    final cutoff = DateTime.now().subtract(Duration(days: days)).toIso8601String();
+    return _db
+        .collection('gastos')
+        .where('idEmpresa', isEqualTo: idEmpresa)
+        .where('date', isGreaterThanOrEqualTo: cutoff)
+        .limit(limit)
+        .snapshots()
+        .map((s) {
+      final list = s.docs.map((d) => ExpenseModel.fromMap(d.data(), d.id)).toList()
+        ..sort((a, b) => b.date.compareTo(a.date));
+      return list;
+    });
+  }
+
+  /// Libera la ocupación cross-chofer (`ocupadoPorUid`, `ocupadoPorNombre`, `jornadaActivaId`)
+  /// de cualquier unidad vinculada a una jornada cerrada administrativamente (`TODO(B05B)`).
+  Future<void> releaseShiftVehicleOccupancy({
+    required String idEmpresa,
+    required String shiftId,
+  }) async {
+    if (idEmpresa.isEmpty || shiftId.isEmpty) return;
+    final snap = await _db
+        .collection('vehiculos')
+        .where('idEmpresa', isEqualTo: idEmpresa)
+        .get();
+    for (final doc in snap.docs) {
+      if ((doc.data()['jornadaActivaId'] ?? '').toString() == shiftId) {
+        await doc.reference.update({
+          'ocupadoPorUid': null,
+          'ocupadoPorNombre': null,
+          'jornadaActivaId': null,
+        });
+      }
+    }
+  }
+
   /// Retorna todas las jornadas iniciadas en el mes indicado para la empresa.
   Stream<List<ShiftModel>> watchMonthlyShifts(String idEmpresa, DateTime month) {
     final monthStart = DateTime(month.year, month.month, 1).toIso8601String();

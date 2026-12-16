@@ -217,6 +217,25 @@ final monthlyExpensesProvider = StreamProvider<List<ExpenseModel>>((ref) {
   return ref.read(adminRepositoryProvider).watchMonthlyExpenses(userScope.idEmpresa, month);
 });
 
+/// Ventana acotada de gastos de los últimos 90 días para Estanque Digital (`CNT-034`),
+/// evitando cortar cargas parciales cuando el último Full Tank ocurrió el mes anterior.
+final recentFuelExpensesProvider = StreamProvider.autoDispose<List<ExpenseModel>>((ref) {
+  final userScope = ref.watch(
+    currentUserProfileProvider.select(
+      (u) => (isLoading: u.isLoading, idEmpresa: u.value?.idEmpresa ?? ''),
+    ),
+  );
+  if (userScope.isLoading && userScope.idEmpresa.isEmpty) {
+    return _pendingProfileStream<List<ExpenseModel>>();
+  }
+  if (userScope.idEmpresa.isEmpty) return Stream.value(const <ExpenseModel>[]);
+  return ref.read(adminRepositoryProvider).watchRecentExpensesWindow(
+        userScope.idEmpresa,
+        days: 90,
+        limit: 400,
+      );
+});
+
 final monthlyShiftsProvider = StreamProvider.autoDispose<List<ShiftModel>>((ref) {
   final idEmpresa = ref.watch(
     currentUserProfileProvider.select((u) => u.value?.idEmpresa ?? ''),

@@ -25,14 +25,36 @@ class SmartUnitSelectorLogic {
   static String normalizePlate(String? plate) =>
       (plate ?? '').trim().toUpperCase().replaceAll(RegExp(r'[^A-Z0-9]'), '');
 
+  static String? _resolveOccupancyDriver({
+    required VehicleModel vehicle,
+    required Map<String, String> normOccupied,
+    String? currentDriverUid,
+  }) {
+    final normPlate = normalizePlate(vehicle.patente);
+    final occUid = (vehicle.ocupadoPorUid ?? '').trim();
+    final selfUid = (currentDriverUid ?? '').trim();
+    if (occUid.isNotEmpty && (selfUid.isEmpty || occUid != selfUid)) {
+      final occName = (vehicle.ocupadoPorNombre ?? '').trim();
+      return occName.isNotEmpty ? occName : 'otro conductor';
+    }
+    if (normOccupied.containsKey(normPlate)) {
+      final driverName = normOccupied[normPlate]!.trim();
+      return driverName.isNotEmpty ? driverName : 'otro conductor';
+    }
+    return null;
+  }
+
   /// Ordena los motorizados (`tipoUnidad == 'tractocamion'`) estrictamente así:
   /// 1) `habitualPlate` en Posición #1 (disponible o bloqueada con su motivo).
   /// 2) Resto de motorizados con `estadoOperativo == 'disponible'` y sin otro turno/viaje activo.
   /// 3) Unidades en taller, fuera de servicio u ocupadas por otro conductor (bloqueadas).
+  /// Lee ocupación tanto de los campos ligeros de `VehicleModel` (`ocupadoPorUid`, `ocupadoPorNombre`)
+  /// como del mapa auxiliar [occupiedPlatesByDriver], sin leer jamás `usuarios`/`jornadas` ajenas.
   static List<SmartUnitOption> sortMotorizedUnits({
     required List<VehicleModel> vehicles,
     required String? habitualPlate,
     Map<String, String> occupiedPlatesByDriver = const {},
+    String? currentDriverUid,
   }) {
     final normHabitual = normalizePlate(habitualPlate);
     final normOccupied = <String, String>{};
@@ -52,11 +74,15 @@ class SmartUnitSelectorLogic {
         blockReason = 'En taller';
       } else if (v.estadoOperativo == 'fuera_servicio') {
         blockReason = 'Fuera de servicio';
-      } else if (normOccupied.containsKey(normPlate)) {
-        final driverName = normOccupied[normPlate]!.trim();
-        blockReason = driverName.isNotEmpty
-            ? 'En ruta con $driverName'
-            : 'En ruta con otro conductor';
+      } else {
+        final occupiedBy = _resolveOccupancyDriver(
+          vehicle: v,
+          normOccupied: normOccupied,
+          currentDriverUid: currentDriverUid,
+        );
+        if (occupiedBy != null) {
+          blockReason = 'En uso por $occupiedBy';
+        }
       }
 
       options.add(
@@ -78,41 +104,93 @@ class SmartUnitSelectorLogic {
     return options;
   }
 
-  /// Retorna la primera unidad disponible sugerida (priorizando la habitual si está libre).
+  /// Regla operacional estricta (`B05B`): NUNCA auto-seleccionar un camión al chofer.
+  /// La selección del tractocamión debe ser siempre 100% manual para evitar asignar la unidad equivocada.
   static VehicleModel? pickDefaultTractor(List<SmartUnitOption> options) {
-    final habitualAvail = options.where((o) => o.isHabitual && o.isAvailable).firstOrNull;
-    if (habitualAvail != null) return habitualAvail.vehicle;
     return null;
   }
 
-  /// Prioriza ramplas disponibles (`tipoUnidad == 'semirremolque'`):
-  /// 1) Vinculada al tracto seleccionado (`tractoVinculadoPatente`).
-  /// 2) Pool / Relevos (sin vinculación fija).
+  /// Evalúa y ordena TODOS los semirremolques/ramplas incluyendo estado operativo y ocupación cross-chofer (`CNT-036`):
+  /// 1) Disponibles vinculados al tracto seleccionado (`tractoVinculadoPatente`).
+  /// 2) Disponibles en Pool / Relevos (sin vinculación fija).
   /// 3) Otras ramplas disponibles.
-  static List<VehicleModel> sortTrailersForTractor({
+  /// 4) Ramplas en taller, fuera de servicio u ocupadas por otro conductor (`isAvailable == false`).
+  static List<SmartUnitOption> sortTrailerOptions({
     required List<VehicleModel> vehicles,
     required String? selectedTractorPlate,
+    Map<String, String> occupiedPlatesByDriver = const {},
+    String? currentDriverUid,
   }) {
     final normTractor = normalizePlate(selectedTractorPlate);
-    final trailers = vehicles
-        .where((v) => v.isSemirremolque && v.estadoOperativo == 'disponible')
-        .toList();
+    final normOccupied = <String, String>{};
+    for (final entry in occupiedPlatesByDriver.entries) {
+      final k = normalizePlate(entry.key);
+      if (k.isNotEmpty) normOccupied[k] = entry.value;
+    }
 
-    int rank(VehicleModel t) {
+    int linkRank(VehicleModel t) {
       final linked = normalizePlate(t.tractoVinculadoPatente);
       if (normTractor.isNotEmpty && linked == normTractor) return 0;
       if (linked.isEmpty) return 1;
       return 2;
     }
 
-    trailers.sort((a, b) {
-      final ra = rank(a);
-      final rb = rank(b);
+    final options = <SmartUnitOption>[];
+    for (final t in vehicles) {
+      if (!t.isSemirremolque) continue;
+      String? blockReason;
+      if (t.estadoOperativo == 'en_taller') {
+        blockReason = 'En taller';
+      } else if (t.estadoOperativo == 'fuera_servicio') {
+        blockReason = 'Fuera de servicio';
+      } else {
+        final occupiedBy = _resolveOccupancyDriver(
+          vehicle: t,
+          normOccupied: normOccupied,
+          currentDriverUid: currentDriverUid,
+        );
+        if (occupiedBy != null) {
+          blockReason = 'En uso por $occupiedBy';
+        }
+      }
+      final linked = normalizePlate(t.tractoVinculadoPatente);
+      options.add(
+        SmartUnitOption(
+          vehicle: t,
+          isHabitual: normTractor.isNotEmpty && linked == normTractor,
+          isAvailable: blockReason == null,
+          blockReason: blockReason,
+        ),
+      );
+    }
+
+    options.sort((a, b) {
+      if (a.isAvailable != b.isAvailable) return a.isAvailable ? -1 : 1;
+      final ra = linkRank(a.vehicle);
+      final rb = linkRank(b.vehicle);
       if (ra != rb) return ra.compareTo(rb);
-      return a.patente.compareTo(b.patente);
+      return a.vehicle.patente.compareTo(b.vehicle.patente);
     });
 
-    return trailers;
+    return options;
+  }
+
+  /// Prioriza ramplas disponibles (`tipoUnidad == 'semirremolque'` y no ocupadas por otro conductor — `CNT-036`):
+  /// 1) Vinculada al tracto seleccionado (`tractoVinculadoPatente`).
+  /// 2) Pool / Relevos (sin vinculación fija).
+  /// 3) Otras ramplas disponibles.
+  static List<VehicleModel> sortTrailersForTractor({
+    required List<VehicleModel> vehicles,
+    required String? selectedTractorPlate,
+    Map<String, String> occupiedPlatesByDriver = const {},
+    String? currentDriverUid,
+  }) {
+    return sortTrailerOptions(
+      vehicles: vehicles,
+      selectedTractorPlate: selectedTractorPlate,
+      occupiedPlatesByDriver: occupiedPlatesByDriver,
+      currentDriverUid: currentDriverUid,
+    ).where((o) => o.isAvailable).map((o) => o.vehicle).toList();
   }
 
   /// Valida formato ISO 6346 obligatorio (`4 letras + 7 dígitos` + dígito verificador).
@@ -126,6 +204,7 @@ class SmartUnitSelector extends StatelessWidget {
   final List<VehicleModel> vehicles;
   final String? habitualPlate;
   final Map<String, String> occupiedPlatesByDriver;
+  final String? currentDriverUid;
   final String? selectedTractorPlate;
   final String? selectedTrailerPlate;
   final bool showTrailerSelector;
@@ -136,6 +215,7 @@ class SmartUnitSelector extends StatelessWidget {
     required this.vehicles,
     required this.habitualPlate,
     this.occupiedPlatesByDriver = const {},
+    this.currentDriverUid,
     required this.selectedTractorPlate,
     this.selectedTrailerPlate,
     this.showTrailerSelector = true,
@@ -148,23 +228,32 @@ class SmartUnitSelector extends StatelessWidget {
       vehicles: vehicles,
       habitualPlate: habitualPlate,
       occupiedPlatesByDriver: occupiedPlatesByDriver,
+      currentDriverUid: currentDriverUid,
     );
 
     final normSelected = SmartUnitSelectorLogic.normalizePlate(selectedTractorPlate);
     final selectedTractor = options
-        .where((o) => SmartUnitSelectorLogic.normalizePlate(o.vehicle.patente) == normSelected)
+        .where((o) =>
+            o.isAvailable &&
+            SmartUnitSelectorLogic.normalizePlate(o.vehicle.patente) == normSelected)
         .map((o) => o.vehicle)
         .firstOrNull;
 
-    final trailers = showTrailerSelector
-        ? SmartUnitSelectorLogic.sortTrailersForTractor(
+    final trailerOptions = showTrailerSelector
+        ? SmartUnitSelectorLogic.sortTrailerOptions(
             vehicles: vehicles,
             selectedTractorPlate: selectedTractor?.patente ?? selectedTractorPlate,
+            occupiedPlatesByDriver: occupiedPlatesByDriver,
+            currentDriverUid: currentDriverUid,
           )
-        : const <VehicleModel>[];
+        : const <SmartUnitOption>[];
+    final availableTrailers = trailerOptions
+        .where((o) => o.isAvailable)
+        .map((o) => o.vehicle)
+        .toList();
 
     final normTrailer = SmartUnitSelectorLogic.normalizePlate(selectedTrailerPlate);
-    final selectedTrailer = trailers
+    final selectedTrailer = availableTrailers
         .where((t) => SmartUnitSelectorLogic.normalizePlate(t.patente) == normTrailer)
         .firstOrNull;
 
@@ -243,6 +332,8 @@ class SmartUnitSelector extends StatelessWidget {
                         final nextTrailers = SmartUnitSelectorLogic.sortTrailersForTractor(
                           vehicles: vehicles,
                           selectedTractorPlate: v.patente,
+                          occupiedPlatesByDriver: occupiedPlatesByDriver,
+                          currentDriverUid: currentDriverUid,
                         );
                         final linked = nextTrailers
                             .where((t) =>
@@ -427,24 +518,32 @@ class SmartUnitSelector extends StatelessWidget {
                   overflow: TextOverflow.ellipsis,
                 ),
               ),
-              ...trailers.map((t) {
+              ...trailerOptions.map((opt) {
+                final t = opt.vehicle;
                 final linked = SmartUnitSelectorLogic.normalizePlate(t.tractoVinculadoPatente);
                 final isLinked = normSelected.isNotEmpty && linked == normSelected;
-                final tag = isLinked
-                    ? 'Vinculada'
-                    : (linked.isEmpty ? 'Pool / Relevos' : 'De ${t.tractoVinculadoPatente}');
+                final tag = !opt.isAvailable
+                    ? (opt.blockReason ?? 'No disponible')
+                    : (isLinked
+                        ? 'Vinculada'
+                        : (linked.isEmpty ? 'Pool / Relevos' : 'De ${t.tractoVinculadoPatente}'));
                 final sub = t.subtipoRampla ?? 'Rampla';
                 return DropdownMenuItem<String?>(
-                  value: t.patente,
+                  value: opt.isAvailable ? t.patente : '__BLOCKED_${t.patente}',
+                  enabled: opt.isAvailable,
                   child: Text(
                     '${t.patente} · $sub ($tag)',
+                    style: TextStyle(
+                      color: opt.isAvailable ? Colors.white : Colors.redAccent.withValues(alpha: 0.75),
+                    ),
                     overflow: TextOverflow.ellipsis,
                   ),
                 );
               }),
             ],
             onChanged: (patente) {
-              final next = trailers.where((t) => t.patente == patente).firstOrNull;
+              if (patente != null && patente.startsWith('__BLOCKED_')) return;
+              final next = availableTrailers.where((t) => t.patente == patente).firstOrNull;
               onChanged(selectedTractor, next);
             },
           ),

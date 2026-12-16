@@ -116,6 +116,7 @@ class _DriverDashboardScreenState extends ConsumerState<DriverDashboardScreen> {
   final Set<String> _dismissedCancelledTripIds = <String>{};
   final Map<String, TripModel> _detectedCancelledTrips = <String, TripModel>{};
   final Set<String> _checkedDisappearedTripIds = <String>{};
+  final Set<String> _reportedAutoDocKeys = <String>{};
 
   Future<void> _checkIfDisappearedTripWasCancelled(String tripId) async {
     if (tripId.isEmpty ||
@@ -336,6 +337,26 @@ class _DriverDashboardScreenState extends ConsumerState<DriverDashboardScreen> {
       }
     });
 
+    // Listener top-level (fuera de when/data) y deduplicado para alertas de documentos críticos (CNT-036)
+    ref.listen<AsyncValue<VehicleModel?>>(currentVehicleProvider, (previous, next) {
+      final vehicle = next.value;
+      final shift = ref.read(activeShiftProvider).value;
+      if (vehicle == null || shift == null) return;
+      final criticalDocs = vehicle.getExpiringDocuments(1);
+      if (criticalDocs.isEmpty) return;
+      for (final doc in criticalDocs) {
+        final docName = doc['nombre'] as String;
+        final days = doc['diasRestantes'] as int;
+        final now = DateTime.now();
+        final dayKey =
+            '${now.year}${now.month.toString().padLeft(2, '0')}${now.day.toString().padLeft(2, '0')}';
+        final dedupKey = '${vehicle.id}:$docName:$dayKey';
+        if (_reportedAutoDocKeys.add(dedupKey)) {
+          _triggerAutoReport(ref, shift, vehicle, docName, days, deterministicId: 'AUTO-DOC-${vehicle.id}-${docName.replaceAll(RegExp(r'[^a-zA-Z0-9]'), '_')}-$dayKey');
+        }
+      }
+    });
+
     final activeShiftAsync = ref.watch(activeShiftProvider);
     final shiftTripsAsync = ref.watch(currentShiftTripsProvider);
     final hasActiveShift = activeShiftAsync.value != null;
@@ -423,9 +444,6 @@ class _DriverDashboardScreenState extends ConsumerState<DriverDashboardScreen> {
                 if (shift == null) {
                   return _buildNoShiftView(context, ref);
                 }
-                // Listener para reportes automáticos de documentos
-                _setupAutoDocumentReportListener(ref, shift);
-                
                 return _buildDashboardContent(context, ref, shiftTripsAsync, shift);
               },
               loading: () => const Center(child: CircularProgressIndicator(color: AppColors.primary)),
@@ -1303,8 +1321,28 @@ class _DriverDashboardScreenState extends ConsumerState<DriverDashboardScreen> {
               ),
               InkWell(
                 onTap: () {
-                  final completed = shiftTripsAsync.value?.where((t) => t.status != 'En Ruta').toList() ?? [];
-                  _showEndShiftDialog(context, ref, shift, completedTrips: completed);
+                  final allShiftTrips = shiftTripsAsync.value ?? const <TripModel>[];
+                  final activeTrips = ref.read(activeTripsProvider).value ?? const <TripModel>[];
+                  final completed = allShiftTrips
+                      .where((t) =>
+                          t.status != 'En Ruta' &&
+                          t.status != 'Cancelado' &&
+                          t.status != 'Programado')
+                      .toList();
+                  final openById = <String, TripModel>{};
+                  for (final t in allShiftTrips) {
+                    if (t.status == 'En Ruta') openById[t.id] = t;
+                  }
+                  for (final t in activeTrips) {
+                    if (t.status == 'En Ruta') openById[t.id] = t;
+                  }
+                  _showEndShiftDialog(
+                    context,
+                    ref,
+                    shift,
+                    completedTrips: completed,
+                    openTrips: openById.values.toList(),
+                  );
                 },
                 borderRadius: BorderRadius.circular(12),
                 child: Container(
@@ -1764,27 +1802,18 @@ class _DriverDashboardScreenState extends ConsumerState<DriverDashboardScreen> {
     );
   }
 
-  void _setupAutoDocumentReportListener(WidgetRef ref, ShiftModel shift) {
-    // Escuchamos el vehículo actual para detectar cambios en documentos
-    ref.listen(currentVehicleProvider, (previous, next) {
-      final vehicle = next.value;
-      if (vehicle == null) return;
-
-      final criticalDocs = vehicle.getExpiringDocuments(1); // 1 día o menos
-      if (criticalDocs.isEmpty) return;
-
-      // Generamos un reporte automático por cada documento crítico
-      for (final doc in criticalDocs) {
-        _triggerAutoReport(ref, shift, vehicle, doc['nombre'] as String, doc['diasRestantes'] as int);
-      }
-    });
-  }
-
-  void _triggerAutoReport(WidgetRef ref, ShiftModel shift, VehicleModel vehicle, String docName, int days) async {
+  void _triggerAutoReport(
+    WidgetRef ref,
+    ShiftModel shift,
+    VehicleModel vehicle,
+    String docName,
+    int days, {
+    String? deterministicId,
+  }) async {
     final user = ref.read(currentUserProfileProvider).value;
     if (user == null) return;
 
-    final id = const Uuid().v4();
+    final id = deterministicId ?? const Uuid().v4();
     final descripcion = 'SISTEMA: Alerta automática - El documento "$docName" ${days < 0 ? "ESTÁ VENCIDO" : (days == 0 ? "VENCE HOY" : "VENCE MAÑANA")}. '
                         'Favor gestionar renovación urgente.';
 
@@ -3963,36 +3992,11 @@ class _DriverDashboardScreenState extends ConsumerState<DriverDashboardScreen> {
     final vehicles = ref.read(vehiclesProvider).value ?? await repo.watchVehicles().first;
     final occupied = await repo.getOccupiedTractorPlates(excludeDriverId: user.uid);
 
-    final options = SmartUnitSelectorLogic.sortMotorizedUnits(
-      vehicles: vehicles,
-      habitualPlate: tripToActivate?.vehicleId ?? user.patenteAsignada,
-      occupiedPlatesByDriver: occupied,
-    );
-    VehicleModel? selectedTractor = SmartUnitSelectorLogic.pickDefaultTractor(options);
+    // Regla estricta B05B: JAMÁS auto-seleccionar un camión por defecto; la selección del tracto es 100% manual.
+    VehicleModel? selectedTractor;
     VehicleModel? selectedTrailer;
-    if (selectedTractor != null) {
-      final trailers = SmartUnitSelectorLogic.sortTrailersForTractor(
-        vehicles: vehicles,
-        selectedTractorPlate: selectedTractor.patente,
-      );
-      final preferredTrailerNorm = SmartUnitSelectorLogic.normalizePlate(tripToActivate?.patenteRemolque);
-      if (preferredTrailerNorm.isNotEmpty) {
-        selectedTrailer = trailers
-            .where((t) => SmartUnitSelectorLogic.normalizePlate(t.patente) == preferredTrailerNorm)
-            .firstOrNull;
-      }
-      selectedTrailer ??= trailers
-          .where((t) =>
-              SmartUnitSelectorLogic.normalizePlate(t.tractoVinculadoPatente) ==
-              SmartUnitSelectorLogic.normalizePlate(selectedTractor!.patente))
-          .firstOrNull;
-    }
 
-    final odoCtrl = TextEditingController(
-      text: selectedTractor != null && selectedTractor.currentOdometer > 0
-          ? selectedTractor.currentOdometer.round().toString()
-          : '',
-    );
+    final odoCtrl = TextEditingController();
     final formKey = GlobalKey<FormState>();
     bool saving = false;
 
@@ -4054,8 +4058,9 @@ class _DriverDashboardScreenState extends ConsumerState<DriverDashboardScreen> {
                       children: [
                         SmartUnitSelector(
                           vehicles: vehicles,
-                          habitualPlate: user.patenteAsignada,
+                          habitualPlate: tripToActivate?.vehicleId ?? user.patenteAsignada,
                           occupiedPlatesByDriver: occupied,
+                          currentDriverUid: user.uid,
                           selectedTractorPlate: selectedTractor?.patente,
                           selectedTrailerPlate: selectedTrailer?.patente,
                           onChanged: (tractor, trailer) {
@@ -4139,7 +4144,11 @@ class _DriverDashboardScreenState extends ConsumerState<DriverDashboardScreen> {
                                     startOdometer: odo,
                                     status: 'Activa',
                                   );
-                                  await repo.startShift(shift);
+                                  await repo.startShift(
+                                    shift,
+                                    driverName: user.nombre,
+                                    trailerPlate: selectedTrailer?.patente,
+                                  );
                                   if (tripToActivate != null) {
                                     await repo.iniciarViajeProgramado(
                                       tripId: tripToActivate.id,
@@ -4191,13 +4200,15 @@ class _DriverDashboardScreenState extends ConsumerState<DriverDashboardScreen> {
     WidgetRef ref, 
     ShiftModel shift, {
     List<TripModel>? completedTrips,
+    List<TripModel>? openTrips,
   }) async {
     await showDialog(
       context: context,
       barrierDismissible: false,
       builder: (ctx) => EndShiftDialog(
         shift: shift,
-        completedTrips: completedTrips ?? [],
+        completedTrips: completedTrips ?? const [],
+        openTrips: openTrips ?? const [],
       ),
     );
   }
