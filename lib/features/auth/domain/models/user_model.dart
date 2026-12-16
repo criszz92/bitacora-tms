@@ -46,6 +46,38 @@ class UserModel {
   final bool activo; // Default true para no bloquear cuentas vigentes sin el campo
   final bool isSuperAdminFlag; // Mapea el campo booleano `isSuperAdmin` en Firestore (solo lectura cliente)
 
+  // Modo Chofer Pasivo 100% Web (`ARQ-008` / `B07A`)
+  static const String modoActivoApk = 'activo_apk';
+  static const String modoPasivoWeb = 'pasivo_web';
+
+  /// Modo operativo del conductor: `'activo_apk'` (usa la APK en cabina) o `'pasivo_web'` (gestionado 100% desde Web).
+  final String modoOperacion;
+
+  /// UID de Firebase Auth vinculado (si existe). `null` para choferes pasivos creados desde Web sin cuenta Auth.
+  final String? authUid;
+
+  /// Normaliza `modoOperacion` manteniendo retrocompatibilidad con cuentas legacy sin el campo
+  /// y con aliases (`'app_movil'` / `'usaAppMovil: false'`).
+  static String normalizeModoOperacion(dynamic raw, {bool? usaAppMovil}) {
+    if (raw is String && raw.trim().isNotEmpty) {
+      final norm = raw.trim().toLowerCase();
+      if (norm == modoPasivoWeb || norm == 'pasivo' || norm == 'solo_web') {
+        return modoPasivoWeb;
+      }
+      if (norm == modoActivoApk || norm == 'app_movil' || norm == 'activo') {
+        return modoActivoApk;
+      }
+    }
+    if (usaAppMovil == false) return modoPasivoWeb;
+    return modoActivoApk;
+  }
+
+  /// Indica si el conductor opera en Modo Pasivo 100% Web (sin necesidad de abrir la APK).
+  bool get isChoferPasivo => modoOperacion == modoPasivoWeb;
+
+  /// Alias legible complementario de [isChoferPasivo].
+  bool get usaAppMovil => !isChoferPasivo;
+
   /// Determina si el usuario tiene privilegios de Usuario Maestro / SuperAdmin (`SEC-001`).
   /// Evaluado exclusivamente por rol o bandera explícita del documento (sin email ni idEmpresa).
   bool get isSuperAdmin => rol == 'SUPER_ADMIN' || isSuperAdminFlag == true;
@@ -84,7 +116,10 @@ class UserModel {
     this.porcentajeComisionPersonalizado,
     this.activo = true,
     this.isSuperAdminFlag = false,
-  });
+    String modoOperacion = modoActivoApk,
+    String? authUid,
+  })  : modoOperacion = normalizeModoOperacion(modoOperacion),
+        authUid = (authUid != null && authUid.trim().isNotEmpty) ? authUid.trim() : null;
 
   factory UserModel.fromMap(Map<String, dynamic> map, String documentId) {
     DateTime? parseDate(dynamic val) {
@@ -130,6 +165,11 @@ class UserModel {
       porcentajeComisionPersonalizado: (map['porcentajeComisionPersonalizado'] as num?)?.toDouble(),
       activo: map['activo'] is bool ? map['activo'] as bool : true,
       isSuperAdminFlag: map['isSuperAdmin'] == true,
+      modoOperacion: normalizeModoOperacion(
+        map['modoOperacion'],
+        usaAppMovil: map['usaAppMovil'] is bool ? map['usaAppMovil'] as bool : null,
+      ),
+      authUid: map['authUid'] is String ? map['authUid'] as String : null,
     );
   }
 
@@ -165,6 +205,8 @@ class UserModel {
       'porcentajeComisionPersonalizado':
           tipoComision == 'porcentaje_personalizado' ? porcentajeComisionPersonalizado : null,
       'activo': activo,
+      'modoOperacion': modoOperacion,
+      if (authUid != null && authUid!.isNotEmpty) 'authUid': authUid,
     };
   }
 
@@ -201,6 +243,9 @@ class UserModel {
     bool clearPorcentajeComisionPersonalizado = false,
     bool? activo,
     bool? isSuperAdminFlag,
+    String? modoOperacion,
+    String? authUid,
+    bool clearAuthUid = false,
   }) {
     final nextTipoComision = tipoComision ?? this.tipoComision;
     return UserModel(
@@ -236,6 +281,8 @@ class UserModel {
               : (porcentajeComisionPersonalizado ?? this.porcentajeComisionPersonalizado),
       activo: activo ?? this.activo,
       isSuperAdminFlag: isSuperAdminFlag ?? this.isSuperAdminFlag,
+      modoOperacion: modoOperacion ?? this.modoOperacion,
+      authUid: clearAuthUid ? null : (authUid ?? this.authUid),
     );
   }
 
@@ -271,7 +318,9 @@ class UserModel {
         other.tipoComision == tipoComision &&
         other.porcentajeComisionPersonalizado == porcentajeComisionPersonalizado &&
         other.activo == activo &&
-        other.isSuperAdminFlag == isSuperAdminFlag;
+        other.isSuperAdminFlag == isSuperAdminFlag &&
+        other.modoOperacion == modoOperacion &&
+        other.authUid == authUid;
   }
 
   @override
@@ -309,5 +358,7 @@ class UserModel {
         porcentajeComisionPersonalizado,
         activo,
         isSuperAdminFlag,
+        modoOperacion,
+        authUid,
       ]);
 }

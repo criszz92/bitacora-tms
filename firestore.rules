@@ -132,7 +132,10 @@ service cloud.firestore {
         request.resource.data.idEmpresa.size() <= 80 &&
         request.resource.data.idEmpresa.lower() != 'heirlog' &&
         validString(request.resource.data, 'nombre', 120) &&
-        validString(request.resource.data, 'email', 160) && (
+        validString(request.resource.data, 'email', 160) &&
+        validOptionalString(request.resource.data, 'modoOperacion', 30) &&
+        validOptionalString(request.resource.data, 'authUid', 128) &&
+        validOptionalString(request.resource.data, 'creadoPorAdminUid', 128) && (
           // (a) Admin de empresa creando perfil dentro de su propia empresa
           (isCompanyAdmin() && isCreatingForSameEmpresa()) ||
           // (b) Onboarding ADMIN (WriteBatch atómico en auth_repository.createAdminProfile):
@@ -175,6 +178,8 @@ service cloud.firestore {
           validOptionalString(request.resource.data, 'rut', 30) &&
           validOptionalString(request.resource.data, 'patenteAsignada', 20) &&
           validOptionalString(request.resource.data, 'motivoAusencia', 300) &&
+          validOptionalString(request.resource.data, 'modoOperacion', 30) &&
+          validOptionalString(request.resource.data, 'authUid', 128) &&
           validOptionalList(request.resource.data, 'licencias', 20)
         ) ||
         // Lista blanca estricta de campos editables por el propio usuario activo (verificada en PushNotificationService)
@@ -364,7 +369,7 @@ service cloud.firestore {
 
       allow create: if isActiveUser() &&
         isCreatingForSameEmpresa() &&
-        request.resource.data.keys().size() <= 75 &&
+        request.resource.data.keys().size() <= 85 &&
         ('value' in request.resource.data) &&
         request.resource.data.value is number &&
         request.resource.data.value >= 0 &&
@@ -377,6 +382,8 @@ service cloud.firestore {
         validOptionalString(request.resource.data, 'puntoDescarga', 500) &&
         validOptionalString(request.resource.data, 'guideNumber', 120) &&
         validOptionalString(request.resource.data, 'containerNumber', 40) &&
+        validOptionalString(request.resource.data, 'osNumber', 60) &&
+        validOptionalString(request.resource.data, 'cerradoPorAdminUid', 128) &&
         validOptionalString(request.resource.data, 'hitoActual', 200) &&
         validOptionalString(request.resource.data, 'motivoCancelacion', 500) &&
         validOptionalList(request.resource.data, 'paradasIntermedias', 30) &&
@@ -393,6 +400,9 @@ service cloud.firestore {
             (!('comisionTipoAplicado' in request.resource.data) || request.resource.data.comisionTipoAplicado == null) &&
             (!('estadoLiquidacion' in request.resource.data) || request.resource.data.estadoLiquidacion == null) &&
             (!('liquidacionId' in request.resource.data) || request.resource.data.liquidacionId == null) &&
+            (!('osNumber' in request.resource.data) || request.resource.data.osNumber == null) &&
+            (!('cerradoDesdeWeb' in request.resource.data) || request.resource.data.cerradoDesdeWeb == false) &&
+            (!('cerradoPorAdminUid' in request.resource.data) || request.resource.data.cerradoPorAdminUid == null) &&
             (!('tarifaFlete' in request.resource.data) || request.resource.data.tarifaFlete == null) &&
             (!('extraCostos' in request.resource.data) || request.resource.data.extraCostos == null) &&
             (!('sobreEstadia' in request.resource.data) || request.resource.data.sobreEstadia == null) &&
@@ -404,7 +414,7 @@ service cloud.firestore {
           )
         );
 
-      allow update: if request.resource.data.keys().size() <= 75 &&
+      allow update: if request.resource.data.keys().size() <= 85 &&
         validOptionalString(request.resource.data, 'origin', 500) &&
         validOptionalString(request.resource.data, 'destination', 500) &&
         validOptionalString(request.resource.data, 'client', 500) &&
@@ -413,6 +423,8 @@ service cloud.firestore {
         validOptionalString(request.resource.data, 'puntoDescarga', 500) &&
         validOptionalString(request.resource.data, 'guideNumber', 120) &&
         validOptionalString(request.resource.data, 'containerNumber', 40) &&
+        validOptionalString(request.resource.data, 'osNumber', 60) &&
+        validOptionalString(request.resource.data, 'cerradoPorAdminUid', 128) &&
         validOptionalString(request.resource.data, 'hitoActual', 200) &&
         validOptionalString(request.resource.data, 'motivoCancelacion', 500) &&
         validOptionalList(request.resource.data, 'paradasIntermedias', 30) &&
@@ -434,6 +446,9 @@ service cloud.firestore {
               'idEmpresa',
               'idChofer',
               'billingType',
+              'osNumber',
+              'cerradoDesdeWeb',
+              'cerradoPorAdminUid',
               'comision',
               'comisionMontoCalculado',
               'comisionPorcentajeAplicado',

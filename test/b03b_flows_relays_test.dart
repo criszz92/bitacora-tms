@@ -508,7 +508,7 @@ void main() {
       final viajesBlock = rules.substring(start, subStart);
 
       expect(viajesBlock, contains("request.auth.uid in resource.data.get('participantesUids', [])"));
-      expect(viajesBlock, contains('request.resource.data.keys().size() <= 75'));
+      expect(viajesBlock, contains('request.resource.data.keys().size() <= 85'));
       expect(viajesBlock, isNot(contains('request.resource.data.keys().size() <= 60')));
       expect(viajesBlock, contains("'Pendiente_Aprobacion'"));
       expect(viajesBlock, contains("'aprobadoPor'"));

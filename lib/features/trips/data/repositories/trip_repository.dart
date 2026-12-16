@@ -375,6 +375,242 @@ class TripRepository {
     await _firestore.collection('viajes').doc(tripId).update(updates);
   }
 
+  /// Inicia un viaje `'Programado'` directamente desde el panel Web (`Programado` → `En Ruta`),
+  /// diseñado para el Modo Chofer Pasivo o asistencia remota de administración (`ARQ-007` / `B07A`).
+  /// Ejecuta una transacción estricta (todas las lecturas antes de cualquier escritura),
+  /// valida `status == 'Programado'` y chofer laboralmente activo, fija `startDate` ISO-8601 local,
+  /// `startedAtServer`, `hitoActual`, `participantesUids`, sincroniza `tramos` y registra `auditoria`.
+  Future<void> iniciarViajeDesdeWeb({
+    required String tripId,
+    required String adminUid,
+    String? adminNombre,
+    DateTime? startDate,
+    String? vehicleId,
+    String? patenteRemolque,
+    double? odometroInicial,
+  }) async {
+    final tripRef = _firestore.collection('viajes').doc(tripId);
+    final preSnap = await tripRef.get();
+    final preData = preSnap.data();
+    final preChoferId = (preData?['idChofer'] ?? '').toString().trim();
+    final driverRef = preChoferId.isNotEmpty
+        ? _firestore.collection('usuarios').doc(preChoferId)
+        : null;
+
+    final auditId = const Uuid().v4();
+    final auditRef = _firestore.collection('auditoria').doc(auditId);
+    final effectiveStart = startDate ?? DateTime.now();
+    final startIso = TripModel.serializeStartDate(effectiveStart);
+    final canonicalHito = TripMilestone.enRutaOrigen.persistedValue;
+
+    String? recalcEmpresa;
+
+    await _firestore.runTransaction<void>((tx) async {
+      // TODAS las lecturas (tx.get) ANTES de cualquier escritura
+      final tripSnap = await tx.get(tripRef);
+      final driverSnap = driverRef != null ? await tx.get(driverRef) : null;
+
+      if (!tripSnap.exists || tripSnap.data() == null) {
+        throw StateError('El viaje no existe y no puede iniciarse.');
+      }
+      final data = tripSnap.data()!;
+      final tripEmpresa = (data['idEmpresa'] ?? '').toString().trim();
+      if (currentEmpresaId.isNotEmpty && tripEmpresa != currentEmpresaId) {
+        throw StateError('El viaje no pertenece a la empresa activa.');
+      }
+      final currentStatus = (data['status'] ?? '').toString();
+      if (currentStatus != 'Programado') {
+        throw StateError(
+          'Solo se pueden iniciar viajes en estado Programado (estado actual: "$currentStatus").',
+        );
+      }
+
+      if (driverSnap != null && driverSnap.exists && driverSnap.data() != null) {
+        final dData = driverSnap.data()!;
+        final activo = dData['activo'] is bool ? dData['activo'] as bool : true;
+        final estado = (dData['estadoLaboral'] as String?)?.trim().toLowerCase() ?? 'activo';
+        if (!activo || (estado.isNotEmpty && estado != 'activo')) {
+          throw StateError(
+            'El conductor asignado no está habilitado laboralmente (${!activo ? 'cuenta inactiva' : estado}).',
+          );
+        }
+      }
+
+      final idChofer = (data['idChofer'] ?? '').toString().trim();
+      final participants = <String>{};
+      final rawParticipants = data['participantesUids'];
+      if (rawParticipants is List) {
+        for (final p in rawParticipants) {
+          final s = p?.toString().trim() ?? '';
+          if (s.isNotEmpty) participants.add(s);
+        }
+      }
+      if (idChofer.isNotEmpty) participants.add(idChofer);
+
+      final existingJornada = (data['idJornada'] ?? '').toString().trim();
+      final updates = <String, dynamic>{
+        'status': 'En Ruta',
+        'hitoActual': canonicalHito,
+        'startDate': startIso,
+        'startedAtServer': FieldValue.serverTimestamp(),
+        'participantesUids': participants.toList(),
+        'idJornada': existingJornada.isNotEmpty ? existingJornada : 'WEB_ADMIN',
+        'hitos': FieldValue.arrayUnion([
+          {
+            'nombre': canonicalHito,
+            'timestamp': startIso,
+            'origen': 'web_admin_inicio',
+            'adminUid': adminUid,
+          }
+        ]),
+        'updatedAt': FieldValue.serverTimestamp(),
+      };
+
+      final rawTramos = data['tramos'];
+      if (rawTramos is List && rawTramos.isNotEmpty) {
+        final tramosList = rawTramos
+            .whereType<Map>()
+            .map((m) => Map<String, dynamic>.from(m))
+            .toList();
+        if (tramosList.isNotEmpty) {
+          updates['tramos'] = syncTramosForMilestone(
+            tramosList,
+            TripMilestone.enRutaOrigen,
+            startIso,
+          );
+        }
+      }
+
+      if (vehicleId != null && vehicleId.trim().isNotEmpty) {
+        updates['vehicleId'] = vehicleId.trim().toUpperCase();
+      }
+      if (patenteRemolque != null && patenteRemolque.trim().isNotEmpty) {
+        updates['patenteRemolque'] = patenteRemolque.trim().toUpperCase();
+      }
+      if (odometroInicial != null && odometroInicial.isFinite && odometroInicial > 0) {
+        updates['odometroInicioTramo'] = odometroInicial;
+      }
+
+      // ESCRITURAS después de todas las lecturas
+      tx.update(tripRef, updates);
+
+      final auditEmpresa = tripEmpresa.isNotEmpty ? tripEmpresa : currentEmpresaId;
+      recalcEmpresa = auditEmpresa;
+      final log = AuditLogModel(
+        id: auditId,
+        idUsuario: adminUid,
+        nombreUsuario: (adminNombre != null && adminNombre.trim().isNotEmpty)
+            ? adminNombre.trim()
+            : (currentUser?.nombre ?? 'Administrador'),
+        idEmpresa: auditEmpresa,
+        accion: 'INICIO_VIAJE_WEB',
+        coleccion: 'viajes',
+        documentoId: tripId,
+        detalles: {
+          'startDate': startIso,
+          'idChofer': idChofer,
+          'hitoActual': canonicalHito,
+        },
+        fecha: effectiveStart,
+      );
+      final auditPayload = log.toMap();
+      auditPayload['fecha'] = FieldValue.serverTimestamp();
+      tx.set(auditRef, auditPayload);
+    });
+
+    if (recalcEmpresa != null && recalcEmpresa!.isNotEmpty) {
+      await _queueHistoricalRecalcIfNeeded(recalcEmpresa!, effectiveStart);
+    }
+  }
+
+  /// Actualiza el hito operativo de un viaje `'En Ruta'` desde el panel Web (`ARQ-007`),
+  /// sincronizando `tramos[].estado` y registrando auditoría atómica.
+  Future<void> actualizarHitoDesdeWeb({
+    required String tripId,
+    required TripMilestone milestone,
+    required String adminUid,
+    String? adminNombre,
+  }) async {
+    if (milestone == TripMilestone.finalizado ||
+        milestone == TripMilestone.cancelado ||
+        milestone == TripMilestone.borrador ||
+        milestone == TripMilestone.asignado) {
+      throw ArgumentError(
+        'El hito "${milestone.persistedValue}" no corresponde a un avance en ruta. Usa el flujo de cierre o anulación.',
+      );
+    }
+
+    final tripRef = _firestore.collection('viajes').doc(tripId);
+    final auditId = const Uuid().v4();
+    final auditRef = _firestore.collection('auditoria').doc(auditId);
+    final now = DateTime.now();
+    final nowIso = TripModel.serializeStartDate(now);
+    final canonicalHito = milestone.persistedValue;
+
+    await _firestore.runTransaction<void>((tx) async {
+      // TODAS las lecturas (tx.get) ANTES de cualquier escritura
+      final tripSnap = await tx.get(tripRef);
+      if (!tripSnap.exists || tripSnap.data() == null) {
+        throw StateError('El viaje no existe.');
+      }
+      final data = tripSnap.data()!;
+      final tripEmpresa = (data['idEmpresa'] ?? '').toString().trim();
+      if (currentEmpresaId.isNotEmpty && tripEmpresa != currentEmpresaId) {
+        throw StateError('El viaje no pertenece a la empresa activa.');
+      }
+      final currentStatus = (data['status'] ?? '').toString();
+      if (currentStatus != 'En Ruta') {
+        throw StateError(
+          'Solo se pueden actualizar hitos en viajes En Ruta (estado actual: "$currentStatus").',
+        );
+      }
+
+      final updates = <String, dynamic>{
+        'hitoActual': canonicalHito,
+        'hitos': FieldValue.arrayUnion([
+          {
+            'nombre': canonicalHito,
+            'timestamp': nowIso,
+            'origen': 'web_admin_hito',
+            'adminUid': adminUid,
+          }
+        ]),
+        'updatedAt': FieldValue.serverTimestamp(),
+      };
+
+      final rawTramos = data['tramos'];
+      if (rawTramos is List && rawTramos.isNotEmpty) {
+        final tramosList = rawTramos
+            .whereType<Map>()
+            .map((m) => Map<String, dynamic>.from(m))
+            .toList();
+        if (tramosList.isNotEmpty) {
+          updates['tramos'] = syncTramosForMilestone(tramosList, milestone, nowIso);
+        }
+      }
+
+      tx.update(tripRef, updates);
+
+      final auditEmpresa = tripEmpresa.isNotEmpty ? tripEmpresa : currentEmpresaId;
+      final log = AuditLogModel(
+        id: auditId,
+        idUsuario: adminUid,
+        nombreUsuario: (adminNombre != null && adminNombre.trim().isNotEmpty)
+            ? adminNombre.trim()
+            : (currentUser?.nombre ?? 'Administrador'),
+        idEmpresa: auditEmpresa,
+        accion: 'ACTUALIZACION_HITO_WEB',
+        coleccion: 'viajes',
+        documentoId: tripId,
+        detalles: {'hitoActual': canonicalHito},
+        fecha: now,
+      );
+      final auditPayload = log.toMap();
+      auditPayload['fecha'] = FieldValue.serverTimestamp();
+      tx.set(auditRef, auditPayload);
+    });
+  }
+
   // Escucha en TIEMPO REAL todos los viajes de una jornada específica del chofer
   Stream<List<TripModel>> watchShiftTrips(String shiftId) {
     if (currentEmpresaId.isEmpty || currentChoferId.isEmpty) {
@@ -1360,7 +1596,9 @@ class TripRepository {
     double? totalKm,
     double? kmTramoB,
     String? vehicleId,
+    DateTime? effectiveEndDate,
     bool isAdminOverride = false,
+    bool allowFromProgramado = false,
   }) async {
     final tripRef = _firestore.collection('viajes').doc(tripId);
     DocumentReference<Map<String, dynamic>>? vehicleRef;
@@ -1401,9 +1639,12 @@ class TripRepository {
       }
 
       final currentStatus = (existingTripData['status'] ?? '').toString();
-      if (currentStatus != 'En Ruta') {
+      final bool isAllowedStartState = currentStatus == 'En Ruta' ||
+          (isAdminOverride && allowFromProgramado && currentStatus == 'Programado');
+      if (!isAllowedStartState) {
         throw StateError(
-          'No se puede cerrar el viaje porque su estado actual es "$currentStatus" (debe estar En Ruta).',
+          'No se puede cerrar el viaje porque su estado actual es "$currentStatus" '
+          '(${(isAdminOverride && allowFromProgramado) ? 'debe estar En Ruta o Programado' : 'debe estar En Ruta'}).',
         );
       }
 
@@ -1414,10 +1655,79 @@ class TripRepository {
         );
       }
 
-      final nowIso = DateTime.now().toIso8601String();
-      final finalTripUpdates = Map<String, dynamic>.from(tripUpdates);
+      final DateTime startDt = tripUpdates['startDate'] != null
+          ? TmsBackbone.parseDate(tripUpdates['startDate'])
+          : TmsBackbone.parseDate(existingTripData['startDate']);
+      final DateTime closureEndDt = effectiveEndDate ??
+          (tripUpdates['endDate'] != null
+              ? TmsBackbone.parseDate(tripUpdates['endDate'])
+              : DateTime.now());
+      if (closureEndDt.isBefore(startDt)) {
+        throw ArgumentError(
+          'La fecha de término del viaje no puede ser anterior a la fecha de inicio.',
+        );
+      }
 
+      final nowIso = TripModel.serializeStartDate(closureEndDt);
+      final finalTripUpdates = Map<String, dynamic>.from(tripUpdates);
+      finalTripUpdates['endDate'] = nowIso;
       finalTripUpdates['hitoActual'] ??= TripMilestone.finalizado.persistedValue;
+      finalTripUpdates['updatedAt'] = FieldValue.serverTimestamp();
+
+      // Garantizar participantesUids con idChofer si se cierra directo desde Programado
+      if (tripChofer.trim().isNotEmpty) {
+        final rawPart = existingTripData['participantesUids'];
+        final participants = <String>{
+          if (rawPart is List)
+            ...rawPart.map((e) => e?.toString().trim() ?? '').where((s) => s.isNotEmpty),
+          tripChofer.trim(),
+        };
+        finalTripUpdates['participantesUids'] = participants.toList();
+      }
+
+      // Sincronización estricta value ↔ tarifaFlete (`CNT-028`) y recálculo de comisión (`CNT-013`)
+      final double existingVal = (existingTripData['value'] as num?)?.toDouble() ?? 0.0;
+      final double? existingTarifa = (existingTripData['tarifaFlete'] as num?)?.toDouble();
+      final double effectiveVal = finalTripUpdates.containsKey('value')
+          ? ((finalTripUpdates['value'] as num?)?.toDouble() ?? 0.0)
+          : (existingVal > 0 ? existingVal : (existingTarifa ?? 0.0));
+      if (finalTripUpdates.containsKey('value') ||
+          finalTripUpdates.containsKey('tarifaFlete') ||
+          existingVal != effectiveVal ||
+          existingTarifa != effectiveVal) {
+        finalTripUpdates['value'] = effectiveVal;
+        finalTripUpdates['tarifaFlete'] = effectiveVal;
+      }
+
+      if (!finalTripUpdates.containsKey('comisionMontoCalculado') &&
+          (finalTripUpdates.containsKey('value') ||
+              finalTripUpdates.containsKey('extraCostos') ||
+              finalTripUpdates.containsKey('sobreEstadia'))) {
+        final String comTipo =
+            (finalTripUpdates['comisionTipoAplicado'] ?? existingTripData['comisionTipoAplicado'] ?? '')
+                .toString();
+        final double? comPct =
+            ((finalTripUpdates['comisionPorcentajeAplicado'] ??
+                        existingTripData['comisionPorcentajeAplicado']) as num?)
+                ?.toDouble();
+        if ((comTipo == 'porcentaje_conductor' || comTipo == 'porcentaje_empresa') &&
+            comPct != null &&
+            comPct >= 0) {
+          final double newExtra =
+              ((finalTripUpdates['extraCostos'] ?? existingTripData['extraCostos']) as num?)
+                      ?.toDouble() ??
+                  0.0;
+          final double newEstadia =
+              ((finalTripUpdates['sobreEstadia'] ?? existingTripData['sobreEstadia']) as num?)
+                      ?.toDouble() ??
+                  0.0;
+          final double newBase = effectiveVal + newExtra + newEstadia;
+          finalTripUpdates['comisionMontoCalculado'] =
+              double.parse((newBase * (comPct / 100.0)).toStringAsFixed(0));
+        } else if (comTipo == 'sin_comision') {
+          finalTripUpdates['comisionMontoCalculado'] = 0.0;
+        }
+      }
 
       final rawTramos = existingTripData['tramos'];
       if (rawTramos is List && rawTramos.isNotEmpty) {
@@ -1461,9 +1771,11 @@ class TripRepository {
         }
         kmToApply = effectiveKmTramoB;
 
-        // CNT-013: solo estampar comisionProporcional si existe snapshot de comisión (jamás forzar 0.0 sin snapshot)
+        // CNT-013: usar snapshot de comisión recalculado si cambió la tarifa al cierre
         final double? comisionSnapshot =
-            (existingTripData['comisionMontoCalculado'] as num?)?.toDouble();
+            ((finalTripUpdates['comisionMontoCalculado'] ?? existingTripData['comisionMontoCalculado'])
+                    as num?)
+                ?.toDouble();
 
         bool hasOpenB = false;
         final updatedRelays = rawRelays.map((leg) {
@@ -1525,7 +1837,7 @@ class TripRepository {
       tx.update(tripRef, finalTripUpdates);
 
       recalcEmpresaId = tripEmpresa.isNotEmpty ? tripEmpresa : currentEmpresaId;
-      recalcStartDate = TmsBackbone.parseDate(existingTripData['startDate']);
+      recalcStartDate = startDt;
     });
 
     try {
@@ -1535,45 +1847,150 @@ class TripRepository {
     } catch (_) {}
   }
 
-  // Finaliza un viaje con guía/contenedor y actualiza atómicamente el odómetro del vehículo (Spark Plan)
+  // Finaliza un viaje con guía/contenedor/OS y actualiza atómicamente el odómetro del vehículo (Spark Plan).
+  // Reutilizado tanto por Cabina APK como por `WebFinalizeTripDialog` (`isAdminOverride: true`, `cerradoDesdeWeb: true`).
   Future<void> endTripWithGuide(
     String tripId,
     String? guideNumber, {
     double? totalKm,
     double? kmTramoB,
     String? containerNumber,
+    String? osNumber,
+    String? billingType,
+    DateTime? endDate,
+    DateTime? startDate,
+    double? value,
+    double? extraCostos,
+    double? sobreEstadia,
+    String? comments,
+    String? comisionTipoAplicado,
+    double? comisionPorcentajeAplicado,
+    double? comisionMontoCalculado,
     String? vehicleId,
     bool isAdminOverride = false,
+    bool cerradoDesdeWeb = false,
+    String? cerradoPorAdminUid,
+    bool allowFromProgramado = false,
   }) async {
-    final sanitizedGuide = guideNumber != null ? SecurityUtils.sanitizeText(guideNumber) : null;
-    final sanitizedContainer = containerNumber != null ? SecurityUtils.sanitizeText(containerNumber) : null;
+    final sanitizedGuide = guideNumber != null ? SecurityUtils.sanitizeText(guideNumber.trim()) : null;
+    final sanitizedContainer =
+        containerNumber != null ? SecurityUtils.sanitizeText(containerNumber.trim()).toUpperCase() : null;
     ContainerValidator.assertValidIfPresent(sanitizedContainer);
+    final sanitizedOs = osNumber != null ? SecurityUtils.sanitizeText(osNumber.trim()) : null;
+    final sanitizedComments = comments != null ? SecurityUtils.sanitizeText(comments.trim()) : null;
+
+    if (value != null && (!value.isFinite || value < 0)) {
+      throw ArgumentError('La tarifa neta del viaje debe ser mayor o igual a \$0.');
+    }
+    if (extraCostos != null && (!extraCostos.isFinite || extraCostos < 0)) {
+      throw ArgumentError('Los costos extra deben ser mayores o iguales a \$0.');
+    }
+    if (sobreEstadia != null && (!sobreEstadia.isFinite || sobreEstadia < 0)) {
+      throw ArgumentError('La sobreestadía debe ser mayor o igual a \$0.');
+    }
+    if (totalKm != null && (!totalKm.isFinite || totalKm < 0)) {
+      throw ArgumentError('Los kilómetros totales deben ser mayores o iguales a 0.');
+    }
+    if (kmTramoB != null && (!kmTramoB.isFinite || kmTramoB < 0)) {
+      throw ArgumentError('Los kilómetros del Tramo B deben ser mayores o iguales a 0.');
+    }
+
+    final effectiveEnd = endDate ?? DateTime.now();
+    final effectiveEndIso = TripModel.serializeStartDate(effectiveEnd);
+    final effectiveAdminUid = (cerradoPorAdminUid != null && cerradoPorAdminUid.trim().isNotEmpty)
+        ? cerradoPorAdminUid.trim()
+        : (cerradoDesdeWeb ? currentChoferId : null);
+
+    final updates = <String, dynamic>{
+      'status': 'Finalizado',
+      'hitoActual': TripMilestone.finalizado.persistedValue,
+      'endDate': effectiveEndIso,
+      'hitos': FieldValue.arrayUnion([
+        {
+          'nombre': TripMilestone.finalizado.persistedValue,
+          'timestamp': effectiveEndIso,
+          'origen': cerradoDesdeWeb ? 'web_admin_cierre' : 'cabina_cierre',
+          if (effectiveAdminUid != null && effectiveAdminUid.isNotEmpty)
+            'adminUid': effectiveAdminUid,
+        }
+      ]),
+    };
+
+    if (startDate != null) {
+      updates['startDate'] = TripModel.serializeStartDate(startDate);
+    }
+    if (sanitizedGuide != null && sanitizedGuide.isNotEmpty) {
+      updates['guideNumber'] = sanitizedGuide;
+    }
+    if (sanitizedContainer != null && sanitizedContainer.isNotEmpty) {
+      updates['containerNumber'] = ContainerValidator.clean(sanitizedContainer);
+    }
+    if (sanitizedOs != null) {
+      updates['osNumber'] = sanitizedOs.isEmpty ? null : sanitizedOs;
+    }
+    if (billingType != null && TripModel.billingTypesValidos.contains(billingType)) {
+      updates['billingType'] = billingType;
+    }
+    if (totalKm != null) {
+      updates['totalKm'] = totalKm;
+    }
+    if (vehicleId != null && vehicleId.trim().isNotEmpty) {
+      updates['vehicleId'] = vehicleId.trim().toUpperCase();
+    }
+    if (value != null) {
+      updates['value'] = value;
+      updates['tarifaFlete'] = value;
+    }
+    if (extraCostos != null) {
+      updates['extraCostos'] = extraCostos;
+    }
+    if (sobreEstadia != null) {
+      updates['sobreEstadia'] = sobreEstadia;
+    }
+    if (sanitizedComments != null) {
+      updates['comments'] = sanitizedComments;
+    }
+    if (comisionTipoAplicado != null && comisionTipoAplicado.trim().isNotEmpty) {
+      updates['comisionTipoAplicado'] = comisionTipoAplicado.trim();
+    }
+    if (comisionPorcentajeAplicado != null && comisionPorcentajeAplicado.isFinite) {
+      updates['comisionPorcentajeAplicado'] = comisionPorcentajeAplicado;
+    }
+    if (comisionMontoCalculado != null && comisionMontoCalculado.isFinite) {
+      updates['comisionMontoCalculado'] = comisionMontoCalculado;
+    }
+    if (cerradoDesdeWeb) {
+      updates['cerradoDesdeWeb'] = true;
+      if (effectiveAdminUid != null && effectiveAdminUid.isNotEmpty) {
+        updates['cerradoPorAdminUid'] = effectiveAdminUid;
+      }
+    }
 
     await _commitTripClosure(
       tripId: tripId,
-      tripUpdates: {
-        'status': 'Finalizado',
-        'hitoActual': TripMilestone.finalizado.persistedValue,
-        'endDate': DateTime.now().toIso8601String(),
-        ...(sanitizedGuide != null && sanitizedGuide.isNotEmpty ? {'guideNumber': sanitizedGuide} : {}),
-        ...(sanitizedContainer != null && sanitizedContainer.isNotEmpty ? {'containerNumber': sanitizedContainer} : {}),
-        ...(totalKm != null ? {'totalKm': totalKm} : {}),
-      },
+      tripUpdates: updates,
       totalKm: totalKm,
       kmTramoB: kmTramoB,
       vehicleId: vehicleId,
+      effectiveEndDate: effectiveEnd,
       isAdminOverride: isAdminOverride,
+      allowFromProgramado: allowFromProgramado,
     );
 
     await _logAction(
-      accion: 'CIERRE_VIAJE',
+      accion: cerradoDesdeWeb ? 'CIERRE_VIAJE_WEB' : 'CIERRE_VIAJE',
       coleccion: 'viajes',
       documentoId: tripId,
       detalles: {
         'guideNumber': sanitizedGuide,
+        if (sanitizedOs != null && sanitizedOs.isNotEmpty) 'osNumber': sanitizedOs,
         'totalKm': totalKm,
         'kmTramoB': ?kmTramoB,
+        'endDate': effectiveEndIso,
         if (isAdminOverride) 'isAdminOverride': true,
+        if (cerradoDesdeWeb) 'cerradoDesdeWeb': true,
+        if (effectiveAdminUid != null && effectiveAdminUid.isNotEmpty)
+          'cerradoPorAdminUid': effectiveAdminUid,
       },
     );
   }
@@ -1657,6 +2074,8 @@ class TripRepository {
     bool? incluyeGenset,
     String? containerNumber,
     String? guideNumber,
+    String? osNumber,
+    String? billingType,
     String? comisionTipoAplicado,
     double? comisionPorcentajeAplicado,
     double? comisionMontoCalculado,
@@ -1797,6 +2216,13 @@ class TripRepository {
     if (guideNumber != null) {
       final cleanGuide = SecurityUtils.sanitizeText(guideNumber.trim());
       updates['guideNumber'] = cleanGuide.isEmpty ? null : cleanGuide;
+    }
+    if (osNumber != null) {
+      final cleanOs = SecurityUtils.sanitizeText(osNumber.trim());
+      updates['osNumber'] = cleanOs.isEmpty ? null : cleanOs;
+    }
+    if (billingType != null && TripModel.billingTypesValidos.contains(billingType)) {
+      updates['billingType'] = billingType;
     }
     if (comisionTipoAplicado != null) {
       updates['comisionTipoAplicado'] = comisionTipoAplicado;

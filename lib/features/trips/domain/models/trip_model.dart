@@ -62,6 +62,25 @@ class TripModel {
   final bool odometerApplied;
   final double? odometerKmApplied;
   final String? liquidacionId;  // Referencia inversa a `liquidaciones/{docId}` (`CNT-026`)
+  final String? osNumber;       // Número de Orden de Servicio / OS Medlog-Ziyu (`ARQ-010`)
+  final bool cerradoDesdeWeb;   // Trazabilidad de cierre ejecutado desde Web (`ARQ-007`)
+  final String? cerradoPorAdminUid; // UID del administrador que cerró el viaje desde Web (`ARQ-007`)
+
+  static const String billingTypeOs = 'OS';
+  static const String billingTypeOt = 'OT';
+  static const String billingTypeDirecto = 'Directo';
+  static const List<String> billingTypesValidos = [
+    billingTypeOs,
+    billingTypeOt,
+    billingTypeDirecto,
+  ];
+
+  /// Normaliza texto opcional haciendo `.trim()` y devolviendo `null` si queda vacío.
+  static String? normalizeOptionalString(dynamic raw) {
+    if (raw == null) return null;
+    final trimmed = raw.toString().trim();
+    return trimmed.isEmpty ? null : trimmed;
+  }
 
   static const Set<String> estadosRealizados = {
     'Finalizado',
@@ -214,7 +233,11 @@ class TripModel {
     this.odometerApplied = false,
     this.odometerKmApplied,
     this.liquidacionId,
-  });
+    String? osNumber,
+    this.cerradoDesdeWeb = false,
+    String? cerradoPorAdminUid,
+  })  : osNumber = normalizeOptionalString(osNumber),
+        cerradoPorAdminUid = normalizeOptionalString(cerradoPorAdminUid);
 
   Map<String, dynamic> toMap() {
     return {
@@ -275,6 +298,10 @@ class TripModel {
       'odometerApplied': odometerApplied,
       if (odometerKmApplied != null) 'odometerKmApplied': odometerKmApplied,
       if (liquidacionId != null && liquidacionId!.trim().isNotEmpty) 'liquidacionId': liquidacionId!.trim(),
+      if (osNumber != null && osNumber!.trim().isNotEmpty) 'osNumber': osNumber!.trim(),
+      if (cerradoDesdeWeb) 'cerradoDesdeWeb': true,
+      if (cerradoPorAdminUid != null && cerradoPorAdminUid!.trim().isNotEmpty)
+        'cerradoPorAdminUid': cerradoPorAdminUid!.trim(),
     };
   }
 
@@ -362,6 +389,9 @@ class TripModel {
       odometerApplied: map['odometerApplied'] as bool? ?? false,
       odometerKmApplied: (map['odometerKmApplied'] as num?)?.toDouble(),
       liquidacionId: (rawLiqId != null && rawLiqId.isNotEmpty) ? rawLiqId : null,
+      osNumber: normalizeOptionalString(map['osNumber']),
+      cerradoDesdeWeb: map['cerradoDesdeWeb'] == true,
+      cerradoPorAdminUid: normalizeOptionalString(map['cerradoPorAdminUid']),
     );
   }
 
@@ -420,6 +450,11 @@ class TripModel {
     double? odometerKmApplied,
     String? liquidacionId,
     bool clearLiquidacionId = false,
+    String? osNumber,
+    bool clearOsNumber = false,
+    bool? cerradoDesdeWeb,
+    String? cerradoPorAdminUid,
+    bool clearCerradoPorAdminUid = false,
   }) {
     return TripModel(
       id: id ?? this.id,
@@ -480,6 +515,15 @@ class TripModel {
       odometerApplied: odometerApplied ?? this.odometerApplied,
       odometerKmApplied: odometerKmApplied ?? this.odometerKmApplied,
       liquidacionId: clearLiquidacionId ? null : (liquidacionId ?? this.liquidacionId),
+      osNumber: clearOsNumber
+          ? null
+          : (osNumber != null ? normalizeOptionalString(osNumber) : this.osNumber),
+      cerradoDesdeWeb: cerradoDesdeWeb ?? this.cerradoDesdeWeb,
+      cerradoPorAdminUid: clearCerradoPorAdminUid
+          ? null
+          : (cerradoPorAdminUid != null
+              ? normalizeOptionalString(cerradoPorAdminUid)
+              : this.cerradoPorAdminUid),
     );
   }
 }

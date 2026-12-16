@@ -34,35 +34,50 @@ class ZiyuRecord {
   String get normalizedGuide => normalize(guideNumber ?? '');
   String get normalizedPlate => normalize(vehiclePlate ?? '');
 
-  static String normalize(String s) =>
-      s.toUpperCase().replaceAll(RegExp(r'[^A-Z0-9]'), '');
+  static final RegExp _nonAlnumRegex = RegExp(r'[^A-Z0-9]');
+  static final RegExp _isoContainerExactRegex = RegExp(r'^[A-Z]{4}\d{7}$');
+  static final RegExp _guidePrefixRegex =
+      RegExp(r'^(GUIA|GUI|VIAJE|OS|OT|REF|BL|DOC|NRO|NO|G(?=\d))');
 
-  /// Lógica de comparación inteligente: ignora prefijos comunes y permite substring
-  static bool isSmartMatch(String a, String b) {
+  static String normalize(String s) =>
+      s.toUpperCase().replaceAll(_nonAlnumRegex, '');
+
+  /// Normaliza una llave de guía/OS eliminando prefijos frecuentes (`GUIA`, `OS`, `G` seguido de dígitos),
+  /// preservando intactos los contenedores ISO 6346 de 11 caracteres (jamás mutila `'G'` en `GESU...` — `CNT-027`).
+  static String normalizeGuideOrOsKey(String? raw) {
+    if (raw == null || raw.isEmpty) return '';
+    final clean = normalize(raw);
+    if (clean.isEmpty) return '';
+    if (_isoContainerExactRegex.hasMatch(clean)) return clean;
+    final stripped = clean.replaceFirst(_guidePrefixRegex, '');
+    return stripped.isNotEmpty ? stripped : clean;
+  }
+
+  /// Comparación estricta anti falsos positivos (`CNT-027`, `B07A`):
+  /// - Si cualquiera de las llaves es un contenedor ISO 6346 (`^[A-Z]{4}\d{7}$`), exige coincidencia exacta
+  ///   de los 11 caracteres (`MSCU1234567 != HLXU1234567`, y preserva `GESU...`).
+  /// - Para guías/OS, exige igualdad exacta tras quitar prefijo (`GUIA`/`OS`/`G`+dígito), sin substring arbitrario
+  ///   ni comparación solo por dígitos.
+  static bool isStrictSmartMatch(String a, String b) {
     final ca = normalize(a);
     final cb = normalize(b);
     if (ca.isEmpty || cb.isEmpty) return false;
     if (ca == cb) return true;
 
-    // 1. Comparar solo la parte numérica (Muy efectivo para GUIA123 vs 123)
-    final na = ca.replaceAll(RegExp(r'[^0-9]'), '');
-    final nb = cb.replaceAll(RegExp(r'[^0-9]'), '');
-    if (na.isNotEmpty && na == nb && na.length >= 5) return true;
-
-    // 2. Eliminar prefijos comunes (GUIA, VIAJE, OS, etc)
-    final prefixes = RegExp(r'^(GUIA|GUI|G|VIAJE|OS|OT|REF)');
-    final ra = ca.replaceFirst(prefixes, '');
-    final rb = cb.replaceFirst(prefixes, '');
-    
-    if (ra.isNotEmpty && rb.isNotEmpty && ra == rb) return true;
-
-    // 3. Substring match si la cadena es lo suficientemente larga
-    if (ra.length >= 5 && rb.length >= 5) {
-      if (ra.contains(rb) || rb.contains(ra)) return true;
+    final aIsIso = _isoContainerExactRegex.hasMatch(ca);
+    final bIsIso = _isoContainerExactRegex.hasMatch(cb);
+    if (aIsIso || bIsIso) {
+      return false;
     }
 
-    return false;
+    final ra = normalizeGuideOrOsKey(ca);
+    final rb = normalizeGuideOrOsKey(cb);
+    return ra.length >= 3 && ra == rb;
   }
+
+  /// Alias retrocompatible delegado estrictamente a [isStrictSmartMatch] (`B07A`).
+  /// Retira la heurística legacy por dígitos/strip `'G'`/substring que provocaba falsos positivos.
+  static bool isSmartMatch(String a, String b) => isStrictSmartMatch(a, b);
 }
 
 /// Resultado del cruce de un registro Ziyu contra los viajes de Bitácora.

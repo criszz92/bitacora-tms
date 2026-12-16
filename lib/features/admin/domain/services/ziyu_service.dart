@@ -30,23 +30,19 @@ class ZiyuParseReport {
 /// elegibilidad de Syncfusion Community License o reemplazar el extractor PDF.
 class ZiyuService {
   // ─── Expresiones regulares pre-compiladas (`PRF-023`) ───────────────────────
-  static final RegExp _nonAlnumRegex = RegExp(r'[^A-Z0-9]');
-  static final RegExp _isoContainerExactRegex = RegExp(r'^[A-Z]{4}\d{7}$');
   static final RegExp _isoContainerInTextRegex =
       RegExp(r'\b([A-Z]{4})[\s-]?([0-9]{6})[\s-]?([0-9])\b');
   static final RegExp _osInPdfRegex = RegExp(r'\b(O[ST][0-9]{5,8})\b', caseSensitive: false);
   static final RegExp _pdfValueRegex =
       RegExp(r'(?<!\d)(-?\s*\$?\s*\d{1,3}(?:\.\d{3})+(?:,\d{1,2})?|-?\s*\$?\s*\d{4,}(?:,\d{1,2})?)(?!\d)');
   static final RegExp _pdfGuideRegex = RegExp(r'\b([0-9]{6,10})\b');
-  static final RegExp _guidePrefixRegex =
-      RegExp(r'^(GUIA|GUI|VIAJE|OS|OT|REF|BL|DOC|NRO|NO|G(?=\d))');
   static final RegExp _spacesRegex = RegExp(r'\s+');
   static final RegExp _dateSplitRegex = RegExp(r'[/\-.]');
   static final Map<String, RegExp> _shortKeywordRegexCache = <String, RegExp>{};
 
   static String normalizeKey(String? raw) {
     if (raw == null || raw.isEmpty) return '';
-    return raw.toUpperCase().replaceAll(_nonAlnumRegex, '');
+    return ZiyuRecord.normalize(raw);
   }
 
   static String normalizeHeaderText(String raw) {
@@ -68,34 +64,12 @@ class ZiyuService {
 
   /// Normaliza una llave de guía/OS eliminando prefijos frecuentes (`GUIA`, `OS`, `G` seguido de dígitos),
   /// preservando intactos los contenedores ISO 6346 de 11 caracteres (jamás mutila `'G'` en `GESU...` — `CNT-027`).
-  static String normalizeGuideOrOsKey(String? raw) {
-    final clean = normalizeKey(raw);
-    if (clean.isEmpty) return '';
-    if (_isoContainerExactRegex.hasMatch(clean)) return clean;
-    final stripped = clean.replaceFirst(_guidePrefixRegex, '');
-    return stripped.isNotEmpty ? stripped : clean;
-  }
+  static String normalizeGuideOrOsKey(String? raw) =>
+      ZiyuRecord.normalizeGuideOrOsKey(raw);
 
-  /// Comparación estricta anti falsos positivos (`CNT-027`):
-  /// - Si cualquiera de las llaves es un contenedor ISO 6346 (`^[A-Z]{4}\d{7}$`), exige coincidencia exacta
-  ///   de los 11 caracteres (`MSCU1234567 != HLXU1234567`, y preserva `GESU...`).
-  /// - Para guías/OS, exige igualdad exacta tras quitar prefijo (`GUIA`/`OS`/`G`+dígito), sin substring arbitrario.
-  static bool isStrictSmartMatch(String a, String b) {
-    final ca = normalizeKey(a);
-    final cb = normalizeKey(b);
-    if (ca.isEmpty || cb.isEmpty) return false;
-    if (ca == cb) return true;
-
-    final aIsIso = _isoContainerExactRegex.hasMatch(ca);
-    final bIsIso = _isoContainerExactRegex.hasMatch(cb);
-    if (aIsIso || bIsIso) {
-      return false;
-    }
-
-    final ra = normalizeGuideOrOsKey(ca);
-    final rb = normalizeGuideOrOsKey(cb);
-    return ra.length >= 3 && ra == rb;
-  }
+  /// Comparación estricta anti falsos positivos (`CNT-027`, `B07A`).
+  static bool isStrictSmartMatch(String a, String b) =>
+      ZiyuRecord.isStrictSmartMatch(a, b);
 
   /// Indica si un estado reportado por Ziyu corresponde a una fila rechazada/anulada que no debe liquidarse (`CNT-027`).
   static bool isRejectedZiyuStatus(String? rawStatus) {
@@ -662,11 +636,20 @@ class ZiyuService {
       );
     }
 
-    // Indexación O(M) por contenedor exacto y por guía/booking normalizado (`PRF-023`)
+    // Indexación O(M) por OS dedicada (Prioridad #1 `ARQ-010`/`B07A`), contenedor exacto y guía/booking (`PRF-023`)
+    final byOs = <String, List<TripModel>>{};
     final byContainer = <String, List<TripModel>>{};
     final byGuide = <String, List<TripModel>>{};
 
     for (final trip in osBitacoraTrips) {
+      final osExact = normalizeKey(trip.osNumber);
+      final osNorm = normalizeGuideOrOsKey(trip.osNumber);
+      if (osExact.isNotEmpty) {
+        byOs.putIfAbsent(osExact, () => <TripModel>[]).add(trip);
+      }
+      if (osNorm.isNotEmpty && osNorm != osExact) {
+        byOs.putIfAbsent(osNorm, () => <TripModel>[]).add(trip);
+      }
       final cKey = normalizeKey(trip.containerNumber);
       if (cKey.isNotEmpty) {
         byContainer.putIfAbsent(cKey, () => <TripModel>[]).add(trip);
@@ -765,8 +748,29 @@ class ZiyuService {
       final zOsExact = normalizeKey(zOs);
       final zOsNorm = normalizeGuideOrOsKey(zOs);
 
-      // 1. MATCH exacto por Contenedor
-      if (zContKey.isNotEmpty) {
+      // 1. PRIORIDAD #1 DETERMINÍSTICA: Match directo por OS dedicada (`TripModel.osNumber` ↔ `ZiyuRecord.osNumber`)
+      if (zOsExact.isNotEmpty || zOsNorm.isNotEmpty) {
+        final osBucket = <TripModel>[];
+        final seenInBucket = <String>{};
+        for (final candidate in [
+          ...?byOs[zOsExact],
+          if (zOsNorm != zOsExact) ...?byOs[zOsNorm],
+        ]) {
+          if (seenInBucket.add(candidate.id)) {
+            osBucket.add(candidate);
+          }
+        }
+        match = pickBestCandidate(
+          osBucket,
+          ziyu,
+          zOs,
+          (t) => t.osNumber ?? '',
+        );
+        if (match != null) matchKey = 'OS: $zOs';
+      }
+
+      // 2. MATCH exacto por Contenedor
+      if (match == null && zContKey.isNotEmpty) {
         match = pickBestCandidate(
           byContainer[zContKey],
           ziyu,
@@ -776,21 +780,21 @@ class ZiyuService {
         if (match != null) matchKey = 'Contenedor: $zCont';
       }
 
-      // 2. MATCH por Guía
+      // 3. MATCH por Guía
       if (match == null && zGuideNorm.isNotEmpty) {
         final bucket = byGuide[zGuideExact] ?? byGuide[zGuideNorm];
         match = pickBestCandidate(bucket, ziyu, zGuide, (t) => t.guideNumber ?? t.bookingNumber ?? '');
         if (match != null) matchKey = 'Guía: $zGuide';
       }
 
-      // 3. SMART MATCH: Contenedor Ziyu -> Guía App
+      // 4. SMART MATCH: Contenedor Ziyu -> Guía App
       if (match == null && zContKey.isNotEmpty) {
         final bucket = byGuide[zContKey] ?? byGuide[normalizeGuideOrOsKey(zCont)];
         match = pickBestCandidate(bucket, ziyu, zCont, (t) => t.guideNumber ?? '');
         if (match != null) matchKey = 'Smart (Contenedor → Guía): $zCont';
       }
 
-      // 4. SMART MATCH: Guía Ziyu -> Contenedor App
+      // 5. SMART MATCH: Guía Ziyu -> Contenedor App
       if (match == null && zGuideExact.isNotEmpty) {
         match = pickBestCandidate(
           byContainer[zGuideExact],
@@ -801,7 +805,7 @@ class ZiyuService {
         if (match != null) matchKey = 'Smart (Guía → Contenedor): $zGuide';
       }
 
-      // 5. SMART MATCH: OS Ziyu -> Guía / Contenedor App
+      // 6. SMART MATCH: OS Ziyu -> Guía / Contenedor App
       if (match == null && zOsNorm.isNotEmpty) {
         final gBucket = byGuide[zOsExact] ?? byGuide[zOsNorm];
         match = pickBestCandidate(gBucket, ziyu, zOs, (t) => t.guideNumber ?? t.bookingNumber ?? '');
@@ -853,8 +857,9 @@ class ZiyuService {
 
     for (final trip in osBitacoraTrips) {
       if (!matchedTripIds.contains(trip.id)) {
-        String orphanKey = trip.containerNumber ?? '';
-        if (orphanKey.isEmpty) orphanKey = trip.guideNumber ?? '';
+        String orphanKey = (trip.osNumber ?? '').trim();
+        if (orphanKey.isEmpty) orphanKey = (trip.containerNumber ?? '').trim();
+        if (orphanKey.isEmpty) orphanKey = (trip.guideNumber ?? '').trim();
         if (orphanKey.isEmpty) orphanKey = 'Sin ID';
 
         results.add(ReconciliationResult(
@@ -903,7 +908,7 @@ class ZiyuService {
       final cols = [
         NumberUtils.sanitizeCsvCell(r.statusLabel),
         NumberUtils.sanitizeCsvCell(r.matchKey),
-        NumberUtils.sanitizeCsvCell(ziyu?.osNumber ?? ''),
+        NumberUtils.sanitizeCsvCell(ziyu?.osNumber ?? trip?.osNumber ?? ''),
         NumberUtils.sanitizeCsvCell(ziyu?.containerNumber ?? trip?.containerNumber ?? ''),
         NumberUtils.sanitizeCsvCell(ziyu?.vehiclePlate ?? ''),
         NumberUtils.sanitizeCsvCell(trip?.vehicleId ?? ''),

@@ -71,6 +71,12 @@ class DriverAvailabilityStatus {
 
   bool get tieneAdvertencia => advertencias.isNotEmpty;
   bool get bloqueado => bloqueadoPorAusencia || bloqueadoPorNorma;
+  bool get isChoferPasivo => driver.isChoferPasivo;
+  bool get sinJornadasMoviles =>
+      driver.isChoferPasivo &&
+      horasConduccionMes == 0.0 &&
+      horasEsperaMes == 0.0 &&
+      diasContinuos == 0;
 }
 
 /// Motor puro de disponibilidad de flota, ordenamiento de unidades y cumplimiento Art. 25 bis CT (`CNT-017`).
