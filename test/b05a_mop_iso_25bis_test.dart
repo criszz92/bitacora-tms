@@ -1034,8 +1034,8 @@ void main() {
         odometerKmApplied: 250,
       );
       expect(fullTrip.toMap().length, 56);
-      expect(75 - (fullTrip.toMap().length + 10), greaterThanOrEqualTo(5));
-      expect(rules, contains('request.resource.data.keys().size() <= 75'));
+      expect(85 - (fullTrip.toMap().length + 10), greaterThanOrEqualTo(5));
+      expect(rules, contains('request.resource.data.keys().size() <= 85'));
     });
   });
 }

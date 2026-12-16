@@ -1183,6 +1183,7 @@ final liquidacionesProvider =
 class ZiyuConciliationState {
   final String? fileName;
   final bool isProcessing;
+  final List<ZiyuRecord> ziyuRecords;
   final List<ReconciliationResult>? results;
   final Map<String, int>? summary;
   final int skippedRejectedCount;
@@ -1190,6 +1191,7 @@ class ZiyuConciliationState {
   ZiyuConciliationState({
     this.fileName,
     this.isProcessing = false,
+    this.ziyuRecords = const [],
     this.results,
     this.summary,
     this.skippedRejectedCount = 0,
@@ -1199,6 +1201,7 @@ class ZiyuConciliationState {
     String? fileName,
     bool clearFileName = false,
     bool? isProcessing,
+    List<ZiyuRecord>? ziyuRecords,
     List<ReconciliationResult>? results,
     Map<String, int>? summary,
     int? skippedRejectedCount,
@@ -1206,6 +1209,7 @@ class ZiyuConciliationState {
     return ZiyuConciliationState(
       fileName: clearFileName ? null : (fileName ?? this.fileName),
       isProcessing: isProcessing ?? this.isProcessing,
+      ziyuRecords: ziyuRecords ?? this.ziyuRecords,
       results: results ?? this.results,
       summary: summary ?? this.summary,
       skippedRejectedCount: skippedRejectedCount ?? this.skippedRejectedCount,
@@ -1222,10 +1226,12 @@ class ZiyuConciliationNotifier extends Notifier<ZiyuConciliationState> {
     List<ReconciliationResult> results,
     Map<String, int> summary, {
     int skippedRejectedCount = 0,
+    List<ZiyuRecord>? ziyuRecords,
   }) {
     final normalizedName = (fileName != null && fileName.trim().isNotEmpty) ? fileName.trim() : null;
     state = ZiyuConciliationState(
       fileName: normalizedName,
+      ziyuRecords: ziyuRecords ?? state.ziyuRecords,
       results: results,
       summary: summary,
       isProcessing: false,

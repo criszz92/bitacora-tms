@@ -5,9 +5,12 @@ import 'package:intl/intl.dart';
 import '../../../../core/theme/app_theme.dart';
 import 'admin_responsive_header.dart';
 import '../../../auth/presentation/providers/auth_provider.dart';
+import '../../../trips/domain/models/trip_milestone.dart';
 import '../../../trips/domain/models/trip_model.dart';
 import '../../../trips/domain/models/expense_model.dart';
 import '../../../trips/domain/models/vehicle_model.dart';
+import '../../../trips/domain/services/container_validator.dart';
+import '../../../trips/presentation/providers/trip_provider.dart';
 import '../../domain/models/recurring_expense_model.dart';
 import '../../domain/models/company_config_model.dart';
 import '../../../../core/utils/chilean_financial_calculator.dart';
@@ -16,6 +19,7 @@ import '../../../../core/utils/tms_backbone.dart';
 import '../../domain/services/modogps_service.dart';
 import '../../domain/services/tax_indicator_service.dart';
 import '../../../trips/domain/services/route_tariff_baseline_service.dart';
+import 'web_finalize_trip_dialog.dart';
 
 class KpiDashboardView extends ConsumerWidget {
   const KpiDashboardView({super.key});
@@ -1051,6 +1055,10 @@ class KpiDashboardView extends ConsumerWidget {
 
   Widget _buildTripsList(List<TripModel> trips, BuildContext context, WidgetRef ref, List<VehicleModel> vehicles) {
     final baseline = ref.watch(routeTariffBaselineProvider).value ?? const {};
+    final drivers = ref.watch(choferesProvider).value ?? const [];
+    final config = ref.watch(companyConfigProvider).value;
+    final currentUser = ref.read(currentUserProfileProvider).value;
+
     return Column(children: trips.map<Widget>((t) {
       final vehicle = vehicles.firstWhere(
         (v) => v.id == t.vehicleId || v.patente == t.vehicleId, 
@@ -1062,49 +1070,64 @@ class KpiDashboardView extends ConsumerWidget {
         destination: t.destination,
         enteredValue: t.value,
       );
+      final isProgramado = t.status == 'Programado';
+      final isEnRuta = t.status == 'En Ruta';
+      final idLabel = (t.osNumber != null && t.osNumber!.isNotEmpty)
+          ? 'OS: ${t.osNumber}'
+          : ((t.containerNumber != null && t.containerNumber!.isNotEmpty)
+              ? t.containerNumber!
+              : (t.guideNumber ?? 'S/ID'));
+
       return InkWell(
         onTap: () => _showEditTripDialog(context, ref, t, vehicles),
         child: Container(
-          margin: EdgeInsets.only(bottom: 8),
-          padding: EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+          margin: const EdgeInsets.only(bottom: 8),
+          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
           decoration: AppTheme.panelDecoration(context, radius: 12),
           child: Row(children: [
             Container(width: 8, height: 8, decoration: BoxDecoration(color: t.billingType == 'OS' ? context.palette.textMuted : Colors.orange, shape: BoxShape.circle)),
-            SizedBox(width: 12),
+            const SizedBox(width: 12),
             Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
               Row(children: [
-                Expanded(child: Text(t.displayRoute3Steps, style: TextStyle(fontWeight: FontWeight.w500, fontSize: 13), overflow: TextOverflow.ellipsis)),
+                Expanded(child: Text(t.displayRoute3Steps, style: const TextStyle(fontWeight: FontWeight.w500, fontSize: 13), overflow: TextOverflow.ellipsis)),
                 if (t.isBloqueadoPorLiquidacion) ...[
                   const SizedBox(width: 6),
                   Tooltip(
                     message: 'Viaje bloqueado por liquidación/facturación (${t.status})',
-                    child: Icon(Icons.lock_outline, size: 13, color: Colors.amber),
+                    child: const Icon(Icons.lock_outline, size: 13, color: Colors.amber),
                   ),
                 ],
-                if (t.status == 'Pendiente_Aprobacion') ...[
+                if (isProgramado) ...[
+                  const SizedBox(width: 6),
+                  _infoBadge('Programado', Colors.blueAccent),
+                ] else if (isEnRuta) ...[
+                  const SizedBox(width: 6),
+                  _infoBadge('En Ruta', Colors.amber),
+                ] else if (t.status == 'Pendiente_Aprobacion') ...[
                   const SizedBox(width: 6),
                   _infoBadge('Pend. Aprob.', Colors.amber),
                 ] else if (t.status == 'Cancelado') ...[
                   const SizedBox(width: 6),
                   _infoBadge('Cancelado', Colors.redAccent),
                 ],
-                SizedBox(width: 8),
+                const SizedBox(width: 8),
                 Text(vehicle.patente, style: TextStyle(color: context.palette.textMuted, fontSize: 10))
               ]),
               Row(children: [
                 Expanded(
                   child: Text(
-                    '[${DateFormat('dd/MM').format(t.startDate)}] ${t.client} | ${(t.containerNumber != null && t.containerNumber!.isNotEmpty) ? t.containerNumber! : (t.guideNumber ?? "S/ID")}',
-                    style: TextStyle(color: Colors.grey, fontSize: 11),
+                    '[${DateFormat('dd/MM').format(t.startDate)}] ${t.client} | $idLabel'
+                    '${t.osNumber != null && t.containerNumber != null && t.containerNumber!.isNotEmpty ? ' · ${t.containerNumber}' : ''}',
+                    style: const TextStyle(color: Colors.grey, fontSize: 11),
                     overflow: TextOverflow.ellipsis,
                   ),
                 ),
                 if (anomaly.isAnomaly) ...[
-                  SizedBox(width: 6),
+                  const SizedBox(width: 6),
                   Tooltip(
                     message: anomaly.reason,
                     child: Container(
-                      padding: EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
                       decoration: BoxDecoration(
                         color: anomaly.isCritical 
                             ? Colors.redAccent.withValues(alpha: 0.15) 
@@ -1127,7 +1150,7 @@ class KpiDashboardView extends ConsumerWidget {
                                 ? Colors.redAccent 
                                 : Colors.amber
                           ),
-                          SizedBox(width: 3),
+                          const SizedBox(width: 3),
                           Text(
                             anomaly.isCritical ? 'Tarifa Anómala' : 'Revisar Tarifa',
                             style: TextStyle(
@@ -1145,7 +1168,111 @@ class KpiDashboardView extends ConsumerWidget {
                 ],
               ]),
             ])),
-            SizedBox(width: 8),
+            if (!t.isBloqueadoPorLiquidacion && (isProgramado || isEnRuta)) ...[
+              const SizedBox(width: 8),
+              if (isProgramado)
+                TextButton.icon(
+                  style: TextButton.styleFrom(
+                    foregroundColor: Colors.blueAccent,
+                    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                    minimumSize: Size.zero,
+                    tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                  ),
+                  onPressed: () async {
+                    try {
+                      await ref.read(tripRepositoryProvider).iniciarViajeDesdeWeb(
+                            tripId: t.id,
+                            adminUid: currentUser?.uid ?? '',
+                            adminNombre: currentUser?.nombre,
+                          );
+                      if (context.mounted) {
+                        ScaffoldMessenger.of(context).showSnackBar(
+                          const SnackBar(
+                            content: Text('Viaje iniciado en ruta desde Web.'),
+                            backgroundColor: Color(0xFF059669),
+                          ),
+                        );
+                      }
+                    } catch (e) {
+                      if (context.mounted) {
+                        ScaffoldMessenger.of(context).showSnackBar(
+                          SnackBar(content: Text('Error al iniciar viaje: $e'), backgroundColor: Colors.redAccent),
+                        );
+                      }
+                    }
+                  },
+                  icon: const Icon(Icons.play_arrow_rounded, size: 15),
+                  label: const Text('Iniciar', style: TextStyle(fontSize: 11, fontWeight: FontWeight.bold)),
+                ),
+              if (isEnRuta)
+                PopupMenuButton<TripMilestone>(
+                  tooltip: 'Actualizar hito desde Web',
+                  onSelected: (m) async {
+                    try {
+                      await ref.read(tripRepositoryProvider).actualizarHitoDesdeWeb(
+                            tripId: t.id,
+                            milestone: m,
+                            adminUid: currentUser?.uid ?? '',
+                            adminNombre: currentUser?.nombre,
+                          );
+                      if (context.mounted) {
+                        ScaffoldMessenger.of(context).showSnackBar(
+                          SnackBar(
+                            content: Text('Hito actualizado: ${m.label}'),
+                            backgroundColor: const Color(0xFF059669),
+                          ),
+                        );
+                      }
+                    } catch (e) {
+                      if (context.mounted) {
+                        ScaffoldMessenger.of(context).showSnackBar(
+                          SnackBar(content: Text('Error al actualizar hito: $e'), backgroundColor: Colors.redAccent),
+                        );
+                      }
+                    }
+                  },
+                  itemBuilder: (_) => const [
+                    PopupMenuItem(value: TripMilestone.enRutaOrigen, child: Text('En Ruta a Origen')),
+                    PopupMenuItem(value: TripMilestone.enFaenaCarga, child: Text('En Faena (Carga / Retiro)')),
+                    PopupMenuItem(value: TripMilestone.enRutaDestino, child: Text('En Ruta a Destino')),
+                    PopupMenuItem(value: TripMilestone.enDestinoDescarga, child: Text('Llegada a Destino (Descarga)')),
+                    PopupMenuItem(value: TripMilestone.retornoBase, child: Text('Retorno a Base / Cierre')),
+                  ],
+                  child: const Padding(
+                    padding: EdgeInsets.symmetric(horizontal: 6, vertical: 4),
+                    child: Icon(Icons.flag_outlined, size: 16, color: Colors.blueAccent),
+                  ),
+                ),
+              TextButton.icon(
+                style: TextButton.styleFrom(
+                  foregroundColor: const Color(0xFF059669),
+                  padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                  minimumSize: Size.zero,
+                  tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                ),
+                onPressed: () async {
+                  final closed = await WebFinalizeTripDialog.show(
+                    context: context,
+                    trip: t,
+                    vehicles: vehicles,
+                    drivers: drivers,
+                    config: config,
+                    allowFromProgramado: isProgramado,
+                  );
+                  if (closed == true && context.mounted) {
+                    ScaffoldMessenger.of(context).showSnackBar(
+                      const SnackBar(
+                        content: Text('✓ Viaje finalizado desde Web y odómetro actualizado.'),
+                        backgroundColor: Color(0xFF059669),
+                      ),
+                    );
+                  }
+                },
+                icon: const Icon(Icons.task_alt_rounded, size: 14),
+                label: const Text('Finalizar', style: TextStyle(fontSize: 11, fontWeight: FontWeight.bold)),
+              ),
+            ],
+            const SizedBox(width: 8),
             Text(_fmt(t.value + (t.extraCostos ?? 0) + (t.sobreEstadia ?? 0)), style: TextStyle(color: context.palette.textPrimary, fontWeight: FontWeight.bold)),
           ]),
         ),
@@ -1434,128 +1561,347 @@ class KpiDashboardView extends ConsumerWidget {
     final valueCtrl = TextEditingController();
     final extraCtrl = TextEditingController();
     final sobreEstadiaCtrl = TextEditingController();
+    final osCtrl = TextEditingController();
     final containerCtrl = TextEditingController();
     final guideCtrl = TextEditingController();
     final kmCtrl = TextEditingController();
-    
+
     final dashboardMonth = ref.read(selectedMonthProvider);
     final now = DateTime.now();
-    DateTime selectedDate = (dashboardMonth.year == now.year && dashboardMonth.month == now.month) 
-        ? now : DateTime(dashboardMonth.year, dashboardMonth.month, 1);
-        
+    DateTime selectedStartDate = (dashboardMonth.year == now.year && dashboardMonth.month == now.month)
+        ? now
+        : DateTime(dashboardMonth.year, dashboardMonth.month, 1, 8, 0);
+    DateTime selectedEndDate = selectedStartDate.add(const Duration(hours: 2));
+
     String? selectedVehicle;
     String? selectedDriverId;
+    String billingType = TripModel.billingTypeOs;
+    String tipoOperacion = 'importacion';
+    bool isSubmitting = false;
     final drivers = ref.read(choferesProvider).value ?? [];
+    final config = ref.read(companyConfigProvider).value;
+    final dtFmt = DateFormat('dd/MM/yyyy HH:mm');
 
     showDialog(context: context, builder: (ctx) => Dialog(
       backgroundColor: context.palette.bgSurface,
       shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(24)),
       child: Container(
-        width: adminResponsiveDialogWidth(ctx, 450),
-        constraints: const BoxConstraints(maxHeight: 750),
-        padding: EdgeInsets.all(24),
-        child: StatefulBuilder(builder: (context, setDialogState) => Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Row(mainAxisAlignment: MainAxisAlignment.spaceBetween, children: [
-              Text('Registrar Viaje', style: TextStyle(color: context.palette.textPrimary, fontSize: 24, fontWeight: FontWeight.bold)),
-            ]),
-            const SizedBox(height: 24),
-            Flexible(
-              child: SingleChildScrollView(
-                child: Column(
-                  children: [
-                    InkWell(
-                      onTap: () async {
-                        final d = await showDatePicker(context: context, initialDate: selectedDate, firstDate: DateTime(2020), lastDate: DateTime(2100));
-                        if (d != null) setDialogState(() => selectedDate = d);
-                      },
-                      child: Container(padding: EdgeInsets.all(16), decoration: BoxDecoration(color: context.palette.borderSubtle.withValues(alpha: 0.45), border: Border.all(color: context.palette.borderSubtle), borderRadius: BorderRadius.circular(12)), child: Row(children: [const Icon(Icons.calendar_today, color: Colors.blueAccent, size: 16), const SizedBox(width: 12), Column(crossAxisAlignment: CrossAxisAlignment.start, children: [const Text('Fecha del Viaje', style: TextStyle(color: Colors.grey, fontSize: 10)), Text('${selectedDate.day}/${selectedDate.month}/${selectedDate.year}', style: TextStyle(color: context.palette.textPrimary, fontWeight: FontWeight.bold))])])),
-                    ),
-                    SizedBox(height: 16),
-                    DropdownButtonFormField<String>(initialValue: selectedDriverId, dropdownColor: context.palette.bgSurface, style: TextStyle(color: context.palette.textPrimary), decoration: InputDecoration(labelText: 'Chofer (Requerido)', labelStyle: TextStyle(color: Colors.grey)), items: drivers.map((d) => DropdownMenuItem(value: d.uid, child: Text(d.nombre))).toList(), onChanged: (val) => setDialogState(() => selectedDriverId = val)),
-                    SizedBox(height: 16),
-                    _buildField(originCtrl, 'Origen'),
-                    SizedBox(height: 16),
-                    _buildField(destCtrl, 'Destino'),
-                    SizedBox(height: 16),
-                    _buildField(clientCtrl, 'Cliente'),
-                    SizedBox(height: 16),
-                    _buildNumericField(valueCtrl, 'Valor Base (\$)'),
-                    SizedBox(height: 16),
-                    _buildNumericField(extraCtrl, 'Extra Costos (\$)'),
-                    SizedBox(height: 16),
-                    _buildNumericField(sobreEstadiaCtrl, 'Sobre Estadía (\$)'),
-                    SizedBox(height: 16),
-                    DropdownButtonFormField<String>(initialValue: selectedVehicle, dropdownColor: context.palette.bgSurface, style: TextStyle(color: context.palette.textPrimary), decoration: const InputDecoration(labelText: 'Vehículo', labelStyle: TextStyle(color: Colors.grey)), items: [const DropdownMenuItem(value: null, child: Text('No asignado')), ...vehicles.map((v) => DropdownMenuItem(value: v.id, child: Text(v.patente)))], onChanged: (val) => setDialogState(() => selectedVehicle = val)),
-                    const SizedBox(height: 16),
-                    _buildField(containerCtrl, 'Nº Contenedor'),
-                    const SizedBox(height: 16),
-                    _buildField(guideCtrl, 'Nº Guía'),
-                    const SizedBox(height: 16),
-                    _buildNumericField(kmCtrl, 'Kilómetros Recorridos'),
-                  ],
+        width: adminResponsiveDialogWidth(ctx, 500),
+        constraints: const BoxConstraints(maxHeight: 800),
+        padding: const EdgeInsets.all(24),
+        child: StatefulBuilder(builder: (context, setDialogState) {
+          final rawCont = containerCtrl.text.trim();
+          final contErr = rawCont.isNotEmpty ? ContainerValidator.validate(rawCont) : null;
+          return Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Row(mainAxisAlignment: MainAxisAlignment.spaceBetween, children: [
+                Text('Registrar Viaje Realizado (Web)', style: TextStyle(color: context.palette.textPrimary, fontSize: 21, fontWeight: FontWeight.bold)),
+              ]),
+              const SizedBox(height: 18),
+              Flexible(
+                child: SingleChildScrollView(
+                  child: Column(
+                    children: [
+                      Row(
+                        children: [
+                          Expanded(
+                            child: InkWell(
+                              onTap: () async {
+                                final d = await showDatePicker(context: context, initialDate: selectedStartDate, firstDate: DateTime(2020), lastDate: DateTime(2100));
+                                if (d == null || !context.mounted) return;
+                                final t = await showTimePicker(context: context, initialTime: TimeOfDay.fromDateTime(selectedStartDate));
+                                if (t != null) {
+                                  setDialogState(() {
+                                    selectedStartDate = DateTime(d.year, d.month, d.day, t.hour, t.minute);
+                                    if (selectedEndDate.isBefore(selectedStartDate)) {
+                                      selectedEndDate = selectedStartDate.add(const Duration(hours: 2));
+                                    }
+                                  });
+                                }
+                              },
+                              child: Container(
+                                padding: const EdgeInsets.all(12),
+                                decoration: BoxDecoration(
+                                  color: context.palette.borderSubtle.withValues(alpha: 0.45),
+                                  border: Border.all(color: context.palette.borderSubtle),
+                                  borderRadius: BorderRadius.circular(12),
+                                ),
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    const Text('Inicio *', style: TextStyle(color: Colors.grey, fontSize: 10)),
+                                    const SizedBox(height: 3),
+                                    Text(dtFmt.format(selectedStartDate), style: TextStyle(color: context.palette.textPrimary, fontWeight: FontWeight.bold, fontSize: 12.5)),
+                                  ],
+                                ),
+                              ),
+                            ),
+                          ),
+                          const SizedBox(width: 10),
+                          Expanded(
+                            child: InkWell(
+                              onTap: () async {
+                                final d = await showDatePicker(context: context, initialDate: selectedEndDate, firstDate: DateTime(2020), lastDate: DateTime(2100));
+                                if (d == null || !context.mounted) return;
+                                final t = await showTimePicker(context: context, initialTime: TimeOfDay.fromDateTime(selectedEndDate));
+                                if (t != null) {
+                                  setDialogState(() {
+                                    selectedEndDate = DateTime(d.year, d.month, d.day, t.hour, t.minute);
+                                  });
+                                }
+                              },
+                              child: Container(
+                                padding: const EdgeInsets.all(12),
+                                decoration: BoxDecoration(
+                                  color: context.palette.borderSubtle.withValues(alpha: 0.45),
+                                  border: Border.all(color: selectedEndDate.isBefore(selectedStartDate) ? Colors.redAccent : context.palette.borderSubtle),
+                                  borderRadius: BorderRadius.circular(12),
+                                ),
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    const Text('Término Real *', style: TextStyle(color: Colors.grey, fontSize: 10)),
+                                    const SizedBox(height: 3),
+                                    Text(dtFmt.format(selectedEndDate), style: TextStyle(color: context.palette.textPrimary, fontWeight: FontWeight.bold, fontSize: 12.5)),
+                                  ],
+                                ),
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 14),
+                      DropdownButtonFormField<String>(
+                        initialValue: selectedDriverId,
+                        isExpanded: true,
+                        dropdownColor: context.palette.bgSurface,
+                        style: TextStyle(color: context.palette.textPrimary),
+                        decoration: const InputDecoration(labelText: 'Chofer (Requerido)', labelStyle: TextStyle(color: Colors.grey)),
+                        items: drivers.map((d) => DropdownMenuItem(
+                          value: d.uid,
+                          child: Text(
+                            '${d.nombre}${d.isChoferPasivo ? ' [SOLO WEB]' : ''}',
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                        )).toList(),
+                        onChanged: (val) => setDialogState(() => selectedDriverId = val),
+                      ),
+                      const SizedBox(height: 14),
+                      Row(
+                        children: [
+                          Expanded(
+                            child: DropdownButtonFormField<String>(
+                              initialValue: billingType,
+                              dropdownColor: context.palette.bgSurface,
+                              style: TextStyle(color: context.palette.textPrimary, fontSize: 13),
+                              decoration: const InputDecoration(labelText: 'Facturación', labelStyle: TextStyle(color: Colors.grey)),
+                              items: const [
+                                DropdownMenuItem(value: TripModel.billingTypeOs, child: Text('OS (Ziyu)')),
+                                DropdownMenuItem(value: TripModel.billingTypeOt, child: Text('OT')),
+                                DropdownMenuItem(value: TripModel.billingTypeDirecto, child: Text('Directo')),
+                              ],
+                              onChanged: (val) {
+                                if (val != null) setDialogState(() => billingType = val);
+                              },
+                            ),
+                          ),
+                          const SizedBox(width: 10),
+                          Expanded(
+                            child: DropdownButtonFormField<String>(
+                              initialValue: tipoOperacion,
+                              dropdownColor: context.palette.bgSurface,
+                              style: TextStyle(color: context.palette.textPrimary, fontSize: 13),
+                              decoration: const InputDecoration(labelText: 'Operación', labelStyle: TextStyle(color: Colors.grey)),
+                              items: const [
+                                DropdownMenuItem(value: 'importacion', child: Text('Importación')),
+                                DropdownMenuItem(value: 'exportacion', child: Text('Exportación')),
+                                DropdownMenuItem(value: 'carga_general', child: Text('Carga General')),
+                              ],
+                              onChanged: (val) {
+                                if (val != null) setDialogState(() => tipoOperacion = val);
+                              },
+                            ),
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 14),
+                      _buildField(originCtrl, 'Origen'),
+                      const SizedBox(height: 14),
+                      _buildField(destCtrl, 'Destino'),
+                      const SizedBox(height: 14),
+                      _buildField(clientCtrl, 'Cliente'),
+                      const SizedBox(height: 14),
+                      _buildNumericField(valueCtrl, 'Tarifa Flete Neto (\$)'),
+                      const SizedBox(height: 14),
+                      Row(
+                        children: [
+                          Expanded(child: _buildNumericField(extraCtrl, 'Extra Costos (\$)')),
+                          const SizedBox(width: 10),
+                          Expanded(child: _buildNumericField(sobreEstadiaCtrl, 'Sobre Estadía (\$)')),
+                        ],
+                      ),
+                      const SizedBox(height: 14),
+                      DropdownButtonFormField<String>(
+                        initialValue: selectedVehicle,
+                        dropdownColor: context.palette.bgSurface,
+                        style: TextStyle(color: context.palette.textPrimary),
+                        decoration: const InputDecoration(labelText: 'Vehículo', labelStyle: TextStyle(color: Colors.grey)),
+                        items: [
+                          const DropdownMenuItem(value: null, child: Text('No asignado')),
+                          ...vehicles.map((v) => DropdownMenuItem(value: v.id, child: Text(v.patente))),
+                        ],
+                        onChanged: (val) => setDialogState(() => selectedVehicle = val),
+                      ),
+                      const SizedBox(height: 14),
+                      _buildField(osCtrl, 'N° OS (Medlog / Ziyu)'),
+                      const SizedBox(height: 14),
+                      TextField(
+                        controller: containerCtrl,
+                        textCapitalization: TextCapitalization.characters,
+                        style: TextStyle(color: context.palette.textPrimary, fontSize: 14),
+                        decoration: InputDecoration(
+                          labelText: 'N° Contenedor ISO 6346',
+                          labelStyle: const TextStyle(color: Colors.grey, fontSize: 13),
+                          errorText: contErr,
+                          enabledBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(12), borderSide: BorderSide(color: context.palette.textMuted)),
+                          focusedBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(12), borderSide: BorderSide(color: context.palette.textPrimary, width: 2)),
+                          contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 16),
+                        ),
+                        onChanged: (_) => setDialogState(() {}),
+                      ),
+                      const SizedBox(height: 14),
+                      _buildField(guideCtrl, 'N° Guía'),
+                      const SizedBox(height: 14),
+                      _buildNumericField(kmCtrl, 'Kilómetros Recorridos'),
+                    ],
+                  ),
                 ),
               ),
-            ),
-            const SizedBox(height: 32),
-            Row(mainAxisAlignment: MainAxisAlignment.end, children: [
-              TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Cancelar', style: TextStyle(color: Colors.grey))),
-              const SizedBox(width: 12),
-              ElevatedButton(onPressed: () async {
-                if (selectedDriverId == null) return;
-                try {
-                  final profile = ref.read(currentUserProfileProvider).value;
-                  final idEmpresa = (profile?.idEmpresa ?? '').trim();
-                  if (idEmpresa.isEmpty) {
-                    if (context.mounted) {
-                      ScaffoldMessenger.of(context).showSnackBar(
-                        const SnackBar(
-                          content: Text('No se pudo identificar tu empresa. Recarga la sesión e intenta nuevamente.'),
-                          backgroundColor: Colors.redAccent,
-                        ),
-                      );
-                    }
-                    return;
-                  }
-                  final newTrip = TripModel(
-                    id: '',
-                    idEmpresa: idEmpresa,
-                    idChofer: selectedDriverId!,
-                    idJornada: 'ADMIN',
-                    startDate: selectedDate,
-                    endDate: selectedDate,
-                    origin: originCtrl.text,
-                    destination: destCtrl.text,
-                    status: 'Finalizado',
-                    cargoType: 'Carga General',
-                    client: clientCtrl.text,
-                    mandante: clientCtrl.text,
-                    value: NumberUtils.parseClpInt(valueCtrl.text)?.toDouble() ?? 0.0,
-                    billingType: 'OT',
-                    extraCostos: NumberUtils.parseClpInt(extraCtrl.text)?.toDouble() ?? 0.0,
-                    sobreEstadia: NumberUtils.parseClpInt(sobreEstadiaCtrl.text)?.toDouble() ?? 0.0,
-                    containerNumber: containerCtrl.text,
-                    guideNumber: guideCtrl.text,
-                    vehicleId: selectedVehicle,
-                    totalKm: NumberUtils.parseClDecimal(kmCtrl.text) ?? 0.0,
-                    comments: 'Registrado manualmente por ADMIN',
-                  );
-                  await ref.read(adminRepositoryProvider).saveTrip(newTrip);
-                  if (ctx.mounted) Navigator.pop(ctx);
-                } catch (e) {
-                  if (context.mounted) {
-                    ScaffoldMessenger.of(context).showSnackBar(
-                      SnackBar(content: Text('Error al guardar viaje: $e'), backgroundColor: Colors.redAccent),
-                    );
-                  }
-                }
-              }, style: ElevatedButton.styleFrom(backgroundColor: Colors.white, foregroundColor: Colors.black, shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)), padding: const EdgeInsets.symmetric(horizontal: 32, vertical: 16)), child: const Text('Guardar', style: TextStyle(fontWeight: FontWeight.bold))),
-            ]),
-          ],
-        )),
+              const SizedBox(height: 22),
+              Row(mainAxisAlignment: MainAxisAlignment.end, children: [
+                TextButton(
+                  onPressed: isSubmitting ? null : () => Navigator.pop(ctx),
+                  child: const Text('Cancelar', style: TextStyle(color: Colors.grey)),
+                ),
+                const SizedBox(width: 12),
+                ElevatedButton(
+                  onPressed: (isSubmitting || contErr != null)
+                      ? null
+                      : () async {
+                          if (selectedDriverId == null) {
+                            ScaffoldMessenger.of(context).showSnackBar(
+                              const SnackBar(content: Text('Selecciona un conductor.'), backgroundColor: Colors.orange),
+                            );
+                            return;
+                          }
+                          if (selectedEndDate.isBefore(selectedStartDate)) {
+                            ScaffoldMessenger.of(context).showSnackBar(
+                              const SnackBar(content: Text('La fecha de término no puede ser anterior al inicio.'), backgroundColor: Colors.redAccent),
+                            );
+                            return;
+                          }
+                          final profile = ref.read(currentUserProfileProvider).value;
+                          final idEmpresa = (profile?.idEmpresa ?? '').trim();
+                          if (idEmpresa.isEmpty) {
+                            ScaffoldMessenger.of(context).showSnackBar(
+                              const SnackBar(
+                                content: Text('No se pudo identificar tu empresa. Recarga la sesión e intenta nuevamente.'),
+                                backgroundColor: Colors.redAccent,
+                              ),
+                            );
+                            return;
+                          }
+                          setDialogState(() => isSubmitting = true);
+                          try {
+                            final parsedTarifa = NumberUtils.parseClpInt(valueCtrl.text)?.toDouble() ?? 0.0;
+                            final parsedExtra = NumberUtils.parseClpInt(extraCtrl.text)?.toDouble() ?? 0.0;
+                            final parsedEstadia = NumberUtils.parseClpInt(sobreEstadiaCtrl.text)?.toDouble() ?? 0.0;
+                            final driver = drivers.where((d) => d.uid == selectedDriverId).firstOrNull;
+                            final safeConfig = config ?? CompanyConfigModel(idEmpresa: idEmpresa);
+
+                            final String comTipo;
+                            final double? comPct;
+                            if (driver?.tipoComision == 'sin_comision') {
+                              comTipo = 'sin_comision';
+                              comPct = 0.0;
+                            } else if (driver?.tipoComision == 'porcentaje_personalizado' &&
+                                driver?.porcentajeComisionPersonalizado != null) {
+                              comTipo = 'porcentaje_conductor';
+                              comPct = driver!.porcentajeComisionPersonalizado!;
+                            } else {
+                              comTipo = 'porcentaje_empresa';
+                              comPct = safeConfig.porcentajeComision;
+                            }
+                            final comMonto = comTipo == 'sin_comision'
+                                ? 0.0
+                                : double.parse(((parsedTarifa + parsedExtra + parsedEstadia) * (comPct / 100.0)).toStringAsFixed(0));
+
+                            final newTrip = TripModel(
+                              id: '',
+                              idEmpresa: idEmpresa,
+                              idChofer: selectedDriverId!,
+                              idJornada: 'WEB_ADMIN',
+                              startDate: selectedStartDate,
+                              endDate: selectedEndDate,
+                              origin: originCtrl.text,
+                              destination: destCtrl.text,
+                              puntoDescarga: destCtrl.text,
+                              status: 'Finalizado',
+                              cargoType: tipoOperacion == 'carga_general' ? 'suelta' : 'completo',
+                              tipoOperacion: tipoOperacion,
+                              client: clientCtrl.text,
+                              mandante: clientCtrl.text,
+                              value: parsedTarifa,
+                              tarifaFlete: parsedTarifa,
+                              billingType: billingType,
+                              osNumber: osCtrl.text.trim().isNotEmpty ? osCtrl.text.trim() : null,
+                              extraCostos: parsedExtra,
+                              sobreEstadia: parsedEstadia,
+                              containerNumber: rawCont.isNotEmpty ? ContainerValidator.clean(rawCont) : null,
+                              guideNumber: guideCtrl.text.trim().isNotEmpty ? guideCtrl.text.trim() : null,
+                              vehicleId: selectedVehicle,
+                              totalKm: NumberUtils.parseClDecimal(kmCtrl.text) ?? 0.0,
+                              comisionTipoAplicado: comTipo,
+                              comisionPorcentajeAplicado: comPct,
+                              comisionMontoCalculado: comMonto,
+                              comments: 'Registrado manualmente por ADMIN',
+                            );
+                            await ref.read(adminRepositoryProvider).createFinalizedWebTrip(
+                                  trip: newTrip,
+                                  adminUid: profile?.uid ?? 'admin',
+                                  adminNombre: profile?.nombre,
+                                );
+                            if (ctx.mounted) Navigator.pop(ctx);
+                          } catch (e) {
+                            if (context.mounted) {
+                              setDialogState(() => isSubmitting = false);
+                              ScaffoldMessenger.of(context).showSnackBar(
+                                SnackBar(content: Text('Error al guardar viaje: $e'), backgroundColor: Colors.redAccent),
+                              );
+                            }
+                          }
+                        },
+                  style: ElevatedButton.styleFrom(backgroundColor: Colors.white, foregroundColor: Colors.black, shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)), padding: const EdgeInsets.symmetric(horizontal: 28, vertical: 16)),
+                  child: Text(isSubmitting ? 'Guardando...' : 'Guardar', style: const TextStyle(fontWeight: FontWeight.bold)),
+                ),
+              ]),
+            ],
+          );
+        }),
       ),
-    ));
+    )).whenComplete(() {
+      originCtrl.dispose();
+      destCtrl.dispose();
+      clientCtrl.dispose();
+      valueCtrl.dispose();
+      extraCtrl.dispose();
+      sobreEstadiaCtrl.dispose();
+      osCtrl.dispose();
+      containerCtrl.dispose();
+      guideCtrl.dispose();
+      kmCtrl.dispose();
+    });
   }
 
   void _showEditTripDialog(BuildContext context, WidgetRef ref, dynamic t, List<VehicleModel> vehicles) {
@@ -1565,19 +1911,24 @@ class KpiDashboardView extends ConsumerWidget {
     final valueCtrl = TextEditingController(text: (t.value ?? 0).toStringAsFixed(0));
     final extraCtrl = TextEditingController(text: (t.extraCostos ?? 0).toStringAsFixed(0));
     final sobreEstadiaCtrl = TextEditingController(text: (t.sobreEstadia ?? 0).toStringAsFixed(0));
+    final osCtrl = TextEditingController(text: (t is TripModel ? (t.osNumber ?? '') : '').toString());
     final containerCtrl = TextEditingController(text: (t.containerNumber ?? "").toString());
     final guideCtrl = TextEditingController(text: (t.guideNumber ?? "").toString());
     final kmCtrl = TextEditingController(text: (t.totalKm ?? 0).toStringAsFixed(1));
     final matchedVehicle = TmsBackbone.findVehicle(t.vehicleId, vehicles);
     String? selectedVehicle = matchedVehicle?.id;
+    String selectedBillingType = (t is TripModel && TripModel.billingTypesValidos.contains(t.billingType))
+        ? t.billingType
+        : TripModel.billingTypeOs;
 
     final targetPlate = matchedVehicle?.patente ?? t.vehicleId ?? '';
     final modoGps = ref.read(modoGpsServiceProvider);
-    final startTime = t.startDate;
-    final endTime = t.endDate ?? DateTime.now();
+    final DateTime startTime = t.startDate;
+    DateTime? selectedEndDate = t.endDate;
     final timeFmt = DateFormat('dd/MM HH:mm');
     final expenses = ref.read(monthlyExpensesProvider).value ?? [];
     final config = ref.read(companyConfigProvider).value;
+    final drivers = ref.read(choferesProvider).value ?? const [];
     final rendimientoVigente = TmsBackbone.resolveVehicleEfficiency(matchedVehicle);
     final precioDieselNeto = TmsBackbone.resolveDieselNetoPrice(
       refDate: startTime,
@@ -1586,13 +1937,18 @@ class KpiDashboardView extends ConsumerWidget {
       fuelExpenses: expenses,
       config: config,
     );
-    // Memoizar el Future de Wialon/ModoGPS fuera de StatefulBuilder (`PRF-011`)
-    final Future<GpsHistoricalTrip?> gpsHistoryFuture = targetPlate.isEmpty
+
+    // B07A: Guarda segura de ventana GPS — JAMÁS consultar días acumulados si endDate == null o > 72 h
+    GpsTelemetryWindowEvaluation gpsWindow = GpsTelemetryWindowGuard.evaluate(
+      startDate: startTime,
+      endDate: selectedEndDate,
+    );
+    Future<GpsHistoricalTrip?> gpsHistoryFuture = (targetPlate.isEmpty || !gpsWindow.canQueryGps)
         ? Future.value(null)
         : modoGps.fetchTripInterval(
             plate: targetPlate,
             startTime: startTime,
-            endTime: endTime,
+            endTime: selectedEndDate!,
             idEmpresa: t.idEmpresa,
           );
 
@@ -1631,6 +1987,28 @@ class KpiDashboardView extends ConsumerWidget {
               Row(
                 mainAxisSize: MainAxisSize.min,
                 children: [
+                  if (t is TripModel &&
+                      !t.isBloqueadoPorLiquidacion &&
+                      (t.status == 'Programado' || t.status == 'En Ruta')) ...[
+                    TextButton.icon(
+                      onPressed: () async {
+                        Navigator.pop(ctx);
+                        await WebFinalizeTripDialog.show(
+                          context: context,
+                          trip: t,
+                          vehicles: vehicles,
+                          drivers: drivers,
+                          config: config,
+                          allowFromProgramado: t.status == 'Programado',
+                        );
+                      },
+                      icon: const Icon(Icons.task_alt_rounded, size: 16, color: Color(0xFF059669)),
+                      label: const Text(
+                        'Finalizar Web',
+                        style: TextStyle(color: Color(0xFF059669), fontWeight: FontWeight.bold),
+                      ),
+                    ),
+                  ],
                   if (t is TripModel && t.status != 'Cancelado')
                     Tooltip(
                       message: t.isBloqueadoPorLiquidacion
@@ -1810,11 +2188,115 @@ class KpiDashboardView extends ConsumerWidget {
                             SizedBox(width: 12),
                             Expanded(child: DropdownButtonFormField<String>(initialValue: selectedVehicle, dropdownColor: context.palette.bgSurface, style: TextStyle(color: context.palette.textPrimary), decoration: InputDecoration(labelText: 'Vehículo', labelStyle: TextStyle(color: Colors.grey, fontSize: 12), border: UnderlineInputBorder(borderSide: BorderSide(color: context.palette.textMuted))), items: [DropdownMenuItem(value: null, child: Text('No asignado')), ...vehicles.map((v) => DropdownMenuItem(value: v.id, child: Text(v.patente)))], onChanged: (val) => setDialogState(() => selectedVehicle = val))),
                           ]),
-                          SizedBox(height: 14),
-                          _buildField(containerCtrl, 'Nº Contenedor'),
-                          SizedBox(height: 14),
-                          _buildField(guideCtrl, 'Nº Guía'),
-                          SizedBox(height: 14),
+                          const SizedBox(height: 14),
+                          Row(
+                            children: [
+                              Expanded(
+                                flex: 3,
+                                child: _buildField(osCtrl, 'N° OS (Medlog / Ziyu)'),
+                              ),
+                              const SizedBox(width: 10),
+                              Expanded(
+                                flex: 2,
+                                child: DropdownButtonFormField<String>(
+                                  initialValue: selectedBillingType,
+                                  dropdownColor: context.palette.bgSurface,
+                                  style: TextStyle(color: context.palette.textPrimary, fontSize: 13),
+                                  decoration: const InputDecoration(
+                                    labelText: 'Facturación',
+                                    labelStyle: TextStyle(color: Colors.grey, fontSize: 12),
+                                  ),
+                                  items: const [
+                                    DropdownMenuItem(value: TripModel.billingTypeOs, child: Text('OS (Ziyu)')),
+                                    DropdownMenuItem(value: TripModel.billingTypeOt, child: Text('OT')),
+                                    DropdownMenuItem(value: TripModel.billingTypeDirecto, child: Text('Directo')),
+                                  ],
+                                  onChanged: (val) {
+                                    if (val != null) setDialogState(() => selectedBillingType = val);
+                                  },
+                                ),
+                              ),
+                            ],
+                          ),
+                          const SizedBox(height: 14),
+                          _buildField(containerCtrl, 'N° Contenedor ISO 6346'),
+                          const SizedBox(height: 14),
+                          _buildField(guideCtrl, 'N° Guía'),
+                          const SizedBox(height: 14),
+                          InkWell(
+                            onTap: () async {
+                              final base = selectedEndDate ?? startTime;
+                              final d = await showDatePicker(
+                                context: context,
+                                initialDate: base,
+                                firstDate: DateTime(2020),
+                                lastDate: DateTime(2100),
+                              );
+                              if (d == null || !context.mounted) return;
+                              final pickedTime = await showTimePicker(
+                                context: context,
+                                initialTime: TimeOfDay.fromDateTime(base),
+                              );
+                              if (pickedTime == null) return;
+                              setDialogState(() {
+                                selectedEndDate = DateTime(d.year, d.month, d.day, pickedTime.hour, pickedTime.minute);
+                                gpsWindow = GpsTelemetryWindowGuard.evaluate(
+                                  startDate: startTime,
+                                  endDate: selectedEndDate,
+                                );
+                                gpsHistoryFuture = (targetPlate.isEmpty || !gpsWindow.canQueryGps)
+                                    ? Future.value(null)
+                                    : modoGps.fetchTripInterval(
+                                        plate: targetPlate,
+                                        startTime: startTime,
+                                        endTime: selectedEndDate!,
+                                        idEmpresa: t.idEmpresa,
+                                      );
+                              });
+                            },
+                            child: Container(
+                              width: double.infinity,
+                              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+                              decoration: BoxDecoration(
+                                color: context.palette.borderSubtle.withValues(alpha: 0.45),
+                                borderRadius: BorderRadius.circular(12),
+                                border: Border.all(
+                                  color: gpsWindow.canQueryGps
+                                      ? context.palette.borderSubtle
+                                      : Colors.amber.withValues(alpha: 0.65),
+                                ),
+                              ),
+                              child: Row(
+                                children: [
+                                  Icon(
+                                    Icons.event_available_outlined,
+                                    size: 16,
+                                    color: gpsWindow.canQueryGps ? Colors.blueAccent : Colors.amber,
+                                  ),
+                                  const SizedBox(width: 10),
+                                  Expanded(
+                                    child: Column(
+                                      crossAxisAlignment: CrossAxisAlignment.start,
+                                      children: [
+                                        const Text('Fecha / Hora de Término (para GPS acotado)', style: TextStyle(color: Colors.grey, fontSize: 10)),
+                                        Text(
+                                          selectedEndDate != null
+                                              ? DateFormat('dd/MM/yyyy HH:mm').format(selectedEndDate!)
+                                              : 'Sin fecha de cierre — tocar para definir',
+                                          style: TextStyle(
+                                            color: selectedEndDate != null ? context.palette.textPrimary : Colors.amber,
+                                            fontWeight: FontWeight.bold,
+                                            fontSize: 12.5,
+                                          ),
+                                        ),
+                                      ],
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                          ),
+                          const SizedBox(height: 14),
                           _buildNumericField(kmCtrl, 'Kilómetros Recorridos'),
                         ],
                       ),
@@ -1878,8 +2360,14 @@ class KpiDashboardView extends ConsumerWidget {
                                       child: Text(
                                         (hTrip?.journeyStart != null && hTrip?.journeyEnd != null)
                                             ? '${timeFmt.format(hTrip!.journeyStart!.determinedStartTime)} - ${timeFmt.format(hTrip.journeyEnd!.determinedEndTime)}'
-                                            : '${timeFmt.format(startTime)} - ${timeFmt.format(endTime)}',
-                                        style: TextStyle(color: Colors.blueAccent, fontSize: 11, fontWeight: FontWeight.bold),
+                                            : (selectedEndDate != null
+                                                ? '${timeFmt.format(startTime)} - ${timeFmt.format(selectedEndDate!)}'
+                                                : '${timeFmt.format(startTime)} - Sin cierre'),
+                                        style: TextStyle(
+                                          color: gpsWindow.canQueryGps ? Colors.blueAccent : Colors.amber,
+                                          fontSize: 11,
+                                          fontWeight: FontWeight.bold,
+                                        ),
                                       ),
                                     ),
                                   ],
@@ -1939,7 +2427,53 @@ class KpiDashboardView extends ConsumerWidget {
                                 ),
                                 SizedBox(height: 16),
 
-                                if (hTrip != null && (hTrip.totalDistanceKm > 0) && (t.totalKm == null || (hTrip.totalDistanceKm - t.totalKm!).abs() > 0.5)) ...[
+                                if (!gpsWindow.canQueryGps && gpsWindow.warningMessage != null) ...[
+                                  Container(
+                                    width: double.infinity,
+                                    padding: const EdgeInsets.all(12),
+                                    decoration: BoxDecoration(
+                                      color: Colors.amber.withValues(alpha: 0.12),
+                                      borderRadius: BorderRadius.circular(10),
+                                      border: Border.all(color: Colors.amber.withValues(alpha: 0.5)),
+                                    ),
+                                    child: Row(
+                                      crossAxisAlignment: CrossAxisAlignment.start,
+                                      children: [
+                                        const Icon(Icons.warning_amber_rounded, color: Colors.amber, size: 18),
+                                        const SizedBox(width: 8),
+                                        Expanded(
+                                          child: Text(
+                                            gpsWindow.warningMessage!,
+                                            style: const TextStyle(
+                                              color: Colors.amber,
+                                              fontSize: 11.5,
+                                              fontWeight: FontWeight.w600,
+                                            ),
+                                          ),
+                                        ),
+                                      ],
+                                    ),
+                                  ),
+                                  const SizedBox(height: 10),
+                                  SizedBox(
+                                    width: double.infinity,
+                                    child: ElevatedButton.icon(
+                                      style: ElevatedButton.styleFrom(
+                                        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+                                      ),
+                                      onPressed: null,
+                                      icon: const Icon(Icons.auto_fix_high, size: 16),
+                                      label: const Text(
+                                        'Aplicar KM Calculados por GPS al Viaje',
+                                        style: TextStyle(fontSize: 11, fontWeight: FontWeight.bold),
+                                      ),
+                                    ),
+                                  ),
+                                  const SizedBox(height: 16),
+                                ] else if (gpsWindow.canApplyGpsKm &&
+                                    hTrip != null &&
+                                    (hTrip.totalDistanceKm > 0) &&
+                                    (t.totalKm == null || (hTrip.totalDistanceKm - t.totalKm!).abs() > 0.5)) ...[
                                   SizedBox(
                                     width: double.infinity,
                                     child: ElevatedButton.icon(
@@ -1954,11 +2488,11 @@ class KpiDashboardView extends ConsumerWidget {
                                           kmCtrl.text = hTrip.totalDistanceKm.toStringAsFixed(1);
                                         });
                                       },
-                                      icon: Icon(Icons.auto_fix_high, size: 16),
-                                      label: Text('Aplicar KM Calculados por GPS al Viaje', style: TextStyle(fontSize: 11, fontWeight: FontWeight.bold)),
+                                      icon: const Icon(Icons.auto_fix_high, size: 16),
+                                      label: const Text('Aplicar KM Calculados por GPS al Viaje', style: TextStyle(fontSize: 11, fontWeight: FontWeight.bold)),
                                     ),
                                   ),
-                                  SizedBox(height: 16),
+                                  const SizedBox(height: 16),
                                 ],
 
                                 // ── JORNADA INTELIGENTE DETECTADA POR MODOGPS ──
@@ -2128,14 +2662,31 @@ class KpiDashboardView extends ConsumerWidget {
                       ? null
                       : () async {
                           try {
+                            final parsedVal = NumberUtils.parseClpInt(valueCtrl.text)?.toDouble() ?? 0.0;
+                            final cleanOs = osCtrl.text.trim();
+                            final cleanCont = containerCtrl.text.trim();
+                            if (cleanCont.isNotEmpty) {
+                              ContainerValidator.assertValidIfPresent(cleanCont);
+                            }
                             final map = (t as dynamic).toMap();
                             map['startDate'] = TripModel.serializeStartDate(t.startDate);
-                            map['origin'] = originCtrl.text; map['destination'] = destCtrl.text; map['client'] = clientCtrl.text;
-                            map['value'] = NumberUtils.parseClpInt(valueCtrl.text)?.toDouble() ?? 0.0;
+                            if (selectedEndDate != null) {
+                              if (selectedEndDate!.isBefore(startTime)) {
+                                throw ArgumentError('La fecha de término no puede ser anterior al inicio.');
+                              }
+                              map['endDate'] = TripModel.serializeStartDate(selectedEndDate!);
+                            }
+                            map['origin'] = originCtrl.text;
+                            map['destination'] = destCtrl.text;
+                            map['client'] = clientCtrl.text;
+                            map['value'] = parsedVal;
+                            map['tarifaFlete'] = parsedVal;
+                            map['billingType'] = selectedBillingType;
+                            map['osNumber'] = cleanOs.isEmpty ? null : cleanOs;
                             map['extraCostos'] = NumberUtils.parseClpInt(extraCtrl.text)?.toDouble() ?? 0.0;
                             map['sobreEstadia'] = NumberUtils.parseClpInt(sobreEstadiaCtrl.text)?.toDouble() ?? 0.0;
-                            map['containerNumber'] = containerCtrl.text;
-                            map['guideNumber'] = guideCtrl.text;
+                            map['containerNumber'] = cleanCont.isEmpty ? null : ContainerValidator.clean(cleanCont);
+                            map['guideNumber'] = guideCtrl.text.trim().isEmpty ? null : guideCtrl.text.trim();
                             map['vehicleId'] = selectedVehicle;
                             map['totalKm'] = NumberUtils.parseClDecimal(kmCtrl.text) ?? 0.0;
                             await ref.read(adminRepositoryProvider).updateTripMap(t.id, map);
@@ -2156,7 +2707,18 @@ class KpiDashboardView extends ConsumerWidget {
           ],
         )),
       ),
-    ));
+    )).whenComplete(() {
+      originCtrl.dispose();
+      destCtrl.dispose();
+      clientCtrl.dispose();
+      valueCtrl.dispose();
+      extraCtrl.dispose();
+      sobreEstadiaCtrl.dispose();
+      osCtrl.dispose();
+      containerCtrl.dispose();
+      guideCtrl.dispose();
+      kmCtrl.dispose();
+    });
   }
 
   void _showEditExpenseDialog(BuildContext context, WidgetRef ref, ExpenseModel e, List<VehicleModel> vehicles) {
@@ -2619,7 +3181,7 @@ class KpiDashboardView extends ConsumerWidget {
   Widget _buildOperationalAuditAlerts(List<TripModel> trips, List<VehicleModel> vehicles) {
     return Builder(builder: (context) {
 
-    final zeroKmTrips = trips.where((t) => t.status != 'En Ruta' && (t.totalKm ?? 0) <= 0).toList();
+    final zeroKmTrips = trips.where((t) => t.isRealizadoOperativo && (t.totalKm ?? 0) <= 0).toList();
     final lowEffVehicles = vehicles.where((v) {
       if (v.ultimoRendimientoReal == null || v.rendimientoKmPorLitro <= 0) return false;
       return (v.ultimoRendimientoReal! / v.rendimientoKmPorLitro) < 0.85;

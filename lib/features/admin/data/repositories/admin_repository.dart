@@ -1,6 +1,7 @@
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:uuid/uuid.dart';
 import '../../../../core/models/audit_log_model.dart';
+import '../../../../core/utils/rut_validator.dart';
 import '../../../../core/utils/security_utils.dart';
 import '../../../../core/utils/tms_backbone.dart';
 import '../../domain/services/cierre_mensual_service.dart';
@@ -270,6 +271,13 @@ class AdminRepository {
       );
     }
     final payload = Map<String, dynamic>.from(data);
+
+    // Normalizar osNumber (trim -> null si vacío) (`ARQ-010`)
+    if (payload.containsKey('osNumber')) {
+      final rawOs = payload['osNumber'];
+      final cleanOs = rawOs == null ? null : SecurityUtils.sanitizeText(rawOs.toString().trim());
+      payload['osNumber'] = (cleanOs != null && cleanOs.isNotEmpty) ? cleanOs : null;
+    }
 
     // CNT-013: sincronizar tarifaFlete y recalcular comisionMontoCalculado al editar tarifas/extras
     final bool tariffChanged = payload.containsKey('value') ||
@@ -752,6 +760,162 @@ class AdminRepository {
         ),
       );
     });
+  }
+
+  /// Registra directamente desde Web un viaje ya ejecutado (ej. chofer pasivo sin pasar por cabina)
+  /// en una transacción estricta e idempotente (`ARQ-007`, `ARQ-010`):
+  /// valida `ContainerValidator`, `endDate >= startDate`, chofer laboralmente activo, sincroniza `value` ↔ `tarifaFlete`,
+  /// normaliza `osNumber`, acredita `1 × totalKm` al odómetro (`odometerApplied: true`), registra `auditoria`
+  /// y encola recálculo histórico si aplica.
+  Future<TripModel> createFinalizedWebTrip({
+    required TripModel trip,
+    required String adminUid,
+    String? adminNombre,
+  }) async {
+    final cleanEmpresa = trip.idEmpresa.trim();
+    if (cleanEmpresa.isEmpty) {
+      throw ArgumentError('idEmpresa es obligatorio para registrar un viaje desde Web.');
+    }
+    if (trip.idChofer.trim().isEmpty) {
+      throw ArgumentError('Debe asignar un conductor válido al viaje.');
+    }
+    ContainerValidator.assertValidIfPresent(trip.containerNumber);
+    await _assertDriverLaborallyActive(trip.idChofer, status: 'Finalizado');
+
+    final DateTime effectiveStart = trip.startDate;
+    final DateTime effectiveEnd = trip.endDate ?? effectiveStart;
+    if (effectiveEnd.isBefore(effectiveStart)) {
+      throw ArgumentError(
+        'La fecha de término no puede ser anterior a la fecha de inicio del viaje.',
+      );
+    }
+
+    final double effectiveTarifa = trip.effectiveTarifaFlete;
+    if (!effectiveTarifa.isFinite || effectiveTarifa < 0) {
+      throw ArgumentError('La tarifa del flete debe ser mayor o igual a \$0.');
+    }
+    final double totalKm = (trip.totalKm != null && trip.totalKm!.isFinite && trip.totalKm! > 0)
+        ? trip.totalKm!
+        : 0.0;
+
+    final String effectiveBillingType = TripModel.billingTypesValidos.contains(trip.billingType)
+        ? trip.billingType
+        : TripModel.billingTypeOs;
+    final cleanOs = trip.osNumber != null
+        ? SecurityUtils.sanitizeText(trip.osNumber!.trim())
+        : null;
+    final cleanGuide = trip.guideNumber != null
+        ? SecurityUtils.sanitizeText(trip.guideNumber!.trim())
+        : null;
+    final cleanContainer = trip.containerNumber != null && trip.containerNumber!.trim().isNotEmpty
+        ? ContainerValidator.clean(trip.containerNumber!)
+        : null;
+    final cleanChofer = trip.idChofer.trim();
+    final participants = <String>{
+      ...trip.participantesUids.map((e) => e.trim()).where((e) => e.isNotEmpty),
+      cleanChofer,
+    }.toList();
+
+    final docRef = trip.id.trim().isEmpty
+        ? _db.collection('viajes').doc()
+        : _db.collection('viajes').doc(trip.id.trim());
+    final vehicleRef = totalKm > 0
+        ? await _resolveVehicleRef(trip.vehicleId, cleanEmpresa)
+        : null;
+    final auditId = const Uuid().v4();
+    final auditRef = _db.collection('auditoria').doc(auditId);
+
+    late TripModel createdTrip;
+
+    await _db.runTransaction<void>((tx) async {
+      // TODAS las lecturas (tx.get) ANTES de cualquier escritura
+      final existingTripSnap = await tx.get(docRef);
+      final vehicleSnap = vehicleRef != null ? await tx.get(vehicleRef) : null;
+
+      if (existingTripSnap.exists) {
+        throw StateError('El viaje ${docRef.id} ya existe y no puede crearse dos veces.');
+      }
+
+      final applyOdo = totalKm > 0 && vehicleRef != null && (vehicleSnap?.exists ?? false);
+      final endIso = TripModel.serializeStartDate(effectiveEnd);
+
+      createdTrip = trip.copyWith(
+        id: docRef.id,
+        idEmpresa: cleanEmpresa,
+        idChofer: cleanChofer,
+        idJornada: trip.idJornada.trim().isNotEmpty ? trip.idJornada.trim() : 'WEB_ADMIN',
+        origin: SecurityUtils.sanitizeText(trip.origin.trim()),
+        destination: SecurityUtils.sanitizeText(trip.destination.trim()),
+        puntoDescarga: SecurityUtils.sanitizeText((trip.puntoDescarga ?? trip.destination).trim()),
+        client: SecurityUtils.sanitizeText(trip.client.trim()),
+        mandante: SecurityUtils.sanitizeText(
+          trip.mandante.trim().isNotEmpty ? trip.mandante.trim() : trip.client.trim(),
+        ),
+        comments: SecurityUtils.sanitizeText(trip.comments.trim()),
+        status: 'Finalizado',
+        hitoActual: TripMilestone.finalizado.persistedValue,
+        startDate: effectiveStart,
+        endDate: effectiveEnd,
+        value: effectiveTarifa,
+        tarifaFlete: effectiveTarifa,
+        billingType: effectiveBillingType,
+        osNumber: (cleanOs != null && cleanOs.isNotEmpty) ? cleanOs : null,
+        clearOsNumber: cleanOs == null || cleanOs.isEmpty,
+        guideNumber: (cleanGuide != null && cleanGuide.isNotEmpty) ? cleanGuide : null,
+        containerNumber: cleanContainer,
+        totalKm: totalKm,
+        origenRegistro: 'web_cierre_directo',
+        participantesUids: participants,
+        odometerApplied: applyOdo,
+        odometerKmApplied: applyOdo ? totalKm : null,
+        cerradoDesdeWeb: true,
+        cerradoPorAdminUid: adminUid,
+        hitos: [
+          ...?trip.hitos,
+          {
+            'nombre': TripMilestone.finalizado.persistedValue,
+            'timestamp': endIso,
+            'origen': 'web_cierre_directo',
+            'adminUid': adminUid,
+          },
+        ],
+      );
+
+      final payload = createdTrip.toMap();
+      payload['startedAtServer'] = FieldValue.serverTimestamp();
+      payload['updatedAt'] = FieldValue.serverTimestamp();
+
+      // ESCRITURAS después de todas las lecturas
+      if (applyOdo) {
+        tx.update(vehicleRef, {
+          'currentOdometer': FieldValue.increment(totalKm),
+        });
+      }
+      tx.set(docRef, payload);
+      tx.set(
+        auditRef,
+        _buildAuditPayload(
+          id: auditId,
+          idEmpresa: cleanEmpresa,
+          adminUid: adminUid,
+          adminNombre: adminNombre,
+          accion: 'ALTA_VIAJE_FINALIZADO_WEB',
+          coleccion: 'viajes',
+          documentoId: docRef.id,
+          detalles: {
+            'idChofer': cleanChofer,
+            'totalKm': totalKm,
+            'odometerApplied': applyOdo,
+            'value': effectiveTarifa,
+            'billingType': effectiveBillingType,
+            if (cleanOs != null && cleanOs.isNotEmpty) 'osNumber': cleanOs,
+          },
+        ),
+      );
+    });
+
+    await _queueHistoricalRecalcIfNeeded(cleanEmpresa, effectiveStart);
+    return createdTrip;
   }
 
   /// Retorna los viajes OS operativos en estado `'Finalizado'` sin liquidar,
@@ -1310,7 +1474,7 @@ class AdminRepository {
           'tripId': tripId,
           'vehicleId': trip.vehicleId,
           if (prevDetail?['vehiclePlate'] != null) 'vehiclePlate': prevDetail!['vehiclePlate'],
-          'os': prevDetail?['os'] ?? trip.guideNumber ?? trip.containerNumber ?? tripId,
+          'os': prevDetail?['os'] ?? trip.osNumber ?? trip.guideNumber ?? trip.containerNumber ?? tripId,
           'bitacoraValue': tripNeto,
           'ziyuValue': effectiveZiyuVal,
           'diferencia': diffZiyuMinusBitacora,
@@ -1891,44 +2055,7 @@ class AdminRepository {
       data['fechaResolucion'] = FieldValue.serverTimestamp();
     }
 
-    final payload = Map<String, dynamic>.from(data);
-
-    // CNT-013: sincronizar tarifaFlete y recalcular comisionMontoCalculado al editar tarifas/extras
-    final bool tariffChanged = payload.containsKey('value') ||
-        payload.containsKey('tarifaFlete') ||
-        payload.containsKey('extraCostos') ||
-        payload.containsKey('sobreEstadia');
-    if (tariffChanged && existingData != null) {
-      if (payload.containsKey('value') && !payload.containsKey('tarifaFlete')) {
-        payload['tarifaFlete'] = payload['value'];
-      }
-      if (!payload.containsKey('comisionMontoCalculado')) {
-        final String comTipo =
-            (payload['comisionTipoAplicado'] ?? existingData['comisionTipoAplicado'] ?? '')
-                .toString();
-        final double? comPct =
-            ((payload['comisionPorcentajeAplicado'] ?? existingData['comisionPorcentajeAplicado'])
-                    as num?)
-                ?.toDouble();
-        if ((comTipo == 'porcentaje_conductor' || comTipo == 'porcentaje_empresa') &&
-            comPct != null &&
-            comPct >= 0) {
-          final double newVal =
-              ((payload['value'] ?? existingData['value']) as num?)?.toDouble() ?? 0.0;
-          final double newExtra =
-              ((payload['extraCostos'] ?? existingData['extraCostos']) as num?)?.toDouble() ?? 0.0;
-          final double newEstadia =
-              ((payload['sobreEstadia'] ?? existingData['sobreEstadia']) as num?)?.toDouble() ?? 0.0;
-          final double newBase = newVal + newExtra + newEstadia;
-          payload['comisionMontoCalculado'] =
-              double.parse((newBase * (comPct / 100.0)).toStringAsFixed(0));
-        } else if (comTipo == 'sin_comision') {
-          payload['comisionMontoCalculado'] = 0.0;
-        }
-      }
-    }
-
-    await docRef.update(payload);
+    await docRef.update(data);
   }
 
   Future<void> convertIncidenciaToExpense(
@@ -1988,6 +2115,190 @@ class AdminRepository {
 
   // ─── CONDUCTORES ────────────────────────────────────────────────────────────
 
+  /// Genera un ID de documento limpio con prefijo `pasivo_` que jamás colisiona con UIDs de Firebase Auth (`ARQ-008`).
+  static String buildPassiveDriverDocId(String idEmpresa, {String? randomSuffix}) {
+    final safeEmp = idEmpresa
+        .trim()
+        .replaceAll(RegExp(r'[^a-zA-Z0-9_-]'), '_')
+        .replaceAll(RegExp(r'_+'), '_');
+    final empPart = safeEmp.length > 24 ? safeEmp.substring(0, 24) : safeEmp;
+    final suffix = (randomSuffix != null && randomSuffix.trim().isNotEmpty)
+        ? randomSuffix.trim().replaceAll(RegExp(r'[^a-zA-Z0-9]'), '')
+        : const Uuid().v4().replaceAll('-', '').substring(0, 12);
+    return 'pasivo_${empPart}_$suffix';
+  }
+
+  /// Verifica unicidad de RUT chileno (en forma canónica) entre conductores de una misma empresa (`ARQ-008`).
+  Future<void> _assertUniqueDriverRut({
+    required String idEmpresa,
+    required String canonicalRut,
+    String? excludeUid,
+  }) async {
+    final snap = await _db
+        .collection('usuarios')
+        .where('idEmpresa', isEqualTo: idEmpresa)
+        .where('rol', isEqualTo: 'CHOFER')
+        .get();
+    for (final doc in snap.docs) {
+      if (excludeUid != null && doc.id == excludeUid) continue;
+      final existingRaw = (doc.data()['rut'] as String?)?.trim() ?? '';
+      if (existingRaw.isEmpty) continue;
+      if (RutValidator.canonical(existingRaw) == canonicalRut) {
+        final existingName = (doc.data()['nombre'] as String?)?.trim() ?? doc.id;
+        throw StateError(
+          'Ya existe un conductor ($existingName) registrado con el RUT ${RutValidator.format(canonicalRut)} en esta empresa.',
+        );
+      }
+    }
+  }
+
+  /// Da de alta un **Chofer Pasivo (Solo Web)** directamente en `usuarios/{pasivo_...}` sin requerir
+  /// cuenta Firebase Auth ni código de invitación (`ARQ-008` / `B07A`).
+  /// Valida nombre obligatorio, RUT chileno (Módulo 11 + unicidad por empresa si se informa),
+  /// fija `rol: 'CHOFER'`, `modoOperacion: 'pasivo_web'`, `authUid: null`, `activo: true`,
+  /// `estadoLaboral: 'activo'` y **jamás** escribe `isSuperAdmin`.
+  Future<UserModel> createPassiveDriver({
+    required String idEmpresa,
+    required String nombre,
+    String? rut,
+    String? email,
+    List<String>? licencias,
+    String? patenteAsignada,
+    double? sueldoBase,
+    String tipoContrato = 'Indefinido',
+    double? montoViaticoLocal,
+    double? montoViaticoLargo,
+    double? tasaAFP,
+    double? tasaSalud,
+    bool empresaAsumeLeyes = false,
+    String tipoComision = 'empresa',
+    double? porcentajeComisionPersonalizado,
+    DateTime? fechaVencimientoLicencia,
+    DateTime? fechaVencimientoCedula,
+    required String adminUid,
+    String? adminNombre,
+    String? customDocId,
+  }) async {
+    final cleanEmpresa = idEmpresa.trim();
+    if (cleanEmpresa.length < 3 || cleanEmpresa.length > 80) {
+      throw ArgumentError('idEmpresa inválido para dar de alta al conductor.');
+    }
+    final cleanNombre = SecurityUtils.sanitizeText(nombre.trim());
+    if (cleanNombre.length < 2) {
+      throw ArgumentError('El nombre completo del conductor es obligatorio (mínimo 2 caracteres).');
+    }
+
+    String? formattedRut;
+    final rawRut = (rut ?? '').trim();
+    if (rawRut.isNotEmpty) {
+      final rutErr = RutValidator.validateField(rawRut, required: false);
+      if (rutErr != null) {
+        throw ArgumentError(rutErr);
+      }
+      formattedRut = RutValidator.format(rawRut);
+      await _assertUniqueDriverRut(
+        idEmpresa: cleanEmpresa,
+        canonicalRut: RutValidator.canonical(rawRut),
+      );
+    }
+
+    final cleanEmail = SecurityUtils.sanitizeText((email ?? '').trim().toLowerCase());
+    final cleanPatente = (patenteAsignada != null && patenteAsignada.trim().isNotEmpty)
+        ? patenteAsignada.trim().toUpperCase()
+        : null;
+    final normalizedTipoComision = const ['empresa', 'porcentaje_personalizado', 'sin_comision']
+            .contains(tipoComision)
+        ? tipoComision
+        : 'empresa';
+    final normalizedCustomPct = normalizedTipoComision == 'porcentaje_personalizado'
+        ? porcentajeComisionPersonalizado
+        : null;
+    final cleanLicenses = (licencias ?? const <String>[])
+        .map((l) => l.trim().toUpperCase())
+        .where((l) => l.isNotEmpty)
+        .toSet()
+        .toList();
+
+    final docId = (customDocId != null && customDocId.trim().isNotEmpty)
+        ? customDocId.trim()
+        : buildPassiveDriverDocId(cleanEmpresa);
+    final userRef = _db.collection('usuarios').doc(docId);
+    final auditId = const Uuid().v4();
+    final auditRef = _db.collection('auditoria').doc(auditId);
+
+    final newDriver = UserModel(
+      uid: docId,
+      idEmpresa: cleanEmpresa,
+      email: cleanEmail,
+      nombre: cleanNombre,
+      rol: 'CHOFER',
+      rut: formattedRut,
+      licencias: cleanLicenses.isNotEmpty ? cleanLicenses : null,
+      sueldoBase: sueldoBase,
+      tipoContrato: tipoContrato,
+      montoViaticoLocal: montoViaticoLocal,
+      montoViaticoLargo: montoViaticoLargo,
+      tasaAFP: tasaAFP ?? 10.58,
+      tasaSalud: tasaSalud ?? 7.0,
+      baseImponible: CompanyConfigModel.baseImponibleLegal,
+      empresaAsumeLeyes: empresaAsumeLeyes,
+      configuracionPagos: const {
+        'Gratificación': true,
+        'Seguro Cesantía': true,
+        'SIS': true,
+        'Mutual': true,
+        'AFP': true,
+        'Salud': true,
+      },
+      patenteAsignada: cleanPatente,
+      fechaVencimientoLicencia: fechaVencimientoLicencia,
+      fechaVencimientoCedula: fechaVencimientoCedula,
+      estadoLaboral: 'activo',
+      tipoComision: normalizedTipoComision,
+      porcentajeComisionPersonalizado: normalizedCustomPct,
+      activo: true,
+      isSuperAdminFlag: false,
+      modoOperacion: UserModel.modoPasivoWeb,
+      authUid: null,
+    );
+
+    final payload = newDriver.toMap();
+    // Defensa explícita SEC-001: jamás escribir isSuperAdmin desde cliente
+    payload.remove('isSuperAdmin');
+    payload['createdAt'] = FieldValue.serverTimestamp();
+    payload['creadoPorAdminUid'] = adminUid;
+
+    await _db.runTransaction<void>((tx) async {
+      // TODAS las lecturas (tx.get) ANTES de cualquier escritura
+      final existingSnap = await tx.get(userRef);
+      if (existingSnap.exists) {
+        throw StateError('Ya existe un registro de usuario con ID $docId.');
+      }
+
+      tx.set(userRef, payload);
+      tx.set(
+        auditRef,
+        _buildAuditPayload(
+          id: auditId,
+          idEmpresa: cleanEmpresa,
+          adminUid: adminUid,
+          adminNombre: adminNombre,
+          accion: 'ALTA_CHOFER_PASIVO_WEB',
+          coleccion: 'usuarios',
+          documentoId: docId,
+          detalles: {
+            'nombre': cleanNombre,
+            'rut': ?formattedRut,
+            'modoOperacion': UserModel.modoPasivoWeb,
+            'patenteAsignada': ?cleanPatente,
+          },
+        ),
+      );
+    });
+
+    return newDriver;
+  }
+
   /// Todos los usuarios con rol CHOFER en la empresa.
   Stream<List<UserModel>> watchChoferes(String idEmpresa) {
     return _db
@@ -1998,9 +2309,45 @@ class AdminRepository {
         .map((s) => s.docs.map((d) => UserModel.fromMap(d.data(), d.id)).toList());
   }
 
-  /// Actualiza los datos extendidos de un chofer (RUT, Licencias, Sueldo, etc.)
+  /// Actualiza los datos extendidos de un chofer (Nombre, RUT, Licencias, Sueldo, Modo, Estado, etc.).
   Future<void> updateChoferProfile(UserModel user) async {
-    await _db.collection('usuarios').doc(user.uid).update(user.toMap());
+    if (user.rol == 'SUPER_ADMIN' || user.isSuperAdminFlag) {
+      throw StateError('No se permite elevar privilegios de un conductor a SUPER_ADMIN.');
+    }
+    final cleanNombre = SecurityUtils.sanitizeText(user.nombre.trim());
+    if (cleanNombre.length < 2) {
+      throw ArgumentError('El nombre completo del conductor es obligatorio.');
+    }
+
+    String? formattedRut;
+    final rawRut = (user.rut ?? '').trim();
+    if (rawRut.isNotEmpty) {
+      final rutErr = RutValidator.validateField(rawRut, required: false);
+      if (rutErr != null) {
+        throw ArgumentError(rutErr);
+      }
+      formattedRut = RutValidator.format(rawRut);
+      if (user.idEmpresa.trim().isNotEmpty) {
+        await _assertUniqueDriverRut(
+          idEmpresa: user.idEmpresa.trim(),
+          canonicalRut: RutValidator.canonical(rawRut),
+          excludeUid: user.uid,
+        );
+      }
+    }
+
+    final sanitizedUser = user.copyWith(
+      nombre: cleanNombre,
+      rut: formattedRut,
+      rol: 'CHOFER',
+      isSuperAdminFlag: false,
+    );
+    final payload = sanitizedUser.toMap();
+    if (formattedRut == null) {
+      payload['rut'] = null;
+    }
+    payload.remove('isSuperAdmin');
+    await _db.collection('usuarios').doc(user.uid).update(payload);
   }
 
   /// Obtiene todos los viajes hasta una fecha final (para cálculo de remanente acumulado)

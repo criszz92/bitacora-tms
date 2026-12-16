@@ -10,6 +10,7 @@ import '../providers/admin_provider.dart';
 import '../../../auth/presentation/providers/auth_provider.dart';
 import '../../../trips/domain/models/trip_model.dart';
 import '../../../trips/domain/models/vehicle_model.dart';
+import '../../../trips/domain/services/container_validator.dart';
 import 'package:bitacora/core/theme/app_theme.dart';
 import 'package:bitacora/core/utils/file_downloader.dart';
 import 'package:bitacora/core/utils/number_utils.dart';
@@ -86,6 +87,7 @@ class _ZiyuConciliationViewState extends ConsumerState<ZiyuConciliationView> {
               null,
               results,
               ZiyuService.summarize(results),
+              ziyuRecords: const [],
             );
       }
     } catch (_) {}
@@ -152,6 +154,7 @@ class _ZiyuConciliationViewState extends ConsumerState<ZiyuConciliationView> {
         results,
         ZiyuService.summarize(results),
         skippedRejectedCount: report.skippedRejectedRows,
+        ziyuRecords: report.records,
       );
 
       if (report.skippedRejectedRows > 0 && mounted) {
@@ -252,6 +255,237 @@ class _ZiyuConciliationViewState extends ConsumerState<ZiyuConciliationView> {
     }
   }
 
+  /// Permite vincular/corregir el N° de OS (desfase 24-72 h), guía, contenedor o billingType
+  /// directamente desde una fila de Conciliación Ziyu y re-ejecutar el cruce por `byOs` #1 (`ARQ-010`).
+  Future<void> _vincularOsViaje(TripModel trip) async {
+    if (trip.isBloqueadoPorLiquidacion || trip.status != 'Finalizado') {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Este viaje está bloqueado por liquidación/facturación y no puede modificarse.'),
+          backgroundColor: Colors.red,
+        ),
+      );
+      return;
+    }
+
+    final state = ref.read(ziyuConciliationProvider);
+    final suggestedOsList = (state.results ?? const <ReconciliationResult>[])
+        .where((item) =>
+            item.status == ReconciliationStatus.onlyInZiyu &&
+            item.ziyuRecord?.osNumber != null &&
+            item.ziyuRecord!.osNumber!.trim().isNotEmpty)
+        .map((item) => item.ziyuRecord!.osNumber!.trim())
+        .toSet()
+        .take(8)
+        .toList();
+
+    final osCtrl = TextEditingController(text: trip.osNumber ?? '');
+    final containerCtrl = TextEditingController(text: trip.containerNumber ?? '');
+    final guideCtrl = TextEditingController(text: trip.guideNumber ?? '');
+    String billingType = TripModel.billingTypesValidos.contains(trip.billingType)
+        ? trip.billingType
+        : TripModel.billingTypeOs;
+    bool saving = false;
+
+    final saved = await showDialog<bool>(
+      context: context,
+      barrierDismissible: false,
+      builder: (ctx) => StatefulBuilder(
+        builder: (context, setDlgState) {
+          final rawCont = containerCtrl.text.trim();
+          final contErr = rawCont.isNotEmpty ? ContainerValidator.validate(rawCont) : null;
+          return AlertDialog(
+            backgroundColor: ctx.palette.bgSurface,
+            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+            title: Text(
+              'Vincular OS / Documentos del Viaje',
+              style: TextStyle(color: ctx.palette.textPrimary, fontSize: 16.5, fontWeight: FontWeight.bold),
+            ),
+            content: SizedBox(
+              width: 440,
+              child: SingleChildScrollView(
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      '[${DateFormat('dd/MM/yyyy').format(trip.startDate)}] ${trip.displayRoute3Steps}',
+                      style: TextStyle(color: ctx.palette.textSecondary, fontSize: 12),
+                    ),
+                    const SizedBox(height: 14),
+                    TextField(
+                      controller: osCtrl,
+                      autofocus: true,
+                      textCapitalization: TextCapitalization.characters,
+                      style: TextStyle(color: ctx.palette.textPrimary, fontSize: 14),
+                      decoration: InputDecoration(
+                        labelText: 'N° OS (Medlog / Ziyu)',
+                        hintText: 'Ej: OS-998877',
+                        prefixIcon: const Icon(Icons.tag_rounded, size: 18),
+                        filled: true,
+                        fillColor: ctx.palette.bgSurfaceElevated,
+                        border: OutlineInputBorder(borderRadius: BorderRadius.circular(10)),
+                      ),
+                    ),
+                    if (suggestedOsList.isNotEmpty) ...[
+                      const SizedBox(height: 8),
+                      Text(
+                        'OS pendientes detectadas en archivo Ziyu:',
+                        style: TextStyle(color: ctx.palette.textMuted, fontSize: 11),
+                      ),
+                      const SizedBox(height: 4),
+                      Wrap(
+                        spacing: 6,
+                        runSpacing: 4,
+                        children: suggestedOsList
+                            .map(
+                              (osCode) => ActionChip(
+                                label: Text(osCode, style: const TextStyle(fontSize: 11)),
+                                visualDensity: VisualDensity.compact,
+                                onPressed: () => setDlgState(() => osCtrl.text = osCode),
+                              ),
+                            )
+                            .toList(),
+                      ),
+                    ],
+                    const SizedBox(height: 12),
+                    Row(
+                      children: [
+                        Expanded(
+                          child: TextField(
+                            controller: containerCtrl,
+                            textCapitalization: TextCapitalization.characters,
+                            style: TextStyle(color: ctx.palette.textPrimary, fontSize: 13.5),
+                            decoration: InputDecoration(
+                              labelText: 'Contenedor ISO 6346',
+                              errorText: contErr,
+                              filled: true,
+                              fillColor: ctx.palette.bgSurfaceElevated,
+                              border: OutlineInputBorder(borderRadius: BorderRadius.circular(10)),
+                            ),
+                            onChanged: (_) => setDlgState(() {}),
+                          ),
+                        ),
+                        const SizedBox(width: 10),
+                        Expanded(
+                          child: TextField(
+                            controller: guideCtrl,
+                            style: TextStyle(color: ctx.palette.textPrimary, fontSize: 13.5),
+                            decoration: InputDecoration(
+                              labelText: 'N° Guía',
+                              filled: true,
+                              fillColor: ctx.palette.bgSurfaceElevated,
+                              border: OutlineInputBorder(borderRadius: BorderRadius.circular(10)),
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 12),
+                    DropdownButtonFormField<String>(
+                      initialValue: billingType,
+                      dropdownColor: ctx.palette.bgSurface,
+                      style: TextStyle(color: ctx.palette.textPrimary, fontSize: 13.5),
+                      decoration: InputDecoration(
+                        labelText: 'Tipo Facturación',
+                        filled: true,
+                        fillColor: ctx.palette.bgSurfaceElevated,
+                        border: OutlineInputBorder(borderRadius: BorderRadius.circular(10)),
+                      ),
+                      items: const [
+                        DropdownMenuItem(value: TripModel.billingTypeOs, child: Text('OS (Conciliable Ziyu)')),
+                        DropdownMenuItem(value: TripModel.billingTypeOt, child: Text('OT (Orden de Trabajo)')),
+                        DropdownMenuItem(value: TripModel.billingTypeDirecto, child: Text('Directo')),
+                      ],
+                      onChanged: (v) {
+                        if (v != null) setDlgState(() => billingType = v);
+                      },
+                    ),
+                  ],
+                ),
+              ),
+            ),
+            actions: [
+              TextButton(
+                onPressed: saving ? null : () => Navigator.pop(ctx, false),
+                child: const Text('Cancelar'),
+              ),
+              ElevatedButton(
+                style: ElevatedButton.styleFrom(backgroundColor: Colors.white, foregroundColor: Colors.black),
+                onPressed: (saving || contErr != null)
+                    ? null
+                    : () async {
+                        setDlgState(() => saving = true);
+                        try {
+                          final cleanOs = osCtrl.text.trim();
+                          final cleanCont = containerCtrl.text.trim();
+                          final cleanGuide = guideCtrl.text.trim();
+                          await ref.read(adminRepositoryProvider).updateTripMap(trip.id, {
+                            'osNumber': cleanOs.isEmpty ? null : cleanOs,
+                            'containerNumber': cleanCont.isEmpty ? null : ContainerValidator.clean(cleanCont),
+                            'guideNumber': cleanGuide.isEmpty ? null : cleanGuide,
+                            'billingType': billingType,
+                          });
+                          if (ctx.mounted) Navigator.pop(ctx, true);
+                        } catch (e) {
+                          if (ctx.mounted) {
+                            setDlgState(() => saving = false);
+                            ScaffoldMessenger.of(ctx).showSnackBar(
+                              SnackBar(content: Text('Error al vincular OS: $e'), backgroundColor: Colors.red),
+                            );
+                          }
+                        }
+                      },
+                child: Text(saving ? 'Guardando...' : 'Guardar y Reconciliar', style: const TextStyle(fontWeight: FontWeight.bold)),
+              ),
+            ],
+          );
+        },
+      ),
+    );
+
+    osCtrl.dispose();
+    containerCtrl.dispose();
+    guideCtrl.dispose();
+
+    if (saved != true || !mounted) return;
+    final userProfile = ref.read(currentUserProfileProvider).value;
+    if (userProfile == null) return;
+
+    try {
+      final refreshedTrips = await ref
+          .read(adminRepositoryProvider)
+          .getTripsForConciliation(userProfile.idEmpresa);
+      if (!mounted) return;
+      final vehicles = ref.read(adminVehiclesProvider).value ?? const <VehicleModel>[];
+      final currentState = ref.read(ziyuConciliationProvider);
+      final nextResults = ZiyuService.reconcile(
+        ziyuRecords: currentState.ziyuRecords,
+        bitacoraTrips: refreshedTrips,
+        vehicles: vehicles,
+      );
+      ref.read(ziyuConciliationProvider.notifier).setResults(
+            currentState.fileName,
+            nextResults,
+            ZiyuService.summarize(nextResults),
+            skippedRejectedCount: currentState.skippedRejectedCount,
+            ziyuRecords: currentState.ziyuRecords,
+          );
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('OS y documentos actualizados · Conciliación recalculada.'),
+          backgroundColor: Colors.green,
+        ),
+      );
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Error al recalcular conciliación: $e'), backgroundColor: Colors.red),
+        );
+      }
+    }
+  }
+
   Future<void> _generarLiquidacion() async {
     final state = ref.read(ziyuConciliationProvider);
     if (state.isProcessing) return;
@@ -336,7 +570,7 @@ class _ZiyuConciliationViewState extends ConsumerState<ZiyuConciliationView> {
           'tripId': trip.id,
           'vehicleId': resolvedVeh?.id ?? trip.vehicleId,
           'vehiclePlate': resolvedVeh?.patente ?? trip.vehicleId,
-          'os': r.ziyuRecord?.osNumber ?? r.matchKey,
+          'os': r.ziyuRecord?.osNumber ?? trip.osNumber ?? r.matchKey,
           'bitacoraValue': bitNeto,
           'ziyuValue': ziyuVal,
           'diferencia': ziyuVal - bitNeto,
@@ -700,13 +934,28 @@ class _ZiyuConciliationViewState extends ConsumerState<ZiyuConciliationView> {
                   ),
                 if (trip != null)
                   Text(
-                    'Bitácora: [${DateFormat('dd/MM').format(trip.startDate)}] ${trip.displayRoute3Steps} | '
+                    'Bitácora: [${DateFormat('dd/MM').format(trip.startDate)}] ${trip.displayRoute3Steps}'
+                    '${trip.osNumber != null ? ' | OS: ${trip.osNumber}' : ''} | '
                     '${NumberUtils.formatClp(trip.totalFacturableNeto)} neto',
                     style: const TextStyle(color: Colors.grey, fontSize: 12),
                   ),
               ],
             ),
           ),
+          if (trip != null &&
+              !trip.isBloqueadoPorLiquidacion &&
+              trip.status == 'Finalizado' &&
+              (r.status == ReconciliationStatus.onlyInBitacora || trip.osNumber == null)) ...[
+            const SizedBox(width: 8),
+            TextButton.icon(
+              onPressed: () => _vincularOsViaje(trip),
+              icon: Icon(Icons.link_rounded, size: 15, color: p.infoText),
+              label: Text(
+                trip.osNumber != null ? 'Editar OS' : 'Vincular OS',
+                style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.bold, color: p.infoText),
+              ),
+            ),
+          ],
           if (r.status == ReconciliationStatus.warningPlate && trip != null) ...[
             const SizedBox(width: 8),
             TextButton.icon(

@@ -32,6 +32,7 @@ import '../providers/admin_provider.dart';
 import '../providers/dispatch_draft_provider.dart';
 import '../widgets/control_tower_view.dart';
 import '../widgets/admin_responsive_header.dart';
+import '../widgets/web_finalize_trip_dialog.dart';
 
 /// Resultado cacheable de una consulta OSRM real por carretera.
 class OsrmRouteResult {
@@ -481,6 +482,9 @@ class _DispatchCentralViewState extends ConsumerState<DispatchCentralView> {
   final _destinationCtrl = TextEditingController();
   final _containerCtrl = TextEditingController();
   final _guideCtrl = TextEditingController();
+  final _osNumberCtrl = TextEditingController();
+  String _billingType = TripModel.billingTypeOs;
+  bool _documentosPendientes = false;
   final _tarifaCtrl = TextEditingController();
   final _pesoCargaCtrl = TextEditingController();
   final _kmEstimadosCtrl = TextEditingController();
@@ -534,6 +538,7 @@ class _DispatchCentralViewState extends ConsumerState<DispatchCentralView> {
       _destinationCtrl,
       _containerCtrl,
       _guideCtrl,
+      _osNumberCtrl,
       _tarifaCtrl,
       _pesoCargaCtrl,
       _kmEstimadosCtrl,
@@ -698,6 +703,7 @@ class _DispatchCentralViewState extends ConsumerState<DispatchCentralView> {
       _destinationCtrl,
       _containerCtrl,
       _guideCtrl,
+      _osNumberCtrl,
       _tarifaCtrl,
       _pesoCargaCtrl,
       _kmEstimadosCtrl,
@@ -1160,6 +1166,9 @@ class _DispatchCentralViewState extends ConsumerState<DispatchCentralView> {
         _destinationCtrl.clear();
         _containerCtrl.clear();
         _guideCtrl.clear();
+        _osNumberCtrl.clear();
+        _billingType = TripModel.billingTypeOs;
+        _documentosPendientes = false;
         _tarifaCtrl.clear();
         _pesoCargaCtrl.clear();
         _kmEstimadosCtrl.clear();
@@ -1323,17 +1332,20 @@ class _DispatchCentralViewState extends ConsumerState<DispatchCentralView> {
     final tarifa = NumberUtils.parseClpInt(_tarifaCtrl.text)?.toDouble() ?? 0.0;
     if (tarifa <= 0) return false;
 
-    // CNT-032: Validación ISO 6346 estricta (U/J/Z/R + dígito verificador)
+    // CNT-032 + ARQ-010: Validación ISO 6346 estricta (U/J/Z/R + dígito verificador)
+    // Con opción explícita "Documentos pendientes (completar al cierre/conciliación)" sin bloqueo duro.
     final rawContainer = _containerCtrl.text.trim();
-    if (_tipoOperacion == 'importacion') {
-      if (ContainerValidator.validateRequired(rawContainer) != null || _guideCtrl.text.trim().isEmpty) {
-        return false;
-      }
-    } else if (_tipoOperacion == 'carga_general') {
-      if (_guideCtrl.text.trim().isEmpty) return false;
-      if (rawContainer.isNotEmpty && ContainerValidator.validate(rawContainer) != null) return false;
-    } else if (rawContainer.isNotEmpty && ContainerValidator.validate(rawContainer) != null) {
+    if (rawContainer.isNotEmpty && ContainerValidator.validate(rawContainer) != null) {
       return false;
+    }
+    if (!_documentosPendientes) {
+      if (_tipoOperacion == 'importacion') {
+        if (ContainerValidator.validateRequired(rawContainer) != null || _guideCtrl.text.trim().isEmpty) {
+          return false;
+        }
+      } else if (_tipoOperacion == 'carga_general') {
+        if (_guideCtrl.text.trim().isEmpty) return false;
+      }
     }
 
     // CNT-029 / CNT-030: Impedir aprobar peso a ciegas si la ficha MOP está incompleta
@@ -1382,6 +1394,13 @@ class _DispatchCentralViewState extends ConsumerState<DispatchCentralView> {
         _destinationCtrl.text = draft.puntoDescarga ?? draft.destination;
         _containerCtrl.text = draft.containerNumber ?? '';
         _guideCtrl.text = draft.guideNumber ?? '';
+        _osNumberCtrl.text = draft.osNumber ?? '';
+        _billingType = TripModel.billingTypesValidos.contains(draft.billingType)
+            ? draft.billingType
+            : TripModel.billingTypeOs;
+        _documentosPendientes = (_tipoOperacion == 'importacion' &&
+                ((draft.containerNumber ?? '').trim().isEmpty || (draft.guideNumber ?? '').trim().isEmpty)) ||
+            (_tipoOperacion == 'carga_general' && (draft.guideNumber ?? '').trim().isEmpty);
         final fare = draft.tarifaFlete ?? draft.value;
         _tarifaCtrl.text = fare > 0 ? fare.toStringAsFixed(0) : '';
         _pesoCargaCtrl.text = (draft.pesoCargaTon != null && draft.pesoCargaTon! > 0)
@@ -1607,11 +1626,12 @@ class _DispatchCentralViewState extends ConsumerState<DispatchCentralView> {
         cargoType: _tipoOperacion == 'carga_general' ? 'suelta' : 'completo',
         containerNumber: rawCont.isNotEmpty ? ContainerValidator.clean(rawCont) : null,
         guideNumber: _guideCtrl.text.trim().isNotEmpty ? _guideCtrl.text.trim() : null,
+        osNumber: _osNumberCtrl.text.trim().isNotEmpty ? _osNumberCtrl.text.trim() : null,
         client: _clientPlantaCtrl.text.trim(),
         mandante: client?.razonSocial ?? _clientPlantaCtrl.text.trim(),
         value: tarifa,
         tarifaFlete: tarifa,
-        billingType: 'OS',
+        billingType: _billingType,
         comments: '',
         vehicleId: _selectedTractorPlate,
         patenteRemolque: _selectedTrailerPlate,
@@ -1653,7 +1673,9 @@ class _DispatchCentralViewState extends ConsumerState<DispatchCentralView> {
                   ? (isUpdatingDraft
                       ? 'Borrador actualizado correctamente.'
                       : 'Borrador de despacho guardado correctamente.')
-                  : 'Servicio asignado y enviado a cabina (${_selectedTractorPlate ?? ''}).',
+                  : (driver?.isChoferPasivo == true
+                      ? 'Servicio asignado a conductor Solo Web (${_selectedTractorPlate ?? ''}).'
+                      : 'Servicio asignado y enviado a cabina (${_selectedTractorPlate ?? ''}).'),
             ),
             backgroundColor: const Color(0xFF059669),
           ),
@@ -2096,11 +2118,34 @@ class _DispatchCentralViewState extends ConsumerState<DispatchCentralView> {
               mainAxisAlignment: MainAxisAlignment.spaceBetween,
               children: [
                 Expanded(
-                  child: Text(
-                    st.driver.nombre,
-                    style: TextStyle(color: titleColor, fontWeight: FontWeight.bold, fontSize: 13.5),
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
+                  child: Row(
+                    children: [
+                      Flexible(
+                        child: Text(
+                          st.driver.nombre,
+                          style: TextStyle(color: titleColor, fontWeight: FontWeight.bold, fontSize: 13.5),
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                      ),
+                      const SizedBox(width: 5),
+                      Container(
+                        padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1.5),
+                        decoration: BoxDecoration(
+                          color: (st.isChoferPasivo ? const Color(0xFF8B5CF6) : const Color(0xFF10B981))
+                              .withValues(alpha: 0.14),
+                          borderRadius: BorderRadius.circular(4),
+                        ),
+                        child: Text(
+                          st.isChoferPasivo ? 'SOLO WEB' : 'APP',
+                          style: TextStyle(
+                            color: st.isChoferPasivo ? const Color(0xFF8B5CF6) : const Color(0xFF10B981),
+                            fontSize: 8.5,
+                            fontWeight: FontWeight.w800,
+                          ),
+                        ),
+                      ),
+                    ],
                   ),
                 ),
                 const SizedBox(width: 6),
@@ -2116,10 +2161,12 @@ class _DispatchCentralViewState extends ConsumerState<DispatchCentralView> {
             ),
             const SizedBox(height: 4),
             Text(
-              'Cond.: ${st.horasConduccionMes.toStringAsFixed(0)}h'
-              '${st.horasEsperaMes > 0 ? ' · Esp.: ${st.horasEsperaMes.toStringAsFixed(0)}h' : ''}'
-              ' · Cont.: ${st.diasContinuos}d'
-              '${st.driver.patenteAsignada != null ? ' · ${st.driver.patenteAsignada}' : ''}',
+              st.sinJornadasMoviles
+                  ? 'Solo Web · Sin jornadas APK${st.driver.patenteAsignada != null ? ' · ${st.driver.patenteAsignada}' : ''}'
+                  : 'Cond.: ${st.horasConduccionMes.toStringAsFixed(0)}h'
+                      '${st.horasEsperaMes > 0 ? ' · Esp.: ${st.horasEsperaMes.toStringAsFixed(0)}h' : ''}'
+                      ' · Cont.: ${st.diasContinuos}d'
+                      '${st.driver.patenteAsignada != null ? ' · ${st.driver.patenteAsignada}' : ''}',
               style: TextStyle(color: context.palette.textSecondary, fontSize: 11),
             ),
             if (st.bloqueadoPorAusencia) ...[
@@ -2449,7 +2496,11 @@ class _DispatchCentralViewState extends ConsumerState<DispatchCentralView> {
                       controller: _containerCtrl,
                       textCapitalization: TextCapitalization.characters,
                       style: TextStyle(color: context.palette.textPrimary, fontSize: 13),
-                      decoration: _deco(context, 'Contenedor ISO 6346 *', hint: 'MSMU3836691').copyWith(
+                      decoration: _deco(
+                        context,
+                        _documentosPendientes ? 'Contenedor ISO 6346 (pendiente)' : 'Contenedor ISO 6346 *',
+                        hint: 'MSMU3836691',
+                      ).copyWith(
                         errorText: contErr,
                         helperText: contHelper,
                         helperStyle: const TextStyle(color: Color(0xFF059669), fontSize: 10.5),
@@ -2460,7 +2511,9 @@ class _DispatchCentralViewState extends ConsumerState<DispatchCentralView> {
                     _txt(
                       context,
                       _guideCtrl,
-                      _tipoOperacion == 'importacion' ? 'N° Guía *' : 'N° Guía / Documento *',
+                      _documentosPendientes
+                          ? 'N° Guía (pendiente)'
+                          : (_tipoOperacion == 'importacion' ? 'N° Guía *' : 'N° Guía / Documento *'),
                     ),
                   _txt(context, _tarifaCtrl, 'Tarifa Flete (\$) *', isNumber: true),
                   _txt(
@@ -2472,6 +2525,46 @@ class _DispatchCentralViewState extends ConsumerState<DispatchCentralView> {
                 ],
               );
             },
+          ),
+          const SizedBox(height: 10),
+          // OS Medlog/Ziyu + Tipo Facturación + Checkbox Documentos Pendientes (`ARQ-010`)
+          AdminResponsiveFormRow(
+            children: [
+              TextField(
+                controller: _osNumberCtrl,
+                textCapitalization: TextCapitalization.characters,
+                style: TextStyle(color: titleColor, fontSize: 13),
+                decoration: _deco(context, 'N° OS (Ziyu / Mandante)', hint: 'Ej: OS-998877'),
+              ),
+              DropdownButtonFormField<String>(
+                key: ValueKey('billing_type_dd_$_formVersion'),
+                isExpanded: true,
+                initialValue: _billingType,
+                dropdownColor: cardBg,
+                style: TextStyle(color: titleColor, fontSize: 12.5),
+                decoration: _deco(context, 'Tipo Facturación'),
+                items: const [
+                  DropdownMenuItem(value: TripModel.billingTypeOs, child: Text('OS (Conciliable Ziyu)')),
+                  DropdownMenuItem(value: TripModel.billingTypeOt, child: Text('OT (Orden de Trabajo)')),
+                  DropdownMenuItem(value: TripModel.billingTypeDirecto, child: Text('Directo')),
+                ],
+                onChanged: (v) {
+                  if (v != null) setState(() => _billingType = v);
+                },
+              ),
+              if (_tipoOperacion != 'exportacion')
+                CheckboxListTile(
+                  value: _documentosPendientes,
+                  onChanged: (v) => setState(() => _documentosPendientes = v ?? false),
+                  dense: true,
+                  contentPadding: EdgeInsets.zero,
+                  controlAffinity: ListTileControlAffinity.leading,
+                  title: Text(
+                    'Documentos pendientes (completar al cierre/conciliación)',
+                    style: TextStyle(color: context.palette.textSecondary, fontSize: 11.5, fontWeight: FontWeight.w600),
+                  ),
+                ),
+            ],
           ),
           const SizedBox(height: 10),
           // Parámetros MOP D.S. 158: Peso Neto vs VGM, Tipo de Contenedor y Genset (`CNT-029`)
@@ -2605,6 +2698,7 @@ class _DispatchCentralViewState extends ConsumerState<DispatchCentralView> {
                   style: TextStyle(color: titleColor, fontSize: 13),
                   decoration: _deco(context, 'Conductor *'),
                   items: driverStatuses.map((st) {
+                    final modeTag = st.isChoferPasivo ? ' [SOLO WEB]' : '';
                     final suffix = st.bloqueadoPorAusencia
                         ? ' [AUSENTE]'
                         : st.bloqueadoPorNorma
@@ -2616,7 +2710,7 @@ class _DispatchCentralViewState extends ConsumerState<DispatchCentralView> {
                       value: st.driver.uid,
                       enabled: !st.bloqueado,
                       child: Text(
-                        '${st.driver.nombre}$suffix',
+                        '${st.driver.nombre}$modeTag$suffix',
                         overflow: TextOverflow.ellipsis,
                         style: TextStyle(
                           color: st.bloqueado ? context.palette.textMuted : titleColor,
@@ -3223,9 +3317,11 @@ class _DispatchCentralViewState extends ConsumerState<DispatchCentralView> {
                           child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white),
                         )
                       : const Icon(Icons.send_rounded, size: 18),
-                  label: const Text(
-                    'Asignar y Enviar a Cabina',
-                    style: TextStyle(fontWeight: FontWeight.bold),
+                  label: Text(
+                    selectedDriverStatus?.isChoferPasivo == true
+                        ? 'Asignar Servicio (Modo Web)'
+                        : 'Asignar y Enviar a Cabina',
+                    style: const TextStyle(fontWeight: FontWeight.bold),
                   ),
                 ),
               ),
@@ -3259,6 +3355,10 @@ class _DispatchCentralViewState extends ConsumerState<DispatchCentralView> {
     );
     final containerCtrl = TextEditingController(text: trip.containerNumber ?? '');
     final guideCtrl = TextEditingController(text: trip.guideNumber ?? '');
+    final osNumberCtrl = TextEditingController(text: trip.osNumber ?? '');
+    String editBillingType = TripModel.billingTypesValidos.contains(trip.billingType)
+        ? trip.billingType
+        : TripModel.billingTypeOs;
 
     final tractos = vehicles.where((v) => v.isTractocamion).toList();
     final ramplas = vehicles.where((v) => v.isSemirremolque && v.estadoOperativo == 'disponible').toList();
@@ -3780,6 +3880,39 @@ class _DispatchCentralViewState extends ConsumerState<DispatchCentralView> {
                           Row(
                             children: [
                               Expanded(
+                                flex: 3,
+                                child: TextField(
+                                  controller: osNumberCtrl,
+                                  textCapitalization: TextCapitalization.characters,
+                                  style: TextStyle(color: ctx.palette.textPrimary, fontSize: 13),
+                                  decoration: _deco(ctx, 'N° OS (Medlog / Ziyu)', hint: 'OS-998877'),
+                                ),
+                              ),
+                              const SizedBox(width: 10),
+                              Expanded(
+                                flex: 2,
+                                child: DropdownButtonFormField<String>(
+                                  isExpanded: true,
+                                  initialValue: editBillingType,
+                                  dropdownColor: ctx.palette.bgSurface,
+                                  style: TextStyle(color: ctx.palette.textPrimary, fontSize: 12.5),
+                                  decoration: _deco(ctx, 'Facturación'),
+                                  items: const [
+                                    DropdownMenuItem(value: TripModel.billingTypeOs, child: Text('OS (Ziyu)')),
+                                    DropdownMenuItem(value: TripModel.billingTypeOt, child: Text('OT')),
+                                    DropdownMenuItem(value: TripModel.billingTypeDirecto, child: Text('Directo')),
+                                  ],
+                                  onChanged: (v) {
+                                    if (v != null) setDlgState(() => editBillingType = v);
+                                  },
+                                ),
+                              ),
+                            ],
+                          ),
+                          const SizedBox(height: 10),
+                          Row(
+                            children: [
+                              Expanded(
                                 child: DropdownButtonFormField<String>(
                                   isExpanded: true,
                                   initialValue: editPesoTipo,
@@ -4086,6 +4219,8 @@ class _DispatchCentralViewState extends ConsumerState<DispatchCentralView> {
                                             incluyeGenset: editTipoOp == 'carga_general' ? false : editIncluyeGenset,
                                             containerNumber: liveCont.isEmpty ? '' : ContainerValidator.clean(liveCont),
                                             guideNumber: guideCtrl.text.trim(),
+                                            osNumber: osNumberCtrl.text.trim(),
+                                            billingType: editBillingType,
                                             comisionTipoAplicado: comTipo,
                                             comisionPorcentajeAplicado: comPct,
                                             comisionMontoCalculado: calcComision,
@@ -4138,6 +4273,93 @@ class _DispatchCentralViewState extends ConsumerState<DispatchCentralView> {
     pesoCtrl.dispose();
     containerCtrl.dispose();
     guideCtrl.dispose();
+    osNumberCtrl.dispose();
+  }
+
+  /// Inicia un viaje `'Programado'` directamente desde Despacho Central (`ARQ-007`).
+  Future<void> _startTripFromWeb(BuildContext context, TripModel trip) async {
+    final adminUser = ref.read(currentUserProfileProvider).value;
+    if (adminUser == null || adminUser.uid.isEmpty) return;
+    try {
+      await ref.read(tripRepositoryProvider).iniciarViajeDesdeWeb(
+            tripId: trip.id,
+            adminUid: adminUser.uid,
+            adminNombre: adminUser.nombre,
+          );
+      if (context.mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text('Viaje iniciado en ruta desde Web (${trip.vehicleId ?? trip.client}).'),
+            backgroundColor: const Color(0xFF059669),
+          ),
+        );
+      }
+    } catch (e) {
+      if (context.mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('No se pudo iniciar viaje: $e'), backgroundColor: Colors.red),
+        );
+      }
+    }
+  }
+
+  /// Actualiza el hito operativo de un viaje `'En Ruta'` desde Despacho Central (`ARQ-007`).
+  Future<void> _updateMilestoneFromWeb(
+    BuildContext context,
+    TripModel trip,
+    TripMilestone milestone,
+  ) async {
+    final adminUser = ref.read(currentUserProfileProvider).value;
+    if (adminUser == null || adminUser.uid.isEmpty) return;
+    try {
+      await ref.read(tripRepositoryProvider).actualizarHitoDesdeWeb(
+            tripId: trip.id,
+            milestone: milestone,
+            adminUid: adminUser.uid,
+            adminNombre: adminUser.nombre,
+          );
+      if (context.mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text('Hito actualizado: ${milestone.label}'),
+            backgroundColor: const Color(0xFF059669),
+          ),
+        );
+      }
+    } catch (e) {
+      if (context.mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('No se pudo actualizar hito: $e'), backgroundColor: Colors.red),
+        );
+      }
+    }
+  }
+
+  /// Abre `WebFinalizeTripDialog` para finalizar un viaje desde Web (`ARQ-007`).
+  Future<void> _openWebFinalizeDialog(
+    BuildContext context,
+    TripModel trip,
+    List<UserModel> drivers,
+    List<VehicleModel> vehicles,
+    CompanyConfigModel? config, {
+    required bool allowFromProgramado,
+  }) async {
+    final closed = await WebFinalizeTripDialog.show(
+      context: context,
+      trip: trip,
+      vehicles: vehicles,
+      drivers: drivers,
+      config: config,
+      allowFromProgramado: allowFromProgramado,
+    );
+    if (closed == true && context.mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('✓ Viaje finalizado desde Web y odómetro actualizado.'),
+          backgroundColor: Color(0xFF059669),
+        ),
+      );
+    }
   }
 
   Widget _buildRelayHistoryBlock(BuildContext ctx, List<Map<String, dynamic>> rawRelays) {
@@ -4948,7 +5170,11 @@ class _DispatchCentralViewState extends ConsumerState<DispatchCentralView> {
                             final isCancelled = sLow == 'cancelado';
                             final isLocked = t.isBloqueadoPorLiquidacion;
                             final isDarkTheme = Theme.of(context).brightness == Brightness.dark;
-                            final canRelay = !isCancelled && !isLocked && sLow == 'en ruta';
+                            final isProgramado = sLow == 'programado';
+                            final isEnRuta = sLow == 'en ruta';
+                            final canRelay = !isCancelled && !isLocked && isEnRuta;
+                            final assignedDriver = drivers.where((d) => d.uid == t.idChofer).firstOrNull;
+                            final isPassiveDriver = assignedDriver?.isChoferPasivo ?? false;
 
                             return Opacity(
                               opacity: isCancelled ? 0.72 : 1.0,
@@ -5101,10 +5327,49 @@ class _DispatchCentralViewState extends ConsumerState<DispatchCentralView> {
                                       mainAxisAlignment: MainAxisAlignment.spaceBetween,
                                       children: [
                                         Expanded(
-                                          child: Text(
-                                            '${t.vehicleId ?? 'Sin unidad'} · ${driverNames[t.idChofer] ?? 'Sin chofer'}',
-                                            style: TextStyle(color: context.palette.textSecondary, fontSize: 11.5),
-                                            overflow: TextOverflow.ellipsis,
+                                          child: Wrap(
+                                            spacing: 5,
+                                            runSpacing: 2,
+                                            crossAxisAlignment: WrapCrossAlignment.center,
+                                            children: [
+                                              Text(
+                                                '${t.vehicleId ?? 'Sin unidad'} · ${driverNames[t.idChofer] ?? 'Sin chofer'}',
+                                                style: TextStyle(color: context.palette.textSecondary, fontSize: 11.5),
+                                                overflow: TextOverflow.ellipsis,
+                                              ),
+                                              if (isPassiveDriver)
+                                                Container(
+                                                  padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1),
+                                                  decoration: BoxDecoration(
+                                                    color: const Color(0xFF8B5CF6).withValues(alpha: 0.14),
+                                                    borderRadius: BorderRadius.circular(4),
+                                                  ),
+                                                  child: const Text(
+                                                    'SOLO WEB',
+                                                    style: TextStyle(
+                                                      color: Color(0xFF8B5CF6),
+                                                      fontSize: 8.5,
+                                                      fontWeight: FontWeight.w800,
+                                                    ),
+                                                  ),
+                                                ),
+                                              if (t.osNumber != null)
+                                                Container(
+                                                  padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1),
+                                                  decoration: BoxDecoration(
+                                                    color: context.palette.infoSoft,
+                                                    borderRadius: BorderRadius.circular(4),
+                                                  ),
+                                                  child: Text(
+                                                    'OS: ${t.osNumber}',
+                                                    style: TextStyle(
+                                                      color: context.palette.infoText,
+                                                      fontSize: 8.5,
+                                                      fontWeight: FontWeight.w700,
+                                                    ),
+                                                  ),
+                                                ),
+                                            ],
                                           ),
                                         ),
                                         Text(
@@ -5120,11 +5385,100 @@ class _DispatchCentralViewState extends ConsumerState<DispatchCentralView> {
                                         ),
                                       ],
                                     ),
+                                    if (isEnRuta && t.hitoActual != null && t.hitoActual!.trim().isNotEmpty) ...[
+                                      const SizedBox(height: 3),
+                                      Text(
+                                        'Hito: ${t.hitoActual}',
+                                        style: TextStyle(color: context.palette.infoText, fontSize: 10.5, fontWeight: FontWeight.w600),
+                                      ),
+                                    ],
                                     if (!isCancelled) ...[
                                       const SizedBox(height: 6),
-                                      Row(
-                                        mainAxisAlignment: MainAxisAlignment.end,
+                                      Wrap(
+                                        alignment: WrapAlignment.end,
+                                        spacing: 4,
+                                        runSpacing: 4,
                                         children: [
+                                          if (isProgramado && !isLocked) ...[
+                                            TextButton.icon(
+                                              style: TextButton.styleFrom(
+                                                foregroundColor: context.palette.infoText,
+                                                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+                                                minimumSize: Size.zero,
+                                                tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                                              ),
+                                              onPressed: () => _startTripFromWeb(context, t),
+                                              icon: const Icon(Icons.play_arrow_rounded, size: 14),
+                                              label: const Text('Iniciar en Ruta', style: TextStyle(fontSize: 11, fontWeight: FontWeight.bold)),
+                                            ),
+                                            TextButton.icon(
+                                              style: TextButton.styleFrom(
+                                                foregroundColor: const Color(0xFF059669),
+                                                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+                                                minimumSize: Size.zero,
+                                                tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                                              ),
+                                              onPressed: () => _openWebFinalizeDialog(
+                                                context,
+                                                t,
+                                                drivers,
+                                                vehicles,
+                                                config,
+                                                allowFromProgramado: true,
+                                              ),
+                                              icon: const Icon(Icons.task_alt_rounded, size: 13),
+                                              label: const Text('Finalizar Web', style: TextStyle(fontSize: 11, fontWeight: FontWeight.bold)),
+                                            ),
+                                          ],
+                                          if (isEnRuta && !isLocked) ...[
+                                            PopupMenuButton<TripMilestone>(
+                                              tooltip: 'Actualizar hito desde Web',
+                                              onSelected: (m) => _updateMilestoneFromWeb(context, t, m),
+                                              itemBuilder: (_) => const [
+                                                PopupMenuItem(value: TripMilestone.enRutaOrigen, child: Text('En Ruta a Origen')),
+                                                PopupMenuItem(value: TripMilestone.enFaenaCarga, child: Text('En Faena (Carga / Retiro)')),
+                                                PopupMenuItem(value: TripMilestone.enRutaDestino, child: Text('En Ruta a Destino')),
+                                                PopupMenuItem(value: TripMilestone.enDestinoDescarga, child: Text('Llegada a Destino (Descarga)')),
+                                                PopupMenuItem(value: TripMilestone.retornoBase, child: Text('Retorno a Base / Cierre')),
+                                              ],
+                                              child: Padding(
+                                                padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 3),
+                                                child: Row(
+                                                  mainAxisSize: MainAxisSize.min,
+                                                  children: [
+                                                    Icon(Icons.flag_outlined, size: 13, color: context.palette.infoText),
+                                                    const SizedBox(width: 3),
+                                                    Text(
+                                                      'Hito',
+                                                      style: TextStyle(
+                                                        color: context.palette.infoText,
+                                                        fontSize: 11,
+                                                        fontWeight: FontWeight.bold,
+                                                      ),
+                                                    ),
+                                                  ],
+                                                ),
+                                              ),
+                                            ),
+                                            TextButton.icon(
+                                              style: TextButton.styleFrom(
+                                                foregroundColor: const Color(0xFF059669),
+                                                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+                                                minimumSize: Size.zero,
+                                                tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                                              ),
+                                              onPressed: () => _openWebFinalizeDialog(
+                                                context,
+                                                t,
+                                                drivers,
+                                                vehicles,
+                                                config,
+                                                allowFromProgramado: false,
+                                              ),
+                                              icon: const Icon(Icons.task_alt_rounded, size: 13),
+                                              label: const Text('Finalizar Web', style: TextStyle(fontSize: 11, fontWeight: FontWeight.bold)),
+                                            ),
+                                          ],
                                           Tooltip(
                                             message: isLocked
                                                 ? 'Viaje bloqueado por liquidación/facturación'
@@ -5142,8 +5496,7 @@ class _DispatchCentralViewState extends ConsumerState<DispatchCentralView> {
                                               label: Text(isLocked ? 'Bloqueado' : 'Editar', style: const TextStyle(fontSize: 11)),
                                             ),
                                           ),
-                                          if (canRelay) ...[
-                                            const SizedBox(width: 4),
+                                          if (canRelay)
                                             TextButton.icon(
                                               style: TextButton.styleFrom(
                                                 foregroundColor: context.palette.accentText,
@@ -5153,9 +5506,8 @@ class _DispatchCentralViewState extends ConsumerState<DispatchCentralView> {
                                               ),
                                               onPressed: () => _showRelayDialog(context, t, drivers, vehicles),
                                               icon: const Icon(Icons.swap_horiz_rounded, size: 14),
-                                              label: const Text('Registrar Relevo', style: TextStyle(fontSize: 11)),
+                                              label: const Text('Relevo', style: TextStyle(fontSize: 11)),
                                             ),
-                                          ],
                                         ],
                                       ),
                                     ],

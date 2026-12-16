@@ -301,13 +301,33 @@ class _ConductoresViewState extends ConsumerState<ConductoresView> {
           ),
         ),
         
-        // Botón Generar Código
+        // Botón Alta Directa Chofer Pasivo (Solo Web — ARQ-008)
+        ElevatedButton.icon(
+          onPressed: () => _showCreatePassiveDriverDialog(
+            configAsync.value,
+            (ref.read(adminVehiclesProvider).value ?? const <VehicleModel>[])
+                .where((v) => v.isTractocamion)
+                .toList(),
+          ),
+          icon: const Icon(Icons.desktop_windows_outlined, size: 17),
+          label: const Text('Nuevo Conductor (Solo Web)', style: TextStyle(fontWeight: FontWeight.w700)),
+          style: ElevatedButton.styleFrom(
+            backgroundColor: context.palette.accent,
+            foregroundColor: Theme.of(context).brightness == Brightness.dark
+                ? const Color(0xFF090A0D)
+                : Colors.white,
+            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+          ),
+        ),
+
+        // Botón Generar Código (APK Móvil)
         TextButton.icon(
           onPressed: _isGeneratingCode ? null : _generarCodigo,
           icon: _isGeneratingCode 
-            ? SizedBox(width: 14, height: 14, child: CircularProgressIndicator(strokeWidth: 2))
-            : Icon(Icons.person_add_alt_1_outlined, size: 18),
-          label: Text('Invitar'),
+            ? const SizedBox(width: 14, height: 14, child: CircularProgressIndicator(strokeWidth: 2))
+            : const Icon(Icons.person_add_alt_1_outlined, size: 18),
+          label: const Text('Invitar (App Móvil)'),
           style: TextButton.styleFrom(foregroundColor: context.palette.textSecondary),
         ),
       ],
@@ -407,6 +427,8 @@ class _ConductoresViewState extends ConsumerState<ConductoresView> {
                     spacing: 4,
                     runSpacing: 4,
                     children: [
+                      _modeBadge(c),
+                      if (!c.activo) _inactiveBadge(),
                       if (c.estadoLaboral != 'activo') _absenceBadge(c),
                       if (c.patenteAsignada != null && c.patenteAsignada!.trim().isNotEmpty)
                         _unitBadge(c.patenteAsignada!.trim()),
@@ -442,6 +464,15 @@ class _ConductoresViewState extends ConsumerState<ConductoresView> {
       trailing: Row(
         mainAxisSize: MainAxisSize.min,
         children: [
+          Padding(
+            padding: const EdgeInsets.only(right: 6),
+            child: _modeBadge(c),
+          ),
+          if (!c.activo)
+            Padding(
+              padding: const EdgeInsets.only(right: 6),
+              child: _inactiveBadge(),
+            ),
           if (c.estadoLaboral != 'activo')
             Padding(
               padding: const EdgeInsets.only(right: 6),
@@ -499,6 +530,49 @@ class _ConductoresViewState extends ConsumerState<ConductoresView> {
       padding: EdgeInsets.symmetric(horizontal: 6, vertical: 2),
       decoration: BoxDecoration(color: context.palette.borderSubtle, borderRadius: BorderRadius.circular(4)),
       child: Text(label, style: TextStyle(color: context.palette.textPrimary, fontSize: 9, fontWeight: FontWeight.bold)),
+    );
+  }
+
+  Widget _modeBadge(UserModel c) {
+    final isPassive = c.isChoferPasivo;
+    final Color color = isPassive ? const Color(0xFF8B5CF6) : const Color(0xFF10B981);
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+      decoration: BoxDecoration(
+        color: color.withValues(alpha: 0.14),
+        borderRadius: BorderRadius.circular(4),
+        border: Border.all(color: color.withValues(alpha: 0.45), width: 0.6),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Icon(
+            isPassive ? Icons.desktop_windows_outlined : Icons.smartphone_outlined,
+            size: 10,
+            color: color,
+          ),
+          const SizedBox(width: 3),
+          Text(
+            isPassive ? 'SOLO WEB' : 'APP MÓVIL',
+            style: TextStyle(color: color, fontSize: 9, fontWeight: FontWeight.w800),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _inactiveBadge() {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+      decoration: BoxDecoration(
+        color: context.palette.dangerSoft,
+        borderRadius: BorderRadius.circular(4),
+        border: Border.all(color: context.palette.dangerText.withValues(alpha: 0.45), width: 0.6),
+      ),
+      child: Text(
+        'INACTIVO',
+        style: TextStyle(color: context.palette.dangerText, fontSize: 9, fontWeight: FontWeight.w800),
+      ),
     );
   }
 
@@ -606,6 +680,404 @@ class _ConductoresViewState extends ConsumerState<ConductoresView> {
 
   // ── ACCIONES ──────────────────────────────────────────────────────────────
 
+  Future<void> _showCreatePassiveDriverDialog(
+    CompanyConfigModel? config,
+    List<VehicleModel> tractocamiones,
+  ) async {
+    final adminUser = ref.read(currentUserProfileProvider).value;
+    if (adminUser == null || adminUser.idEmpresa.isEmpty) return;
+
+    final formKey = GlobalKey<FormState>();
+    final nombreCtrl = TextEditingController();
+    final rutCtrl = TextEditingController();
+    final emailCtrl = TextEditingController();
+    final sueldoCtrl = TextEditingController(
+      text: (config?.sueldoMinimo ?? 539000).toInt().toString(),
+    );
+    final viaticoLocalCtrl = TextEditingController(text: '6500');
+    final viaticoLargoCtrl = TextEditingController(text: '10000');
+    final comisionCustomCtrl = TextEditingController();
+    final selectedLicenses = <String>[];
+    String? patenteAsignada;
+    String tipoContrato = 'Indefinido';
+    String tipoComision = 'empresa';
+    bool isSubmitting = false;
+
+    final created = await showDialog<UserModel>(
+      context: context,
+      barrierDismissible: false,
+      builder: (ctx) => StatefulBuilder(
+        builder: (context, setDlgState) => AlertDialog(
+          backgroundColor: ctx.palette.bgSurface,
+          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(18)),
+          title: Row(
+            children: [
+              Container(
+                padding: const EdgeInsets.all(8),
+                decoration: BoxDecoration(
+                  color: const Color(0xFF8B5CF6).withValues(alpha: 0.16),
+                  borderRadius: BorderRadius.circular(10),
+                ),
+                child: const Icon(Icons.desktop_windows_outlined, color: Color(0xFF8B5CF6), size: 20),
+              ),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      'Nuevo Conductor (Solo Web)',
+                      style: TextStyle(
+                        color: ctx.palette.textPrimary,
+                        fontSize: 17,
+                        fontWeight: FontWeight.bold,
+                      ),
+                    ),
+                    Text(
+                      'Sin cuenta APK ni invitación · Operación 100% gestionada desde oficina',
+                      style: TextStyle(color: ctx.palette.textSecondary, fontSize: 11.5),
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          ),
+          content: SizedBox(
+            width: 520,
+            child: Form(
+              key: formKey,
+              child: SingleChildScrollView(
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    TextFormField(
+                      controller: nombreCtrl,
+                      autofocus: true,
+                      style: TextStyle(color: ctx.palette.textPrimary, fontSize: 14),
+                      decoration: InputDecoration(
+                        labelText: 'Nombre Completo *',
+                        prefixIcon: const Icon(Icons.person_outline, size: 19),
+                        filled: true,
+                        fillColor: ctx.palette.bgSurfaceElevated,
+                        border: OutlineInputBorder(borderRadius: BorderRadius.circular(10)),
+                      ),
+                      validator: (v) {
+                        if (v == null || v.trim().length < 2) {
+                          return 'Ingresa el nombre completo del conductor.';
+                        }
+                        return null;
+                      },
+                    ),
+                    const SizedBox(height: 12),
+                    Row(
+                      children: [
+                        Expanded(
+                          child: Focus(
+                            onFocusChange: (hasFocus) {
+                              if (!hasFocus &&
+                                  rutCtrl.text.trim().isNotEmpty &&
+                                  RutValidator.isValid(rutCtrl.text)) {
+                                rutCtrl.text = RutValidator.format(rutCtrl.text);
+                              }
+                            },
+                            child: TextFormField(
+                              controller: rutCtrl,
+                              style: TextStyle(color: ctx.palette.textPrimary, fontSize: 14),
+                              decoration: InputDecoration(
+                                labelText: 'RUT (ej: 15.123.456-9)',
+                                prefixIcon: const Icon(Icons.badge_outlined, size: 19),
+                                filled: true,
+                                fillColor: ctx.palette.bgSurfaceElevated,
+                                border: OutlineInputBorder(borderRadius: BorderRadius.circular(10)),
+                              ),
+                              autovalidateMode: AutovalidateMode.onUserInteraction,
+                              validator: (v) => RutValidator.validateField(v, required: false),
+                            ),
+                          ),
+                        ),
+                        const SizedBox(width: 12),
+                        Expanded(
+                          child: TextFormField(
+                            controller: emailCtrl,
+                            style: TextStyle(color: ctx.palette.textPrimary, fontSize: 14),
+                            keyboardType: TextInputType.emailAddress,
+                            decoration: InputDecoration(
+                              labelText: 'Email (opcional)',
+                              prefixIcon: const Icon(Icons.email_outlined, size: 19),
+                              filled: true,
+                              fillColor: ctx.palette.bgSurfaceElevated,
+                              border: OutlineInputBorder(borderRadius: BorderRadius.circular(10)),
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 12),
+                    Row(
+                      children: [
+                        Expanded(
+                          child: DropdownButtonFormField<String?>(
+                            initialValue: patenteAsignada,
+                            isExpanded: true,
+                            dropdownColor: ctx.palette.bgSurface,
+                            style: TextStyle(color: ctx.palette.textPrimary, fontSize: 13.5),
+                            decoration: InputDecoration(
+                              labelText: 'Tractocamión Habitual',
+                              prefixIcon: const Icon(Icons.local_shipping_outlined, size: 19),
+                              filled: true,
+                              fillColor: ctx.palette.bgSurfaceElevated,
+                              border: OutlineInputBorder(borderRadius: BorderRadius.circular(10)),
+                            ),
+                            items: [
+                              const DropdownMenuItem<String?>(
+                                value: null,
+                                child: Text('Sin unidad fija'),
+                              ),
+                              ...tractocamiones.map((v) => DropdownMenuItem<String?>(
+                                    value: v.patente,
+                                    child: Text(v.patente, overflow: TextOverflow.ellipsis),
+                                  )),
+                            ],
+                            onChanged: (v) => setDlgState(() => patenteAsignada = v),
+                          ),
+                        ),
+                        const SizedBox(width: 12),
+                        Expanded(
+                          child: DropdownButtonFormField<String>(
+                            initialValue: tipoContrato,
+                            dropdownColor: ctx.palette.bgSurface,
+                            style: TextStyle(color: ctx.palette.textPrimary, fontSize: 13.5),
+                            decoration: InputDecoration(
+                              labelText: 'Tipo de Contrato',
+                              prefixIcon: const Icon(Icons.description_outlined, size: 19),
+                              filled: true,
+                              fillColor: ctx.palette.bgSurfaceElevated,
+                              border: OutlineInputBorder(borderRadius: BorderRadius.circular(10)),
+                            ),
+                            items: const [
+                              DropdownMenuItem(value: 'Indefinido', child: Text('Indefinido')),
+                              DropdownMenuItem(value: 'Plazo Fijo', child: Text('Plazo Fijo')),
+                            ],
+                            onChanged: (v) {
+                              if (v != null) setDlgState(() => tipoContrato = v);
+                            },
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 12),
+                    Row(
+                      children: [
+                        Expanded(
+                          child: TextFormField(
+                            controller: sueldoCtrl,
+                            keyboardType: TextInputType.number,
+                            style: TextStyle(color: ctx.palette.textPrimary, fontSize: 13.5),
+                            decoration: InputDecoration(
+                              labelText: 'Sueldo Base (\$)',
+                              filled: true,
+                              fillColor: ctx.palette.bgSurfaceElevated,
+                              border: OutlineInputBorder(borderRadius: BorderRadius.circular(10)),
+                            ),
+                          ),
+                        ),
+                        const SizedBox(width: 10),
+                        Expanded(
+                          child: TextFormField(
+                            controller: viaticoLocalCtrl,
+                            keyboardType: TextInputType.number,
+                            style: TextStyle(color: ctx.palette.textPrimary, fontSize: 13.5),
+                            decoration: InputDecoration(
+                              labelText: 'Viático Local (\$)',
+                              filled: true,
+                              fillColor: ctx.palette.bgSurfaceElevated,
+                              border: OutlineInputBorder(borderRadius: BorderRadius.circular(10)),
+                            ),
+                          ),
+                        ),
+                        const SizedBox(width: 10),
+                        Expanded(
+                          child: TextFormField(
+                            controller: viaticoLargoCtrl,
+                            keyboardType: TextInputType.number,
+                            style: TextStyle(color: ctx.palette.textPrimary, fontSize: 13.5),
+                            decoration: InputDecoration(
+                              labelText: 'Viático Largo (\$)',
+                              filled: true,
+                              fillColor: ctx.palette.bgSurfaceElevated,
+                              border: OutlineInputBorder(borderRadius: BorderRadius.circular(10)),
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 12),
+                    Row(
+                      children: [
+                        Expanded(
+                          child: DropdownButtonFormField<String>(
+                            initialValue: tipoComision,
+                            isExpanded: true,
+                            dropdownColor: ctx.palette.bgSurface,
+                            style: TextStyle(color: ctx.palette.textPrimary, fontSize: 13.5),
+                            decoration: InputDecoration(
+                              labelText: 'Regla de Comisión',
+                              filled: true,
+                              fillColor: ctx.palette.bgSurfaceElevated,
+                              border: OutlineInputBorder(borderRadius: BorderRadius.circular(10)),
+                            ),
+                            items: const [
+                              DropdownMenuItem(value: 'empresa', child: Text('Heredar regla empresa')),
+                              DropdownMenuItem(value: 'porcentaje_personalizado', child: Text('% Personalizado')),
+                              DropdownMenuItem(value: 'sin_comision', child: Text('Sin comisión (Sueldo fijo)')),
+                            ],
+                            onChanged: (v) {
+                              if (v != null) setDlgState(() => tipoComision = v);
+                            },
+                          ),
+                        ),
+                        if (tipoComision == 'porcentaje_personalizado') ...[
+                          const SizedBox(width: 12),
+                          SizedBox(
+                            width: 130,
+                            child: TextFormField(
+                              controller: comisionCustomCtrl,
+                              keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                              style: TextStyle(color: ctx.palette.textPrimary, fontSize: 13.5),
+                              decoration: InputDecoration(
+                                labelText: 'Comisión (%)',
+                                filled: true,
+                                fillColor: ctx.palette.bgSurfaceElevated,
+                                border: OutlineInputBorder(borderRadius: BorderRadius.circular(10)),
+                              ),
+                              validator: (v) {
+                                if (tipoComision != 'porcentaje_personalizado') return null;
+                                final parsed = NumberUtils.parseClDecimal(v ?? '');
+                                if (parsed == null || parsed < 0 || parsed > 100) {
+                                  return '0 - 100%';
+                                }
+                                return null;
+                              },
+                            ),
+                          ),
+                        ],
+                      ],
+                    ),
+                    const SizedBox(height: 12),
+                    Text('Licencias', style: TextStyle(color: ctx.palette.textSecondary, fontSize: 12)),
+                    const SizedBox(height: 6),
+                    Wrap(
+                      spacing: 6,
+                      runSpacing: 6,
+                      children: ['A2', 'A4', 'A5', 'B', 'D'].map((l) {
+                        final active = selectedLicenses.contains(l);
+                        return FilterChip(
+                          label: Text(l, style: const TextStyle(fontSize: 11.5)),
+                          selected: active,
+                          onSelected: (sel) => setDlgState(() {
+                            if (sel) {
+                              selectedLicenses.add(l);
+                            } else {
+                              selectedLicenses.remove(l);
+                            }
+                          }),
+                        );
+                      }).toList(),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: isSubmitting ? null : () => Navigator.pop(ctx),
+              child: const Text('Cancelar'),
+            ),
+            ElevatedButton.icon(
+              style: ElevatedButton.styleFrom(
+                backgroundColor: const Color(0xFF8B5CF6),
+                foregroundColor: Colors.white,
+                padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 12),
+                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+              ),
+              onPressed: isSubmitting
+                  ? null
+                  : () async {
+                      if (!formKey.currentState!.validate()) return;
+                      setDlgState(() => isSubmitting = true);
+                      try {
+                        final driver = await ref.read(adminRepositoryProvider).createPassiveDriver(
+                              idEmpresa: adminUser.idEmpresa,
+                              nombre: nombreCtrl.text.trim(),
+                              rut: rutCtrl.text.trim().isEmpty ? null : rutCtrl.text.trim(),
+                              email: emailCtrl.text.trim(),
+                              licencias: selectedLicenses,
+                              patenteAsignada: patenteAsignada,
+                              sueldoBase: NumberUtils.parseClpInt(sueldoCtrl.text)?.toDouble(),
+                              tipoContrato: tipoContrato,
+                              montoViaticoLocal:
+                                  NumberUtils.parseClpInt(viaticoLocalCtrl.text)?.toDouble(),
+                              montoViaticoLargo:
+                                  NumberUtils.parseClpInt(viaticoLargoCtrl.text)?.toDouble(),
+                              tipoComision: tipoComision,
+                              porcentajeComisionPersonalizado:
+                                  tipoComision == 'porcentaje_personalizado'
+                                      ? NumberUtils.parseClDecimal(comisionCustomCtrl.text)
+                                      : null,
+                              adminUid: adminUser.uid,
+                              adminNombre: adminUser.nombre,
+                            );
+                        if (ctx.mounted) Navigator.pop(ctx, driver);
+                      } catch (e) {
+                        if (ctx.mounted) {
+                          setDlgState(() => isSubmitting = false);
+                          ScaffoldMessenger.of(ctx).showSnackBar(
+                            SnackBar(
+                              content: Text('No se pudo crear el conductor: $e'),
+                              backgroundColor: Colors.red,
+                            ),
+                          );
+                        }
+                      }
+                    },
+              icon: isSubmitting
+                  ? const SizedBox(
+                      width: 15,
+                      height: 15,
+                      child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white),
+                    )
+                  : const Icon(Icons.person_add_alt_1_rounded, size: 17),
+              label: Text(
+                isSubmitting ? 'Creando...' : 'Crear Conductor Pasivo',
+                style: const TextStyle(fontWeight: FontWeight.bold),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+
+    nombreCtrl.dispose();
+    rutCtrl.dispose();
+    emailCtrl.dispose();
+    sueldoCtrl.dispose();
+    viaticoLocalCtrl.dispose();
+    viaticoLargoCtrl.dispose();
+    comisionCustomCtrl.dispose();
+
+    if (created != null && mounted) {
+      setState(() => _selectedChofer = created);
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('Conductor "${created.nombre}" creado en Modo Pasivo (Solo Web).'),
+          backgroundColor: Colors.green,
+        ),
+      );
+    }
+  }
+
   Future<void> _generarCodigo() async {
     final user = ref.read(currentUserProfileProvider).value;
     if (user == null || user.idEmpresa.isEmpty) return;
@@ -673,6 +1145,8 @@ class _DriverEditForm extends StatefulWidget {
 
 class _DriverEditFormState extends State<_DriverEditForm> {
   final _formKey = GlobalKey<FormState>();
+  late TextEditingController _nombreController;
+  late TextEditingController _emailController;
   late TextEditingController _rutController;
   late TextEditingController _sueldoController;
   late TextEditingController _viaticoLocalController;
@@ -691,12 +1165,19 @@ class _DriverEditFormState extends State<_DriverEditForm> {
   late TextEditingController _motivoAusenciaController;
   late String _tipoComision;
   late TextEditingController _comisionPersonalizadaController;
+  late String _modoOperacion;
+  late bool _activo;
+  bool _isSaving = false;
 
   @override
   void initState() {
     super.initState();
     final c = widget.chofer;
+    _nombreController = TextEditingController(text: c.nombre);
+    _emailController = TextEditingController(text: c.email);
     _rutController = TextEditingController(text: c.rut);
+    _modoOperacion = c.modoOperacion;
+    _activo = c.activo;
     _fechaVencimientoLicencia = c.fechaVencimientoLicencia;
     _fechaVencimientoCedula = c.fechaVencimientoCedula;
     _patenteAsignada = c.patenteAsignada?.trim().isNotEmpty == true ? c.patenteAsignada!.trim() : null;
@@ -729,6 +1210,8 @@ class _DriverEditFormState extends State<_DriverEditForm> {
 
   @override
   void dispose() {
+    _nombreController.dispose();
+    _emailController.dispose();
     _rutController.dispose();
     _sueldoController.dispose();
     _viaticoLocalController.dispose();
@@ -742,12 +1225,108 @@ class _DriverEditFormState extends State<_DriverEditForm> {
 
   @override
   Widget build(BuildContext context) {
+    final isPassive = _modoOperacion == UserModel.modoPasivoWeb;
     return Form(
       key: _formKey,
       child: ListView(
         padding: const EdgeInsets.all(24),
         children: [
+          _section('MODO DE OPERACIÓN Y CUENTA'),
+          DropdownButtonFormField<String>(
+            initialValue: _modoOperacion,
+            dropdownColor: context.palette.bgSurface,
+            style: TextStyle(color: context.palette.textPrimary, fontSize: 13.5),
+            decoration: _fieldDeco(
+              'Modo Operativo',
+              isPassive ? Icons.desktop_windows_outlined : Icons.smartphone_outlined,
+            ),
+            items: const [
+              DropdownMenuItem(
+                value: UserModel.modoActivoApk,
+                child: Text('APP MÓVIL (Conductor usa APK en cabina)'),
+              ),
+              DropdownMenuItem(
+                value: UserModel.modoPasivoWeb,
+                child: Text('SOLO WEB (Modo Pasivo · gestionado desde oficina)'),
+              ),
+            ],
+            onChanged: (val) {
+              if (val != null) setState(() => _modoOperacion = val);
+            },
+          ),
+          if (isPassive) ...[
+            const SizedBox(height: 10),
+            Container(
+              padding: const EdgeInsets.all(10),
+              decoration: BoxDecoration(
+                color: const Color(0xFF8B5CF6).withValues(alpha: 0.10),
+                borderRadius: BorderRadius.circular(10),
+                border: Border.all(color: const Color(0xFF8B5CF6).withValues(alpha: 0.35)),
+              ),
+              child: Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  const Icon(Icons.info_outline, size: 16, color: Color(0xFF8B5CF6)),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Text(
+                      widget.chofer.authUid == null
+                          ? 'Conductor sin cuenta Firebase Auth. Puedes despachar, iniciar y cerrar sus viajes 100% desde Web. Si decide usar la APK más adelante, genera una invitación.'
+                          : 'Conductor en modo Solo Web (cuenta Auth vinculada disponible si vuelve a usar la APK).',
+                      style: TextStyle(color: context.palette.textSecondary, fontSize: 11.5, height: 1.35),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ],
+          const SizedBox(height: 8),
+          SwitchListTile(
+            title: Text(
+              'Conductor Habilitado (Cuenta Activa)',
+              style: TextStyle(color: context.palette.textPrimary, fontSize: 13, fontWeight: FontWeight.bold),
+            ),
+            subtitle: Text(
+              _activo
+                  ? 'Habilitado para recibir despachos y operar.'
+                  : 'Desactivado (baja): bloqueado en Despacho Central sin borrar su historial contable.',
+              style: const TextStyle(color: Colors.grey, fontSize: 11),
+            ),
+            value: _activo,
+            onChanged: (val) => setState(() => _activo = val),
+            activeThumbColor: Colors.black,
+            activeTrackColor: Colors.white,
+            inactiveThumbColor: Colors.redAccent,
+            inactiveTrackColor: context.palette.borderSubtle,
+            contentPadding: EdgeInsets.zero,
+          ),
+          const SizedBox(height: 20),
           _section('DATOS PERSONALES'),
+          TextFormField(
+            controller: _nombreController,
+            style: TextStyle(color: context.palette.textPrimary, fontSize: 14),
+            decoration: _fieldDeco('Nombre Completo *', Icons.person_outline),
+            validator: (v) => (v == null || v.trim().length < 2)
+                ? 'El nombre completo es obligatorio.'
+                : null,
+          ),
+          const SizedBox(height: 12),
+          TextFormField(
+            controller: _emailController,
+            readOnly: !isPassive && widget.chofer.email.trim().isNotEmpty,
+            style: TextStyle(
+              color: (!isPassive && widget.chofer.email.trim().isNotEmpty)
+                  ? context.palette.textMuted
+                  : context.palette.textPrimary,
+              fontSize: 14,
+            ),
+            decoration: _fieldDeco(
+              isPassive ? 'Email (opcional)' : 'Email de cuenta APK',
+              Icons.email_outlined,
+            ),
+            keyboardType: TextInputType.emailAddress,
+          ),
+          const SizedBox(height: 12),
           Focus(
             onFocusChange: (hasFocus) {
               if (!hasFocus && _rutController.text.trim().isNotEmpty && RutValidator.isValid(_rutController.text)) {
@@ -1064,21 +1643,28 @@ class _DriverEditFormState extends State<_DriverEditForm> {
           
           const SizedBox(height: 40),
           ElevatedButton(
-            onPressed: _save,
+            onPressed: _isSaving ? null : _save,
             style: ElevatedButton.styleFrom(
               backgroundColor: Colors.white,
               foregroundColor: Colors.black,
               minimumSize: const Size(double.infinity, 50),
               shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
             ),
-            child: const Text('Guardar Cambios', style: TextStyle(fontWeight: FontWeight.bold)),
+            child: _isSaving
+                ? const SizedBox(
+                    width: 18,
+                    height: 18,
+                    child: CircularProgressIndicator(strokeWidth: 2, color: Colors.black),
+                  )
+                : const Text('Guardar Cambios', style: TextStyle(fontWeight: FontWeight.bold)),
           ),
         ],
       ),
     );
   }
 
-  void _save() {
+  Future<void> _save() async {
+    if (_isSaving) return;
     if (_formKey.currentState!.validate()) {
       if (_estadoLaboral != 'activo') {
         if (_ausenciaDesde == null || _ausenciaHasta == null) {
@@ -1110,8 +1696,8 @@ class _DriverEditFormState extends State<_DriverEditForm> {
       final updated = UserModel(
         uid: widget.chofer.uid,
         idEmpresa: widget.chofer.idEmpresa,
-        email: widget.chofer.email,
-        nombre: widget.chofer.nombre,
+        email: _emailController.text.trim().toLowerCase(),
+        nombre: _nombreController.text.trim(),
         rol: widget.chofer.rol,
         rut: formattedRut.isEmpty ? null : formattedRut,
         licencias: _selectedLicenses,
@@ -1147,8 +1733,16 @@ class _DriverEditFormState extends State<_DriverEditForm> {
         porcentajeComisionPersonalizado: _tipoComision == 'porcentaje_personalizado'
             ? NumberUtils.parseClDecimal(_comisionPersonalizadaController.text)
             : null,
+        activo: _activo,
+        modoOperacion: _modoOperacion,
+        authUid: widget.chofer.authUid,
       );
-      widget.onSaved(updated);
+      setState(() => _isSaving = true);
+      try {
+        await Future.sync(() => widget.onSaved(updated));
+      } finally {
+        if (mounted) setState(() => _isSaving = false);
+      }
     }
   }
 
