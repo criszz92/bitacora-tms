@@ -3,13 +3,52 @@ import 'dart:math' as math;
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:flutter/foundation.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:uuid/uuid.dart';
+import '../../../../core/models/audit_log_model.dart';
 import '../../../../core/utils/chilean_financial_calculator.dart';
+import '../../../../core/utils/security_utils.dart';
 import '../../../../core/utils/tms_backbone.dart';
 import '../../../auth/domain/models/user_model.dart';
 import '../../../trips/domain/models/expense_model.dart';
 import '../../../trips/domain/models/trip_model.dart';
 import '../../../trips/domain/models/vehicle_model.dart';
 import '../models/company_config_model.dart';
+
+bool _deepMapEquals(Map<String, dynamic>? a, Map<String, dynamic>? b) {
+  if (identical(a, b)) return true;
+  if (a == null || b == null) return a == b;
+  if (a.length != b.length) return false;
+  for (final key in a.keys) {
+    if (!b.containsKey(key)) return false;
+    final va = a[key];
+    final vb = b[key];
+    if (va is Map && vb is Map) {
+      if (!_deepMapEquals(
+        Map<String, dynamic>.from(va),
+        Map<String, dynamic>.from(vb),
+      )) {
+        return false;
+      }
+    } else if (va is List && vb is List) {
+      if (va.length != vb.length) return false;
+      for (int i = 0; i < va.length; i++) {
+        if (va[i] is Map && vb[i] is Map) {
+          if (!_deepMapEquals(
+            Map<String, dynamic>.from(va[i] as Map),
+            Map<String, dynamic>.from(vb[i] as Map),
+          )) {
+            return false;
+          }
+        } else if (va[i] != vb[i]) {
+          return false;
+        }
+      }
+    } else if (va != vb) {
+      return false;
+    }
+  }
+  return true;
+}
 
 class CierreMensualModel {
   final String idEmpresa;
@@ -31,6 +70,20 @@ class CierreMensualModel {
   final double flujoCajaSinIva;
   final int viajesCount;
 
+  // ─── Remanente Art. 27 D.L. 825 en UTM (CNT-007) ──────────────────────────
+  final double? remanenteUtm;
+  final double? utmAplicada;
+  final double? remanenteAnteriorUtm;
+  final double? remanenteAnteriorReajustadoClp;
+  final bool remanenteSinReajusteUtm;
+
+  // ─── Bloqueo Inmutable y Snapshots Históricos (CNT-008) ───────────────────
+  final bool locked;
+  final DateTime? lockedAt;
+  final String? lockedBy;
+  final Map<String, dynamic>? taxParamsSnapshot;
+  final Map<String, dynamic>? nominaSnapshot;
+
   const CierreMensualModel({
     required this.idEmpresa,
     required this.monthKey,
@@ -50,9 +103,22 @@ class CierreMensualModel {
     this.flujoCajaReal = 0.0,
     this.flujoCajaSinIva = 0.0,
     this.viajesCount = 0,
+    this.remanenteUtm,
+    this.utmAplicada,
+    this.remanenteAnteriorUtm,
+    this.remanenteAnteriorReajustadoClp,
+    this.remanenteSinReajusteUtm = false,
+    this.locked = false,
+    this.lockedAt,
+    this.lockedBy,
+    this.taxParamsSnapshot,
+    this.nominaSnapshot,
   });
 
-  Map<String, dynamic> toMap({bool useServerTimestamp = false}) {
+  Map<String, dynamic> toMap({
+    bool useServerTimestamp = false,
+    bool useLockedAtServerTimestamp = false,
+  }) {
     return {
       'idEmpresa': idEmpresa,
       'monthKey': monthKey,
@@ -74,6 +140,20 @@ class CierreMensualModel {
       'flujoCajaReal': flujoCajaReal,
       'flujoCajaSinIva': flujoCajaSinIva,
       'viajesCount': viajesCount,
+      if (remanenteUtm != null) 'remanenteUtm': remanenteUtm,
+      if (utmAplicada != null) 'utmAplicada': utmAplicada,
+      if (remanenteAnteriorUtm != null) 'remanenteAnteriorUtm': remanenteAnteriorUtm,
+      if (remanenteAnteriorReajustadoClp != null)
+        'remanenteAnteriorReajustadoClp': remanenteAnteriorReajustadoClp,
+      'remanenteSinReajusteUtm': remanenteSinReajusteUtm,
+      'locked': locked,
+      if (useLockedAtServerTimestamp && locked)
+        'lockedAt': FieldValue.serverTimestamp()
+      else if (lockedAt != null)
+        'lockedAt': lockedAt!.toIso8601String(),
+      if (lockedBy != null) 'lockedBy': lockedBy,
+      if (taxParamsSnapshot != null) 'taxParamsSnapshot': taxParamsSnapshot,
+      if (nominaSnapshot != null) 'nominaSnapshot': nominaSnapshot,
     };
   }
 
@@ -97,6 +177,87 @@ class CierreMensualModel {
       flujoCajaReal: (map['flujoCajaReal'] as num?)?.toDouble() ?? 0.0,
       flujoCajaSinIva: (map['flujoCajaSinIva'] as num?)?.toDouble() ?? 0.0,
       viajesCount: (map['viajesCount'] as num?)?.toInt() ?? 0,
+      remanenteUtm: (map['remanenteUtm'] as num?)?.toDouble(),
+      utmAplicada: (map['utmAplicada'] as num?)?.toDouble(),
+      remanenteAnteriorUtm: (map['remanenteAnteriorUtm'] as num?)?.toDouble(),
+      remanenteAnteriorReajustadoClp:
+          (map['remanenteAnteriorReajustadoClp'] as num?)?.toDouble(),
+      remanenteSinReajusteUtm: map['remanenteSinReajusteUtm'] as bool? ?? false,
+      locked: map['locked'] as bool? ?? false,
+      lockedAt: TmsBackbone.parseNullableDate(map['lockedAt']),
+      lockedBy: map['lockedBy']?.toString(),
+      taxParamsSnapshot: map['taxParamsSnapshot'] is Map
+          ? Map<String, dynamic>.from(map['taxParamsSnapshot'] as Map)
+          : null,
+      nominaSnapshot: map['nominaSnapshot'] is Map
+          ? Map<String, dynamic>.from(map['nominaSnapshot'] as Map)
+          : null,
+    );
+  }
+
+  CierreMensualModel copyWith({
+    String? idEmpresa,
+    String? monthKey,
+    double? ivaDebito,
+    double? ivaCredito,
+    double? recuperacionIepd,
+    double? remanenteAnterior,
+    double? nuevoRemanenteFavor,
+    double? ppm,
+    DateTime? updatedAt,
+    double? ingresosNetos,
+    double? gastosNetos,
+    double? costosPersonal,
+    double? gastosBrutos,
+    double? resultadoOperacional,
+    double? totalF29Pagar,
+    double? flujoCajaReal,
+    double? flujoCajaSinIva,
+    int? viajesCount,
+    double? remanenteUtm,
+    double? utmAplicada,
+    double? remanenteAnteriorUtm,
+    double? remanenteAnteriorReajustadoClp,
+    bool? remanenteSinReajusteUtm,
+    bool? locked,
+    DateTime? lockedAt,
+    bool clearLockedAt = false,
+    String? lockedBy,
+    bool clearLockedBy = false,
+    Map<String, dynamic>? taxParamsSnapshot,
+    Map<String, dynamic>? nominaSnapshot,
+  }) {
+    return CierreMensualModel(
+      idEmpresa: idEmpresa ?? this.idEmpresa,
+      monthKey: monthKey ?? this.monthKey,
+      ivaDebito: ivaDebito ?? this.ivaDebito,
+      ivaCredito: ivaCredito ?? this.ivaCredito,
+      recuperacionIepd: recuperacionIepd ?? this.recuperacionIepd,
+      remanenteAnterior: remanenteAnterior ?? this.remanenteAnterior,
+      nuevoRemanenteFavor: nuevoRemanenteFavor ?? this.nuevoRemanenteFavor,
+      ppm: ppm ?? this.ppm,
+      updatedAt: updatedAt ?? this.updatedAt,
+      ingresosNetos: ingresosNetos ?? this.ingresosNetos,
+      gastosNetos: gastosNetos ?? this.gastosNetos,
+      costosPersonal: costosPersonal ?? this.costosPersonal,
+      gastosBrutos: gastosBrutos ?? this.gastosBrutos,
+      resultadoOperacional: resultadoOperacional ?? this.resultadoOperacional,
+      totalF29Pagar: totalF29Pagar ?? this.totalF29Pagar,
+      flujoCajaReal: flujoCajaReal ?? this.flujoCajaReal,
+      flujoCajaSinIva: flujoCajaSinIva ?? this.flujoCajaSinIva,
+      viajesCount: viajesCount ?? this.viajesCount,
+      remanenteUtm: remanenteUtm ?? this.remanenteUtm,
+      utmAplicada: utmAplicada ?? this.utmAplicada,
+      remanenteAnteriorUtm: remanenteAnteriorUtm ?? this.remanenteAnteriorUtm,
+      remanenteAnteriorReajustadoClp:
+          remanenteAnteriorReajustadoClp ?? this.remanenteAnteriorReajustadoClp,
+      remanenteSinReajusteUtm:
+          remanenteSinReajusteUtm ?? this.remanenteSinReajusteUtm,
+      locked: locked ?? this.locked,
+      lockedAt: clearLockedAt ? null : (lockedAt ?? this.lockedAt),
+      lockedBy: clearLockedBy ? null : (lockedBy ?? this.lockedBy),
+      taxParamsSnapshot: taxParamsSnapshot ?? this.taxParamsSnapshot,
+      nominaSnapshot: nominaSnapshot ?? this.nominaSnapshot,
     );
   }
 
@@ -121,11 +282,21 @@ class CierreMensualModel {
         other.totalF29Pagar == totalF29Pagar &&
         other.flujoCajaReal == flujoCajaReal &&
         other.flujoCajaSinIva == flujoCajaSinIva &&
-        other.viajesCount == viajesCount;
+        other.viajesCount == viajesCount &&
+        other.remanenteUtm == remanenteUtm &&
+        other.utmAplicada == utmAplicada &&
+        other.remanenteAnteriorUtm == remanenteAnteriorUtm &&
+        other.remanenteAnteriorReajustadoClp == remanenteAnteriorReajustadoClp &&
+        other.remanenteSinReajusteUtm == remanenteSinReajusteUtm &&
+        other.locked == locked &&
+        other.lockedAt == lockedAt &&
+        other.lockedBy == lockedBy &&
+        _deepMapEquals(other.taxParamsSnapshot, taxParamsSnapshot) &&
+        _deepMapEquals(other.nominaSnapshot, nominaSnapshot);
   }
 
   @override
-  int get hashCode => Object.hash(
+  int get hashCode => Object.hashAll([
         idEmpresa,
         monthKey,
         ivaDebito,
@@ -144,7 +315,29 @@ class CierreMensualModel {
         flujoCajaReal,
         flujoCajaSinIva,
         viajesCount,
-      );
+        remanenteUtm,
+        utmAplicada,
+        remanenteAnteriorUtm,
+        remanenteAnteriorReajustadoClp,
+        remanenteSinReajusteUtm,
+        locked,
+        lockedAt,
+        lockedBy,
+      ]);
+}
+
+class _CarryoverState {
+  final double clpFallback;
+  final double? utm;
+  final bool fromLegacyWithoutUtm;
+  final bool isAnchorSeed;
+
+  const _CarryoverState({
+    required this.clpFallback,
+    this.utm,
+    this.fromLegacyWithoutUtm = false,
+    this.isAnchorSeed = false,
+  });
 }
 
 class CierreBootstrapResult {
@@ -182,7 +375,9 @@ class CierreRecalcStatus {
 }
 
 /// Servicio dedicado para materialización, bootstrapping con mes-ancla,
-/// cola persistente en SharedPreferences y recálculo en cascada con lock transaccional + heartbeat.
+/// remanente reajustado en UTM (Art. 27 D.L. 825 — `CNT-007`), bloqueo inmutable con
+/// snapshots históricos (`CNT-008`), cola persistente en SharedPreferences y
+/// recálculo en cascada con lock transaccional + heartbeat.
 /// 100% compatible con Firebase Plan Spark (sin Cloud Functions).
 class CierreMensualService {
   static const int _maxOpsPerBatch = 450;
@@ -252,6 +447,94 @@ class CierreMensualService {
     return keys;
   }
 
+  /// Convierte un remanente en CLP a UTM redondeado a 2 decimales (Art. 27 D.L. 825 / práctica SII).
+  static double clpToUtm(double clp, double utmValue) {
+    if (clp <= 0 || utmValue <= 0) return 0.0;
+    return (clp / utmValue * 100.0).round() / 100.0;
+  }
+
+  /// Reajusta un remanente expresado en UTM a pesos chilenos enteros usando la UTM del mes siguiente.
+  static double utmToClp(double utmAmount, double utmValue) {
+    if (utmAmount <= 0 || utmValue <= 0) return 0.0;
+    return (utmAmount * utmValue).round().toDouble();
+  }
+
+  /// Resuelve el remanente aplicable a un mes siguiente desde un [CierreMensualModel] previo.
+  /// Si el cierre previo tiene `remanenteUtm`, reajusta por [targetMonthUtm];
+  /// si es un cierre legacy sin `remanenteUtm`, conserva fallback degradado en CLP marcándolo.
+  static ({double remanenteClp, double? remanenteUtm, bool sinReajusteUtm})
+      resolveCarryoverFromCierre(
+    CierreMensualModel prevCierre,
+    double targetMonthUtm,
+  ) {
+    if (prevCierre.remanenteUtm != null) {
+      final utm = prevCierre.remanenteUtm!;
+      return (
+        remanenteClp: utmToClp(utm, targetMonthUtm),
+        remanenteUtm: utm,
+        sinReajusteUtm: false,
+      );
+    }
+    final fallbackClp = prevCierre.nuevoRemanenteFavor;
+    return (
+      remanenteClp: fallbackClp,
+      remanenteUtm: null,
+      sinReajusteUtm: fallbackClp > 0,
+    );
+  }
+
+  /// Construye snapshot tributario compacto del período para inmunidad histórica (`CNT-008`).
+  static Map<String, dynamic> buildTaxParamsSnapshot({
+    required CompanyConfigModel config,
+    required DateTime periodDate,
+    required double utmAplicada,
+  }) {
+    final params = config.resolveFiscalParamsForDate(periodDate);
+    return {
+      'vigenciaDesde': params.vigenciaDesdeKey,
+      'utmAplicada': utmAplicada,
+      'ivaRate': params.ivaRate,
+      'tasaPPM': config.tasaPPM,
+      'porcentajeRecuperacionIepd': config.resolveLey19764Percentage(periodDate),
+      'ley19764TramoConfigurado': config.ley19764TramoConfigurado,
+      'iepdBaseUtmPorM3': params.iepdBaseUtmPorM3,
+      'notaVerificacion': params.notaVerificacion,
+    };
+  }
+
+  /// Construye snapshot compacto de nómina del período para evitar contaminación retroactiva (`CNT-008`).
+  static Map<String, dynamic> buildNominaSnapshot({
+    required CompanyConfigModel config,
+    required List<UserModel> drivers,
+    required DateTime periodDate,
+  }) {
+    final params = config.resolveFiscalParamsForDate(periodDate);
+    final choferes = drivers.where((d) => d.rol == 'CHOFER').toList();
+    return {
+      'vigenciaDesde': params.vigenciaDesdeKey,
+      'sueldoMinimo': config.sueldoMinimo,
+      'tasaSIS': config.tasaSIS,
+      'tasaMutual': config.tasaMutual,
+      'porcentajeComision': config.porcentajeComision,
+      'tipoViatico': config.tipoViatico,
+      'umbralKilometrosViatico': config.umbralKilometrosViatico,
+      'choferesCount': choferes.length,
+      'choferes': choferes
+          .map((d) => {
+                'uid': d.uid,
+                'nombre': d.nombre,
+                'sueldoBase': d.sueldoBase ?? config.sueldoMinimo,
+                'tipoContrato': d.tipoContrato ?? 'Indefinido',
+                'tasaAFP': d.tasaAFP ?? 10.58,
+                'tasaSalud': d.tasaSalud ?? 7.0,
+                'tipoComision': d.tipoComision,
+                if (d.porcentajeComisionPersonalizado != null)
+                  'porcentajeComisionPersonalizado': d.porcentajeComisionPersonalizado,
+              })
+          .toList(),
+    };
+  }
+
   static const String lockCollection = 'cierres_locks';
   static String docIdFor(String idEmpresa, String monthKey) => '${idEmpresa}_$monthKey';
   static String lockDocIdFor(String idEmpresa) => idEmpresa;
@@ -310,6 +593,263 @@ class CierreMensualService {
     return CierreMensualModel.fromMap(doc.data()!);
   }
 
+  /// Busca el mes más antiguo con viajes o gastos registrados (2 lecturas `.limit(1)` Spark-safe).
+  Future<String?> findEarliestRecordMonthKey(String idEmpresa) =>
+      _findEarliestRecordMonthKey(idEmpresa);
+
+  /// Bloquea de forma inmutable un cierre mensual (`locked: true`) persistiendo
+  /// `lockedAt`, `lockedBy` y snapshots históricos (`taxParamsSnapshot`, `nominaSnapshot`) (`CNT-008`).
+  /// Si el cierre aún no estaba materializado, lo calcula primero y luego lo bloquea.
+  Future<CierreMensualModel> lockMonth({
+    required String idEmpresa,
+    required String yearMonth,
+    required String adminUid,
+    String? adminNombre,
+  }) async {
+    if (idEmpresa.trim().isEmpty) {
+      throw ArgumentError('idEmpresa es obligatorio para bloquear un cierre mensual.');
+    }
+    if (!isValidMonthKey(yearMonth)) {
+      throw ArgumentError('Periodo inválido (formato esperado YYYY-MM): "$yearMonth".');
+    }
+    if (adminUid.trim().isEmpty) {
+      throw ArgumentError('adminUid es obligatorio para bloquear un cierre mensual.');
+    }
+
+    final cleanMonth = yearMonth.trim();
+    return _runWithLock<CierreMensualModel>(
+      idEmpresa: idEmpresa,
+      action: (lockOwnerId) async {
+        final docRef = _db.collection('cierres_mensuales').doc(docIdFor(idEmpresa, cleanMonth));
+        final existingSnap = await docRef.get();
+        if (existingSnap.exists && existingSnap.data() != null) {
+          final existing = CierreMensualModel.fromMap(existingSnap.data()!);
+          if (existing.locked) {
+            return existing;
+          }
+        }
+
+        final configSnap =
+            await _db.collection('configuraciones_empresa').doc(idEmpresa).get();
+        final config = (configSnap.exists && configSnap.data() != null)
+            ? CompanyConfigModel.fromMap(configSnap.data()!, configSnap.id)
+            : CompanyConfigModel(idEmpresa: idEmpresa);
+
+        final existingCierres = await getCierresMap(idEmpresa);
+        final periodDate = parseMonthKey(cleanMonth);
+        final mUtm = config.getUtmForMonth(cleanMonth);
+
+        CierreMensualModel target;
+        if (existingSnap.exists && existingSnap.data() != null) {
+          final current = CierreMensualModel.fromMap(existingSnap.data()!);
+          Map<String, dynamic>? taxSnap = current.taxParamsSnapshot;
+          Map<String, dynamic>? nominaSnap = current.nominaSnapshot;
+          if (taxSnap == null || nominaSnap == null) {
+            final driversSnap = await _db
+                .collection('usuarios')
+                .where('idEmpresa', isEqualTo: idEmpresa)
+                .where('rol', isEqualTo: 'CHOFER')
+                .get();
+            final drivers =
+                driversSnap.docs.map((d) => UserModel.fromMap(d.data(), d.id)).toList();
+            taxSnap ??= buildTaxParamsSnapshot(
+              config: config,
+              periodDate: periodDate,
+              utmAplicada: current.utmAplicada ?? mUtm,
+            );
+            nominaSnap ??= buildNominaSnapshot(
+              config: config,
+              drivers: drivers,
+              periodDate: periodDate,
+            );
+          }
+          target = current.copyWith(
+            utmAplicada: current.utmAplicada ?? mUtm,
+            remanenteUtm: current.remanenteUtm ??
+                clpToUtm(current.nuevoRemanenteFavor, current.utmAplicada ?? mUtm),
+            locked: true,
+            lockedAt: _nowProvider(),
+            lockedBy: adminUid.trim(),
+            taxParamsSnapshot: taxSnap,
+            nominaSnapshot: nominaSnap,
+          );
+        } else {
+          final initialCarry = _resolveInitialCarryoverForMonth(
+            targetMonthKey: cleanMonth,
+            config: config,
+            existingCierres: existingCierres,
+          );
+          final computed = await _computeCascade(
+            idEmpresa: idEmpresa,
+            config: config,
+            fromMonthKey: cleanMonth,
+            toMonthKey: cleanMonth,
+            initialCarryover: initialCarry,
+            existingCierres: existingCierres,
+          );
+          if (computed.isEmpty) {
+            throw StateError('No fue posible calcular el cierre para $cleanMonth.');
+          }
+          target = computed.first.copyWith(
+            locked: true,
+            lockedAt: _nowProvider(),
+            lockedBy: adminUid.trim(),
+          );
+        }
+
+        final lockRef = _db.collection(lockCollection).doc(lockDocIdFor(idEmpresa));
+        final lockSnap = await lockRef.get();
+        if (!lockSnap.exists || lockSnap.data()?['lockOwnerId'] != lockOwnerId) {
+          throw StateError('Lock inválido o expirado antes de bloquear cierre mensual.');
+        }
+
+        final auditId = const Uuid().v4();
+        final auditLog = AuditLogModel(
+          id: auditId,
+          idUsuario: adminUid.trim(),
+          nombreUsuario: (adminNombre != null && adminNombre.trim().isNotEmpty)
+              ? adminNombre.trim()
+              : 'Administrador',
+          idEmpresa: idEmpresa,
+          accion: 'BLOQUEO_CIERRE_MENSUAL',
+          coleccion: 'cierres_mensuales',
+          documentoId: docIdFor(idEmpresa, cleanMonth),
+          detalles: {
+            'monthKey': cleanMonth,
+            'remanenteUtm': target.remanenteUtm,
+            'utmAplicada': target.utmAplicada,
+            'totalF29Pagar': target.totalF29Pagar,
+          },
+          fecha: _nowProvider(),
+        );
+        final auditPayload = auditLog.toMap();
+        auditPayload['fecha'] = FieldValue.serverTimestamp();
+
+        final batch = _db.batch();
+        batch.set(
+          docRef,
+          target.toMap(
+            useServerTimestamp: true,
+            useLockedAtServerTimestamp: true,
+          ),
+        );
+        batch.set(_db.collection('auditoria').doc(auditId), auditPayload);
+        await batch.commit();
+
+        return target;
+      },
+    );
+  }
+
+  /// Reabre un cierre mensual bloqueado exigiendo `motivo` auditado (`>= 5` caracteres) (`CNT-008`).
+  Future<void> unlockMonth({
+    required String idEmpresa,
+    required String yearMonth,
+    required String adminUid,
+    required String motivo,
+    String? adminNombre,
+  }) async {
+    if (idEmpresa.trim().isEmpty) {
+      throw ArgumentError('idEmpresa es obligatorio para reabrir un cierre mensual.');
+    }
+    if (!isValidMonthKey(yearMonth)) {
+      throw ArgumentError('Periodo inválido (formato esperado YYYY-MM): "$yearMonth".');
+    }
+    if (adminUid.trim().isEmpty) {
+      throw ArgumentError('adminUid es obligatorio para reabrir un cierre mensual.');
+    }
+    final cleanMotivo = SecurityUtils.sanitizeText(motivo.trim());
+    if (cleanMotivo.length < 5) {
+      throw ArgumentError(
+        'El motivo de reapertura es obligatorio y debe tener al menos 5 caracteres.',
+      );
+    }
+
+    final cleanMonth = yearMonth.trim();
+    final docId = docIdFor(idEmpresa, cleanMonth);
+    final docRef = _db.collection('cierres_mensuales').doc(docId);
+    final auditId = const Uuid().v4();
+    final auditRef = _db.collection('auditoria').doc(auditId);
+
+    await _db.runTransaction<void>((tx) async {
+      final snap = await tx.get(docRef);
+      if (!snap.exists || snap.data() == null) {
+        throw StateError('El cierre mensual $cleanMonth no existe.');
+      }
+
+      final auditLog = AuditLogModel(
+        id: auditId,
+        idUsuario: adminUid.trim(),
+        nombreUsuario: (adminNombre != null && adminNombre.trim().isNotEmpty)
+            ? adminNombre.trim()
+            : 'Administrador',
+        idEmpresa: idEmpresa,
+        accion: 'REAPERTURA_CIERRE_MENSUAL',
+        coleccion: 'cierres_mensuales',
+        documentoId: docId,
+        detalles: {
+          'monthKey': cleanMonth,
+          'motivo': cleanMotivo,
+        },
+        fecha: _nowProvider(),
+      );
+      final auditPayload = auditLog.toMap();
+      auditPayload['fecha'] = FieldValue.serverTimestamp();
+
+      tx.update(docRef, {
+        'locked': false,
+        'updatedAt': FieldValue.serverTimestamp(),
+      });
+      tx.set(auditRef, auditPayload);
+    });
+  }
+
+  /// Recalcula explícitamente un período (y su cascada hacia meses posteriores abiertos),
+  /// omitiendo siempre meses con `locked == true` (`CNT-008`).
+  Future<int> recalculateMonth(String idEmpresa, String yearMonth) async {
+    if (idEmpresa.isEmpty || !isValidMonthKey(yearMonth)) return 0;
+    final cleanMonth = yearMonth.trim();
+    final existing = await getCierre(idEmpresa, cleanMonth);
+    if (existing != null && existing.locked) {
+      return 0;
+    }
+
+    final configSnap =
+        await _db.collection('configuraciones_empresa').doc(idEmpresa).get();
+    if (!configSnap.exists || configSnap.data() == null) return 0;
+    final config = CompanyConfigModel.fromMap(configSnap.data()!, configSnap.id);
+
+    final currentKey = monthKeyFromDate(_nowProvider());
+    final lastClosedKey = previousMonthKey(currentKey);
+    final toKey = cleanMonth.compareTo(lastClosedKey) > 0 ? cleanMonth : lastClosedKey;
+
+    return _runWithLock<int>(
+      idEmpresa: idEmpresa,
+      action: (lockOwnerId) async {
+        final existingCierres = await getCierresMap(idEmpresa);
+        final initialCarry = _resolveInitialCarryoverForMonth(
+          targetMonthKey: cleanMonth,
+          config: config,
+          existingCierres: existingCierres,
+        );
+        final cierres = await _computeCascade(
+          idEmpresa: idEmpresa,
+          config: config,
+          fromMonthKey: cleanMonth,
+          toMonthKey: toKey,
+          initialCarryover: initialCarry,
+          existingCierres: existingCierres,
+        );
+        await _verifyLockAndCommitBatches(
+          idEmpresa: idEmpresa,
+          lockOwnerId: lockOwnerId,
+          cierres: cierres,
+        );
+        return cierres.length;
+      },
+    );
+  }
+
   /// Bootstrapping inicial de cierres históricos desde [periodoInicioRemanente] hasta currentMonth - 1.
   /// Si hay remanente > 0 sin mes-ancla, retorna `needsAnchorPrompt: true` sin asumir 0 ni el mes actual.
   Future<CierreBootstrapResult> ensureBootstrapped(
@@ -362,12 +902,17 @@ class CierreMensualService {
       writtenCount = await _runWithLock(
         idEmpresa: idEmpresa,
         action: (lockOwnerId) async {
+          final existingCierres = await getCierresMap(idEmpresa);
           final cierres = await _computeCascade(
             idEmpresa: idEmpresa,
             config: config.copyWith(periodoInicioRemanente: anchor),
             fromMonthKey: anchor!,
             toMonthKey: lastClosedKey,
-            initialRemanente: config.remanenteCreditoFiscalAcumulado,
+            initialCarryover: _CarryoverState(
+              clpFallback: config.remanenteCreditoFiscalAcumulado,
+              isAnchorSeed: true,
+            ),
+            existingCierres: existingCierres,
           );
           await _verifyLockAndCommitBatches(
             idEmpresa: idEmpresa,
@@ -521,22 +1066,20 @@ class CierreMensualService {
       final updatedCount = await _runWithLock(
         idEmpresa: idEmpresa,
         action: (lockOwnerId) async {
-          double initialRemanente;
-          if (anchor != null && fromKey == anchor) {
-            initialRemanente = config.remanenteCreditoFiscalAcumulado;
-          } else {
-            final prevKey = previousMonthKey(fromKey);
-            final prevCierre = await getCierre(idEmpresa, prevKey);
-            initialRemanente =
-                prevCierre?.nuevoRemanenteFavor ?? config.remanenteCreditoFiscalAcumulado;
-          }
+          final existingCierres = await getCierresMap(idEmpresa);
+          final initialCarryover = _resolveInitialCarryoverForMonth(
+            targetMonthKey: fromKey,
+            config: config,
+            existingCierres: existingCierres,
+          );
 
           final cierres = await _computeCascade(
             idEmpresa: idEmpresa,
             config: config,
             fromMonthKey: fromKey,
             toMonthKey: lastClosedKey,
-            initialRemanente: initialRemanente,
+            initialCarryover: initialCarryover,
+            existingCierres: existingCierres,
           );
 
           await _verifyLockAndCommitBatches(
@@ -579,12 +1122,58 @@ class CierreMensualService {
     }
   }
 
+  _CarryoverState _resolveInitialCarryoverForMonth({
+    required String targetMonthKey,
+    required CompanyConfigModel config,
+    required Map<String, CierreMensualModel> existingCierres,
+  }) {
+    final anchor = isValidMonthKey(config.periodoInicioRemanente)
+        ? config.periodoInicioRemanente!.trim()
+        : null;
+
+    // CNT-007 Bug 2: jamás aplicar remanente de compra de camión a meses previos al ancla.
+    if (anchor != null && targetMonthKey.compareTo(anchor) < 0) {
+      return const _CarryoverState(clpFallback: 0.0, utm: 0.0);
+    }
+
+    if (anchor != null && targetMonthKey == anchor) {
+      return _CarryoverState(
+        clpFallback: config.remanenteCreditoFiscalAcumulado,
+        isAnchorSeed: true,
+      );
+    }
+
+    final prevKey = previousMonthKey(targetMonthKey);
+    final prevCierre = existingCierres[prevKey];
+    if (prevCierre != null) {
+      if (prevCierre.remanenteUtm != null) {
+        return _CarryoverState(
+          clpFallback: prevCierre.nuevoRemanenteFavor,
+          utm: prevCierre.remanenteUtm!,
+        );
+      }
+      return _CarryoverState(
+        clpFallback: prevCierre.nuevoRemanenteFavor,
+        fromLegacyWithoutUtm: prevCierre.nuevoRemanenteFavor > 0,
+      );
+    }
+
+    if (anchor == null) {
+      return _CarryoverState(
+        clpFallback: config.remanenteCreditoFiscalAcumulado,
+        isAnchorSeed: config.remanenteCreditoFiscalAcumulado > 0,
+      );
+    }
+    return const _CarryoverState(clpFallback: 0.0, utm: 0.0);
+  }
+
   Future<List<CierreMensualModel>> _computeCascade({
     required String idEmpresa,
     required CompanyConfigModel config,
     required String fromMonthKey,
     required String toMonthKey,
-    required double initialRemanente,
+    required _CarryoverState initialCarryover,
+    required Map<String, CierreMensualModel> existingCierres,
   }) async {
     final months = monthsBetweenInclusive(fromMonthKey, toMonthKey);
     if (months.isEmpty) return const [];
@@ -625,10 +1214,28 @@ class CierreMensualService {
     final drivers = results[2].docs.map((d) => UserModel.fromMap(d.data(), d.id)).toList();
     final vehicles = results[3].docs.map((d) => VehicleModel.fromMap(d.data(), d.id)).toList();
 
-    final cierres = <CierreMensualModel>[];
-    double remanenteArrastre = initialRemanente;
+    final cierresToWrite = <CierreMensualModel>[];
+    var carryover = initialCarryover;
 
     for (final mKey in months) {
+      // CNT-008: jamás sobrescribir meses bloqueados (`locked == true`),
+      // pero sí preservar el encadenamiento de su `remanenteUtm` hacia meses abiertos posteriores.
+      final existing = existingCierres[mKey];
+      if (existing != null && existing.locked) {
+        if (existing.remanenteUtm != null) {
+          carryover = _CarryoverState(
+            clpFallback: existing.nuevoRemanenteFavor,
+            utm: existing.remanenteUtm!,
+          );
+        } else {
+          carryover = _CarryoverState(
+            clpFallback: existing.nuevoRemanenteFavor,
+            fromLegacyWithoutUtm: existing.nuevoRemanenteFavor > 0,
+          );
+        }
+        continue;
+      }
+
       final mStart = parseMonthKey(mKey);
       final mEnd = DateTime(mStart.year, mStart.month + 1, 1);
 
@@ -642,8 +1249,27 @@ class CierreMensualService {
           .where((e) => !e.date.isBefore(mStart) && e.date.isBefore(mEnd))
           .toList();
 
-      final mUtm = config.utmHistory[mKey] ?? config.valorUTM;
+      final mUtm = config.getUtmForMonth(mKey);
       final mDiesel = config.getDieselManualForMonth(mKey) ?? config.precioDieselNeto;
+
+      // CNT-007: reajuste en UTM (Art. 27 D.L. 825)
+      final double remanenteAnteriorReajustadoClp;
+      final double? remanenteAnteriorUtm;
+      final bool sinReajusteUtm;
+      if (carryover.isAnchorSeed) {
+        remanenteAnteriorReajustadoClp = carryover.clpFallback;
+        remanenteAnteriorUtm =
+            remanenteAnteriorReajustadoClp > 0 ? clpToUtm(remanenteAnteriorReajustadoClp, mUtm) : 0.0;
+        sinReajusteUtm = false;
+      } else if (carryover.utm != null) {
+        remanenteAnteriorUtm = carryover.utm!;
+        remanenteAnteriorReajustadoClp = utmToClp(remanenteAnteriorUtm, mUtm);
+        sinReajusteUtm = false;
+      } else {
+        remanenteAnteriorUtm = null;
+        remanenteAnteriorReajustadoClp = carryover.clpFallback;
+        sinReajusteUtm = carryover.fromLegacyWithoutUtm;
+      }
 
       final summary = ChileanFinancialCalculator.calculateCompanySummary(
         allDrivers: drivers,
@@ -653,20 +1279,23 @@ class CierreMensualService {
         vehicles: vehicles,
         customUtmValue: mUtm,
         customDieselValue: mDiesel,
-        customRemanenteAnterior: remanenteArrastre,
+        customRemanenteAnterior: remanenteAnteriorReajustadoClp,
+        periodDate: mStart,
       );
 
-      final nuevoRemanente = summary['nuevoRemanenteFavor'] ?? 0.0;
+      final nuevoRemanenteClp = summary['nuevoRemanenteFavor'] ?? 0.0;
+      final nuevoRemanenteUtm =
+          nuevoRemanenteClp > 0 ? clpToUtm(nuevoRemanenteClp, mUtm) : 0.0;
 
-      cierres.add(
+      cierresToWrite.add(
         CierreMensualModel(
           idEmpresa: idEmpresa,
           monthKey: mKey,
           ivaDebito: summary['ivaDebito'] ?? 0.0,
           ivaCredito: summary['ivaCredito'] ?? 0.0,
           recuperacionIepd: summary['recuperacionDiesel'] ?? 0.0,
-          remanenteAnterior: remanenteArrastre,
-          nuevoRemanenteFavor: nuevoRemanente,
+          remanenteAnterior: remanenteAnteriorReajustadoClp,
+          nuevoRemanenteFavor: nuevoRemanenteClp,
           ppm: summary['ppmObligatorio'] ?? 0.0,
           updatedAt: _nowProvider(),
           ingresosNetos: summary['ingresosNetos'] ?? 0.0,
@@ -678,13 +1307,32 @@ class CierreMensualService {
           flujoCajaReal: summary['flujoCajaReal'] ?? 0.0,
           flujoCajaSinIva: summary['flujoCajaSinIva'] ?? 0.0,
           viajesCount: mTrips.where((t) => t.isRealizadoOperativo).length,
+          remanenteUtm: nuevoRemanenteUtm,
+          utmAplicada: mUtm,
+          remanenteAnteriorUtm: remanenteAnteriorUtm,
+          remanenteAnteriorReajustadoClp: remanenteAnteriorReajustadoClp,
+          remanenteSinReajusteUtm: sinReajusteUtm,
+          locked: false,
+          taxParamsSnapshot: buildTaxParamsSnapshot(
+            config: config,
+            periodDate: mStart,
+            utmAplicada: mUtm,
+          ),
+          nominaSnapshot: buildNominaSnapshot(
+            config: config,
+            drivers: drivers,
+            periodDate: mStart,
+          ),
         ),
       );
 
-      remanenteArrastre = nuevoRemanente;
+      carryover = _CarryoverState(
+        clpFallback: nuevoRemanenteClp,
+        utm: nuevoRemanenteUtm,
+      );
     }
 
-    return cierres;
+    return cierresToWrite;
   }
 
   Future<T> _runWithLock<T>({
@@ -769,6 +1417,7 @@ class CierreMensualService {
 
     final ops = <void Function(WriteBatch batch)>[];
     for (final c in cierres) {
+      if (c.locked) continue;
       final ref = _db.collection('cierres_mensuales').doc(docIdFor(idEmpresa, c.monthKey));
       ops.add((batch) => batch.set(ref, c.toMap(useServerTimestamp: true)));
     }

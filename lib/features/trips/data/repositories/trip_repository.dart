@@ -463,8 +463,21 @@ class TripRepository {
 
   // Guarda un gasto directamente en Firestore
   Future<void> addExpense(ExpenseModel expense) async {
-    await _firestore.collection('gastos').doc(expense.id).set(expense.toMap());
-    await _queueHistoricalRecalcIfNeeded(expense.idEmpresa, expense.date);
+    // CNT-003: defensa en profundidad para que todo peaje persista exento + COMPROBANTE_PEAJE
+    final normalizedExpense = expense.type.trim().toLowerCase() == 'peaje'
+        ? expense.copyWith(
+            isExento: true,
+            tipoDocumento: ExpenseModel.docComprobantePeaje,
+          )
+        : expense;
+    await _firestore
+        .collection('gastos')
+        .doc(normalizedExpense.id)
+        .set(normalizedExpense.toMap());
+    await _queueHistoricalRecalcIfNeeded(
+      normalizedExpense.idEmpresa,
+      normalizedExpense.date,
+    );
   }
 
   // Inicia un nuevo viaje con hito canónico de TripMilestone (nunca 'Inicio')
@@ -1084,6 +1097,22 @@ class TripRepository {
       documentoId: tripId,
       detalles: updates,
     );
+
+    // CNT-008: disparar recálculo histórico (cubriendo tanto el mes previo como el nuevo si cambió fecha)
+    final recalcEmpresa = (existingTrip?.idEmpresa.isNotEmpty ?? false)
+        ? existingTrip!.idEmpresa
+        : currentEmpresaId;
+    final DateTime? prevStart = existingTrip?.startDate;
+    final DateTime? nextStart = fechaProgramada ?? prevStart;
+    DateTime? earliest;
+    if (prevStart != null && nextStart != null) {
+      earliest = prevStart.isBefore(nextStart) ? prevStart : nextStart;
+    } else {
+      earliest = prevStart ?? nextStart;
+    }
+    if (earliest != null) {
+      await _queueHistoricalRecalcIfNeeded(recalcEmpresa, earliest);
+    }
   }
 
   /// Anula un servicio programado o activo desde Despacho Central,
@@ -1096,6 +1125,7 @@ class TripRepository {
 
     final tripRef = _firestore.collection('viajes').doc(tripId);
     String auditEmpresa = currentEmpresaId;
+    DateTime? recalcStartDate;
 
     await _firestore.runTransaction<void>((tx) async {
       final snap = await tx.get(tripRef);
@@ -1110,6 +1140,7 @@ class TripRepository {
         );
       }
       auditEmpresa = (data['idEmpresa'] ?? currentEmpresaId).toString();
+      recalcStartDate = TmsBackbone.parseNullableDate(data['startDate']);
 
       tx.update(tripRef, {
         'status': 'Cancelado',
@@ -1130,6 +1161,10 @@ class TripRepository {
         'idEmpresa': auditEmpresa,
       },
     );
+
+    if (recalcStartDate != null) {
+      await _queueHistoricalRecalcIfNeeded(auditEmpresa, recalcStartDate!);
+    }
   }
 
   /// Registra un relevo en ruta (Conductor A -> Conductor B) de forma transaccional,
@@ -1175,6 +1210,8 @@ class TripRepository {
         ? await _resolveVehicleRef(patenteTractoA.trim(), empresaId)
         : null;
 
+    DateTime? recalcStartDate;
+
     await _firestore.runTransaction<void>((tx) async {
       // TODAS las lecturas (tx.get) antes de cualquier escritura
       final tripSnap = await tx.get(tripRef);
@@ -1200,6 +1237,7 @@ class TripRepository {
           'Solo se puede registrar relevo en viajes En Ruta (estado actual: "$status").',
         );
       }
+      recalcStartDate = TmsBackbone.parseNullableDate(data['startDate']);
 
       final existingRelays = ((data['tramosRelevo'] as List?) ?? const [])
           .whereType<Map>()
@@ -1275,6 +1313,10 @@ class TripRepository {
         if (motivo != null && motivo.trim().isNotEmpty) 'motivo': motivo.trim(),
       },
     );
+
+    if (recalcStartDate != null) {
+      await _queueHistoricalRecalcIfNeeded(empresaId, recalcStartDate!);
+    }
   }
 
   // Registra un cambio de hito operativo canónico (TripMilestone), sincroniza tramos[].estado

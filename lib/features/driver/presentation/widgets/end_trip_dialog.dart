@@ -1079,6 +1079,8 @@ class EndTripDialogState extends ConsumerState<EndTripDialog> {
                         description: 'Peaje: ${toll.peaje.nombre}${toll.peaje.ruta.isNotEmpty ? ' (${toll.peaje.ruta})' : ''}',
                         status: 'Pendiente',
                         vehicleId: widget.trip.vehicleId ?? widget.targetPlate,
+                        isExento: true,
+                        tipoDocumento: ExpenseModel.docComprobantePeaje,
                       );
 
                       await ref.read(tripRepositoryProvider).addExpense(expense);

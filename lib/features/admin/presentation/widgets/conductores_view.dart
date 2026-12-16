@@ -11,6 +11,7 @@ import '../../domain/models/company_config_model.dart';
 import '../../../auth/presentation/providers/auth_provider.dart';
 import 'package:bitacora/core/theme/app_theme.dart';
 import 'package:bitacora/core/utils/number_utils.dart';
+import 'package:bitacora/core/utils/rut_validator.dart';
 import 'commission_rule_banner.dart';
 
 class ConductoresView extends ConsumerStatefulWidget {
@@ -758,7 +759,21 @@ class _DriverEditFormState extends State<_DriverEditForm> {
         padding: const EdgeInsets.all(24),
         children: [
           _section('DATOS PERSONALES'),
-          _input('RUT', _rutController, Icons.badge_outlined, keyboardType: TextInputType.text),
+          Focus(
+            onFocusChange: (hasFocus) {
+              if (!hasFocus && _rutController.text.trim().isNotEmpty && RutValidator.isValid(_rutController.text)) {
+                _rutController.text = RutValidator.format(_rutController.text);
+              }
+            },
+            child: TextFormField(
+              controller: _rutController,
+              style: TextStyle(color: context.palette.textPrimary, fontSize: 14),
+              decoration: _fieldDeco('RUT (ej: 15.123.456-9)', Icons.badge_outlined),
+              keyboardType: TextInputType.text,
+              autovalidateMode: AutovalidateMode.onUserInteraction,
+              validator: (v) => RutValidator.validateField(v, required: false),
+            ),
+          ),
           const SizedBox(height: 16),
           const Text('Licencias de Conducir', style: TextStyle(color: Colors.grey, fontSize: 12)),
           const SizedBox(height: 8),
@@ -1096,13 +1111,19 @@ class _DriverEditFormState extends State<_DriverEditForm> {
         }
       }
 
+      final rawRut = _rutController.text.trim();
+      final formattedRut = rawRut.isEmpty ? '' : RutValidator.format(rawRut);
+      if (formattedRut != _rutController.text) {
+        _rutController.text = formattedRut;
+      }
+
       final updated = UserModel(
         uid: widget.chofer.uid,
         idEmpresa: widget.chofer.idEmpresa,
         email: widget.chofer.email,
         nombre: widget.chofer.nombre,
         rol: widget.chofer.rol,
-        rut: _rutController.text,
+        rut: formattedRut.isEmpty ? null : formattedRut,
         licencias: _selectedLicenses,
         sueldoBase: NumberUtils.parseClpInt(_sueldoController.text)?.toDouble(),
         tipoContrato: _tipoContrato,

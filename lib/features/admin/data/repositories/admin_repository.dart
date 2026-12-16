@@ -39,6 +39,36 @@ class AdminRepository {
     }
   }
 
+  /// Encola recálculo desde la fecha más antigua entre [previousDate] y [newDate]
+  /// para cubrir movimientos entre meses sin dejar el mes origen corrupto (`CNT-008`).
+  Future<void> _queueHistoricalRecalcForDateSpan(
+    String idEmpresa,
+    DateTime? previousDate,
+    DateTime? newDate,
+  ) async {
+    if (idEmpresa.isEmpty) return;
+    DateTime? earliest;
+    if (previousDate != null && newDate != null) {
+      earliest = previousDate.isBefore(newDate) ? previousDate : newDate;
+    } else {
+      earliest = previousDate ?? newDate;
+    }
+    if (earliest != null) {
+      await _queueHistoricalRecalcIfNeeded(idEmpresa, earliest);
+    }
+  }
+
+  /// ID determinístico idempotente para gastos fijos recurrentes materializados (`CNT-008`).
+  static String recurringExpenseDocId(
+    String idEmpresa,
+    String monthKey,
+    String recurringId,
+  ) {
+    final safeEmp = idEmpresa.replaceAll(RegExp(r'[^a-zA-Z0-9_-]'), '_');
+    final safeRec = recurringId.replaceAll(RegExp(r'[^a-zA-Z0-9_-]'), '_');
+    return 'rec_${safeEmp}_${monthKey}_$safeRec';
+  }
+
   // ─── VIAJES (KPIs) ─────────────────────────────────────────────────────────
 
   /// Escucha viajes recientes de la empresa con límite defensivo (máx. [limit] docs).
@@ -166,6 +196,7 @@ class AdminRepository {
   }
 
   Future<void> saveTrip(TripModel trip) async {
+    DateTime? previousStartDate;
     if (trip.id.isEmpty) {
       final docRef = _db.collection('viajes').doc();
       final participants = trip.participantesUids.isNotEmpty
@@ -176,15 +207,19 @@ class AdminRepository {
     } else {
       final docRef = _db.collection('viajes').doc(trip.id);
       final existingSnap = await docRef.get();
-      final existingStatus = (existingSnap.data()?['status'] ?? '').toString();
+      final existingData = existingSnap.data();
+      final existingStatus = (existingData?['status'] ?? '').toString();
       if (TripModel.estadosInmutables.contains(existingStatus)) {
         throw StateError(
           'Viaje bloqueado por liquidación/facturación ($existingStatus). No puede modificarse.',
         );
       }
+      if (existingData?['startDate'] != null) {
+        previousStartDate = TmsBackbone.parseNullableDate(existingData!['startDate']);
+      }
       await docRef.update(trip.toMap());
     }
-    await _queueHistoricalRecalcIfNeeded(trip.idEmpresa, trip.startDate);
+    await _queueHistoricalRecalcForDateSpan(trip.idEmpresa, previousStartDate, trip.startDate);
   }
 
   Future<void> updateTripMap(String tripId, Map<String, dynamic> data) async {
@@ -202,11 +237,9 @@ class AdminRepository {
     await docRef.update(data);
     try {
       final empId = existingData?['idEmpresa']?.toString() ?? data['idEmpresa']?.toString() ?? '';
-      final startRaw = data['startDate'] ?? existingData?['startDate'];
-      if (startRaw != null) {
-        final startDt = TmsBackbone.parseDate(startRaw);
-        await _queueHistoricalRecalcIfNeeded(empId, startDt);
-      }
+      final prevDt = TmsBackbone.parseNullableDate(existingData?['startDate']);
+      final newDt = TmsBackbone.parseNullableDate(data['startDate'] ?? existingData?['startDate']);
+      await _queueHistoricalRecalcForDateSpan(empId, prevDt, newDt);
     } catch (_) {}
   }
 
@@ -267,6 +300,9 @@ class AdminRepository {
     final auditId = const Uuid().v4();
     final auditRef = _db.collection('auditoria').doc(auditId);
 
+    String? recalcEmpresa;
+    DateTime? recalcStartDate;
+
     await _db.runTransaction<void>((tx) async {
       final snap = await tx.get(tripRef);
       if (!snap.exists || snap.data() == null) {
@@ -283,6 +319,9 @@ class AdminRepository {
           'Viaje bloqueado por liquidación/facturación ($status). No puede anularse.',
         );
       }
+
+      recalcEmpresa = tripEmpresa.isNotEmpty ? tripEmpresa : (idEmpresa ?? '');
+      recalcStartDate = TmsBackbone.parseNullableDate(data['startDate']);
 
       tx.update(tripRef, {
         'status': 'Cancelado',
@@ -308,6 +347,10 @@ class AdminRepository {
         ),
       );
     });
+
+    if (recalcEmpresa != null && recalcStartDate != null) {
+      await _queueHistoricalRecalcIfNeeded(recalcEmpresa!, recalcStartDate!);
+    }
   }
 
   /// Registra un relevo `'En Ruta'` de forma estrictamente transaccional (`ARQ-002`, `B03A` TODO):
@@ -362,6 +405,9 @@ class AdminRepository {
     final auditId = const Uuid().v4();
     final auditRef = _db.collection('auditoria').doc(auditId);
 
+    String? recalcEmpresa;
+    DateTime? recalcStartDate;
+
     await _db.runTransaction<void>((tx) async {
       // TODAS las lecturas (tx.get) antes de cualquier escritura
       final tripSnap = await tx.get(tripRef);
@@ -386,6 +432,9 @@ class AdminRepository {
           'Solo se puede registrar relevo en viajes En Ruta (estado actual: "$status").',
         );
       }
+
+      recalcEmpresa = tripEmpresa.isNotEmpty ? tripEmpresa : effectiveEmpresa;
+      recalcStartDate = TmsBackbone.parseNullableDate(data['startDate']);
 
       final existingRelays = ((data['tramosRelevo'] as List?) ?? const [])
           .whereType<Map>()
@@ -471,6 +520,10 @@ class AdminRepository {
         ),
       );
     });
+
+    if (recalcEmpresa != null && recalcStartDate != null) {
+      await _queueHistoricalRecalcIfNeeded(recalcEmpresa!, recalcStartDate!);
+    }
   }
 
   /// Aprueba un viaje retroactivo en estado `'Pendiente_Aprobacion'` (`CNT-016`):
@@ -727,12 +780,28 @@ class AdminRepository {
   }
 
   Future<void> saveExpense(ExpenseModel expense) async {
-    if (expense.id.isEmpty) {
-      await _db.collection('gastos').add(expense.toMap());
+    final normalizedExpense = expense.type.trim().toLowerCase() == 'peaje'
+        ? expense.copyWith(
+            isExento: true,
+            tipoDocumento: ExpenseModel.docComprobantePeaje,
+          )
+        : expense;
+    DateTime? previousDate;
+    if (normalizedExpense.id.isEmpty) {
+      await _db.collection('gastos').add(normalizedExpense.toMap());
     } else {
-      await _db.collection('gastos').doc(expense.id).update(expense.toMap());
+      final docRef = _db.collection('gastos').doc(normalizedExpense.id);
+      try {
+        final existingSnap = await docRef.get();
+        previousDate = TmsBackbone.parseNullableDate(existingSnap.data()?['date']);
+      } catch (_) {}
+      await docRef.update(normalizedExpense.toMap());
     }
-    await _queueHistoricalRecalcIfNeeded(expense.idEmpresa, expense.date);
+    await _queueHistoricalRecalcForDateSpan(
+      normalizedExpense.idEmpresa,
+      previousDate,
+      normalizedExpense.date,
+    );
   }
 
   Future<void> deleteExpense(String expenseId) async {
@@ -756,54 +825,104 @@ class AdminRepository {
 
   // ─── GASTOS FIJOS RECURRENTES ───────────────────────────────────────────────
 
-  /// Aplica los gastos fijos recurrentes al mes indicado.
-  /// Crea un documento de gasto real por cada gasto recurrente activo.
-  /// Marca el mes como aplicado en la configuración para no duplicar.
+  /// Aplica los gastos fijos recurrentes al mes indicado de forma **atómica e idempotente**
+  /// mediante `runTransaction` + ID de documento determinístico `rec_${idEmpresa}_${yearMonth}_${recurringId}` (`CNT-008`).
+  /// Respeta `gasto.isExento` e inyecta `tipoDocumento` explícito (`CNT-003`).
   Future<int> applyRecurringExpenses({
     required String idEmpresa,
     required String adminUid,
     required DateTime month,
     required List<RecurringExpenseModel> gastosRecurrentes,
   }) async {
-    final batch = _db.batch();
+    if (idEmpresa.trim().isEmpty) return 0;
+    final activeExpenses = gastosRecurrentes.where((g) => g.activo).toList();
+    if (activeExpenses.isEmpty) return 0;
+
     final monthKey = "${month.year}-${month.month.toString().padLeft(2, '0')}";
-    // Fecha: primer día del mes
-    final expenseDate = DateTime(month.year, month.month, 15);
-    int count = 0;
-
-    for (final gasto in gastosRecurrentes) {
-      if (!gasto.activo) continue;
-
-      final tipoLower = gasto.tipo.toLowerCase();
-      final isExento = tipoLower == 'peaje' || tipoLower == 'seguro';
-
-      final docRef = _db.collection('gastos').doc();
-      final expense = ExpenseModel(
-        id: docRef.id,
-        idEmpresa: idEmpresa,
-        idChofer: adminUid,
-        idJornada: 'GASTO_FIJO',
-        amount: gasto.monto,
-        type: gasto.tipo,
-        date: expenseDate,
-        description: '[Gasto Fijo] ${gasto.nombre}',
-        status: 'Pagado',
-        vehicleId: gasto.vehicleId,
-        isExento: isExento,
-      );
-      batch.set(docRef, expense.toMap());
-      count++;
-    }
-
-    // Marcar mes como aplicado
+    // Fecha: primer día del mes (`CNT-008`)
+    final expenseDate = DateTime(month.year, month.month, 1);
     final configRef = _db.collection('configuraciones_empresa').doc(idEmpresa);
-    batch.update(configRef, {
-      'mesesGastosFijosAplicados': FieldValue.arrayUnion([monthKey]),
+
+    final createdCount = await _db.runTransaction<int>((tx) async {
+      // TODAS las lecturas (tx.get) antes de cualquier escritura
+      final configSnap = await tx.get(configRef);
+      final appliedMonths = ((configSnap.data()?['mesesGastosFijosAplicados'] as List?) ?? const [])
+          .map((m) => m.toString())
+          .toSet();
+
+      final docRefs = <String, DocumentReference<Map<String, dynamic>>>{};
+      final existingSnaps = <String, DocumentSnapshot<Map<String, dynamic>>>{};
+      for (final gasto in activeExpenses) {
+        final docId = recurringExpenseDocId(idEmpresa, monthKey, gasto.id);
+        final ref = _db.collection('gastos').doc(docId);
+        docRefs[gasto.id] = ref;
+        existingSnaps[gasto.id] = await tx.get(ref);
+      }
+
+      if (appliedMonths.contains(monthKey) &&
+          activeExpenses.every((g) => existingSnaps[g.id]?.exists ?? false)) {
+        return 0;
+      }
+
+      // ESCRITURAS
+      int count = 0;
+      for (final gasto in activeExpenses) {
+        final existing = existingSnaps[gasto.id];
+        if (existing != null && existing.exists) continue;
+
+        final tipoLower = gasto.tipo.trim().toLowerCase();
+        final bool effectiveIsExento =
+            tipoLower == 'peaje' || ExpenseModel.isSueldoCategory(gasto.tipo)
+                ? true
+                : gasto.isExento;
+        final String effectiveTipoDoc = tipoLower == 'peaje'
+            ? ExpenseModel.docComprobantePeaje
+            : (effectiveIsExento
+                ? ExpenseModel.docFacturaExenta
+                : ExpenseModel.docFacturaAfecta);
+
+        final docRef = docRefs[gasto.id]!;
+        final expense = ExpenseModel(
+          id: docRef.id,
+          idEmpresa: idEmpresa,
+          idChofer: adminUid,
+          idJornada: 'GASTO_FIJO',
+          amount: gasto.monto,
+          type: gasto.tipo,
+          date: expenseDate,
+          description: '[Gasto Fijo] ${gasto.nombre}',
+          status: 'Pagado',
+          vehicleId: gasto.vehicleId,
+          isExento: effectiveIsExento,
+          tipoDocumento: effectiveTipoDoc,
+        );
+        tx.set(docRef, expense.toMap());
+        count++;
+      }
+
+      if (!appliedMonths.contains(monthKey)) {
+        if (configSnap.exists) {
+          tx.update(configRef, {
+            'mesesGastosFijosAplicados': FieldValue.arrayUnion([monthKey]),
+          });
+        } else {
+          tx.set(
+            configRef,
+            {
+              'mesesGastosFijosAplicados': [monthKey],
+            },
+            SetOptions(merge: true),
+          );
+        }
+      }
+
+      return count;
     });
 
-    await batch.commit();
-    await _queueHistoricalRecalcIfNeeded(idEmpresa, expenseDate);
-    return count;
+    if (createdCount > 0) {
+      await _queueHistoricalRecalcIfNeeded(idEmpresa, expenseDate);
+    }
+    return createdCount;
   }
 
   // ─── VIÁTICOS (Admin panel) ─────────────────────────────────────────────────
@@ -1077,8 +1196,13 @@ class AdminRepository {
     DateTime? fechaIngresoTaller,
     String? tallerProveedor,
     String? numeroFactura,
+    String tipoDocumento = ExpenseModel.docFacturaAfecta,
   }) async {
     final docRef = _db.collection('gastos').doc();
+    final expenseDate = fechaResolucion ?? DateTime.now();
+    final effectiveTipoDoc = ExpenseModel.tiposDocumentoValidos.contains(tipoDocumento)
+        ? tipoDocumento
+        : ExpenseModel.docFacturaAfecta;
     final expense = ExpenseModel(
       id: docRef.id,
       idEmpresa: incidencia.idEmpresa,
@@ -1086,11 +1210,12 @@ class AdminRepository {
       idJornada: 'ReporteAdmin',
       amount: amount,
       type: 'Mantención',
-      date: fechaResolucion ?? DateTime.now(),
+      date: expenseDate,
       description: '[Taller: ${tallerProveedor ?? "General"}] ${incidencia.descripcion}',
       status: 'Pagado',
       vehicleId: incidencia.vehiclePatente,
-      isExento: false,
+      isExento: ExpenseModel.isExentoForTipoDocumento(effectiveTipoDoc),
+      tipoDocumento: effectiveTipoDoc,
     );
 
     final batch = _db.batch();
@@ -1111,6 +1236,8 @@ class AdminRepository {
 
     batch.update(_db.collection('incidencias').doc(incidencia.id), incUpdate);
     await batch.commit();
+    // CNT-008: disparador de recálculo histórico faltante en conversión de incidencia a gasto
+    await _queueHistoricalRecalcIfNeeded(incidencia.idEmpresa, expenseDate);
   }
 
   Future<void> deleteVehicle(String vehicleId) async {

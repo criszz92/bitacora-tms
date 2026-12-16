@@ -1,9 +1,11 @@
 import '../../../auth/domain/models/user_model.dart';
+import '../../../auth/presentation/providers/auth_provider.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:intl/intl.dart';
 import '../providers/admin_provider.dart';
 import '../../domain/services/cierre_mensual_service.dart';
+import '../../domain/services/tax_indicator_service.dart';
 import '../../../trips/domain/models/trip_model.dart';
 import '../../../trips/domain/models/expense_model.dart';
 import '../../../trips/domain/models/vehicle_model.dart';
@@ -26,6 +28,7 @@ class MonthlyReportsView extends ConsumerStatefulWidget {
 
 class _MonthlyReportsViewState extends ConsumerState<MonthlyReportsView> with SingleTickerProviderStateMixin {
   late TabController _tabController;
+  bool _isLockActionRunning = false;
 
   @override
   void initState() {
@@ -65,6 +68,10 @@ class _MonthlyReportsViewState extends ConsumerState<MonthlyReportsView> with Si
     final windowExpenses = windowData?.expenses ?? expenses;
     final double windowInitialRemanente = windowData?.initialRemanente ?? config.remanenteCreditoFiscalAcumulado;
     final Map<String, CierreMensualModel> windowCierres = windowData?.cierres ?? const {};
+    final cierresMap = ref.watch(cierresMensualesProvider).value ?? windowCierres;
+    final taxHealth = ref.watch(taxIndicatorsHealthProvider).value;
+    final currentMonthKey = CierreMensualService.monthKeyFromDate(selectedMonth);
+    final selectedCierre = cierresMap[currentMonthKey];
 
     final selectedVehicleId = ref.watch(selectedVehicleProvider);
     final VehicleModel? selectedVehicleObj = selectedVehicleId != null
@@ -278,6 +285,10 @@ class _MonthlyReportsViewState extends ConsumerState<MonthlyReportsView> with Si
                   _buildTabResumenYComparativa(
                     summary,
                     history3Months,
+                    selectedMonth: selectedMonth,
+                    selectedCierre: selectedCierre,
+                    config: config,
+                    taxHealth: taxHealth,
                     isVehicleFiltered: filterVehicleId != null,
                   ),
                   _buildTabRadiografiaPorUnidad(vehicleStats),
@@ -292,20 +303,325 @@ class _MonthlyReportsViewState extends ConsumerState<MonthlyReportsView> with Si
     );
   }
 
+  // ─── ACCIONES BLOQUEO / REAPERTURA CIERRE MENSUAL (CNT-008) ───
+
+  Future<void> _handleLockMonth(DateTime selectedMonth) async {
+    final user = ref.read(currentUserProfileProvider).value;
+    if (user == null || user.idEmpresa.isEmpty) return;
+    final monthKey = CierreMensualService.monthKeyFromDate(selectedMonth);
+
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        backgroundColor: ctx.palette.bgSurface,
+        title: Text(
+          'Bloquear Cierre Mensual ($monthKey)',
+          style: TextStyle(color: ctx.palette.textPrimary, fontWeight: FontWeight.bold),
+        ),
+        content: Text(
+          'Al bloquear el período $monthKey se congelarán sus cifras tributarias, remanente UTM y snapshots de nómina/tasas. Los recálculos automáticos no sobrescribirán este mes salvo reapertura auditada con motivo.',
+          style: TextStyle(color: ctx.palette.textSecondary, fontSize: 13),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: const Text('Cancelar'),
+          ),
+          ElevatedButton.icon(
+            style: ElevatedButton.styleFrom(backgroundColor: Colors.orange, foregroundColor: Colors.black),
+            onPressed: () => Navigator.pop(ctx, true),
+            icon: const Icon(Icons.lock_outline, size: 16),
+            label: const Text('Confirmar Bloqueo', style: TextStyle(fontWeight: FontWeight.bold)),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true || !mounted) return;
+
+    setState(() => _isLockActionRunning = true);
+    try {
+      await ref.read(cierreMensualServiceProvider).lockMonth(
+            idEmpresa: user.idEmpresa,
+            yearMonth: monthKey,
+            adminUid: user.uid,
+            adminNombre: user.nombre,
+          );
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text('✓ Cierre $monthKey bloqueado con snapshots históricos y registro de auditoría.'),
+            backgroundColor: Colors.green,
+          ),
+        );
+      }
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Error al bloquear cierre: $e'), backgroundColor: Colors.red),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _isLockActionRunning = false);
+    }
+  }
+
+  Future<void> _handleUnlockMonth(DateTime selectedMonth) async {
+    final user = ref.read(currentUserProfileProvider).value;
+    if (user == null || user.idEmpresa.isEmpty) return;
+    final monthKey = CierreMensualService.monthKeyFromDate(selectedMonth);
+    final motivoCtrl = TextEditingController();
+    final formKey = GlobalKey<FormState>();
+
+    final motivo = await showDialog<String>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        backgroundColor: ctx.palette.bgSurface,
+        title: Text(
+          'Reabrir Cierre Mensual ($monthKey)',
+          style: TextStyle(color: ctx.palette.textPrimary, fontWeight: FontWeight.bold),
+        ),
+        content: Form(
+          key: formKey,
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                'La reapertura quedará registrada permanentemente en la colección de auditoría.',
+                style: TextStyle(color: ctx.palette.textSecondary, fontSize: 12.5),
+              ),
+              const SizedBox(height: 12),
+              TextFormField(
+                controller: motivoCtrl,
+                maxLines: 2,
+                style: TextStyle(color: ctx.palette.textPrimary, fontSize: 13),
+                decoration: InputDecoration(
+                  labelText: 'Motivo de reapertura *',
+                  hintText: 'Ej: Rectificatoria F29 por factura recibida fuera de plazo',
+                  filled: true,
+                  fillColor: ctx.palette.bgSurfaceElevated,
+                  border: OutlineInputBorder(borderRadius: BorderRadius.circular(10)),
+                ),
+                validator: (v) {
+                  if (v == null || v.trim().length < 5) {
+                    return 'Ingresa un motivo de al menos 5 caracteres.';
+                  }
+                  return null;
+                },
+              ),
+            ],
+          ),
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Cancelar')),
+          ElevatedButton.icon(
+            style: ElevatedButton.styleFrom(backgroundColor: Colors.redAccent, foregroundColor: Colors.white),
+            onPressed: () {
+              if (!formKey.currentState!.validate()) return;
+              Navigator.pop(ctx, motivoCtrl.text.trim());
+            },
+            icon: const Icon(Icons.lock_open_rounded, size: 16),
+            label: const Text('Reabrir Mes', style: TextStyle(fontWeight: FontWeight.bold)),
+          ),
+        ],
+      ),
+    );
+    motivoCtrl.dispose();
+    if (motivo == null || motivo.length < 5 || !mounted) return;
+
+    setState(() => _isLockActionRunning = true);
+    try {
+      await ref.read(cierreMensualServiceProvider).unlockMonth(
+            idEmpresa: user.idEmpresa,
+            yearMonth: monthKey,
+            adminUid: user.uid,
+            motivo: motivo,
+            adminNombre: user.nombre,
+          );
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text('Cierre $monthKey reabierto y registrado en auditoría.'),
+            backgroundColor: Colors.orange,
+          ),
+        );
+      }
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Error al reabrir cierre: $e'), backgroundColor: Colors.red),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _isLockActionRunning = false);
+    }
+  }
+
   // ─── PESTAÑA 1: RESUMEN Y COMPARATIVA TRIMESTRAL ───
   Widget _buildTabResumenYComparativa(
     Map<String, double> summary,
     List<Map<String, dynamic>> history, {
+    required DateTime selectedMonth,
+    required CierreMensualModel? selectedCierre,
+    required CompanyConfigModel config,
+    required TaxIndicatorsHealth? taxHealth,
     bool isVehicleFiltered = false,
   }) {
     final double f29EmpresaMes = history.isNotEmpty
         ? ((history.last['f29Empresa'] as num?)?.toDouble() ?? (summary['totalF29Pagar'] ?? 0.0))
         : (summary['totalF29Pagar'] ?? 0.0);
+    final monthKey = CierreMensualService.monthKeyFromDate(selectedMonth);
+    final utmMes = selectedCierre?.utmAplicada ?? config.getUtmForMonth(monthKey);
+    final isLocked = selectedCierre?.locked == true;
+    final remAnteriorClp = selectedCierre?.remanenteAnteriorReajustadoClp ??
+        (summary['remanenteAnterior'] ?? 0.0);
+    final remAnteriorUtm = selectedCierre?.remanenteAnteriorUtm ??
+        (remAnteriorClp > 0 ? CierreMensualService.clpToUtm(remAnteriorClp, utmMes) : 0.0);
+    final nuevoRemClp = selectedCierre?.nuevoRemanenteFavor ??
+        (summary['nuevoRemanenteFavor'] ?? 0.0);
+    final nuevoRemUtm = selectedCierre?.remanenteUtm ??
+        (nuevoRemClp > 0 ? CierreMensualService.clpToUtm(nuevoRemClp, utmMes) : 0.0);
 
     return SingleChildScrollView(
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
+          if (taxHealth != null && (taxHealth.isStale || taxHealth.isFallback)) ...[
+            Container(
+              width: double.infinity,
+              margin: const EdgeInsets.only(bottom: 14),
+              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+              decoration: BoxDecoration(
+                color: Colors.amber.withValues(alpha: 0.12),
+                borderRadius: BorderRadius.circular(10),
+                border: Border.all(color: Colors.amber.withValues(alpha: 0.45)),
+              ),
+              child: Row(
+                children: [
+                  const Icon(Icons.warning_amber_rounded, color: Colors.amber, size: 18),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: Text(
+                      taxHealth.staleWarningMessage ??
+                          'Indicadores UF/UTM desactualizados o en respaldo — verificar antes de cerrar/declarar F29.',
+                      style: const TextStyle(color: Colors.amber, fontSize: 12, fontWeight: FontWeight.w600),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ],
+
+          // Panel de Estado de Cierre Mensual + Remanente UTM (CNT-007, CNT-008)
+          Container(
+            width: double.infinity,
+            margin: const EdgeInsets.only(bottom: 18),
+            padding: const EdgeInsets.all(16),
+            decoration: BoxDecoration(
+              color: context.palette.bgSurface,
+              borderRadius: BorderRadius.circular(14),
+              border: Border.all(
+                color: isLocked
+                    ? Colors.green.withValues(alpha: 0.5)
+                    : context.palette.borderSubtle,
+              ),
+            ),
+            child: Wrap(
+              spacing: 16,
+              runSpacing: 12,
+              alignment: WrapAlignment.spaceBetween,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              children: [
+                Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                      decoration: BoxDecoration(
+                        color: isLocked
+                            ? Colors.green.withValues(alpha: 0.15)
+                            : Colors.amber.withValues(alpha: 0.15),
+                        borderRadius: BorderRadius.circular(8),
+                        border: Border.all(
+                          color: isLocked ? Colors.greenAccent : Colors.amber,
+                        ),
+                      ),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Icon(
+                            isLocked ? Icons.lock : Icons.lock_open_rounded,
+                            size: 15,
+                            color: isLocked ? Colors.greenAccent : Colors.amber,
+                          ),
+                          const SizedBox(width: 6),
+                          Text(
+                            isLocked ? 'Cierre $monthKey: BLOQUEADO' : 'Cierre $monthKey: ABIERTO',
+                            style: TextStyle(
+                              color: isLocked ? Colors.greenAccent : Colors.amber,
+                              fontWeight: FontWeight.bold,
+                              fontSize: 12,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                    const SizedBox(width: 14),
+                    Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          'Remanente UTM (Art. 27 D.L. 825 · UTM ${_fmt(utmMes)})',
+                          style: TextStyle(
+                            color: context.palette.textPrimary,
+                            fontWeight: FontWeight.bold,
+                            fontSize: 12,
+                          ),
+                        ),
+                        const SizedBox(height: 2),
+                        Text(
+                          'Anterior: ${remAnteriorUtm.toStringAsFixed(2)} UTM (${_fmt(remAnteriorClp)})  ·  Mes siguiente: ${nuevoRemUtm.toStringAsFixed(2)} UTM (${_fmt(nuevoRemClp)})',
+                          style: TextStyle(color: context.palette.textSecondary, fontSize: 11.5),
+                        ),
+                        if (selectedCierre?.remanenteSinReajusteUtm == true)
+                          const Text(
+                            '⚠ Cierre previo legacy sin remanenteUtm (arrastre CLP sin reajuste UTM).',
+                            style: TextStyle(color: Colors.amber, fontSize: 11, fontWeight: FontWeight.w600),
+                          ),
+                      ],
+                    ),
+                  ],
+                ),
+                Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    if (isLocked)
+                      OutlinedButton.icon(
+                        style: OutlinedButton.styleFrom(
+                          foregroundColor: Colors.redAccent,
+                          side: const BorderSide(color: Colors.redAccent),
+                        ),
+                        onPressed: _isLockActionRunning ? null : () => _handleUnlockMonth(selectedMonth),
+                        icon: const Icon(Icons.lock_open_rounded, size: 16),
+                        label: const Text('Reabrir Mes (Auditado)', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 12)),
+                      )
+                    else
+                      ElevatedButton.icon(
+                        style: ElevatedButton.styleFrom(
+                          backgroundColor: Colors.orange,
+                          foregroundColor: Colors.black,
+                        ),
+                        onPressed: _isLockActionRunning ? null : () => _handleLockMonth(selectedMonth),
+                        icon: _isLockActionRunning
+                            ? const SizedBox(width: 14, height: 14, child: CircularProgressIndicator(strokeWidth: 2, color: Colors.black))
+                            : const Icon(Icons.lock_outline, size: 16),
+                        label: const Text('Bloquear Mes', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 12)),
+                      ),
+                  ],
+                ),
+              ],
+            ),
+          ),
           // Tarjetas Clave de Operación
           Row(
             children: [
@@ -687,7 +1003,9 @@ class _MonthlyReportsViewState extends ConsumerState<MonthlyReportsView> with Si
       months.add(DateTime(currentMonth.year, currentMonth.month - i, 1));
     }
 
-    double remanenteArrastre = initialRemanente ?? config.remanenteCreditoFiscalAcumulado;
+    double remanenteArrastreClp = initialRemanente ?? config.remanenteCreditoFiscalAcumulado;
+    double? remanenteArrastreUtm;
+    bool isFirstInWindow = true;
 
     return months.map((m) {
       final mKey = "${m.year}-${m.month.toString().padLeft(2, '0')}";
@@ -697,8 +1015,15 @@ class _MonthlyReportsViewState extends ConsumerState<MonthlyReportsView> with Si
       final mCompanyTrips = windowTrips.where((t) => t.startDate.isAfter(mStart.subtract(const Duration(seconds: 1))) && t.startDate.isBefore(mEnd)).toList();
       final mCompanyExpenses = windowExpenses.where((e) => e.date.isAfter(mStart.subtract(const Duration(seconds: 1))) && e.date.isBefore(mEnd)).toList();
 
-      final mUtm = config.utmHistory[mKey] ?? config.valorUTM;
+      final mUtm = config.getUtmForMonth(mKey);
       final mDiesel = config.dieselHistory[mKey] ?? config.precioDieselNeto;
+
+      final double monthRemanentePrevio = isFirstInWindow
+          ? remanenteArrastreClp
+          : (remanenteArrastreUtm != null
+              ? CierreMensualService.utmToClp(remanenteArrastreUtm!, mUtm)
+              : remanenteArrastreClp);
+      isFirstInWindow = false;
 
       final cierre = cierres[mKey];
       final Map<String, double> companySummary;
@@ -714,6 +1039,8 @@ class _MonthlyReportsViewState extends ConsumerState<MonthlyReportsView> with Si
           'flujoCajaSinIva': cierre.flujoCajaSinIva,
           'nuevoRemanenteFavor': cierre.nuevoRemanenteFavor,
         };
+        remanenteArrastreClp = cierre.nuevoRemanenteFavor;
+        remanenteArrastreUtm = cierre.remanenteUtm;
       } else {
         companySummary = ChileanFinancialCalculator.calculateCompanySummary(
           allDrivers: drivers,
@@ -723,12 +1050,16 @@ class _MonthlyReportsViewState extends ConsumerState<MonthlyReportsView> with Si
           vehicles: vehicles,
           customUtmValue: mUtm,
           customDieselValue: mDiesel,
-          customRemanenteAnterior: remanenteArrastre,
+          customRemanenteAnterior: monthRemanentePrevio,
+          periodDate: mStart,
         );
+        final nuevoRem = companySummary['nuevoRemanenteFavor'] ?? 0.0;
+        remanenteArrastreClp = nuevoRem;
+        remanenteArrastreUtm =
+            nuevoRem > 0 ? CierreMensualService.clpToUtm(nuevoRem, mUtm) : 0.0;
       }
 
-      final double remanentePrevioMes = remanenteArrastre;
-      remanenteArrastre = companySummary['nuevoRemanenteFavor'] ?? 0.0;
+      final double remanentePrevioMes = monthRemanentePrevio;
 
       final VehicleModel? selectedVehicleObj = selectedVehicleId != null
           ? TmsBackbone.findVehicle(selectedVehicleId, vehicles)

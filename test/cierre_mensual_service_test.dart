@@ -90,11 +90,14 @@ void main() {
 
       final cierres = await service.getCierresMap(empId);
       expect(cierres.keys.toSet(), equals({'2026-09', '2026-10', '2026-11'}));
+      // Art. 27 D.L. 825 (CNT-007): el remanente se convierte a UTM (2 dec.) y se reajusta al mes siguiente
       expect(cierres['2026-09']!.remanenteAnterior, closeTo(500000.0, 0.01));
       expect(cierres['2026-09']!.nuevoRemanenteFavor, closeTo(310000.0, 0.01));
-      expect(cierres['2026-10']!.remanenteAnterior, closeTo(310000.0, 0.01));
-      expect(cierres['2026-10']!.nuevoRemanenteFavor, closeTo(120000.0, 0.01));
-      expect(cierres['2026-11']!.remanenteAnterior, closeTo(120000.0, 0.01));
+      expect(cierres['2026-09']!.remanenteUtm, closeTo(4.70, 0.001)); // 310.000 / 66.000 = 4.70 UTM
+      expect(cierres['2026-10']!.remanenteAnterior, closeTo(310200.0, 0.01)); // 4.70 * 66.000
+      expect(cierres['2026-10']!.nuevoRemanenteFavor, closeTo(120200.0, 0.01));
+      expect(cierres['2026-10']!.remanenteUtm, closeTo(1.82, 0.001)); // 120.200 / 66.000 = 1.82 UTM
+      expect(cierres['2026-11']!.remanenteAnterior, closeTo(120120.0, 0.01)); // 1.82 * 66.000
       expect(cierres['2026-11']!.nuevoRemanenteFavor, closeTo(0.0, 0.01));
     });
 
@@ -117,12 +120,14 @@ void main() {
       await service.processPendingRecalculation(empId);
 
       final cierres = await service.getCierresMap(empId);
-      // Septiembre intacto (600.000 - 190.000 = 410.000)
+      // Septiembre intacto (600.000 - 190.000 = 410.000 -> 6.21 UTM)
       expect(cierres['2026-09']!.nuevoRemanenteFavor, closeTo(410000.0, 0.01));
-      // Octubre recalculado: 410.000 - 380.000 = 30.000
-      expect(cierres['2026-10']!.nuevoRemanenteFavor, closeTo(30000.0, 0.01));
-      // Noviembre recalculado en cascada: remanenteAnterior ahora es 30.000 (antes era 220.000)
-      expect(cierres['2026-11']!.remanenteAnterior, closeTo(30000.0, 0.01));
+      expect(cierres['2026-09']!.remanenteUtm, closeTo(6.21, 0.001));
+      // Octubre recalculado con remanente reajustado (6.21 * 66.000 = 409.860 - 380.000 = 29.860 -> 0.45 UTM)
+      expect(cierres['2026-10']!.nuevoRemanenteFavor, closeTo(29860.0, 0.01));
+      expect(cierres['2026-10']!.remanenteUtm, closeTo(0.45, 0.001));
+      // Noviembre recalculado en cascada: 0.45 * 66.000 = 29.700
+      expect(cierres['2026-11']!.remanenteAnterior, closeTo(29700.0, 0.01));
     });
 
     test('(c) idempotencia al ejecutar bootstrapping dos veces', () async {
@@ -171,13 +176,15 @@ void main() {
       await service.processPendingRecalculation(empId);
 
       final cierres = await service.getCierresMap(empId);
-      // Sep: 100.000 + 190.000 - 190.000 = 100.000 nuevoRemanenteFavor
+      // Sep: 100.000 + 190.000 - 190.000 = 100.000 nuevoRemanenteFavor -> 1.52 UTM
       expect(cierres['2026-09']!.nuevoRemanenteFavor, closeTo(100000.0, 0.01));
-      // Oct: remAnt = 100.000, IVA deb = 95.000 -> nuevoRem = 5.000
-      expect(cierres['2026-10']!.remanenteAnterior, closeTo(100000.0, 0.01));
-      expect(cierres['2026-10']!.nuevoRemanenteFavor, closeTo(5000.0, 0.01));
-      // Nov (último mes cerrado previo a Dic): remAnt = 5.000, IVA deb = 95.000 -> nuevoRem = 0
-      expect(cierres['2026-11']!.remanenteAnterior, closeTo(5000.0, 0.01));
+      expect(cierres['2026-09']!.remanenteUtm, closeTo(1.52, 0.001));
+      // Oct: remAnt = 1.52 * 66.000 = 100.320, IVA deb = 95.000 -> nuevoRem = 5.320 -> 0.08 UTM
+      expect(cierres['2026-10']!.remanenteAnterior, closeTo(100320.0, 0.01));
+      expect(cierres['2026-10']!.nuevoRemanenteFavor, closeTo(5320.0, 0.01));
+      expect(cierres['2026-10']!.remanenteUtm, closeTo(0.08, 0.001));
+      // Nov (último mes cerrado previo a Dic): remAnt = 0.08 * 66.000 = 5.280, IVA deb = 95.000 -> nuevoRem = 0
+      expect(cierres['2026-11']!.remanenteAnterior, closeTo(5280.0, 0.01));
       expect(cierres['2026-11']!.nuevoRemanenteFavor, closeTo(0.0, 0.01));
       // Lock limpiado al terminar y sin meses huérfanos
       expect(cierres.keys.toSet(), equals({'2026-09', '2026-10', '2026-11'}));

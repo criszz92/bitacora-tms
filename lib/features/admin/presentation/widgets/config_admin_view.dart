@@ -7,12 +7,16 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../providers/admin_provider.dart';
 import '../../domain/models/company_config_model.dart';
 import '../../domain/models/recurring_expense_model.dart';
+import '../../domain/services/cierre_mensual_service.dart';
 import '../../../auth/presentation/providers/auth_provider.dart';
+import '../../../trips/domain/models/expense_model.dart';
 import '../../../trips/domain/models/vehicle_model.dart';
 import 'csv_importer_dialog.dart';
 import 'commission_rule_banner.dart';
+import '../../../../core/models/fiscal_parameters_model.dart';
 import '../../../../core/services/app_update_service.dart';
 import '../../../../core/utils/number_utils.dart';
+import '../../../../core/utils/rut_validator.dart';
 import 'package:bitacora/core/theme/app_theme.dart';
 
 class ConfigAdminView extends ConsumerStatefulWidget {
@@ -81,6 +85,9 @@ class _ConfigAdminViewState extends ConsumerState<ConfigAdminView> {
 
   List<Map<String, dynamic>> _maintenanceRules = [];
   List<RecurringExpenseModel> _recurringExpenses = [];
+  FiscalParametersCatalog _fiscalCatalog = FiscalParametersCatalog.defaultSeed();
+  String? _selectedLey19764TramoId;
+  bool _ley19764TramoConfigurado = false;
 
   String? _loadedConfigId;
 
@@ -107,7 +114,16 @@ class _ConfigAdminViewState extends ConsumerState<ConfigAdminView> {
     _ppmCtrl.text = config.tasaPPM.toStringAsFixed(1);
     _remanenteCtrl.text = config.remanenteCreditoFiscalAcumulado.toStringAsFixed(0);
     _periodoInicioRemanenteCtrl.text = config.periodoInicioRemanente ?? '';
-    _recuperacionIepdCtrl.text = config.porcentajeRecuperacionIepd.toStringAsFixed(0);
+    _fiscalCatalog = config.effectiveFiscalCatalog;
+    _ley19764TramoConfigurado = config.ley19764TramoConfigurado;
+    final nowDate = DateTime.now();
+    _selectedLey19764TramoId = config.parametrosFiscales?.selectedLey19764TramoId ??
+        (config.ley19764TramoConfigurado
+            ? _fiscalCatalog.findBracketIdByPercentage(config.porcentajeRecuperacionIepd, nowDate)
+            : null);
+    _recuperacionIepdCtrl.text = config.ley19764TramoConfigurado
+        ? config.resolveLey19764Percentage(nowDate).toString()
+        : '';
     _razonSocialCtrl.text = config.emisorRazonSocial;
     _rutCtrl.text = config.emisorRut;
     _giroCtrl.text = config.emisorGiro;
@@ -206,6 +222,33 @@ class _ConfigAdminViewState extends ConsumerState<ConfigAdminView> {
       final currentConfig = ref.read(companyConfigProvider).value;
 
       final rawAnchor = _periodoInicioRemanenteCtrl.text.trim();
+      if (rawAnchor.isNotEmpty && !CierreMensualService.isValidMonthKey(rawAnchor)) {
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(
+              content: Text('Mes-Ancla Remanente inválido. Usa el formato YYYY-MM (ej: 2026-10) o déjalo vacío.'),
+              backgroundColor: Colors.red,
+            ),
+          );
+        }
+        return;
+      }
+
+      // CNT-031: Validar RUT Módulo 11 antes de persistir
+      final rutError = RutValidator.validateField(_rutCtrl.text, required: false);
+      if (rutError != null) {
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(content: Text('RUT Empresa: $rutError'), backgroundColor: Colors.red),
+          );
+        }
+        return;
+      }
+      final formattedRut = _rutCtrl.text.trim().isEmpty
+          ? ''
+          : RutValidator.format(_rutCtrl.text);
+      _rutCtrl.text = formattedRut;
+
       final rawComision = _comisionCtrl.text.trim();
       final double parsedComision;
       if (rawComision.isEmpty) {
@@ -226,22 +269,33 @@ class _ConfigAdminViewState extends ConsumerState<ConfigAdminView> {
         parsedComision = comVal;
       }
 
+      final updatedCatalog = _fiscalCatalog.copyWith(
+        selectedLey19764TramoId: _selectedLey19764TramoId,
+        clearSelectedLey19764TramoId: _selectedLey19764TramoId == null,
+      );
+      final selectedBracket = updatedCatalog.resolveSelectedBracket(DateTime.now());
+      final double? resolvedIepdPct = selectedBracket != null
+          ? selectedBracket.porcentajeRecuperacion
+          : (_ley19764TramoConfigurado
+              ? NumberUtils.parseClDecimal(_recuperacionIepdCtrl.text)
+              : null);
+
       final newConfig = CompanyConfigModel(
         idEmpresa: user.idEmpresa,
         sueldoMinimo: NumberUtils.parseClpInt(_sueldoMinimoCtrl.text)?.toDouble() ??
-            (currentConfig?.sueldoMinimo ?? 539000),
+            (currentConfig?.sueldoMinimo ?? CompanyConfigModel.defaultSeedSueldoMinimo),
         umbralKilometrosViatico: NumberUtils.parseClDecimal(_umbralKmCtrl.text) ??
             (currentConfig?.umbralKilometrosViatico ?? 100),
         tasaSIS: NumberUtils.parseClDecimal(_tasaSISCtrl.text) ??
-            (currentConfig?.tasaSIS ?? 1.49),
+            (currentConfig?.tasaSIS ?? CompanyConfigModel.defaultSeedTasaSis),
         tasaMutual: NumberUtils.parseClDecimal(_tasaMutualCtrl.text) ??
-            (currentConfig?.tasaMutual ?? 0.90),
+            (currentConfig?.tasaMutual ?? CompanyConfigModel.defaultSeedTasaMutual),
         porcentajeComision: parsedComision,
         tipoViatico: _tipoViatico,
         valorUTM: NumberUtils.parseClpInt(_utmCtrl.text)?.toDouble() ??
-            (currentConfig?.valorUTM ?? 65000),
+            (currentConfig?.valorUTM ?? CompanyConfigModel.defaultSeedValorUtm),
         precioDieselNeto: NumberUtils.parseClDecimal(_dieselNetoCtrl.text) ??
-            (currentConfig?.precioDieselNeto ?? 800),
+            (currentConfig?.precioDieselNeto ?? CompanyConfigModel.defaultSeedPrecioDieselNeto),
         diasLaboralesMes: NumberUtils.parseClpInt(_diasLaboralesCtrl.text) ??
             (currentConfig?.diasLaboralesMes ?? 22),
         margenObjetivoCotizacion: NumberUtils.parseClDecimal(_margenObjetivoCtrl.text) ??
@@ -250,10 +304,12 @@ class _ConfigAdminViewState extends ConsumerState<ConfigAdminView> {
             (currentConfig?.tasaPPM ?? 1.5),
         remanenteCreditoFiscalAcumulado:
             NumberUtils.parseClpInt(_remanenteCtrl.text)?.toDouble() ?? 0.0,
-        periodoInicioRemanente: rawAnchor.isNotEmpty ? rawAnchor : currentConfig?.periodoInicioRemanente,
+        // CNT-007: permitir borrar periodoInicioRemanente al dejar vacío el campo
+        periodoInicioRemanente: rawAnchor.isNotEmpty ? rawAnchor : null,
         cierresMigrados: currentConfig?.cierresMigrados ?? false,
-        porcentajeRecuperacionIepd: NumberUtils.parseClDecimal(_recuperacionIepdCtrl.text) ??
-            (currentConfig?.porcentajeRecuperacionIepd ?? 80.0),
+        porcentajeRecuperacionIepd: resolvedIepdPct,
+        ley19764TramoConfigurado: selectedBracket != null || resolvedIepdPct != null,
+        parametrosFiscales: updatedCatalog,
         maintenanceRules: _maintenanceRules,
         gastosRecurrentes: _recurringExpenses,
         mesesGastosFijosAplicados: currentConfig?.mesesGastosFijosAplicados ?? [],
@@ -264,7 +320,7 @@ class _ConfigAdminViewState extends ConsumerState<ConfigAdminView> {
           'exigirArt25BisEstricto': _exigirArt25BisEstricto,
         },
         emisorRazonSocial: _razonSocialCtrl.text.trim(),
-        emisorRut: _rutCtrl.text.trim(),
+        emisorRut: formattedRut,
         emisorGiro: _giroCtrl.text.trim(),
         emisorDireccion: _direccionCtrl.text.trim(),
         emisorTelefono: _telefonoCtrl.text.trim(),
@@ -273,6 +329,29 @@ class _ConfigAdminViewState extends ConsumerState<ConfigAdminView> {
       );
 
       await ref.read(adminRepositoryProvider).updateCompanyConfig(newConfig);
+
+      // CNT-008: Si cambiaron parámetros tributarios/laborales, encolar recálculo de meses abiertos
+      // (meses bloqueados con `locked: true` jamás son sobrescritos).
+      final bool fiscalOrPayrollChanged = currentConfig != null &&
+          (currentConfig.sueldoMinimo != newConfig.sueldoMinimo ||
+              currentConfig.tasaSIS != newConfig.tasaSIS ||
+              currentConfig.tasaMutual != newConfig.tasaMutual ||
+              currentConfig.porcentajeComision != newConfig.porcentajeComision ||
+              currentConfig.tasaPPM != newConfig.tasaPPM ||
+              currentConfig.porcentajeRecuperacionIepd != newConfig.porcentajeRecuperacionIepd ||
+              currentConfig.valorUTM != newConfig.valorUTM ||
+              currentConfig.remanenteCreditoFiscalAcumulado != newConfig.remanenteCreditoFiscalAcumulado ||
+              currentConfig.periodoInicioRemanente != newConfig.periodoInicioRemanente ||
+              currentConfig.parametrosFiscales != newConfig.parametrosFiscales);
+      if (fiscalOrPayrollChanged) {
+        final recalcFrom = CierreMensualService.isValidMonthKey(newConfig.periodoInicioRemanente)
+            ? CierreMensualService.parseMonthKey(newConfig.periodoInicioRemanente!)
+            : DateTime(DateTime.now().year, DateTime.now().month - 1, 1);
+        await ref.read(cierreMensualServiceProvider).queueRecalculation(
+              user.idEmpresa,
+              recalcFrom,
+            );
+      }
       
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
@@ -345,103 +424,258 @@ class _ConfigAdminViewState extends ConsumerState<ConfigAdminView> {
     final nameCtrl = TextEditingController();
     final montoCtrl = TextEditingController();
     String tipo = 'Seguro';
+    // CNT-003: 'Seguro' es afecto a IVA 19% por defecto; Peaje/Arriendo/Sueldo son exentos.
+    bool isExento = RecurringExpenseModel.defaultIsExentoForType(tipo);
     String? selectedVehicle;
 
     showDialog(
       context: context,
       builder: (ctx) => StatefulBuilder(
-        builder: (context, setDialogState) => AlertDialog(
-          backgroundColor: context.palette.bgSurfaceElevated,
-          title: Text('Nuevo Gasto Fijo Mensual', style: TextStyle(color: context.palette.textPrimary)),
-          content: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              _buildTextField(nameCtrl, 'Nombre descriptivo', 'Ej: GPS ModoGPS, Seguro Carga'),
-              SizedBox(height: 12),
-              Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
+        builder: (context, setDialogState) {
+          final bool lockedExento =
+              tipo.toLowerCase() == 'peaje' || ExpenseModel.isSueldoCategory(tipo);
+          return AlertDialog(
+            backgroundColor: context.palette.bgSurfaceElevated,
+            title: Text('Nuevo Gasto Fijo Mensual', style: TextStyle(color: context.palette.textPrimary)),
+            content: SingleChildScrollView(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
                 children: [
-                  Text('Tipo de Gasto', style: TextStyle(color: Colors.grey, fontSize: 12)),
-                  SizedBox(height: 8),
-                  Container(
-                    padding: EdgeInsets.symmetric(horizontal: 16),
-                    decoration: BoxDecoration(color: Colors.black26, borderRadius: BorderRadius.circular(8)),
-                    child: DropdownButtonHideUnderline(
-                      child: DropdownButton<String>(
-                        value: tipo,
-                        isExpanded: true,
-                        dropdownColor: const Color(0xFF2A2A2A),
-                        style: TextStyle(color: context.palette.textPrimary, fontSize: 14),
-                        items: ['Seguro', 'GPS', 'Arriendo', 'Leasing', 'Combustible', 'Peaje', 'Mantención', 'Sueldo', 'Otros']
-                            .map((t) => DropdownMenuItem(value: t, child: Text(t)))
-                            .toList(),
-                        onChanged: (val) => setDialogState(() => tipo = val!),
+                  _buildTextField(nameCtrl, 'Nombre descriptivo', 'Ej: GPS ModoGPS, Seguro Carga'),
+                  const SizedBox(height: 12),
+                  Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      const Text('Tipo de Gasto', style: TextStyle(color: Colors.grey, fontSize: 12)),
+                      const SizedBox(height: 8),
+                      Container(
+                        padding: const EdgeInsets.symmetric(horizontal: 16),
+                        decoration: BoxDecoration(color: Colors.black26, borderRadius: BorderRadius.circular(8)),
+                        child: DropdownButtonHideUnderline(
+                          child: DropdownButton<String>(
+                            value: tipo,
+                            isExpanded: true,
+                            dropdownColor: const Color(0xFF2A2A2A),
+                            style: TextStyle(color: context.palette.textPrimary, fontSize: 14),
+                            items: ['Seguro', 'GPS', 'Arriendo', 'Leasing', 'Combustible', 'Peaje', 'Mantención', 'Sueldo', 'Otros']
+                                .map((t) => DropdownMenuItem(value: t, child: Text(t)))
+                                .toList(),
+                            onChanged: (val) => setDialogState(() {
+                              tipo = val!;
+                              isExento = RecurringExpenseModel.defaultIsExentoForType(tipo);
+                            }),
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 12),
+                  SwitchListTile(
+                    contentPadding: EdgeInsets.zero,
+                    title: Text(
+                      isExento ? 'Exento de IVA (0% crédito fiscal)' : 'Afecto a IVA 19% (Factura Afecta)',
+                      style: TextStyle(
+                        color: isExento ? Colors.amber : Colors.greenAccent,
+                        fontSize: 13,
+                        fontWeight: FontWeight.bold,
                       ),
                     ),
+                    subtitle: Text(
+                      lockedExento
+                          ? 'Por normativa SII, Peajes y Sueldos jamás generan crédito fiscal IVA.'
+                          : (isExento
+                              ? 'Se registrará como FACTURA_EXENTA (ej. arriendo sin amoblar).'
+                              : 'Se registrará como FACTURA_AFECTA (ej. seguros de flota/carga, GPS, leasing).'),
+                      style: TextStyle(color: context.palette.textMuted, fontSize: 11),
+                    ),
+                    value: isExento,
+                    onChanged: lockedExento ? null : (val) => setDialogState(() => isExento = val),
+                  ),
+                  const SizedBox(height: 12),
+                  _buildTextField(montoCtrl, 'Monto Mensual (\$)', 'Ej: 150000'),
+                  const SizedBox(height: 12),
+                  Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      const Text('Vehículo (opcional)', style: TextStyle(color: Colors.grey, fontSize: 12)),
+                      const SizedBox(height: 8),
+                      Container(
+                        padding: const EdgeInsets.symmetric(horizontal: 16),
+                        decoration: BoxDecoration(color: Colors.black26, borderRadius: BorderRadius.circular(8)),
+                        child: DropdownButtonHideUnderline(
+                          child: DropdownButton<String?>(
+                            value: selectedVehicle,
+                            isExpanded: true,
+                            dropdownColor: const Color(0xFF2A2A2A),
+                            style: TextStyle(color: context.palette.textPrimary, fontSize: 14),
+                            hint: Text('General (toda la empresa)', style: TextStyle(color: context.palette.textMuted)),
+                            items: [
+                              DropdownMenuItem(value: null, child: Text('General (toda la empresa)', style: TextStyle(color: context.palette.textSecondary))),
+                              ...vehicles.map((v) => DropdownMenuItem(value: v.id, child: Text(v.patente))),
+                            ],
+                            onChanged: (val) => setDialogState(() => selectedVehicle = val),
+                          ),
+                        ),
+                      ),
+                    ],
                   ),
                 ],
               ),
-              SizedBox(height: 12),
-              _buildTextField(montoCtrl, 'Monto Mensual (\$)', 'Ej: 150000'),
-              SizedBox(height: 12),
-              Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text('Vehículo (opcional)', style: TextStyle(color: Colors.grey, fontSize: 12)),
-                  SizedBox(height: 8),
-                  Container(
-                    padding: EdgeInsets.symmetric(horizontal: 16),
-                    decoration: BoxDecoration(color: Colors.black26, borderRadius: BorderRadius.circular(8)),
-                    child: DropdownButtonHideUnderline(
-                      child: DropdownButton<String?>(
-                        value: selectedVehicle,
-                        isExpanded: true,
-                        dropdownColor: const Color(0xFF2A2A2A),
-                        style: TextStyle(color: context.palette.textPrimary, fontSize: 14),
-                        hint: Text('General (toda la empresa)', style: TextStyle(color: context.palette.textMuted)),
-                        items: [
-                          DropdownMenuItem(value: null, child: Text('General (toda la empresa)', style: TextStyle(color: context.palette.textSecondary))),
-                          ...vehicles.map((v) => DropdownMenuItem(value: v.id, child: Text(v.patente))),
-                        ],
-                        onChanged: (val) => setDialogState(() => selectedVehicle = val),
-                      ),
-                    ),
-                  ),
-                ],
+            ),
+            actions: [
+              TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Cancelar', style: TextStyle(color: Colors.grey))),
+              ElevatedButton(
+                style: ElevatedButton.styleFrom(backgroundColor: Colors.orange, foregroundColor: Colors.black),
+                onPressed: () {
+                  final name = nameCtrl.text.trim();
+                  final monto = NumberUtils.parseClpInt(montoCtrl.text)?.toDouble() ?? 0.0;
+                  
+                  if (name.isNotEmpty && monto > 0) {
+                    setState(() {
+                      _recurringExpenses.add(RecurringExpenseModel(
+                        id: DateTime.now().millisecondsSinceEpoch.toString(),
+                        nombre: name,
+                        tipo: tipo,
+                        monto: monto,
+                        vehicleId: selectedVehicle,
+                        activo: true,
+                        isExento: lockedExento ? true : isExento,
+                      ));
+                    });
+                    Navigator.pop(ctx);
+                  }
+                },
+                child: const Text('Agregar', style: TextStyle(fontWeight: FontWeight.bold)),
               ),
             ],
-          ),
-          actions: [
-            TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Cancelar', style: TextStyle(color: Colors.grey))),
-            ElevatedButton(
-              style: ElevatedButton.styleFrom(backgroundColor: Colors.orange, foregroundColor: Colors.black),
-              onPressed: () {
-                final name = nameCtrl.text.trim();
-                final monto = NumberUtils.parseClpInt(montoCtrl.text)?.toDouble() ?? 0.0;
-                
-                if (name.isNotEmpty && monto > 0) {
-                  setState(() {
-                    _recurringExpenses.add(RecurringExpenseModel(
-                      id: DateTime.now().millisecondsSinceEpoch.toString(),
-                      nombre: name,
-                      tipo: tipo,
-                      monto: monto,
-                      vehicleId: selectedVehicle,
-                      activo: true,
-                    ));
-                  });
-                  Navigator.pop(ctx);
-                }
-              },
-              child: const Text('Agregar', style: TextStyle(fontWeight: FontWeight.bold)),
-            ),
-          ],
-        ),
+          );
+        },
       ),
     ).whenComplete(() {
       nameCtrl.dispose();
       montoCtrl.dispose();
     });
+  }
+
+  void _editFiscalParameterSet(int index) {
+    final existing = _fiscalCatalog.vigencias[index];
+    final ivaCtrl = TextEditingController(text: (existing.ivaRate * 100).toStringAsFixed(1));
+    final ppmCtrl = TextEditingController(text: existing.ppmDefaultRate.toStringAsFixed(2));
+    final iepdBaseCtrl = TextEditingController(text: existing.iepdBaseUtmPorM3.toStringAsFixed(2));
+    final immCtrl = TextEditingController(text: existing.immClp.toStringAsFixed(0));
+    final gratCtrl = TextEditingController(text: existing.gratificacionTopeMeses.toStringAsFixed(2));
+    final sisCtrl = TextEditingController(text: existing.sisRate.toStringAsFixed(2));
+    final mutualCtrl = TextEditingController(text: existing.mutualBaseRate.toStringAsFixed(2));
+    final notaCtrl = TextEditingController(text: existing.notaVerificacion);
+
+    showDialog(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        backgroundColor: context.palette.bgSurfaceElevated,
+        title: Text(
+          'Editar Vigencia ${existing.vigenciaDesdeKey}',
+          style: TextStyle(color: context.palette.textPrimary, fontWeight: FontWeight.bold),
+        ),
+        content: SizedBox(
+          width: 480,
+          child: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                _buildFiscalVerificationBanner(),
+                const SizedBox(height: 12),
+                Row(
+                  children: [
+                    Expanded(child: _buildTextField(ivaCtrl, 'Tasa IVA (%)', '19.0')),
+                    const SizedBox(width: 10),
+                    Expanded(child: _buildTextField(ppmCtrl, 'PPM Base (%)', '1.5')),
+                  ],
+                ),
+                const SizedBox(height: 10),
+                Row(
+                  children: [
+                    Expanded(child: _buildTextField(iepdBaseCtrl, 'IEPD Base (UTM/m³)', '1.5')),
+                    const SizedBox(width: 10),
+                    Expanded(child: _buildTextField(immCtrl, 'IMM (CLP)', '553553')),
+                  ],
+                ),
+                const SizedBox(height: 10),
+                Row(
+                  children: [
+                    Expanded(child: _buildTextField(gratCtrl, 'Tope Grat. (IMM)', '4.75')),
+                    const SizedBox(width: 10),
+                    Expanded(child: _buildTextField(sisCtrl, 'Tasa SIS / Reforma (%)', '3.5')),
+                    const SizedBox(width: 10),
+                    Expanded(child: _buildTextField(mutualCtrl, 'Tasa Mutual (%)', '3.48')),
+                  ],
+                ),
+                const SizedBox(height: 10),
+                _buildTextField(notaCtrl, 'Nota / Respaldo Normativo', kFiscalVerificationTag),
+              ],
+            ),
+          ),
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Cancelar', style: TextStyle(color: Colors.grey))),
+          ElevatedButton(
+            style: ElevatedButton.styleFrom(backgroundColor: Colors.orange, foregroundColor: Colors.black),
+            onPressed: () {
+              final nextIvaPct = NumberUtils.parseClDecimal(ivaCtrl.text) ?? (existing.ivaRate * 100);
+              final nextVigencias = List<FiscalParameterSet>.from(_fiscalCatalog.vigencias);
+              nextVigencias[index] = existing.copyWith(
+                ivaRate: (nextIvaPct / 100.0).clamp(0.0, 1.0),
+                ppmDefaultRate: NumberUtils.parseClDecimal(ppmCtrl.text) ?? existing.ppmDefaultRate,
+                iepdBaseUtmPorM3: NumberUtils.parseClDecimal(iepdBaseCtrl.text) ?? existing.iepdBaseUtmPorM3,
+                immClp: NumberUtils.parseClpInt(immCtrl.text)?.toDouble() ?? existing.immClp,
+                gratificacionTopeMeses: NumberUtils.parseClDecimal(gratCtrl.text) ?? existing.gratificacionTopeMeses,
+                sisRate: NumberUtils.parseClDecimal(sisCtrl.text) ?? existing.sisRate,
+                mutualBaseRate: NumberUtils.parseClDecimal(mutualCtrl.text) ?? existing.mutualBaseRate,
+                notaVerificacion: notaCtrl.text.trim().isNotEmpty ? notaCtrl.text.trim() : kFiscalVerificationTag,
+              );
+              setState(() {
+                _fiscalCatalog = _fiscalCatalog.copyWith(vigencias: nextVigencias);
+              });
+              Navigator.pop(ctx);
+            },
+            child: const Text('Aplicar', style: TextStyle(fontWeight: FontWeight.bold)),
+          ),
+        ],
+      ),
+    ).whenComplete(() {
+      ivaCtrl.dispose();
+      ppmCtrl.dispose();
+      iepdBaseCtrl.dispose();
+      immCtrl.dispose();
+      gratCtrl.dispose();
+      sisCtrl.dispose();
+      mutualCtrl.dispose();
+      notaCtrl.dispose();
+    });
+  }
+
+  Widget _buildFiscalVerificationBanner() {
+    return Container(
+      width: double.infinity,
+      padding: const EdgeInsets.all(12),
+      decoration: BoxDecoration(
+        color: Colors.amber.withValues(alpha: 0.12),
+        borderRadius: BorderRadius.circular(10),
+        border: Border.all(color: Colors.amber.withValues(alpha: 0.45)),
+      ),
+      child: const Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Icon(Icons.warning_amber_rounded, color: Colors.amber, size: 18),
+          SizedBox(width: 10),
+          Expanded(
+            child: Text(
+              'Valores semilla referenciales — $kFiscalVerificationTag',
+              style: TextStyle(color: Colors.amber, fontSize: 12, fontWeight: FontWeight.bold),
+            ),
+          ),
+        ],
+      ),
+    );
   }
 
   @override
@@ -571,38 +805,65 @@ class _ConfigAdminViewState extends ConsumerState<ConfigAdminView> {
                                 Expanded(child: _buildTextField(_ppmCtrl, 'Tasa PPM Mensual (%)', 'Ej: 1.5')),
                               ],
                             ),
-                            SizedBox(height: 16),
-                            DropdownButtonFormField<double>(
-                              initialValue: [80.0, 50.0, 31.0].contains(NumberUtils.parseClDecimal(_recuperacionIepdCtrl.text))
-                                  ? NumberUtils.parseClDecimal(_recuperacionIepdCtrl.text)
-                                  : 80.0,
-                              dropdownColor: context.palette.bgSurfaceElevated,
-                              style: TextStyle(color: context.palette.textPrimary, fontSize: 13),
-                              decoration: InputDecoration(
-                                labelText: 'Tramo Recuperación Diésel (Ley 19.764)',
-                                labelStyle: TextStyle(color: Colors.grey, fontSize: 13),
-                                helperText: '80% (Ventas ≤ 2.400 UF), 50% (≤ 6.000 UF), 31% (> 6.000 UF)',
-                                helperStyle: TextStyle(color: context.palette.textMuted, fontSize: 11),
-                                filled: true,
-                                fillColor: context.palette.bgSurface,
-                                border: OutlineInputBorder(borderRadius: BorderRadius.circular(12), borderSide: BorderSide.none),
-                              ),
-                              items: const [
-                                DropdownMenuItem(value: 80.0, child: Text('80% - Ventas ≤ 2.400 UF (Micro y Pequeña Empresa)')),
-                                DropdownMenuItem(value: 50.0, child: Text('50% - Ventas 2.401 a 6.000 UF (Mediana Empresa)')),
-                                DropdownMenuItem(value: 31.0, child: Text('31% - Ventas > 6.000 UF (Mediana/Gran Empresa)')),
-                              ],
-                              onChanged: (val) {
-                                if (val != null) {
+                            const SizedBox(height: 16),
+                            Builder(builder: (context) {
+                              final activeSet = _fiscalCatalog.resolveForDate(DateTime.now());
+                              final brackets = activeSet.tramosLey19764;
+                              final validIds = brackets.map((b) => b.id).toSet();
+                              final effectiveSelectedId =
+                                  (_selectedLey19764TramoId != null && validIds.contains(_selectedLey19764TramoId))
+                                      ? _selectedLey19764TramoId
+                                      : null;
+                              return DropdownButtonFormField<String?>(
+                                key: ValueKey('ley19764_$effectiveSelectedId'),
+                                initialValue: effectiveSelectedId,
+                                isExpanded: true,
+                                dropdownColor: context.palette.bgSurfaceElevated,
+                                style: TextStyle(color: context.palette.textPrimary, fontSize: 13),
+                                decoration: InputDecoration(
+                                  labelText: 'Tramo Recuperación Diésel (Ley 19.764)',
+                                  labelStyle: const TextStyle(color: Colors.grey, fontSize: 13),
+                                  helperText: effectiveSelectedId == null
+                                      ? 'Sin configurar → se aplica 0% conservador (jamás 80% automático). $kFiscalVerificationTag'
+                                      : 'Tramos vigentes (${activeSet.vigenciaDesdeKey}): 0 / 31 / 52,5 / 70 / 80%. $kFiscalVerificationTag',
+                                  helperMaxLines: 2,
+                                  helperStyle: TextStyle(
+                                    color: effectiveSelectedId == null ? Colors.amber : context.palette.textMuted,
+                                    fontSize: 11,
+                                  ),
+                                  filled: true,
+                                  fillColor: context.palette.bgSurface,
+                                  border: OutlineInputBorder(borderRadius: BorderRadius.circular(12), borderSide: BorderSide.none),
+                                ),
+                                items: [
+                                  const DropdownMenuItem<String?>(
+                                    value: null,
+                                    child: Text('Sin configurar (0% conservador — seleccionar tramo)'),
+                                  ),
+                                  ...brackets.map(
+                                    (b) => DropdownMenuItem<String?>(
+                                      value: b.id,
+                                      child: Text(b.etiqueta, overflow: TextOverflow.ellipsis),
+                                    ),
+                                  ),
+                                ],
+                                onChanged: (val) {
                                   setState(() {
-                                    _recuperacionIepdCtrl.text = val.toStringAsFixed(0);
+                                    _selectedLey19764TramoId = val;
+                                    _ley19764TramoConfigurado = val != null;
+                                    final matched = val == null
+                                        ? null
+                                        : brackets.where((b) => b.id == val).firstOrNull;
+                                    _recuperacionIepdCtrl.text = matched != null
+                                        ? matched.porcentajeRecuperacion.toString()
+                                        : '';
                                   });
-                                }
-                              },
-                            ),
-                            SizedBox(height: 6),
-                            Text(
-                              'El Remanente Acumulado se descuenta automáticamente del IVA débito mes a mes hasta agotarse.',
+                                },
+                              );
+                            }),
+                            const SizedBox(height: 6),
+                            const Text(
+                              'El Remanente Acumulado se convierte a UTM y se reajusta mes a mes (Art. 27 D.L. 825). Deja vacío el Mes-Ancla para limpiarlo.',
                               style: TextStyle(color: Colors.grey, fontSize: 11),
                             ),
                           ],
@@ -610,6 +871,65 @@ class _ConfigAdminViewState extends ConsumerState<ConfigAdminView> {
                       ],
                     ),
                   ),
+                ],
+              ),
+              SizedBox(height: 24),
+              // --- SECCIÓN PARÁMETROS TRIBUTARIOS / LABORALES POR VIGENCIA (CNT-037) ---
+              _buildSectionCard(
+                title: 'Parámetros Tributarios y Laborales por Vigencia',
+                icon: Icons.calendar_month_outlined,
+                children: [
+                  _buildFiscalVerificationBanner(),
+                  const SizedBox(height: 16),
+                  Text(
+                    'El motor tributario selecciona automáticamente la vigencia más reciente anterior o igual a la fecha del período consultado.',
+                    style: TextStyle(color: context.palette.textSecondary, fontSize: 12.5),
+                  ),
+                  const SizedBox(height: 14),
+                  ..._fiscalCatalog.vigencias.asMap().entries.map((entry) {
+                    final idx = entry.key;
+                    final v = entry.value;
+                    return Container(
+                      margin: const EdgeInsets.only(bottom: 8),
+                      padding: const EdgeInsets.all(14),
+                      decoration: BoxDecoration(
+                        color: Colors.black26,
+                        borderRadius: BorderRadius.circular(10),
+                        border: Border.all(color: context.palette.borderSubtle),
+                      ),
+                      child: Row(
+                        children: [
+                          Expanded(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Text(
+                                  'Vigencia desde ${v.vigenciaDesdeKey}',
+                                  style: const TextStyle(color: Colors.orange, fontWeight: FontWeight.bold, fontSize: 13),
+                                ),
+                                const SizedBox(height: 4),
+                                Text(
+                                  'IVA ${(v.ivaRate * 100).toStringAsFixed(1)}% · PPM ${v.ppmDefaultRate.toStringAsFixed(1)}% · IEPD ${v.iepdBaseUtmPorM3} UTM/m³ · IMM \$${NumberUtils.formatCurrency(v.immClp)} · SIS ${v.sisRate}% · Mutual ${v.mutualBaseRate}%',
+                                  style: TextStyle(color: context.palette.textPrimary, fontSize: 12),
+                                ),
+                                const SizedBox(height: 2),
+                                Text(
+                                  v.notaVerificacion,
+                                  style: TextStyle(color: context.palette.textMuted, fontSize: 11),
+                                ),
+                              ],
+                            ),
+                          ),
+                          const SizedBox(width: 8),
+                          IconButton(
+                            tooltip: 'Editar parámetros de esta vigencia',
+                            icon: const Icon(Icons.edit_outlined, color: Colors.orangeAccent, size: 19),
+                            onPressed: () => _editFiscalParameterSet(idx),
+                          ),
+                        ],
+                      ),
+                    );
+                  }),
                 ],
               ),
               SizedBox(height: 24),
@@ -918,6 +1238,24 @@ class _ConfigAdminViewState extends ConsumerState<ConfigAdminView> {
                                           decoration: BoxDecoration(color: Colors.orange.withValues(alpha: 0.15), borderRadius: BorderRadius.circular(4)),
                                           child: Text(gasto.tipo, style: TextStyle(color: Colors.orange, fontSize: 10, fontWeight: FontWeight.bold)),
                                         ),
+                                        const SizedBox(width: 6),
+                                        Container(
+                                          padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                                          decoration: BoxDecoration(
+                                            color: gasto.isExento
+                                                ? Colors.amber.withValues(alpha: 0.15)
+                                                : Colors.green.withValues(alpha: 0.15),
+                                            borderRadius: BorderRadius.circular(4),
+                                          ),
+                                          child: Text(
+                                            gasto.isExento ? 'Exento IVA' : 'Afecto IVA',
+                                            style: TextStyle(
+                                              color: gasto.isExento ? Colors.amber : Colors.greenAccent,
+                                              fontSize: 10,
+                                              fontWeight: FontWeight.bold,
+                                            ),
+                                          ),
+                                        ),
                                         SizedBox(width: 8),
                                         Icon(gasto.vehicleId != null ? Icons.local_shipping : Icons.business, size: 12, color: context.palette.textMuted),
                                         SizedBox(width: 4),
@@ -1034,8 +1372,39 @@ class _ConfigAdminViewState extends ConsumerState<ConfigAdminView> {
                   Row(
                     children: [
                       Expanded(child: _buildTextField(_razonSocialCtrl, 'Razón Social', 'Ej: Transportes Inostroza SpA')),
-                      SizedBox(width: 16),
-                      Expanded(child: _buildTextField(_rutCtrl, 'RUT Empresa', 'Ej: 76.123.456-7')),
+                      const SizedBox(width: 16),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            const Text('RUT Empresa', style: TextStyle(color: Colors.grey, fontSize: 12)),
+                            const SizedBox(height: 8),
+                            Focus(
+                              onFocusChange: (hasFocus) {
+                                if (!hasFocus &&
+                                    _rutCtrl.text.trim().isNotEmpty &&
+                                    RutValidator.isValid(_rutCtrl.text)) {
+                                  _rutCtrl.text = RutValidator.format(_rutCtrl.text);
+                                }
+                              },
+                              child: TextFormField(
+                                controller: _rutCtrl,
+                                autovalidateMode: AutovalidateMode.onUserInteraction,
+                                validator: (v) => RutValidator.validateField(v, required: false),
+                                style: TextStyle(color: context.palette.textPrimary, fontSize: 14),
+                                decoration: InputDecoration(
+                                  hintText: 'Ej: 76.543.210-3',
+                                  hintStyle: TextStyle(color: context.palette.textMuted),
+                                  filled: true,
+                                  fillColor: Colors.black26,
+                                  border: OutlineInputBorder(borderRadius: BorderRadius.circular(8), borderSide: BorderSide.none),
+                                  contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
                     ],
                   ),
                   SizedBox(height: 16),
