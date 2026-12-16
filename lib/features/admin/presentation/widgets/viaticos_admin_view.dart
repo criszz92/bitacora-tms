@@ -5,6 +5,7 @@ import '../../../trips/domain/models/viatico_model.dart';
 import '../../../trips/domain/models/trip_model.dart';
 import '../../../trips/presentation/providers/trip_provider.dart';
 import '../../../auth/domain/models/user_model.dart';
+import '../../../../core/utils/chilean_holidays.dart';
 import '../../../../core/utils/tms_backbone.dart';
 import '../../../../core/utils/app_logger.dart';
 import '../../../../core/utils/number_utils.dart';
@@ -136,7 +137,7 @@ class ViaticosAdminView extends ConsumerWidget {
                   ),
                   const SizedBox(height: 4),
                   Text(
-                    '${v.fechaFin.difference(v.fechaInicio).inDays + 1} día(s) · Enviado el ${_fmtDate(v.creadoEn)}',
+                    '${ChileanHolidays.calendarDaysCountInclusive(v.fechaInicio, v.fechaFin)} día(s) · Enviado el ${_fmtDate(v.creadoEn)}${v.montoTotal != null && v.montoTotal! > 0 ? ' · ${NumberUtils.formatClp(v.montoTotal)}' : ''}',
                     style: const TextStyle(color: Colors.grey, fontSize: 12),
                   ),
                   Text('Conductor: $choferName',
@@ -221,18 +222,20 @@ class ViaticosAdminView extends ConsumerWidget {
                       )
                     : (total: 0.0, perTrip: <String, double>{});
 
-                final double totalViatico = viaticoCalcResult.total;
+                final double totalViatico = (v.isPagado && v.montoTotal != null && v.montoTotal! > 0)
+                    ? v.montoTotal!
+                    : viaticoCalcResult.total;
                 final List<Map<String, dynamic>> processedTrips = [];
 
                 for (final t in trips) {
                   final double viaticoCalc = viaticoCalcResult.perTrip[t.id] ?? 0.0;
                   final String viaticoLabel;
-                  if (!t.isOperativo) {
+                  if (!t.isRealizadoOperativo) {
                     viaticoLabel = 'No operativo (\$0)';
                   } else if (config != null && config.tipoViatico == 'POR_JORNADA') {
-                    viaticoLabel = '\$${viaticoCalc.toStringAsFixed(0)} (prorr. jornada)';
+                    viaticoLabel = '${NumberUtils.formatClp(viaticoCalc)} (prorr. jornada)';
                   } else {
-                    viaticoLabel = '\$${viaticoCalc.toStringAsFixed(0)}';
+                    viaticoLabel = NumberUtils.formatClp(viaticoCalc);
                   }
 
                   processedTrips.add({
@@ -297,7 +300,12 @@ class ViaticosAdminView extends ConsumerWidget {
                         Column(
                           crossAxisAlignment: CrossAxisAlignment.end,
                           children: [
-                            Text('TOTAL VIÁTICOS: \$${totalViatico.toStringAsFixed(0)}', style: TextStyle(color: context.palette.successText, fontSize: 16, fontWeight: FontWeight.bold)),
+                            Text(
+                              v.isPagado && v.montoTotal != null
+                                  ? 'TOTAL CONGELADO (PAGADO): ${NumberUtils.formatClp(totalViatico)}'
+                                  : 'TOTAL VIÁTICOS: ${NumberUtils.formatClp(totalViatico)}',
+                              style: TextStyle(color: context.palette.successText, fontSize: 16, fontWeight: FontWeight.bold),
+                            ),
                           ],
                         )
                       ],
@@ -390,8 +398,10 @@ class ViaticosAdminView extends ConsumerWidget {
     );
 
     if (confirm == true) {
-      // Calcular el monto total a pagar (SEC-033: abortar si falla el cálculo, jamás marcar pagado en $0)
+      // Calcular y congelar montoTotal + diasPagados + tripIds (`CNT-015` / `SEC-033`: jamás marcar pagado en $0)
       double montoTotal;
+      int diasPagados = 0;
+      List<String> tripIds = const [];
       try {
         final trips = await ref.read(adminRepositoryProvider).getTripsForViatico(v.idEmpresa, v.idChofer, v.fechaInicio, v.fechaFin);
         final config = ref.read(companyConfigProvider).value;
@@ -401,11 +411,18 @@ class ViaticosAdminView extends ConsumerWidget {
         final choferes = ref.read(choferesProvider).value ?? [];
         final chofer = choferes.firstWhere((c) => c.uid == v.idChofer, orElse: () => UserModel(uid: '', email: '', nombre: '', rol: '', idEmpresa: ''));
 
-        montoTotal = TmsBackbone.calculateTripsViaticos(
+        final calc = TmsBackbone.calculateTripsViaticos(
           trips: trips,
           driver: chofer,
           config: config,
-        ).total;
+        );
+        montoTotal = calc.total;
+        final realized = trips.where((t) => t.isRealizadoOperativo).toList();
+        tripIds = realized.map((t) => t.id).toSet().toList();
+        diasPagados = realized
+            .map((t) => '${t.startDate.year}-${t.startDate.month}-${t.startDate.day}')
+            .toSet()
+            .length;
       } catch (e) {
         AppLogger.e('Error calculando viático', e);
         if (context.mounted) {
@@ -432,7 +449,12 @@ class ViaticosAdminView extends ConsumerWidget {
       }
 
       try {
-        await ref.read(adminRepositoryProvider).markViaticoPaid(v.id, montoTotal);
+        await ref.read(adminRepositoryProvider).markViaticoPaid(
+          v.id,
+          montoTotal,
+          diasPagados: diasPagados,
+          tripIds: tripIds,
+        );
         if (context.mounted) {
           ScaffoldMessenger.of(context).showSnackBar(
             const SnackBar(

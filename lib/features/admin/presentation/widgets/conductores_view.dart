@@ -679,11 +679,9 @@ class _DriverEditFormState extends State<_DriverEditForm> {
   late TextEditingController _viaticoLargoController;
   late List<String> _selectedLicenses;
   late String _tipoContrato;
-  late String _baseImponible;
   late bool _empresaAsumeLeyes;
   late TextEditingController _tasaAFPController;
   late TextEditingController _tasaSaludController;
-  late Map<String, bool> _toggles;
   DateTime? _fechaVencimientoLicencia;
   DateTime? _fechaVencimientoCedula;
   String? _patenteAsignada;
@@ -724,18 +722,9 @@ class _DriverEditFormState extends State<_DriverEditForm> {
     _viaticoLargoController = TextEditingController(text: (c.montoViaticoLargo ?? 10000).toInt().toString());
     _selectedLicenses = List<String>.from(c.licencias ?? []);
     _tipoContrato = c.tipoContrato ?? 'Indefinido';
-    _baseImponible = c.baseImponible ?? 'Total';
     _empresaAsumeLeyes = c.empresaAsumeLeyes ?? false;
     _tasaAFPController = TextEditingController(text: c.tasaAFP?.toString() ?? '10.58');
     _tasaSaludController = TextEditingController(text: c.tasaSalud?.toString() ?? '7.0');
-    _toggles = Map<String, bool>.from(c.configuracionPagos ?? {
-      'Gratificación': true,
-      'Seguro Cesantía': true,
-      'SIS': true,
-      'Mutual': true,
-      'AFP': true,
-      'Salud': true,
-    });
   }
 
   @override
@@ -1030,13 +1019,27 @@ class _DriverEditFormState extends State<_DriverEditForm> {
             onChanged: (val) => setState(() => _tipoContrato = val!),
           ),
           SizedBox(height: 16),
-          DropdownButtonFormField<String>(
-            initialValue: _baseImponible,
-            dropdownColor: context.palette.bgSurface,
-            style: TextStyle(color: context.palette.textPrimary),
-            decoration: _fieldDeco('Imponer Sobre', Icons.calculate_outlined),
-            items: ['Total', 'Sueldo Base'].map((t) => DropdownMenuItem(value: t, child: Text(t))).toList(),
-            onChanged: (val) => setState(() => _baseImponible = val!),
+          Container(
+            padding: const EdgeInsets.all(12),
+            decoration: BoxDecoration(
+              color: Colors.blueAccent.withValues(alpha: 0.08),
+              borderRadius: BorderRadius.circular(10),
+              border: Border.all(color: Colors.blueAccent.withValues(alpha: 0.3)),
+            ),
+            child: Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                const Icon(Icons.verified_user_outlined, color: Colors.lightBlueAccent, size: 18),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: Text(
+                    'Base imponible legal (Art. 41/42 CT): Total Imponible (Sueldo Base + Comisiones + Gratificación Legal). '
+                    'En contratos a Plazo Fijo el AFC trabajador es 0% (3,0% cargo empleador).',
+                    style: TextStyle(color: context.palette.textSecondary, fontSize: 11.5, height: 1.35),
+                  ),
+                ),
+              ],
+            ),
           ),
           SizedBox(height: 16),
           Row(
@@ -1058,19 +1061,6 @@ class _DriverEditFormState extends State<_DriverEditForm> {
             inactiveTrackColor: context.palette.borderSubtle,
             contentPadding: EdgeInsets.zero,
           ),
-          
-          SizedBox(height: 24),
-          Text('Items de Pago Aplicables', style: TextStyle(color: Colors.grey, fontSize: 12)),
-          SizedBox(height: 8),
-          ..._toggles.entries.map((e) => CheckboxListTile(
-            title: Text(e.key, style: TextStyle(color: context.palette.textPrimary, fontSize: 13)),
-            value: e.value,
-            onChanged: (val) => setState(() => _toggles[e.key] = val!),
-            dense: true,
-            activeColor: Colors.white,
-            checkColor: Colors.black,
-            contentPadding: EdgeInsets.zero,
-          )),
           
           const SizedBox(height: 40),
           ElevatedButton(
@@ -1131,9 +1121,17 @@ class _DriverEditFormState extends State<_DriverEditForm> {
         montoViaticoLargo: NumberUtils.parseClpInt(_viaticoLargoController.text)?.toDouble(),
         tasaAFP: NumberUtils.parseClDecimal(_tasaAFPController.text),
         tasaSalud: NumberUtils.parseClDecimal(_tasaSaludController.text),
-        baseImponible: _baseImponible,
+        // CNT-012: siempre base imponible legal y cotizaciones obligatorias activas
+        baseImponible: CompanyConfigModel.baseImponibleLegal,
         empresaAsumeLeyes: _empresaAsumeLeyes,
-        configuracionPagos: _toggles,
+        configuracionPagos: const {
+          'Gratificación': true,
+          'Seguro Cesantía': true,
+          'SIS': true,
+          'Mutual': true,
+          'AFP': true,
+          'Salud': true,
+        },
         patenteAsignada: _patenteAsignada,
         fcmToken: widget.chofer.fcmToken,
         fechaVencimientoLicencia: _fechaVencimientoLicencia,

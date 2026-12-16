@@ -21,7 +21,7 @@ class AnalyticsView extends ConsumerWidget {
           SizedBox(height: 32),
           
           // ── TENDENCIA DE INGRESOS VS GASTOS ─────────────────────────
-          _sectionTitle('Tendencia Histórica (6 meses)'),
+          _sectionTitle('Tendencia Histórica 6 Meses (Base Neta: Ingresos vs Costos Op. + Nómina)'),
           SizedBox(height: 20),
           _buildTrendChart(ref),
           
@@ -74,7 +74,7 @@ class AnalyticsView extends ConsumerWidget {
           // ── INTELIGENCIA DE RUTAS (FUSIÓN) ──────────────────────────
           _sectionTitle('Inteligencia de Rutas y Rentabilidad'),
           SizedBox(height: 8),
-          Text('Ranking avanzado que cruza frecuencia, kilometraje y costos operacionales para encontrar tus rutas más valiosas.', 
+          Text('Ranking de Margen Operacional de Ruta (base neta con combustible, peajes, chofer y provisión de desgaste; excluye gastos generales de empresa).', 
               style: TextStyle(color: context.palette.textMuted, fontSize: 11)),
           const SizedBox(height: 20),
           _buildRouteIntelligenceTable(ref),
@@ -306,7 +306,7 @@ class AnalyticsView extends ConsumerWidget {
                     return touchedSpots.map((spot) {
                       final idx = spot.x.toInt().clamp(0, data.length - 1);
                       final isIngresos = spot.barIndex == 0;
-                      final label = isIngresos ? 'Ingresos' : 'Gastos';
+                      final label = isIngresos ? 'Ingresos Netos' : 'Costos Op. Netos (+Nómina)';
                       final formatted = NumberFormat.currency(
                         locale: 'es_CL',
                         symbol: r'$',
@@ -607,7 +607,7 @@ class AnalyticsView extends ConsumerWidget {
                     Expanded(flex: 1, child: Text('VJS', style: TextStyle(color: Colors.grey, fontSize: 11, fontWeight: FontWeight.bold), textAlign: TextAlign.center)),
                     Expanded(flex: 1, child: Text('KM TOT', style: TextStyle(color: Colors.grey, fontSize: 11, fontWeight: FontWeight.bold), textAlign: TextAlign.center)),
                     Expanded(flex: 2, child: Text('CPK', style: TextStyle(color: Colors.grey, fontSize: 11, fontWeight: FontWeight.bold), textAlign: TextAlign.right)),
-                    Expanded(flex: 2, child: Text('MARGEN NETO', style: TextStyle(color: Colors.grey, fontSize: 11, fontWeight: FontWeight.bold), textAlign: TextAlign.right)),
+                    Expanded(flex: 2, child: Text('MARGEN RUTA (SIN GRALES.)', style: TextStyle(color: Colors.grey, fontSize: 10.5, fontWeight: FontWeight.bold), textAlign: TextAlign.right)),
                     Expanded(flex: 1, child: Text('%', style: TextStyle(color: Colors.grey, fontSize: 11, fontWeight: FontWeight.bold), textAlign: TextAlign.right)),
                   ],
                 ),

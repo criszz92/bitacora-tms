@@ -7,14 +7,18 @@ import 'package:flutter/foundation.dart';
 
 import '../models/cotizacion_model.dart';
 import '../models/company_config_model.dart';
+import '../../../auth/domain/models/company_model.dart';
+import '../../../../core/utils/number_utils.dart';
 
 class CotizacionPdfService {
   static Future<Uint8List> generarProformaPdf({
     required CotizacionModel cotizacion,
     required CompanyConfigModel config,
+    CompanyModel? company,
   }) async {
     final pdf = pw.Document();
-    final currency = NumberFormat.currency(locale: 'es_CL', symbol: '\$', customPattern: '\$#,##0', decimalDigits: 0);
+    final tenantName = config.resolveEmisorRazonSocial(company);
+    final tenantRut = config.resolveEmisorRut(company);
 
     // Intentar cargar logo
     pw.MemoryImage? logoImage;
@@ -69,8 +73,8 @@ class CotizacionPdfService {
                     child: pw.Column(
                       crossAxisAlignment: pw.CrossAxisAlignment.end,
                       children: [
-                        if (config.emisorRazonSocial.isNotEmpty) pw.Text(config.emisorRazonSocial, style: pw.TextStyle(fontWeight: pw.FontWeight.bold, fontSize: 12)),
-                        if (config.emisorRut.isNotEmpty) pw.Text('RUT: ${config.emisorRut}', style: const pw.TextStyle(fontSize: 10, color: PdfColors.grey700)),
+                        pw.Text(tenantName, style: pw.TextStyle(fontWeight: pw.FontWeight.bold, fontSize: 12)),
+                        pw.Text('RUT: $tenantRut', style: const pw.TextStyle(fontSize: 10, color: PdfColors.grey700)),
                         if (config.emisorGiro.isNotEmpty) pw.Text('Giro: ${config.emisorGiro}', style: const pw.TextStyle(fontSize: 10, color: PdfColors.grey700)),
                         if (config.emisorDireccion.isNotEmpty) pw.Text(config.emisorDireccion, style: const pw.TextStyle(fontSize: 10, color: PdfColors.grey700)),
                         if (config.emisorTelefono.isNotEmpty) pw.Text('Tel: ${config.emisorTelefono}', style: const pw.TextStyle(fontSize: 10, color: PdfColors.grey700)),
@@ -156,20 +160,20 @@ class CotizacionPdfService {
                     pw.TableRow(
                       children: [
                         pw.Padding(padding: const pw.EdgeInsets.all(8), child: pw.Text('Servicio de transporte (neto)', style: const pw.TextStyle(fontSize: 10))),
-                        pw.Padding(padding: const pw.EdgeInsets.all(8), child: pw.Text(currency.format(tarifaNeta), style: const pw.TextStyle(fontSize: 10), textAlign: pw.TextAlign.right)),
+                        pw.Padding(padding: const pw.EdgeInsets.all(8), child: pw.Text(NumberUtils.formatClp(tarifaNeta), style: const pw.TextStyle(fontSize: 10), textAlign: pw.TextAlign.right)),
                       ],
                     ),
                     pw.TableRow(
                       children: [
                         pw.Padding(padding: const pw.EdgeInsets.all(8), child: pw.Text('IVA (19%)', style: const pw.TextStyle(fontSize: 10))),
-                        pw.Padding(padding: const pw.EdgeInsets.all(8), child: pw.Text(currency.format(iva), style: const pw.TextStyle(fontSize: 10), textAlign: pw.TextAlign.right)),
+                        pw.Padding(padding: const pw.EdgeInsets.all(8), child: pw.Text(NumberUtils.formatClp(iva), style: const pw.TextStyle(fontSize: 10), textAlign: pw.TextAlign.right)),
                       ],
                     ),
                     pw.TableRow(
-                      decoration: pw.BoxDecoration(color: PdfColors.orange50),
+                      decoration: const pw.BoxDecoration(color: PdfColors.orange50),
                       children: [
                         pw.Padding(padding: const pw.EdgeInsets.all(8), child: pw.Text('TOTAL', style: pw.TextStyle(fontWeight: pw.FontWeight.bold, fontSize: 12, color: PdfColors.orange800))),
-                        pw.Padding(padding: const pw.EdgeInsets.all(8), child: pw.Text(currency.format(total), style: pw.TextStyle(fontWeight: pw.FontWeight.bold, fontSize: 12, color: PdfColors.orange800), textAlign: pw.TextAlign.right)),
+                        pw.Padding(padding: const pw.EdgeInsets.all(8), child: pw.Text(NumberUtils.formatClp(total), style: pw.TextStyle(fontWeight: pw.FontWeight.bold, fontSize: 12, color: PdfColors.orange800), textAlign: pw.TextAlign.right)),
                       ],
                     ),
                   ],
@@ -193,7 +197,7 @@ class CotizacionPdfService {
               pw.Divider(color: PdfColors.grey400, thickness: 1),
               pw.SizedBox(height: 8),
               pw.Center(
-                child: pw.Text(config.emisorRazonSocial.isNotEmpty ? config.emisorRazonSocial : 'HEIRLOG-TMS', style: const pw.TextStyle(fontSize: 8, color: PdfColors.grey600)),
+                child: pw.Text('$tenantName · RUT: $tenantRut', style: const pw.TextStyle(fontSize: 8, color: PdfColors.grey600)),
               ),
             ],
           );

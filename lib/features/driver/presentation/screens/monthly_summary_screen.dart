@@ -11,6 +11,7 @@ import 'package:bitacora/features/trips/domain/models/trip_model.dart';
 import 'package:bitacora/features/trips/domain/models/vehicle_model.dart';
 import 'package:bitacora/features/auth/domain/models/user_model.dart';
 import 'package:bitacora/features/trips/presentation/providers/trip_provider.dart';
+import 'package:bitacora/core/utils/number_utils.dart';
 import 'package:bitacora/core/utils/pdf_generator.dart';
 import 'package:printing/printing.dart';
 import 'package:bitacora/core/theme/app_theme.dart';
@@ -159,14 +160,20 @@ class _MonthlySummaryScreenState extends ConsumerState<MonthlySummaryScreen> {
 
                 final effectiveConfig = config ?? CompanyConfigModel(idEmpresa: driver.idEmpresa);
 
-                // Comisión unificada viaje por viaje (snapshot histórico, fijo tramo, % conductor, % empresa y relevos proporcionales)
+                // Comisión y facturación unificadas Web↔APK vía resolveDriverTripShare (solo isRealizadoOperativo — CNT-013)
                 double totalFacturacion = 0;
                 double comision = 0;
                 for (final t in trips) {
-                  if (t.idChofer == driver.uid) {
-                    totalFacturacion += TmsBackbone.tripCommissionableAmount(t);
+                  if (!t.isRealizadoOperativo) continue;
+                  final share = ChileanFinancialCalculator.resolveDriverTripShare(t, driver.uid);
+                  if (share > 0) {
+                    totalFacturacion += TmsBackbone.tripCommissionableAmount(t) * share;
+                    comision += ChileanFinancialCalculator.resolveTripCommissionForDriver(
+                      trip: t,
+                      config: effectiveConfig,
+                      driver: driver,
+                    );
                   }
-                  comision += _resolveDriverCommissionForTrip(t, effectiveConfig, driver);
                 }
 
                 final String comisionLabel;
@@ -179,34 +186,54 @@ class _MonthlySummaryScreenState extends ConsumerState<MonthlySummaryScreen> {
                   comisionLabel = 'Comisión (${effectiveConfig.porcentajeComision}%)';
                 }
 
-                // Viáticos: calculados desde Columna Vertebral Única
-                final viaticos = TmsBackbone.calculateTripsViaticos(
-                  trips: trips,
+                // Viáticos: calculados desde Columna Vertebral Única (solo viajes realizados operativos)
+                final driverOwnedTrips = trips.where((t) {
+                  if (!t.isRealizadoOperativo) return false;
+                  return t.idChofer == driver.uid || (t.tramosRelevo == null || t.tramosRelevo!.isEmpty);
+                }).toList();
+                final viaticoCalcResult = TmsBackbone.calculateTripsViaticos(
+                  trips: driverOwnedTrips,
                   driver: driver,
                   config: effectiveConfig,
-                ).total;
+                );
+                final viaticos = viaticoCalcResult.total;
 
-                // Helper para saber qué viaje "paga" el viático en modo jornada
+                // En modo POR_JORNADA saber qué viaje principal muestra el monto diario (en POR_VIAJE cada viaje muestra su monto — CNT-020)
                 final List<String> primaryTripIds = [];
-                final Map<String, String> dayToPrimaryId = {};
-                // Ordenamos para que el viaje "Largo" sea el primario si existe (solo operativos)
-                final sortedTrips = List<TripModel>.from(trips.where((t) => t.isOperativo))..sort((a, b) => (b.totalKm ?? 0).compareTo(a.totalKm ?? 0));
-                for (var t in sortedTrips) {
-                  final dayKey = "${t.startDate.year}-${t.startDate.month}-${t.startDate.day}";
-                  if (!dayToPrimaryId.containsKey(dayKey)) {
-                    dayToPrimaryId[dayKey] = t.id;
+                final Map<String, double> dayTotalViatico = {};
+                if (effectiveConfig.tipoViatico == 'POR_VIAJE') {
+                  primaryTripIds.addAll(driverOwnedTrips.map((t) => t.id));
+                } else {
+                  final Map<String, String> dayToPrimaryId = {};
+                  final sortedTrips = List<TripModel>.from(driverOwnedTrips)
+                    ..sort((a, b) => (b.totalKm ?? 0).compareTo(a.totalKm ?? 0));
+                  for (final t in sortedTrips) {
+                    final dayKey = "${t.startDate.year}-${t.startDate.month}-${t.startDate.day}";
+                    if (!dayToPrimaryId.containsKey(dayKey)) {
+                      dayToPrimaryId[dayKey] = t.id;
+                    }
+                    dayTotalViatico[dayKey] = (dayTotalViatico[dayKey] ?? 0.0) +
+                        (viaticoCalcResult.perTrip[t.id] ?? 0.0);
                   }
+                  primaryTripIds.addAll(dayToPrimaryId.values);
                 }
-                primaryTripIds.addAll(dayToPrimaryId.values);
 
-                // Nuevas métricas: acumulación exacta en double, redondeando solo al mostrar el total
+                // KM atribuibles por conductor (sin duplicar 100% en relevos) y facturación cliente con extras/sobreestadía
                 double totalKm = 0.0;
                 final Map<String, double> facturacionPorCliente = {};
-                for (var t in trips) {
-                   totalKm += (t.totalKm ?? 0.0);
-                   if (t.isOperativo && t.client.isNotEmpty) {
-                      facturacionPorCliente[t.client] = (facturacionPorCliente[t.client] ?? 0) + t.value;
-                   }
+                for (final t in trips) {
+                  if (TripModel.estadosRealizados.contains(t.status)) {
+                    totalKm += ChileanFinancialCalculator.resolveDriverTripKm(t, driver.uid);
+                  }
+                  if (t.isRealizadoOperativo) {
+                    final share = ChileanFinancialCalculator.resolveDriverTripShare(t, driver.uid);
+                    final clientClean = t.client.trim();
+                    if (share > 0 && clientClean.isNotEmpty) {
+                      facturacionPorCliente[clientClean] =
+                          (facturacionPorCliente[clientClean] ?? 0.0) +
+                              (TmsBackbone.tripCommissionableAmount(t) * share);
+                    }
+                  }
                 }
                 final int totalKmRounded = totalKm.round();
 
@@ -283,12 +310,17 @@ class _MonthlySummaryScreenState extends ConsumerState<MonthlySummaryScreen> {
                       
                       ...trips.map((t) {
                         final isPrimary = primaryTripIds.contains(t.id);
+                        final dayKey = "${t.startDate.year}-${t.startDate.month}-${t.startDate.day}";
+                        final double displayViatico = effectiveConfig.tipoViatico == 'POR_VIAJE'
+                            ? (viaticoCalcResult.perTrip[t.id] ?? 0.0)
+                            : (isPrimary ? (dayTotalViatico[dayKey] ?? 0.0) : 0.0);
                         return _tripItem(
                           t,
-                          config ?? CompanyConfigModel(idEmpresa: driver.idEmpresa),
+                          effectiveConfig,
                           driver,
                           vehicles: vehicles,
                           isPrimary: isPrimary,
+                          viaticoDisplayAmount: displayViatico,
                         );
                       }),
                       
@@ -311,8 +343,9 @@ class _MonthlySummaryScreenState extends ConsumerState<MonthlySummaryScreen> {
                                   trips,
                                   viaticos,
                                   comision,
+                                  comisionLabel,
                                   totalFacturacion,
-                                  config ?? CompanyConfigModel(idEmpresa: driver.idEmpresa),
+                                  effectiveConfig,
                                 ),
                                 icon: const Icon(Icons.share),
                                 label: const Text('WhatsApp', style: TextStyle(fontWeight: FontWeight.bold)),
@@ -337,6 +370,7 @@ class _MonthlySummaryScreenState extends ConsumerState<MonthlySummaryScreen> {
                                   totalFacturacion: totalFacturacion,
                                   totalKm: totalKmRounded,
                                   facturacionPorCliente: facturacionPorCliente,
+                                  config: effectiveConfig,
                                 ),
                                 icon: const Icon(Icons.picture_as_pdf),
                                 label: const Text('Generar PDF', style: TextStyle(fontWeight: FontWeight.bold)),
@@ -357,38 +391,10 @@ class _MonthlySummaryScreenState extends ConsumerState<MonthlySummaryScreen> {
     );
   }
 
-  double _resolveDriverCommissionForTrip(
-    TripModel trip,
-    CompanyConfigModel config,
-    UserModel driver,
-  ) {
-    final relays = trip.tramosRelevo;
-    if (relays != null && relays.isNotEmpty) {
-      final myLegs = relays.where((leg) => leg['conductorId'] == driver.uid).toList();
-      if (myLegs.isNotEmpty) {
-        double sum = 0.0;
-        final fullCommission = ChileanFinancialCalculator.resolveTripCommission(
-          trip: trip,
-          config: config,
-          driver: driver,
-        );
-        for (final leg in myLegs) {
-          final explicit = (leg['comisionProporcional'] as num?)?.toDouble();
-          if (explicit != null) {
-            sum += explicit;
-          } else {
-            final prop = (leg['proporcionKm'] as num?)?.toDouble() ?? 0.0;
-            sum += fullCommission * prop;
-          }
-        }
-        return sum;
-      }
-    }
-    return ChileanFinancialCalculator.resolveTripCommission(
-      trip: trip,
-      config: config,
-      driver: driver,
-    );
+  bool _isDriverEditLocked(TripModel t) {
+    return t.isBloqueadoPorLiquidacion ||
+        t.status == 'Cancelado' ||
+        t.status == 'Pendiente_Aprobacion';
   }
 
   Widget _buildMonthHeader() {
@@ -545,12 +551,13 @@ class _MonthlySummaryScreenState extends ConsumerState<MonthlySummaryScreen> {
     UserModel driver, {
     required List<VehicleModel> vehicles,
     bool isPrimary = true,
+    double viaticoDisplayAmount = 0.0,
   }) {
-    final km = t.totalKm ?? 0;
-    final isLong = km >= config.umbralKilometrosViatico;
-    final viatico = isLong ? (driver.montoViaticoLargo ?? 10000) : (driver.montoViaticoLocal ?? 6500);
-    final isNoRevenue = !t.isOperativo;
-    final hasFreight = t.isOperativo && t.value > 0;
+    final km = ChileanFinancialCalculator.resolveDriverTripKm(t, driver.uid);
+    final isLong = (t.totalKm ?? 0) >= config.umbralKilometrosViatico;
+    final isNoRevenue = !t.isRealizadoOperativo;
+    final hasFreight = t.isRealizadoOperativo && t.value > 0;
+    final isEditLocked = _isDriverEditLocked(t);
     final dateFormatted = DateFormat('EEE dd/MM', 'es_CL').format(t.startDate);
 
     // Resolución limpia de Patente usando la lista de vehículos ya observada en el padre (`PRF-011`)
@@ -584,7 +591,14 @@ class _MonthlySummaryScreenState extends ConsumerState<MonthlySummaryScreen> {
       ),
       child: InkWell(
         borderRadius: BorderRadius.circular(14),
-        onTap: () => _showTripDetailSheet(context, t, config, driver, isPrimary: isPrimary),
+        onTap: () => _showTripDetailSheet(
+          context,
+          t,
+          config,
+          driver,
+          isPrimary: isPrimary,
+          viaticoDisplayAmount: viaticoDisplayAmount,
+        ),
         child: Padding(
           padding: const EdgeInsets.all(14),
           child: Column(
@@ -669,7 +683,7 @@ class _MonthlySummaryScreenState extends ConsumerState<MonthlySummaryScreen> {
 
                   if (isNoRevenue)
                     const Text('Sin Viático (\$0)', style: TextStyle(color: Colors.white38, fontSize: 11, fontStyle: FontStyle.italic))
-                  else if (isPrimary)
+                  else if (config.tipoViatico == 'POR_VIAJE' || isPrimary)
                     Container(
                       padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
                       decoration: BoxDecoration(
@@ -677,12 +691,12 @@ class _MonthlySummaryScreenState extends ConsumerState<MonthlySummaryScreen> {
                         borderRadius: BorderRadius.circular(6),
                       ),
                       child: Text(
-                        'Viático: ${_fmt(viatico.toDouble())}',
+                        'Viático: ${_fmt(viaticoDisplayAmount)}',
                         style: const TextStyle(color: Colors.greenAccent, fontSize: 12, fontWeight: FontWeight.bold),
                       ),
                     )
                   else
-                    const Text('En Jornada', style: TextStyle(color: Colors.white54, fontSize: 11, fontStyle: FontStyle.italic)),
+                    const Text('Incluido en Jornada', style: TextStyle(color: Colors.white54, fontSize: 11, fontStyle: FontStyle.italic)),
                 ],
               ),
 
@@ -830,21 +844,34 @@ class _MonthlySummaryScreenState extends ConsumerState<MonthlySummaryScreen> {
 
                   const Spacer(),
 
-                  InkWell(
-                    onTap: () => _showEditTripDriverDialog(context, t),
-                    borderRadius: BorderRadius.circular(6),
-                    child: const Padding(
+                  if (isEditLocked)
+                    const Padding(
                       padding: EdgeInsets.symmetric(horizontal: 6, vertical: 4),
                       child: Row(
                         mainAxisSize: MainAxisSize.min,
                         children: [
-                          Icon(Icons.edit_outlined, size: 14, color: Colors.white70),
+                          Icon(Icons.lock_outline, size: 13, color: Colors.amber),
                           SizedBox(width: 4),
-                          Text('Editar', style: TextStyle(color: Colors.white70, fontSize: 11, fontWeight: FontWeight.w600)),
+                          Text('Bloqueado', style: TextStyle(color: Colors.amber, fontSize: 11, fontWeight: FontWeight.w600)),
                         ],
                       ),
+                    )
+                  else
+                    InkWell(
+                      onTap: () => _showEditTripDriverDialog(context, t),
+                      borderRadius: BorderRadius.circular(6),
+                      child: const Padding(
+                        padding: EdgeInsets.symmetric(horizontal: 6, vertical: 4),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Icon(Icons.edit_outlined, size: 14, color: Colors.white70),
+                            SizedBox(width: 4),
+                            Text('Editar', style: TextStyle(color: Colors.white70, fontSize: 11, fontWeight: FontWeight.w600)),
+                          ],
+                        ),
+                      ),
                     ),
-                  ),
 
                   const SizedBox(width: 6),
                   const Icon(Icons.arrow_forward_ios, size: 11, color: Colors.white38),
@@ -876,11 +903,18 @@ class _MonthlySummaryScreenState extends ConsumerState<MonthlySummaryScreen> {
     );
   }
 
-  void _showTripDetailSheet(BuildContext context, TripModel t, CompanyConfigModel config, UserModel driver, {bool isPrimary = true}) {
-    final km = t.totalKm ?? 0;
-    final isLong = km >= config.umbralKilometrosViatico;
-    final viatico = isLong ? (driver.montoViaticoLargo ?? 10000) : (driver.montoViaticoLocal ?? 6500);
-    final isNoRevenue = !t.isOperativo;
+  void _showTripDetailSheet(
+    BuildContext context,
+    TripModel t,
+    CompanyConfigModel config,
+    UserModel driver, {
+    bool isPrimary = true,
+    double viaticoDisplayAmount = 0.0,
+  }) {
+    final km = ChileanFinancialCalculator.resolveDriverTripKm(t, driver.uid);
+    final isLong = (t.totalKm ?? 0) >= config.umbralKilometrosViatico;
+    final isNoRevenue = !t.isRealizadoOperativo;
+    final isEditLocked = _isDriverEditLocked(t);
     final dateStr = DateFormat('EEEE dd \'de\' MMMM, yyyy', 'es_CL').format(t.startDate);
 
     showModalBottomSheet(
@@ -986,14 +1020,18 @@ class _MonthlySummaryScreenState extends ConsumerState<MonthlySummaryScreen> {
                   Expanded(
                     child: _detailMetricCard(
                       'Viático Conductor',
-                      isNoRevenue ? '\$0' : _fmt(viatico.toDouble()),
-                      isNoRevenue ? 'Sin viático comercial' : (isPrimary ? 'Asignado a este viaje' : 'Incluido en jornada'),
+                      isNoRevenue ? '\$0' : _fmt(viaticoDisplayAmount),
+                      isNoRevenue
+                          ? 'Sin viático comercial'
+                          : (config.tipoViatico == 'POR_VIAJE'
+                              ? 'Por viaje'
+                              : (isPrimary ? 'Asignado a esta jornada' : 'Incluido en jornada')),
                       Colors.greenAccent,
                     ),
                   ),
                 ],
               ),
-              if (t.isOperativo && t.value > 0) ...[
+              if (t.isRealizadoOperativo && t.value > 0) ...[
                 const SizedBox(height: 12),
                 _detailMetricCard(
                   'Valor Facturación Flete',
@@ -1005,23 +1043,46 @@ class _MonthlySummaryScreenState extends ConsumerState<MonthlySummaryScreen> {
 
               const SizedBox(height: 24),
 
-              SizedBox(
-                width: double.infinity,
-                height: 50,
-                child: ElevatedButton.icon(
-                  style: ElevatedButton.styleFrom(
-                    backgroundColor: Colors.white,
-                    foregroundColor: Colors.black,
-                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+              if (isEditLocked)
+                Container(
+                  width: double.infinity,
+                  padding: const EdgeInsets.all(12),
+                  decoration: BoxDecoration(
+                    color: Colors.amber.withValues(alpha: 0.12),
+                    borderRadius: BorderRadius.circular(12),
+                    border: Border.all(color: Colors.amber.withValues(alpha: 0.4)),
                   ),
-                  icon: const Icon(Icons.edit, size: 18),
-                  label: const Text('EDITAR KILOMETRAJE / GUÍA', style: TextStyle(fontWeight: FontWeight.bold)),
-                  onPressed: () {
-                    Navigator.pop(ctx);
-                    _showEditTripDriverDialog(context, t);
-                  },
+                  child: Row(
+                    children: [
+                      const Icon(Icons.lock_outline, color: Colors.amber, size: 18),
+                      const SizedBox(width: 10),
+                      Expanded(
+                        child: Text(
+                          'Edición de KM/Guía bloqueada (${t.status}).',
+                          style: const TextStyle(color: Colors.amber, fontSize: 12, fontWeight: FontWeight.w600),
+                        ),
+                      ),
+                    ],
+                  ),
+                )
+              else
+                SizedBox(
+                  width: double.infinity,
+                  height: 50,
+                  child: ElevatedButton.icon(
+                    style: ElevatedButton.styleFrom(
+                      backgroundColor: Colors.white,
+                      foregroundColor: Colors.black,
+                      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                    ),
+                    icon: const Icon(Icons.edit, size: 18),
+                    label: const Text('EDITAR KILOMETRAJE / GUÍA', style: TextStyle(fontWeight: FontWeight.bold)),
+                    onPressed: () {
+                      Navigator.pop(ctx);
+                      _showEditTripDriverDialog(context, t);
+                    },
+                  ),
                 ),
-              ),
               const SizedBox(height: 12),
             ],
           ),
@@ -1142,11 +1203,20 @@ class _MonthlySummaryScreenState extends ConsumerState<MonthlySummaryScreen> {
 
               final parsedKm = double.tryParse(kmCtrl.text.replaceAll(',', '.').trim()) ?? 0.0;
 
-              await ref.read(tripRepositoryProvider).updateTripDetails(
-                trip.id,
-                guideNumber: guideCtrl.text.trim(),
-                totalKm: parsedKm,
-              );
+              try {
+                await ref.read(tripRepositoryProvider).updateTripDetails(
+                  trip.id,
+                  guideNumber: guideCtrl.text.trim(),
+                  totalKm: parsedKm,
+                );
+              } catch (e) {
+                if (context.mounted) {
+                  ScaffoldMessenger.of(context).showSnackBar(
+                    SnackBar(content: Text('No se pudo editar: $e'), backgroundColor: Colors.redAccent),
+                  );
+                }
+                return;
+              }
 
               if (ctx.mounted) Navigator.pop(ctx);
               setState(() {
@@ -1169,7 +1239,7 @@ class _MonthlySummaryScreenState extends ConsumerState<MonthlySummaryScreen> {
     );
   }
 
-  String _fmt(double n) => '\$${NumberFormat('#,##0', 'es_CL').format(n.round())}';
+  String _fmt(double n) => NumberUtils.formatClp(n);
 
   Future<void> _selectMonth(BuildContext context) async {
     // Selector simple de mes/año (puedes mejorar esto con un picker especializado)
@@ -1192,29 +1262,39 @@ class _MonthlySummaryScreenState extends ConsumerState<MonthlySummaryScreen> {
     }
   }
 
-  Future<void> _shareViaWhatsApp(UserModel driver, List<TripModel> trips, double viaticos, double comision, double facturacion, CompanyConfigModel config) async {
+  Future<void> _shareViaWhatsApp(
+    UserModel driver,
+    List<TripModel> trips,
+    double viaticos,
+    double comision,
+    String comisionLabel,
+    double facturacion,
+    CompanyConfigModel config,
+  ) async {
     final months = ['', 'Enero', 'Febrero', 'Marzo', 'Abril', 'Mayo', 'Junio', 'Julio', 'Agosto', 'Septiembre', 'Octubre', 'Noviembre', 'Diciembre'];
     final monthStr = '${months[_selectedMonth.month]} ${_selectedMonth.year}';
-    
-    String message = '*RESUMEN MENSUAL - HEIRLOG-TMS*\n';
+    final company = await ref.read(tripRepositoryProvider).getCompany(driver.idEmpresa);
+    final tenantName = config.resolveEmisorRazonSocial(company);
+
+    String message = '*RESUMEN MENSUAL - $tenantName*\n';
     message += '----------------------------------\n';
     message += '*Conductor:* ${driver.nombre}\n';
     message += '*Periodo:* $monthStr\n';
     message += '----------------------------------\n\n';
     message += '*RESUMEN OPERACIONAL:*\n';
-    message += '• Viajes Totales: ${trips.length}\n';
-    message += '• Facturación Camión: ${_fmt(facturacion)}\n';
+    message += '• Viajes Realizados: ${trips.where((t) => t.isRealizadoOperativo).length}\n';
+    message += '• Facturación Atribuible: ${_fmt(facturacion)}\n';
     message += '• Viáticos Acumulados: ${_fmt(viaticos)}\n';
-    message += '• Comisión (${config.porcentajeComision}%): ${_fmt(comision)}\n';
+    message += '• $comisionLabel: ${_fmt(comision)}\n';
     message += '----------------------------------\n\n';
     message += '*DETALLE DE VIAJES:*\n';
-    
-    for (var t in trips) {
-      final km = t.totalKm ?? 0;
-      message += '• ${t.startDate.day}/${t.startDate.month}: ${t.destination} (${km.toInt()} KM) - ${t.client}\n';
+
+    for (final t in trips) {
+      final km = ChileanFinancialCalculator.resolveDriverTripKm(t, driver.uid);
+      message += '• ${t.startDate.day}/${t.startDate.month}: ${t.destination} (${km.round()} KM) - ${t.client}\n';
     }
-    
-    message += '\n_Generado automáticamente por HEIRLOG-TMS (powered by Bitácora)_';
+
+    message += '\n_$tenantName · Resumen interno de operaciones_';
 
     final encodedMessage = Uri.encodeComponent(message);
     // Para WhatsApp web/app universal es mejor usar wa.me o api.whatsapp.com
@@ -1243,8 +1323,10 @@ class _MonthlySummaryScreenState extends ConsumerState<MonthlySummaryScreen> {
     required double totalFacturacion,
     required int totalKm,
     required Map<String, double> facturacionPorCliente,
+    required CompanyConfigModel config,
   }) async {
     try {
+      final company = await ref.read(tripRepositoryProvider).getCompany(driver.idEmpresa);
       final bytes = await PdfGenerator.generateDriverMonthlyReport(
         driver: driver,
         period: _selectedMonth,
@@ -1254,6 +1336,8 @@ class _MonthlySummaryScreenState extends ConsumerState<MonthlySummaryScreen> {
         totalFacturacion: totalFacturacion,
         totalKm: totalKm,
         facturacionPorCliente: facturacionPorCliente,
+        config: config,
+        company: company,
       );
 
       final monthStr = '${_selectedMonth.month}_${_selectedMonth.year}';

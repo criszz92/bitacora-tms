@@ -119,10 +119,12 @@ class CotizadorFormNotifier extends Notifier<CotizadorFormState> {
     double? kmRuta,
     double? tarifaPropuesta,
     double? precioDieselNetoManual,
+    bool clearPrecioDieselManual = false,
     double? peajes,
     double? viaticoManual,
     int? diasViaje,
     double? margenObjetivoManual,
+    bool clearMargenManual = false,
     bool? idaYVuelta,
   }) {
     state = state.copyWith(
@@ -138,10 +140,12 @@ class CotizadorFormNotifier extends Notifier<CotizadorFormState> {
       kmRuta: kmRuta,
       tarifaPropuesta: tarifaPropuesta,
       precioDieselNetoManual: precioDieselNetoManual,
+      clearPrecioDieselManual: clearPrecioDieselManual,
       peajes: peajes,
       viaticoManual: viaticoManual,
       diasViaje: diasViaje,
       margenObjetivoManual: margenObjetivoManual,
+      clearMargenManual: clearMargenManual,
       idaYVuelta: idaYVuelta,
     );
   }
@@ -187,8 +191,13 @@ final cotizadorResultProvider = Provider<Map<String, double>?>((ref) {
   }
 
   final config = configAsync.value!;
+  final now = DateTime.now();
+  final currentMonthKey = '${now.year}-${now.month.toString().padLeft(2, '0')}';
+  final currentUtm = config.getUtmForMonth(currentMonthKey);
 
-  final precioDiesel = formState.precioDieselNetoManual ?? config.precioDieselNeto;
+  final precioDiesel = formState.precioDieselNetoManual ??
+      config.getDieselManualForMonth(currentMonthKey) ??
+      config.precioDieselNeto;
   final margenObj = formState.margenObjetivoManual ?? config.margenObjetivoCotizacion;
 
   return ChileanFinancialCalculator.calculateTripQuote(
@@ -204,5 +213,7 @@ final cotizadorResultProvider = Provider<Map<String, double>?>((ref) {
     diasViaje: formState.diasViaje,
     margenObjetivo: margenObj,
     idaYVuelta: formState.idaYVuelta,
+    customUtmValue: currentUtm,
+    periodDate: now,
   );
 });

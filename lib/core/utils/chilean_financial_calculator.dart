@@ -7,6 +7,166 @@ import '../../features/trips/domain/models/vehicle_model.dart';
 import 'tms_backbone.dart';
 
 class ChileanFinancialCalculator {
+  /// Rótulo obligatorio Decisión #1 para UI y PDF de Remuneraciones (`CNT-019`).
+  static const String preLiquidacionBanner =
+      'PRE-LIQUIDACIÓN / ESTIMADOR DE COSTO LABORAL — USO INTERNO (NO REEMPLAZA LIQUIDACIÓN PREVIRED/LRE)';
+
+  /// Rótulo obligatorio Decisión #1 para UI y PDF de Cierre Mensual / F29 (`CNT-019`).
+  static const String borradorTributarioBanner =
+      'BORRADOR TRIBUTARIO REFERENCIAL — VALIDAR CON CONTADOR ANTES DE DECLARAR EN SII';
+
+  /// Determina si el contrato corresponde a Plazo Fijo / obra o faena (AFC trabajador = 0%, empleador = 3.0% — Ley 19.728, `CNT-019`).
+  static bool isPlazoFijoContract(String? tipoContrato) {
+    if (tipoContrato == null) return false;
+    final lower = tipoContrato.trim().toLowerCase();
+    return lower.contains('plazo fijo') || lower.contains('obra') || lower.contains('faena');
+  }
+
+  /// Normaliza la base imponible legal (`CNT-012`): jamás permite `'Sueldo Base'` ni excluye comisiones/gratificación.
+  static String normalizeBaseImponible(String? raw) =>
+      CompanyConfigModel.sanitizeBaseImponible(raw);
+
+  /// Función pura única compartida Web↔APK para la participación (`[0.0, 1.0]`) de [driverUid] en [trip] (`CNT-013`).
+  ///
+  /// - Sin `tramosRelevo`: devuelve `1.0` solo si `trip.idChofer == driverUid`, si no `0.0`.
+  /// - Con `tramosRelevo`: prorratea por km reales registrados de cada tramo sobre la suma total de km de los tramos
+  ///   (o equitativo `1 / N` si la suma de km es `0`).
+  /// - Garantiza matemáticamente que la suma de participaciones de todos los choferes es `<= 1.0` y nunca negativa.
+  static double resolveDriverTripShare(TripModel trip, String driverUid) {
+    final cleanUid = driverUid.trim();
+    if (cleanUid.isEmpty) return 0.0;
+
+    final relays = trip.tramosRelevo;
+    if (relays == null || relays.isEmpty) {
+      return trip.idChofer.trim() == cleanUid ? 1.0 : 0.0;
+    }
+
+    double extractLegKm(Map<String, dynamic> leg) {
+      final raw = (leg['kmRecorridos'] as num?) ??
+          (leg['kmTramo'] as num?) ??
+          (leg['km'] as num?) ??
+          (leg['kmTramoA'] as num?) ??
+          (leg['kmTramoB'] as num?);
+      final val = raw?.toDouble() ?? 0.0;
+      return (val.isFinite && val > 0) ? val : 0.0;
+    }
+
+    String extractLegUid(Map<String, dynamic> leg) {
+      return (leg['conductorId'] ?? leg['idChofer'] ?? leg['uid'] ?? '').toString().trim();
+    }
+
+    final validLegs = relays.where((leg) => extractLegUid(leg).isNotEmpty).toList();
+    if (validLegs.isEmpty) {
+      return trip.idChofer.trim() == cleanUid ? 1.0 : 0.0;
+    }
+
+    double totalLegsKm = 0.0;
+    double driverKm = 0.0;
+    int driverLegCount = 0;
+
+    for (final leg in validLegs) {
+      final km = extractLegKm(leg);
+      totalLegsKm += km;
+      if (extractLegUid(leg) == cleanUid) {
+        driverKm += km;
+        driverLegCount++;
+      }
+    }
+
+    if (driverLegCount == 0) return 0.0;
+    if (totalLegsKm > 0) {
+      return (driverKm / totalLegsKm).clamp(0.0, 1.0);
+    }
+    return (driverLegCount / validLegs.length).clamp(0.0, 1.0);
+  }
+
+  /// Devuelve los KM atribuibles a [driverUid] en [trip] (evitando duplicar 100% KM entre choferes en un relevo).
+  static double resolveDriverTripKm(TripModel trip, String driverUid) {
+    final cleanUid = driverUid.trim();
+    if (cleanUid.isEmpty) return 0.0;
+    final relays = trip.tramosRelevo;
+    if (relays != null && relays.isNotEmpty) {
+      double kmSum = 0.0;
+      bool found = false;
+      for (final leg in relays) {
+        final uid = (leg['conductorId'] ?? leg['idChofer'] ?? leg['uid'] ?? '').toString().trim();
+        if (uid == cleanUid) {
+          found = true;
+          final raw = (leg['kmRecorridos'] as num?) ??
+              (leg['kmTramo'] as num?) ??
+              (leg['km'] as num?) ??
+              (leg['kmTramoA'] as num?) ??
+              (leg['kmTramoB'] as num?);
+          final v = raw?.toDouble() ?? 0.0;
+          if (v.isFinite && v > 0) kmSum += v;
+        }
+      }
+      if (found) {
+        return kmSum > 0 ? kmSum : ((trip.totalKm ?? 0.0) * resolveDriverTripShare(trip, cleanUid));
+      }
+      return 0.0;
+    }
+    return trip.idChofer.trim() == cleanUid ? (trip.totalKm ?? 0.0) : 0.0;
+  }
+
+  /// Resuelve la comisión atribuible a [driver] en [trip] aplicando `resolveDriverTripShare`
+  /// y exigiendo `trip.isRealizadoOperativo` (salvo preview explícito) (`CNT-013`).
+  static double resolveTripCommissionForDriver({
+    required TripModel trip,
+    required CompanyConfigModel config,
+    required UserModel driver,
+    double? tramoComisionFija,
+    bool includeUnfinishedPreview = false,
+  }) {
+    final eligible = includeUnfinishedPreview
+        ? trip.isOperativo
+        : trip.isRealizadoOperativo;
+    if (!eligible) return 0.0;
+    final share = resolveDriverTripShare(trip, driver.uid);
+    if (share <= 0.0) return 0.0;
+    final fullCommission = resolveTripCommission(
+      trip: trip,
+      config: config,
+      driver: driver,
+      tramoComisionFija: tramoComisionFija,
+      includeUnfinishedPreview: includeUnfinishedPreview,
+    );
+    return fullCommission * share;
+  }
+
+  /// Calcula pesos de prorrateo de nómina fija `[0.0, 1.0]` por conductor al filtrar por 1 vehículo (`CNT-022`).
+  /// - Si un conductor operó viajes realizados en el mes, su costo fijo se prorratea según participación en [vehicle].
+  /// - Si un conductor no tuvo viajes en el mes, solo se imputa `1.0` si tiene [vehicle] asignado habitualmente.
+  static Map<String, double> computeDriverProrationForVehicle({
+    required VehicleModel vehicle,
+    required List<UserModel> allDrivers,
+    required List<TripModel> allCompanyMonthlyTrips,
+  }) {
+    final weights = <String, double>{};
+    for (final driver in allDrivers) {
+      if (driver.rol != 'CHOFER') continue;
+      double totalShares = 0.0;
+      double vehicleShares = 0.0;
+      for (final t in allCompanyMonthlyTrips) {
+        if (!TripModel.estadosRealizados.contains(t.status)) continue;
+        final share = resolveDriverTripShare(t, driver.uid);
+        if (share <= 0.0) continue;
+        totalShares += share;
+        if (TmsBackbone.matchesVehicle(t.vehicleId, vehicle)) {
+          vehicleShares += share;
+        }
+      }
+      if (totalShares > 0.0) {
+        weights[driver.uid] = (vehicleShares / totalShares).clamp(0.0, 1.0);
+      } else if (TmsBackbone.matchesVehicle(driver.patenteAsignada, vehicle)) {
+        weights[driver.uid] = 1.0;
+      } else {
+        weights[driver.uid] = 0.0;
+      }
+    }
+    return weights;
+  }
+
   /// Resuelve la comisión de un viaje aplicando la cascada unificada de 3 niveles + snapshot histórico:
   /// 1) Snapshot estampado en el viaje (`trip.comisionMontoCalculado`)
   /// 2) Monto fijo contratado en tramo (`tramoComisionFija > 0`)
@@ -43,196 +203,226 @@ class ChileanFinancialCalculator {
     return commissionable * (config.porcentajeComision / 100);
   }
 
-  /// Calcula el costo total para el empleador de un conductor específico en un mes.
+  /// Calcula el costo total para el empleador de un conductor específico en un mes (`CNT-012`, `CNT-013`, `CNT-019`, `CNT-022`).
+  ///
+  /// - Retira `'Imponer sobre Sueldo Base'` y toggles libres: impone siempre sobre la base legal (`Total Imponible`).
+  /// - Usa `resolveDriverTripShare` para prorratear comisiones en relevos.
+  /// - Respeta AFC Plazo Fijo (`0%` trabajador / `3.0%` empleador) vs Indefinido (`0.6%` / `2.4%`).
   static double calculateMonthlyEmployerCost({
     required UserModel driver,
     required CompanyConfigModel config,
     required List<TripModel> monthlyTrips,
+    double fixedCostWeight = 1.0,
+    DateTime? periodDate,
   }) {
     if (driver.rol != 'CHOFER') return 0;
 
-    final sueldoBase = driver.sueldoBase ?? config.sueldoMinimo;
-    final toggles = driver.configuracionPagos ?? {};
+    final weight = fixedCostWeight.clamp(0.0, 1.0);
+    final effectiveDate = periodDate ??
+        (monthlyTrips.isNotEmpty ? monthlyTrips.first.startDate : DateTime.now());
+    final fiscalParams = config.resolveFiscalParamsForDate(effectiveDate);
 
-    // 1. Comisión por Facturación (cascada 3 niveles + snapshot histórico)
+    final sueldoBase = (driver.sueldoBase ?? config.sueldoMinimo) * weight;
+
+    // 1. Comisión por Facturación (cascada 3 niveles + snapshot histórico + prorrateo relevos CNT-013)
     double comision = 0;
+    final List<TripModel> driverViaticoTrips = [];
     for (final trip in monthlyTrips) {
-      if (trip.idChofer == driver.uid && trip.isRealizadoOperativo) {
-        comision += resolveTripCommission(trip: trip, config: config, driver: driver);
+      if (!trip.isRealizadoOperativo) continue;
+      final share = resolveDriverTripShare(trip, driver.uid);
+      if (share > 0) {
+        comision += resolveTripCommissionForDriver(
+          trip: trip,
+          config: config,
+          driver: driver,
+        );
+        // Viático devengado: asignar al chofer titular del viaje (o si no hay relevo)
+        if (trip.idChofer == driver.uid || (trip.tramosRelevo == null || trip.tramosRelevo!.isEmpty)) {
+          driverViaticoTrips.add(trip);
+        }
       }
     }
 
-    // 2. Gratificación Legal
-    double gratificacion = 0;
-    if (toggles['Gratificación'] ?? true) {
-      final topeGratificacion = (config.sueldoMinimo * 4.75) / 12;
-      gratificacion = ((sueldoBase + comision) * 0.25).clamp(0, topeGratificacion);
+    if (weight == 0.0 && comision == 0.0 && driverViaticoTrips.isEmpty) {
+      return 0.0;
     }
+
+    // 2. Gratificación Legal (siempre obligatoria según tope Art. 50 CT; sin toggles libres CNT-012)
+    final topeGratificacion =
+        ((config.sueldoMinimo * fiscalParams.gratificacionTopeMeses) / 12.0) * weight;
+    final gratificacion = ((sueldoBase + comision) * 0.25).clamp(0.0, topeGratificacion);
 
     final totalImponible = sueldoBase + comision + gratificacion;
-    
-    // Base sobre la que se calculan leyes sociales (configurable por el cliente)
-    final baseParaLeyesSociales = driver.baseImponible == 'Sueldo Base' 
-        ? sueldoBase 
-        : totalImponible;
 
-    // 2. SIS
-    double sis = 0;
-    if (toggles['SIS'] ?? true) {
-      sis = baseParaLeyesSociales * (config.tasaSIS / 100);
-    }
+    // CNT-012: Base imponible legal obligatoria = Total Imponible (ignora legacy 'Sueldo Base')
+    final baseParaLeyesSociales = totalImponible;
 
-    // 3. Mutual
-    double mutual = 0;
-    if (toggles['Mutual'] ?? true) {
-      mutual = baseParaLeyesSociales * (config.tasaMutual / 100);
-    }
+    // 3. Aportes Patronales Obligatorios (SIS, Mutual, AFC Empleador)
+    final sis = baseParaLeyesSociales * (config.tasaSIS / 100.0);
+    final mutual = baseParaLeyesSociales * (config.tasaMutual / 100.0);
+    final esPlazoFijo = isPlazoFijoContract(driver.tipoContrato);
+    final tasaAfcEmpleador = esPlazoFijo ? 0.03 : 0.024;
+    final cesantia = baseParaLeyesSociales * tasaAfcEmpleador;
 
-    // 4. Seguro de Cesantía (Aporte Patronal)
-    double cesantia = 0;
-    if (toggles['Seguro Cesantía'] ?? true) {
-      final tasa = driver.tipoContrato == 'Plazo Fijo' ? 0.03 : 0.024;
-      cesantia = baseParaLeyesSociales * tasa;
-    }
+    // 4. Viáticos devengados por fecha de viaje (KPIs / Rentabilidad — Art. 41 CT)
+    final viaticosTotales = TmsBackbone.calculateTripsViaticos(
+      trips: driverViaticoTrips,
+      driver: driver,
+      config: config,
+    ).total;
 
-    // 5. Viáticos (solo para viajes operativos realizados)
-    double viaticosTotales = 0;
-    if (config.tipoViatico == 'POR_VIAJE') {
-      for (final trip in monthlyTrips) {
-        if (trip.idChofer == driver.uid && trip.isRealizadoOperativo) {
-          final threshold = config.umbralKilometrosViatico;
-          final isLongTrip = (trip.totalKm ?? 0) >= threshold;
-          viaticosTotales += isLongTrip 
-              ? (driver.montoViaticoLargo ?? 10000) 
-              : (driver.montoViaticoLocal ?? 6500);
-        }
-      }
-    } else {
-      final Map<String, List<TripModel>> tripsByDay = {};
-      for (final trip in monthlyTrips) {
-        if (trip.idChofer == driver.uid && trip.isRealizadoOperativo) {
-          final dayKey = '${trip.startDate.year}-${trip.startDate.month}-${trip.startDate.day}';
-          tripsByDay.putIfAbsent(dayKey, () => []).add(trip);
-        }
-      }
-      for (final dayTrips in tripsByDay.values) {
-        bool existsLongTrip = dayTrips.any((t) => (t.totalKm ?? 0.0) >= config.umbralKilometrosViatico);
-        viaticosTotales += existsLongTrip 
-            ? (driver.montoViaticoLargo ?? 10000) 
-            : (driver.montoViaticoLocal ?? 6500);
-      }
-    }
-
-    // 6. Costo Adicional si la Empresa Asume Leyes Sociales del Trabajador (Sueldo Líquido Pactado)
+    // 5. Costo adicional si la empresa asume descuentos legales del trabajador
     double costoLeyesAsumidas = 0;
     if (driver.empresaAsumeLeyes == true) {
-      double descuentoAFP = 0;
-      if (toggles['AFP'] ?? true) {
-        descuentoAFP = baseParaLeyesSociales * ((driver.tasaAFP ?? 10.58) / 100);
-      }
-      double descuentoSalud = 0;
-      if (toggles['Salud'] ?? true) {
-        descuentoSalud = baseParaLeyesSociales * ((driver.tasaSalud ?? 7.0) / 100);
-      }
-      double descuentoCesantiaTrabajador = 0;
-      if (toggles['Seguro Cesantía'] ?? true) {
-        if (driver.tipoContrato != 'Plazo Fijo') {
-          descuentoCesantiaTrabajador = baseParaLeyesSociales * 0.006;
-        }
-      }
+      final descuentoAFP = baseParaLeyesSociales * ((driver.tasaAFP ?? 10.58) / 100.0);
+      final descuentoSalud = baseParaLeyesSociales * ((driver.tasaSalud ?? 7.0) / 100.0);
+      final descuentoCesantiaTrabajador = esPlazoFijo ? 0.0 : (baseParaLeyesSociales * 0.006);
       costoLeyesAsumidas = descuentoAFP + descuentoSalud + descuentoCesantiaTrabajador;
     }
 
     return totalImponible + sis + mutual + cesantia + viaticosTotales + costoLeyesAsumidas;
   }
 
-  /// Calcula la estructura de liquidación de sueldo chilena real para el trabajador.
+  /// Calcula la Pre-Liquidación v1 / Estimador de Costo Laboral interno (`CNT-012`, `CNT-013`, `CNT-015`, `CNT-019`).
+  ///
+  /// - Retira `'Imponer sobre Sueldo Base'` y toggles libres: impone siempre sobre Total Imponible legal.
+  /// - Aplica AFC trabajador `0%` para contratos `Plazo Fijo` y `0.6%` para `Indefinido`.
+  /// - Evita doble pago de viáticos (`CNT-015`): suma `(+) Viáticos pagados en el período` y
+  ///   descuenta `(-) Viáticos ya transferidos` (impacto neto `$0` en el líquido a transferir de sueldo),
+  ///   exponiendo por separado `Saldo Viáticos Pendiente` (informativo, sin sumar ni restar al líquido).
   static Map<String, dynamic> calculateDriverPayslip({
     required UserModel driver,
     required CompanyConfigModel config,
     required List<TripModel> monthlyTrips,
     double? viaticosYaPagados,
+    double? viaticosPendientes,
+    double colacion = 0.0,
+    double movilizacion = 0.0,
+    DateTime? periodDate,
   }) {
     if (driver.rol != 'CHOFER') return {};
 
+    final effectiveDate = periodDate ??
+        (monthlyTrips.isNotEmpty ? monthlyTrips.first.startDate : DateTime.now());
+    final fiscalParams = config.resolveFiscalParamsForDate(effectiveDate);
+
     final sueldoBase = driver.sueldoBase ?? config.sueldoMinimo;
-    final toggles = driver.configuracionPagos ?? {};
 
-    // 1. Comisión (cascada 3 niveles + snapshot histórico)
+    // 1. Comisión con prorrateo único Web↔APK (`resolveDriverTripShare`, solo `isRealizadoOperativo`)
     double comision = 0;
+    final List<TripModel> driverOwnedTrips = [];
     for (final trip in monthlyTrips) {
-      if (trip.idChofer == driver.uid && trip.isRealizadoOperativo) {
-        comision += resolveTripCommission(trip: trip, config: config, driver: driver);
+      if (!trip.isRealizadoOperativo) continue;
+      final share = resolveDriverTripShare(trip, driver.uid);
+      if (share > 0) {
+        comision += resolveTripCommissionForDriver(
+          trip: trip,
+          config: config,
+          driver: driver,
+        );
+        if (trip.idChofer == driver.uid || (trip.tramosRelevo == null || trip.tramosRelevo!.isEmpty)) {
+          driverOwnedTrips.add(trip);
+        }
       }
     }
 
-    // 2. Gratificación
-    double gratificacion = 0;
-    if (toggles['Gratificación'] ?? true) {
-      final topeGratificacion = (config.sueldoMinimo * 4.75) / 12;
-      gratificacion = ((sueldoBase + comision) * 0.25).clamp(0, topeGratificacion);
-    }
+    // 2. Gratificación Legal (Art. 50 CT — sin toggles libres CNT-012)
+    final topeGratificacion = (config.sueldoMinimo * fiscalParams.gratificacionTopeMeses) / 12.0;
+    final gratificacion = ((sueldoBase + comision) * 0.25).clamp(0.0, topeGratificacion);
 
-    final totalImponible = sueldoBase + comision + gratificacion;
-    final baseParaLeyesSociales = driver.baseImponible == 'Sueldo Base' 
-        ? sueldoBase 
-        : totalImponible;
+    final double imponibleFijo = sueldoBase;
+    final double imponibleVariable = comision + gratificacion;
+    final double totalImponible = imponibleFijo + imponibleVariable;
 
-    // 3. Viáticos (No Imponibles)
-    // Si se pasa viaticosYaPagados (proveniente de las rendiciones reales), se usa ese valor.
-    // De lo contrario, se calcula teóricamente usando los viajes del mes.
-    double viaticosTotales = 0;
-    if (viaticosYaPagados != null) {
-      viaticosTotales = viaticosYaPagados;
-    } else {
-      final driverTrips = monthlyTrips.where((t) => t.idChofer == driver.uid).toList();
-      viaticosTotales = TmsBackbone.calculateTripsViaticos(
-        trips: driverTrips,
-        driver: driver,
-        config: config,
-      ).total;
-    }
+    // CNT-012: Base imponible legal obligatoria (migra cualquier legacy 'Sueldo Base' a 'Total')
+    final bool migratedLegacyBase = CompanyConfigModel.isLegacySueldoBaseMode(driver.baseImponible);
+    final double baseParaLeyesSociales = totalImponible;
 
-    final totalHaberes = totalImponible + viaticosTotales;
+    // 3. Haberes No Imponibles (Art. 41 CT) + Viáticos sin doble pago (CNT-015)
+    final double viaticosPagadosPeriodo =
+        (viaticosYaPagados != null && viaticosYaPagados > 0) ? viaticosYaPagados : 0.0;
+    final double viaticosYaTransferidos = viaticosPagadosPeriodo;
+    final double saldoViaticosPendiente = viaticosPendientes != null
+        ? viaticosPendientes.clamp(0.0, double.infinity)
+        : (TmsBackbone.calculateTripsViaticos(
+                  trips: driverOwnedTrips,
+                  driver: driver,
+                  config: config,
+                ).total -
+                viaticosPagadosPeriodo)
+            .clamp(0.0, double.infinity);
 
-    // 4. Descuentos Legales (Trabajador)
-    double descuentoAFP = 0;
-    if (toggles['AFP'] ?? true) {
-      descuentoAFP = baseParaLeyesSociales * ((driver.tasaAFP ?? 10.58) / 100);
-    }
+    final double colacionSafe = colacion > 0 ? colacion : 0.0;
+    final double movilizacionSafe = movilizacion > 0 ? movilizacion : 0.0;
+    final double totalNoImponible = colacionSafe + movilizacionSafe + viaticosPagadosPeriodo;
+    final double totalHaberes = totalImponible + totalNoImponible;
 
-    double descuentoSalud = 0;
-    if (toggles['Salud'] ?? true) {
-      descuentoSalud = baseParaLeyesSociales * ((driver.tasaSalud ?? 7.0) / 100);
-    }
+    // 4. Descuentos Legales Trabajador (siempre sobre base imponible legal; AFC 0% en Plazo Fijo — CNT-019)
+    final bool esPlazoFijo = isPlazoFijoContract(driver.tipoContrato);
+    final double tasaAfpPct = driver.tasaAFP ?? 10.58;
+    final double tasaSaludPct = driver.tasaSalud ?? 7.0;
+    final double tasaAfcTrabajadorPct = esPlazoFijo ? 0.0 : 0.6;
+    final double tasaAfcEmpleadorPct = esPlazoFijo ? 3.0 : 2.4;
 
-    double descuentoCesantia = 0;
-    if (toggles['Seguro Cesantía'] ?? true) {
-      if (driver.tipoContrato != 'Plazo Fijo') {
-        descuentoCesantia = baseParaLeyesSociales * 0.006;
-      }
-    }
+    final double descuentoAFP = baseParaLeyesSociales * (tasaAfpPct / 100.0);
+    final double descuentoSalud = baseParaLeyesSociales * (tasaSaludPct / 100.0);
+    final double descuentoCesantia = baseParaLeyesSociales * (tasaAfcTrabajadorPct / 100.0);
+    final double descuentosLegales = descuentoAFP + descuentoSalud + descuentoCesantia;
 
-    final totalDescuentos = descuentoAFP + descuentoSalud + descuentoCesantia;
-    
-    // Si la empresa asume los descuentos, no se le restan al bolsillo del trabajador
-    final liquidoAPago = driver.empresaAsumeLeyes == true 
-        ? totalHaberes 
-        : totalHaberes - totalDescuentos;
+    // Desglose transparente de descuentos derivados del imponible fijo vs variable
+    final double tasaTotalTrabajador = (tasaAfpPct + tasaSaludPct + tasaAfcTrabajadorPct) / 100.0;
+    final double descuentosSobreFijo = imponibleFijo * tasaTotalTrabajador;
+    final double descuentosSobreVariable = imponibleVariable * tasaTotalTrabajador;
+
+    // Aportes Empleador (informativos para Costo Laboral)
+    final double aporteSisEmpleador = baseParaLeyesSociales * (config.tasaSIS / 100.0);
+    final double aporteMutualEmpleador = baseParaLeyesSociales * (config.tasaMutual / 100.0);
+    final double aporteAfcEmpleador = baseParaLeyesSociales * (tasaAfcEmpleadorPct / 100.0);
+
+    // Cuadratura exacta del líquido a transferir:
+    // (+X) Viáticos pagados en el período y (-X) Viáticos ya transferidos se anulan (impacto neto $0).
+    // Si empresaAsumeLeyes == true, las leyes asumidas se reflejan explícitamente para mantener aritmética exacta.
+    final double leyesAsumidasEmpleador =
+        driver.empresaAsumeLeyes == true ? descuentosLegales : 0.0;
+    final double totalDescuentos = descuentosLegales + viaticosYaTransferidos;
+    final double liquidoAPago = totalHaberes + leyesAsumidasEmpleador - totalDescuentos;
 
     return {
+      'Documento Rotulo': preLiquidacionBanner,
       'Sueldo Base': sueldoBase,
       'Comisiones': comision,
       'Gratificación Legal': gratificacion,
+      'Imponible Fijo': imponibleFijo,
+      'Imponible Variable': imponibleVariable,
       'Total Imponible': totalImponible,
-      'Viáticos (No Imponible)': viaticosTotales,
+      'Colación (No Imponible)': colacionSafe,
+      'Movilización (No Imponible)': movilizacionSafe,
+      'Viáticos pagados en el período': viaticosPagadosPeriodo,
+      'Viáticos (No Imponible)': viaticosPagadosPeriodo,
+      'Total No Imponible': totalNoImponible,
       'Total Haberes': totalHaberes,
       'AFP': descuentoAFP,
+      'Tasa AFP (%)': tasaAfpPct,
       'Salud': descuentoSalud,
+      'Tasa Salud (%)': tasaSaludPct,
       'Seguro Cesantía (Trabajador)': descuentoCesantia,
+      'Tasa AFC Trabajador (%)': tasaAfcTrabajadorPct,
+      'Descuentos Legales': descuentosLegales,
+      'Descuentos Sobre Fijo': descuentosSobreFijo,
+      'Descuentos Sobre Variable': descuentosSobreVariable,
+      'Viáticos ya transferidos': viaticosYaTransferidos,
       'Total Descuentos': totalDescuentos,
+      'Leyes Asumidas Empleador': leyesAsumidasEmpleador,
       'Sueldo Líquido': liquidoAPago,
+      'Saldo Viáticos Pendiente': saldoViaticosPendiente,
       'Base Imponible Usada': baseParaLeyesSociales,
+      'Base Imponible Tipo': CompanyConfigModel.baseImponibleLegal,
+      'Base Imponible Migrada': migratedLegacyBase,
+      'Es Plazo Fijo': esPlazoFijo,
+      'Aporte SIS Empleador': aporteSisEmpleador,
+      'Aporte Mutual Empleador': aporteMutualEmpleador,
+      'Aporte AFC Empleador': aporteAfcEmpleador,
+      'Tasa AFC Empleador (%)': tasaAfcEmpleadorPct,
     };
   }
 
@@ -247,6 +437,7 @@ class ChileanFinancialCalculator {
     double? customDieselValue,
     double? customRemanenteAnterior,
     DateTime? periodDate,
+    Map<String, double>? driverProrationWeights,
   }) {
     final DateTime effectivePeriodDate = periodDate ??
         (monthlyTrips.isNotEmpty
@@ -262,11 +453,13 @@ class ChileanFinancialCalculator {
     // 1. Ingresos Operacionales Netos (Facturación pura de viajes, sin IVA)
     double totalIngresosNetos = 0;
     double totalKmFlota = 0;
+    int totalViajesRealizados = 0;
     final Map<String, double> kmPorVehiculo = {};
 
     for (final trip in monthlyTrips) {
       if (trip.isRealizadoOperativo) {
         totalIngresosNetos += trip.value + (trip.extraCostos ?? 0) + (trip.sobreEstadia ?? 0);
+        totalViajesRealizados++;
       }
       if (TripModel.estadosRealizados.contains(trip.status)) {
         final km = (trip.totalKm ?? 0);
@@ -330,10 +523,6 @@ class ChileanFinancialCalculator {
 
       totalDesembolsoGastosBrutos += amount;
 
-      if (isMaintenance) {
-        totalGastosRealesMantenimiento += amount;
-      }
-
       final matchedVehicle = TmsBackbone.findVehicle(expense.vehicleId, vehicleList);
       final tax = TmsBackbone.calculateExpenseTaxBreakdown(
         expense: expense,
@@ -343,6 +532,11 @@ class ChileanFinancialCalculator {
         iepdBaseUtmPorM3: iepdBaseUtmPorM3,
         vehicle: matchedVehicle,
       );
+
+      // CNT-023: Fondo de mantenimiento siempre en base NETA (homogénea con provisión $/km)
+      if (isMaintenance) {
+        totalGastosRealesMantenimiento += tax.netoOperativo;
+      }
 
       totalIvaCreditoGastos += tax.ivaCredito;
       if (!tax.isActivoFijo) {
@@ -359,15 +553,22 @@ class ChileanFinancialCalculator {
       }
     }
 
-    // 4. Costos de Personal
+    // 4. Costos de Personal (con prorrateo por vehículo CNT-022 y relevos CNT-013)
     double totalCostosPersonal = 0;
     for (final driver in allDrivers) {
       if (driver.rol == 'CHOFER') {
-        final driverTrips = monthlyTrips.where((t) => t.idChofer == driver.uid).toList();
+        final double weight = driverProrationWeights != null
+            ? (driverProrationWeights[driver.uid] ?? 0.0)
+            : 1.0;
+        final driverTrips = monthlyTrips
+            .where((t) => resolveDriverTripShare(t, driver.uid) > 0)
+            .toList();
         totalCostosPersonal += calculateMonthlyEmployerCost(
           driver: driver,
           config: config,
           monthlyTrips: driverTrips,
+          fixedCostWeight: weight,
+          periodDate: effectivePeriodDate,
         );
       }
     }
@@ -438,6 +639,7 @@ class ChileanFinancialCalculator {
       'litrosDiesel': litrosDieselReales,
       'totalPeajesExentos': totalPeajesExentos,
       'totalKmFlota': totalKmFlota,
+      'totalViajes': totalViajesRealizados.toDouble(),
       'precioDieselNeto': customDieselValue ?? config.precioDieselNeto,
       'ingresos': totalIngresosNetos,
       'gastoTotalReal': totalDesembolsoGastosBrutos + totalCostosPersonal,
@@ -464,6 +666,9 @@ class ChileanFinancialCalculator {
     final double ivaRate = fiscalParams.ivaRate > 0 ? fiscalParams.ivaRate : 0.19;
     final double iepdBaseUtmPorM3 =
         fiscalParams.iepdBaseUtmPorM3 > 0 ? fiscalParams.iepdBaseUtmPorM3 : 1.5;
+    final String routeMonthKey =
+        '${effectivePeriodDate.year}-${effectivePeriodDate.month.toString().padLeft(2, '0')}';
+    final double routeUtm = config.getUtmForMonth(routeMonthKey);
 
     final Map<String, double> vehicleTotalKm = {};
     final Map<String, double> vehicleDieselNetCost = {};
@@ -484,7 +689,7 @@ class ChileanFinancialCalculator {
       final matchedVehicle = TmsBackbone.findVehicle(exp.vehicleId, vehicles);
       final tax = TmsBackbone.calculateExpenseTaxBreakdown(
         expense: exp,
-        utmValue: config.valorUTM,
+        utmValue: routeUtm,
         pctRecupIepd: pctRecupRoute,
         ivaRate: ivaRate,
         iepdBaseUtmPorM3: iepdBaseUtmPorM3,
@@ -507,64 +712,58 @@ class ChileanFinancialCalculator {
 
     for (final driver in allDrivers) {
       if (driver.rol == 'CHOFER') {
-        final driverTrips = realizedTrips.where((t) => t.idChofer == driver.uid).toList();
+        final driverTrips = realizedTrips
+            .where((t) => resolveDriverTripShare(t, driver.uid) > 0)
+            .toList();
         
         final Set<String> uniqueDays = {};
         for (final t in driverTrips) {
-          DateTime current = t.startDate;
-          while (true) {
+          DateTime current = DateTime(t.startDate.year, t.startDate.month, t.startDate.day);
+          final rawEnd = t.endDate ?? t.startDate;
+          final endD = DateTime(rawEnd.year, rawEnd.month, rawEnd.day);
+          // CNT-018: guarda estricta endDate < startDate + avance calendario inmune a DST
+          final effectiveEnd = endD.isBefore(current) ? current : endD;
+          while (!current.isAfter(effectiveEnd)) {
             final dayKey = "${driver.uid}_${current.year}-${current.month}-${current.day}";
             uniqueDays.add(dayKey);
             tripsPerDriverDay[dayKey] = (tripsPerDriverDay[dayKey] ?? 0) + 1;
-            
-            final endD = t.endDate ?? t.startDate;
-            if (current.year == endD.year && current.month == endD.month && current.day == endD.day) break;
-            current = current.add(const Duration(days: 1));
+            current = DateTime(current.year, current.month, current.day + 1);
           }
         }
         
-        double totalViaticos = 0;
-        if (config.tipoViatico == 'POR_VIAJE') {
-          for (final t in driverTrips) {
-            if (t.isRealizadoOperativo) {
-              final v = ((t.totalKm ?? 0) >= config.umbralKilometrosViatico) ? (driver.montoViaticoLargo ?? 10000) : (driver.montoViaticoLocal ?? 6500);
-              tripViaticos[t.id] = v;
-              totalViaticos += v;
-            } else {
-              tripViaticos[t.id] = 0.0;
-            }
-          }
-        } else {
-          final Map<String, List<TripModel>> tripsByDay = {};
-          for (final t in driverTrips) {
-            if (t.isRealizadoOperativo) {
-              final dayKey = '${t.startDate.year}-${t.startDate.month}-${t.startDate.day}';
-              tripsByDay.putIfAbsent(dayKey, () => []).add(t);
-            } else {
-              tripViaticos[t.id] = 0.0;
-            }
-          }
-          for (final dayTrips in tripsByDay.values) {
-            bool existsLongTrip = dayTrips.any((t) => (t.totalKm ?? 0.0) >= config.umbralKilometrosViatico);
-            final dayV = existsLongTrip ? (driver.montoViaticoLargo ?? 10000) : (driver.montoViaticoLocal ?? 6500);
-            totalViaticos += dayV;
-            for (final t in dayTrips) {
-               tripViaticos[t.id] = dayV / dayTrips.length;
-            }
-          }
-        }
+        final ownedTrips = driverTrips
+            .where((t) => t.idChofer == driver.uid || (t.tramosRelevo == null || t.tramosRelevo!.isEmpty))
+            .toList();
+        final viaticoCalc = TmsBackbone.calculateTripsViaticos(
+          trips: ownedTrips,
+          driver: driver,
+          config: config,
+        );
+        final double totalViaticos = viaticoCalc.total;
+        viaticoCalc.perTrip.forEach((tid, val) {
+          tripViaticos[tid] = (tripViaticos[tid] ?? 0.0) + val;
+        });
         
         final totalUniqueDays = uniqueDays.length;
-        final dMonthlyCost = calculateMonthlyEmployerCost(driver: driver, config: config, monthlyTrips: driverTrips);
+        final dMonthlyCost = calculateMonthlyEmployerCost(
+          driver: driver,
+          config: config,
+          monthlyTrips: driverTrips,
+          periodDate: effectivePeriodDate,
+        );
         
         double totalComisiones = 0;
         for (final t in driverTrips) {
           if (t.isRealizadoOperativo) {
-            totalComisiones += resolveTripCommission(trip: t, config: config, driver: driver);
+            totalComisiones += resolveTripCommissionForDriver(
+              trip: t,
+              config: config,
+              driver: driver,
+            );
           }
         }
         
-        double fixedCost = dMonthlyCost - totalComisiones - totalViaticos;
+        double fixedCost = (dMonthlyCost - totalComisiones - totalViaticos).clamp(0.0, double.infinity);
         
         driverDailyValue[driver.uid] = totalUniqueDays > 0 ? (fixedCost / totalUniqueDays) : fixedCost;
       }
@@ -591,25 +790,40 @@ class ChileanFinancialCalculator {
         tollsCost += ((vehicleGenericTollsCost[vid] ?? 0) / truckTotalKm) * tripKm;
       }
 
-      // A) Costo Fijo (Valor Día Exacto)
+      // A) Costo Fijo (Valor Día Exacto, inmune a DST y endDate < startDate — CNT-018)
       double baseSalaryCost = 0;
-      DateTime current = trip.startDate;
-      while (true) {
+      DateTime current = DateTime(trip.startDate.year, trip.startDate.month, trip.startDate.day);
+      final rawEnd = trip.endDate ?? trip.startDate;
+      final endD = DateTime(rawEnd.year, rawEnd.month, rawEnd.day);
+      final effectiveEnd = endD.isBefore(current) ? current : endD;
+      while (!current.isAfter(effectiveEnd)) {
         final dayKey = "${trip.idChofer}_${current.year}-${current.month}-${current.day}";
         final tripsOnThisDay = tripsPerDriverDay[dayKey] ?? 1;
         baseSalaryCost += (driverDailyValue[trip.idChofer] ?? 0) / tripsOnThisDay;
-        
-        final endD = trip.endDate ?? trip.startDate;
-        if (current.year == endD.year && current.month == endD.month && current.day == endD.day) break;
-        current = current.add(const Duration(days: 1));
+        current = DateTime(current.year, current.month, current.day + 1);
       }
 
-      // B) Costo Variable (Comisión por Facturación - cascada 3 niveles + snapshot histórico)
-      double commissionCost = resolveTripCommission(
-        trip: trip,
-        config: config,
-        driver: driverById[trip.idChofer],
-      );
+      // B) Costo Variable (Comisión prorrateada entre participantes del viaje — CNT-013)
+      double commissionCost = 0.0;
+      if (trip.tramosRelevo != null && trip.tramosRelevo!.isNotEmpty) {
+        for (final d in allDrivers) {
+          if (d.rol != 'CHOFER') continue;
+          final share = resolveDriverTripShare(trip, d.uid);
+          if (share > 0) {
+            commissionCost += resolveTripCommissionForDriver(
+              trip: trip,
+              config: config,
+              driver: d,
+            );
+          }
+        }
+      } else {
+        commissionCost = resolveTripCommission(
+          trip: trip,
+          config: config,
+          driver: driverById[trip.idChofer],
+        );
+      }
 
       // C) Viáticos (0 si no es operativo)
       double viatico = tripViaticos[trip.id] ?? 0.0;
@@ -674,8 +888,12 @@ class ChileanFinancialCalculator {
     return results;
   }
 
-  /// Calcula en tiempo real si un servicio de transporte propuesto es rentable,
-  /// mostrando un desglose quirúrgico de costos y el margen neto real "al bolsillo".
+  /// Calcula en tiempo real si un servicio de transporte propuesto es rentable (`CNT-009`, `CNT-021`):
+  /// - Modela el combustible con SII Art. 15 D.L. 825: `Costo Efectivo = Base Neta + IEPD no recuperable`.
+  /// - Separa estrictamente el desglose operacional neto (`costoNetoTotal + utilidadNeta == tarifaNeta`)
+  ///   del flujo informativo de IVA (traslación).
+  /// - Aplica `tarifaMinimaSugerida = costoSinComision / (1 - margenObjetivo - tasaComision)` con guarda `m + c < 1`.
+  /// - Calcula `cpk = costoNetoTotal / kmTotal` (costo por kilómetro real, separado de `tarifaPorKm`).
   static Map<String, double> calculateTripQuote({
     required UserModel driver,
     required VehicleModel vehicle,
@@ -690,104 +908,121 @@ class ChileanFinancialCalculator {
     required double margenObjetivo, // porcentaje, ej. 25.0
     bool idaYVuelta = false,
     double? customUtmValue,
+    DateTime? periodDate,
   }) {
-    // 1. KM total
+    final DateTime quoteDate = periodDate ?? DateTime.now();
+    final quoteFiscalParams = config.resolveFiscalParamsForDate(quoteDate);
+    final double ivaRate = quoteFiscalParams.ivaRate > 0 ? quoteFiscalParams.ivaRate : 0.19;
+    final double iepdBaseUtmPorM3 =
+        quoteFiscalParams.iepdBaseUtmPorM3 > 0 ? quoteFiscalParams.iepdBaseUtmPorM3 : 1.5;
+    final String quoteMonthKey =
+        '${quoteDate.year}-${quoteDate.month.toString().padLeft(2, '0')}';
+    final double utmToUse = customUtmValue ?? config.getUtmForMonth(quoteMonthKey);
+
+    // 1. KM total y peajes efectivos
     final double kmRutaEfectivo = idaYVuelta ? (kmRuta * 2) : kmRuta;
     final double kmTotal = kmPosicionamiento + kmRutaEfectivo;
-
-    // Peajes efectivos
     final double peajesEfectivo = idaYVuelta ? (peajes * 2) : peajes;
 
-    // 2. Combustible
-    final double rendimiento = vehicle.rendimientoKmPorLitro;
-    final double litrosConsumidos = rendimiento > 0 ? (kmTotal / rendimiento) : 0;
-    final double combustibleNeto = litrosConsumidos * precioDieselNeto;
-    final double combustibleBruto = combustibleNeto * 1.19;
-    final double creditoIvaCombustible = combustibleBruto - combustibleNeto;
+    // 2. Combustible bajo Art. 15 D.L. 825 + Ley 19.764 (`CNT-009`)
+    // En surtidor: Precio Bruto = Precio Base Neto * (1 + IVA) + IEPD.
+    // Costo operacional neto real = Combustible Base Neto + IEPD no recuperable.
+    final double rendimiento = TmsBackbone.resolveVehicleEfficiency(vehicle);
+    final double litrosConsumidos = rendimiento > 0 ? (kmTotal / rendimiento) : 0.0;
+    final double combustibleBaseNeto = litrosConsumidos * precioDieselNeto;
+    final double iepdTotal = litrosConsumidos * (iepdBaseUtmPorM3 * utmToUse / 1000.0);
+    final double pctRecup = ExpenseModel.isLightVehicleForIepd(vehicle)
+        ? 0.0
+        : config.resolveLey19764Ratio(quoteDate);
+    final double recuperacionLey19764 = iepdTotal * pctRecup;
+    final double iepdNoRecuperable = (iepdTotal - recuperacionLey19764).clamp(0.0, iepdTotal);
+    final double costoEfectivoCombustible = combustibleBaseNeto + iepdNoRecuperable;
 
-    // 3. IVA Débito sobre la tarifa
-    final double ivaDebito = tarifaPropuesta * 0.19;
+    final double creditoIvaCombustible = combustibleBaseNeto * ivaRate;
+    final double combustibleBruto = combustibleBaseNeto + creditoIvaCombustible + iepdTotal;
 
-    // 4. Comisión del chofer
-    final double comision = tarifaPropuesta * (config.porcentajeComision / 100);
+    // 3. Flujo IVA separado (Informativo — Traslación, NO altera utilidad neta operacional — CNT-021)
+    final double ivaDebito = tarifaPropuesta * ivaRate;
+    final double ivaNetoTraslacion = ivaDebito - creditoIvaCombustible;
+    final double totalFacturaCliente = tarifaPropuesta + ivaDebito;
 
-    // 5. Mantenimiento (Usa el costo personalizado del camión si existe, sino el global)
-    double costoMantenimientoPorKm = vehicle.costoMantenimientoPorKm ?? 0.0;
-    if (costoMantenimientoPorKm <= 0) {
-      for (var rule in config.maintenanceRules) {
-        final cost = (rule['cost'] as num?)?.toDouble() ?? 0;
-        final km = (rule['km'] as num?)?.toDouble() ?? 1;
-        if (km > 0) costoMantenimientoPorKm += (cost / km);
-      }
+    // 4. Comisión efectiva del conductor (respeta sin_comision y porcentaje_personalizado — CNT-013 / CNT-021)
+    final double pctComisionEfectivo;
+    if (driver.tipoComision == 'sin_comision') {
+      pctComisionEfectivo = 0.0;
+    } else if (driver.tipoComision == 'porcentaje_personalizado' &&
+        driver.porcentajeComisionPersonalizado != null) {
+      pctComisionEfectivo = driver.porcentajeComisionPersonalizado!.clamp(0.0, 100.0);
+    } else {
+      pctComisionEfectivo = config.porcentajeComision.clamp(0.0, 100.0);
     }
+    final double comision = tarifaPropuesta * (pctComisionEfectivo / 100.0);
+
+    // 5. Mantenimiento (Fuente única TmsBackbone)
+    final double costoMantenimientoPorKm = TmsBackbone.resolveMaintenanceCostPerKm(vehicle, config);
     final double mantenimiento = kmTotal * costoMantenimientoPorKm;
 
     // 6. Costo fijo del chofer (prorrateo diario)
     final double costoMensualFijo = calculateMonthlyEmployerCost(
       driver: driver,
       config: config,
-      monthlyTrips: [],
+      monthlyTrips: const [],
+      periodDate: quoteDate,
     );
-    final double costoFijoDiario = config.diasLaboralesMes > 0 
-        ? costoMensualFijo / config.diasLaboralesMes 
-        : 0;
+    final double costoFijoDiario =
+        config.diasLaboralesMes > 0 ? (costoMensualFijo / config.diasLaboralesMes) : 0.0;
     final double costoFijoChofer = costoFijoDiario * diasViaje;
 
-    // 7. Recuperación Ley 19.764 (tramo vigente en UF sin fallback forzado a 80% — CNT-004)
-    final DateTime quoteDate = DateTime.now();
-    final quoteFiscalParams = config.resolveFiscalParamsForDate(quoteDate);
-    final double utmToUse = customUtmValue ?? config.valorUTM;
-    final double pctRecup = ExpenseModel.isLightVehicleForIepd(vehicle)
-        ? 0.0
-        : config.resolveLey19764Ratio(quoteDate);
-    final double recuperacionLey19764 =
-        litrosConsumidos * (quoteFiscalParams.iepdBaseUtmPorM3 * utmToUse / 1000.0) * pctRecup;
-
-    // 8. Costo total real (suma de todos los costos operativos)
-    final double costoTotalReal = combustibleNeto +
+    // 7. Costos Operacionales Netos y Utilidad Neta (cuadratura exacta: costoNetoTotal + utilidadNeta == tarifaPropuesta)
+    final double costoSinComision = costoEfectivoCombustible +
         peajesEfectivo +
-        comision +
         viaticoManual +
         mantenimiento +
         costoFijoChofer;
+    final double costoNetoTotal = costoSinComision + comision;
+    final double utilidadNeta = tarifaPropuesta - costoNetoTotal;
 
-    // 9. Margen Neto Real (El crédito tributario Ley 19.764 alivia directamente la caja fiscal de combustible)
-    final double costoEfectivoCombustible = (combustibleNeto - recuperacionLey19764).clamp(0.0, double.infinity);
-    final double costoOperativoEfectivo = costoEfectivoCombustible +
-        peajesEfectivo +
-        comision +
-        viaticoManual +
-        mantenimiento +
-        costoFijoChofer;
-    final double margenNetoReal = tarifaPropuesta - costoOperativoEfectivo;
+    // 8. Indicadores exactos (`cpk` = Costo/KM, separado de `tarifaPorKm` = Ingreso/KM — CNT-021)
+    final double margenPorcentaje =
+        tarifaPropuesta > 0 ? (utilidadNeta / tarifaPropuesta) * 100.0 : 0.0;
+    final double tarifaPorKm = kmTotal > 0 ? (tarifaPropuesta / kmTotal) : 0.0;
+    final double cpk = kmTotal > 0 ? (costoNetoTotal / kmTotal) : 0.0;
 
-    // 10. Indicadores
-    final double margenPorcentaje = tarifaPropuesta > 0 
-        ? (margenNetoReal / tarifaPropuesta) * 100 
-        : 0;
-    final double tarifaPorKm = kmTotal > 0 ? (tarifaPropuesta / kmTotal) : 0;
-
-    // 11. Tarifa mínima sugerida para alcanzar el margen objetivo
-    final double tarifaMinimaSugerida = (margenObjetivo < 100)
-        ? costoTotalReal / (1 - margenObjetivo / 100)
-        : costoTotalReal;
+    // 9. Tarifa mínima sugerida exacta: costoSinComision / (1 - m - c), con guarda m + c < 1 (`CNT-021`)
+    final double mRatio = margenObjetivo / 100.0;
+    final double cRatio = pctComisionEfectivo / 100.0;
+    final double denominador = 1.0 - mRatio - cRatio;
+    final bool tarifaMinimaInviable = denominador <= 0.0001;
+    final double tarifaMinimaSugerida =
+        tarifaMinimaInviable ? 0.0 : (costoSinComision / denominador);
 
     return {
       'kmTotal': kmTotal,
       'litrosConsumidos': litrosConsumidos,
-      'combustibleNeto': combustibleNeto,
+      'combustibleNeto': combustibleBaseNeto,
+      'iepdTotal': iepdTotal,
+      'iepdNoRecuperable': iepdNoRecuperable,
+      'costoEfectivoCombustible': costoEfectivoCombustible,
       'combustibleBruto': combustibleBruto,
       'creditoIvaCombustible': creditoIvaCombustible,
       'ivaDebito': ivaDebito,
+      'ivaNetoTraslacion': ivaNetoTraslacion,
+      'totalFacturaCliente': totalFacturaCliente,
+      'pctComisionEfectivo': pctComisionEfectivo,
       'comision': comision,
       'mantenimiento': mantenimiento,
       'costoFijoChofer': costoFijoChofer,
       'recuperacionLey19764': recuperacionLey19764,
-      'costoTotalReal': costoTotalReal,
-      'margenNetoReal': margenNetoReal,
+      'costoSinComision': costoSinComision,
+      'costoNetoTotal': costoNetoTotal,
+      'costoTotalReal': costoNetoTotal,
+      'utilidadNeta': utilidadNeta,
+      'margenNetoReal': utilidadNeta,
       'margenPorcentaje': margenPorcentaje,
       'tarifaPorKm': tarifaPorKm,
+      'cpk': cpk,
       'tarifaMinimaSugerida': tarifaMinimaSugerida,
+      'tarifaMinimaInviable': tarifaMinimaInviable ? 1.0 : 0.0,
     };
   }
 }

@@ -155,10 +155,12 @@ class NumberUtils {
     return parseClDecimal(input, allowNegative: allowNegative);
   }
 
-  /// Formatea un número como moneda chilena con puntos de miles (ej: 1.500.000)
+  /// Formatea un número como moneda chilena con puntos de miles (ej: 1.500.000).
+  /// Normaliza `-0` / `-0.0` para jamás imprimir `-$0` (`CNT-011`).
   static String formatCurrency(num? value) {
-    if (value == null) return '0';
-    final intValue = value.round();
+    if (value == null || value.isNaN || value.isInfinite) return '0';
+    final rawRounded = value.round();
+    final intValue = rawRounded == 0 ? 0 : rawRounded;
     final str = intValue.abs().toString();
     final buffer = StringBuffer();
     for (int i = 0; i < str.length; i++) {
@@ -168,6 +170,76 @@ class NumberUtils {
       buffer.write(str[i]);
     }
     return (intValue < 0 ? '-' : '') + buffer.toString();
+  }
+
+  /// Formatea un monto en pesos chilenos (`$1.500.000` / `-$1.500`) evaluando el signo
+  /// **después** de redondear con `.round()`, evitando `-$0` (`CNT-011`).
+  static String formatClp(num? value, {bool includeSymbol = true}) {
+    if (value == null || value.isNaN || value.isInfinite) {
+      return includeSymbol ? '\$0' : '0';
+    }
+    final rawRounded = value.round();
+    final intValue = rawRounded == 0 ? 0 : rawRounded;
+    final absFormatted = formatCurrency(intValue.abs());
+    final prefix = includeSymbol ? '\$' : '';
+    return intValue < 0 ? '-$prefix$absFormatted' : '$prefix$absFormatted';
+  }
+
+  /// Formatea un entero CLP seguro para CSV `es_CL` usando `.round()` sin `.0` ni `-0` (`CNT-011`).
+  static String formatCsvInt(num? value) {
+    if (value == null || value.isNaN || value.isInfinite) return '0';
+    final rounded = value.round();
+    return (rounded == 0 ? 0 : rounded).toString();
+  }
+
+  /// Formatea un decimal en convención `es_CL` (coma decimal `,`) para CSV (`CNT-011`).
+  static String formatCsvDecimal(num? value, {int decimals = 1}) {
+    if (value == null || value.isNaN || value.isInfinite) {
+      return decimals > 0 ? '0,${'0' * decimals}' : '0';
+    }
+    final factor = _pow10(decimals);
+    final rounded = (value * factor).round() / factor;
+    final normalized = rounded == 0 ? 0.0 : rounded;
+    return normalized.toStringAsFixed(decimals).replaceAll('.', ',');
+  }
+
+  static double _pow10(int exp) {
+    double res = 1.0;
+    for (int i = 0; i < exp; i++) {
+      res *= 10.0;
+    }
+    return res;
+  }
+
+  /// Neutraliza ataques de CSV Formula Injection (`SEC-021`) y aplica escape RFC-4180 para CSV `;`:
+  /// - Si el texto (ignorando espacios iniciales) comienza con `=`, `+`, `-`, `@`, `\t` o `\r`,
+  ///   antepone comilla simple `'`.
+  /// - Escapa comillas dobles (`"` → `""`) y envuelve en comillas dobles si contiene `;`, `,`, `"`,
+  ///   `\n`, `\r` o cuando [alwaysQuote] es `true`.
+  static String sanitizeCsvCell(String? raw, {bool alwaysQuote = false}) {
+    if (raw == null) return alwaysQuote ? '""' : '';
+    final String value = raw;
+    final String trimmedSpaces = value.replaceFirst(RegExp(r'^ +'), '');
+    final bool formulaRisk = value.isNotEmpty &&
+        (value.startsWith('\t') ||
+            value.startsWith('\r') ||
+            trimmedSpaces.startsWith('=') ||
+            trimmedSpaces.startsWith('+') ||
+            trimmedSpaces.startsWith('-') ||
+            trimmedSpaces.startsWith('@') ||
+            trimmedSpaces.startsWith('\t') ||
+            trimmedSpaces.startsWith('\r'));
+
+    final String safe = formulaRisk ? "'$value" : value;
+    final bool needsQuotes = alwaysQuote ||
+        safe.contains(';') ||
+        safe.contains(',') ||
+        safe.contains('"') ||
+        safe.contains('\n') ||
+        safe.contains('\r');
+
+    if (!needsQuotes) return safe;
+    return '"${safe.replaceAll('"', '""')}"';
   }
 }
 
