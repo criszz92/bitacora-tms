@@ -1142,8 +1142,18 @@ List<LiquidacionModel> filterLiquidacionesByVehicle(
   if (vehicleId == null || vehicleId.isEmpty) {
     return List<LiquidacionModel>.unmodifiable(liquidaciones);
   }
+  final normTarget = TmsBackbone.normalizePlate(vehicleId);
   return liquidaciones
-      .where((liq) => liq.detalleCruce?.any((d) => d['vehicleId'] == vehicleId) ?? false)
+      .where((liq) =>
+          liq.detalleCruce?.any((d) {
+            final v = (d['vehicleId'] ?? '').toString().trim();
+            final p = (d['vehiclePlate'] ?? '').toString().trim();
+            return v == vehicleId ||
+                (normTarget.isNotEmpty &&
+                    (TmsBackbone.normalizePlate(v) == normTarget ||
+                        TmsBackbone.normalizePlate(p) == normTarget));
+          }) ??
+          false)
       .toList();
 }
 
@@ -1175,15 +1185,30 @@ class ZiyuConciliationState {
   final bool isProcessing;
   final List<ReconciliationResult>? results;
   final Map<String, int>? summary;
+  final int skippedRejectedCount;
 
-  ZiyuConciliationState({this.fileName, this.isProcessing = false, this.results, this.summary});
+  ZiyuConciliationState({
+    this.fileName,
+    this.isProcessing = false,
+    this.results,
+    this.summary,
+    this.skippedRejectedCount = 0,
+  });
 
-  ZiyuConciliationState copyWith({String? fileName, bool? isProcessing, List<ReconciliationResult>? results, Map<String, int>? summary}) {
+  ZiyuConciliationState copyWith({
+    String? fileName,
+    bool clearFileName = false,
+    bool? isProcessing,
+    List<ReconciliationResult>? results,
+    Map<String, int>? summary,
+    int? skippedRejectedCount,
+  }) {
     return ZiyuConciliationState(
-      fileName: fileName ?? this.fileName,
+      fileName: clearFileName ? null : (fileName ?? this.fileName),
       isProcessing: isProcessing ?? this.isProcessing,
       results: results ?? this.results,
       summary: summary ?? this.summary,
+      skippedRejectedCount: skippedRejectedCount ?? this.skippedRejectedCount,
     );
   }
 }
@@ -1192,8 +1217,20 @@ class ZiyuConciliationNotifier extends Notifier<ZiyuConciliationState> {
   @override
   ZiyuConciliationState build() => ZiyuConciliationState();
   void setProcessing(bool value) => state = state.copyWith(isProcessing: value);
-  void setResults(String fileName, List<ReconciliationResult> results, Map<String, int> summary) {
-    state = ZiyuConciliationState(fileName: fileName, results: results, summary: summary, isProcessing: false);
+  void setResults(
+    String? fileName,
+    List<ReconciliationResult> results,
+    Map<String, int> summary, {
+    int skippedRejectedCount = 0,
+  }) {
+    final normalizedName = (fileName != null && fileName.trim().isNotEmpty) ? fileName.trim() : null;
+    state = ZiyuConciliationState(
+      fileName: normalizedName,
+      results: results,
+      summary: summary,
+      isProcessing: false,
+      skippedRejectedCount: skippedRejectedCount,
+    );
   }
   void clear() => state = ZiyuConciliationState();
 }
