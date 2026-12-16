@@ -124,11 +124,13 @@ class TmsBackbone {
     return raw == vehicle.id || normalizePlate(raw) == normalizePlate(vehicle.patente);
   }
 
-  /// Resuelve el precio neto vigente por litro de diésel para un vehículo en una fecha.
+  /// Resuelve el precio base neto vigente por litro de diésel para un vehículo en una fecha (`CNT-009`).
+  ///
+  /// Preserva `CNT-041`: descuenta el IEPD **antes** de dividir por `(1 + ivaRate)` (Art. 15 D.L. 825),
+  /// unificando el cálculo con `calculateExpenseTaxBreakdown`.
   ///
   /// Prioridad (de mayor a menor veracidad operativa):
   /// 1. Última carga real de combustible del mismo vehículo con `litros > 0` y `date <= refDate`.
-  ///    Refleja el costo real del combustible que el camión lleva en el estanque esa semana.
   /// 2. Última carga real de combustible de la flota con `litros > 0` y `date <= refDate`.
   /// 3. Precio diésel neto configurado en [CompanyConfigModel] para el mes de [refDate].
   static double resolveDieselNetoPrice({
@@ -137,6 +139,7 @@ class TmsBackbone {
     required List<VehicleModel> vehicles,
     required List<ExpenseModel> fuelExpenses,
     CompanyConfigModel? config,
+    double? customUtmValue,
   }) {
     final targetKey = vehicleIdOrPlate != null
         ? canonicalVehicleKey(vehicleIdOrPlate, vehicles)
@@ -150,18 +153,32 @@ class TmsBackbone {
     }).toList()
       ..sort((a, b) => b.date.compareTo(a.date));
 
+    double priceForCharge(ExpenseModel e) {
+      final mKey = '${e.date.year}-${e.date.month.toString().padLeft(2, '0')}';
+      final utmVal = customUtmValue ??
+          config?.getUtmForMonth(mKey) ??
+          CompanyConfigModel.defaultSeedValorUtm;
+      final fiscal = config?.resolveFiscalParamsForDate(e.date);
+      return resolveFuelBaseNetPricePerLiter(
+        e,
+        utmValue: utmVal,
+        ivaRate: fiscal?.ivaRate ?? 0.19,
+        iepdBaseUtmPorM3: fiscal?.iepdBaseUtmPorM3 ?? 1.5,
+      );
+    }
+
     // 1. Carga más reciente del mismo vehículo antes o igual a la fecha del viaje
     if (targetKey != null && targetKey != 'N/A') {
       for (final e in validCharges) {
         if (canonicalVehicleKey(e.vehicleId, vehicles) == targetKey) {
-          return _netPricePerLiter(e);
+          return priceForCharge(e);
         }
       }
     }
 
     // 2. Carga más reciente de cualquier unidad de la empresa
     if (validCharges.isNotEmpty) {
-      return _netPricePerLiter(validCharges.first);
+      return priceForCharge(validCharges.first);
     }
 
     // 3. Configuración histórica mensual / base de la empresa
@@ -174,17 +191,34 @@ class TmsBackbone {
     return 800.0;
   }
 
-  static double _netPricePerLiter(ExpenseModel e) {
-    final litros = e.litros!;
-    final double netAmount;
-    if (e.isExento) {
-      netAmount = e.amount;
-    } else if (e.customIva != null && e.customIva! > 0) {
-      netAmount = (e.amount - e.customIva!).clamp(0.0, e.amount);
-    } else {
-      netAmount = e.amount / 1.19;
+  /// Calcula el precio base neto por litro (sin IVA y sin IEPD, Art. 15 D.L. 825 — `CNT-009` + `CNT-041`).
+  /// Delega en la misma separación `baseBrutaAfecta = amount - iepdTotal` de `calculateExpenseTaxBreakdown`.
+  static double resolveFuelBaseNetPricePerLiter(
+    ExpenseModel e, {
+    required double utmValue,
+    double ivaRate = 0.19,
+    double iepdBaseUtmPorM3 = 1.5,
+  }) {
+    final litros = e.litros ?? 0.0;
+    if (litros <= 0) return 0.0;
+
+    final effectiveDoc = e.effectiveTipoDocumento;
+    final bool canClaimIva =
+        effectiveDoc == ExpenseModel.docFacturaAfecta && !e.isExento;
+    if (!canClaimIva) {
+      return e.amount / litros;
     }
-    return netAmount / litros;
+
+    final double grossFactor = 1.0 + (ivaRate > 0 ? ivaRate : 0.19);
+    final double iepdTotal = (e.iepdFactura != null && e.iepdFactura! >= 0)
+        ? e.iepdFactura!
+        : (litros * (iepdBaseUtmPorM3 * utmValue / 1000.0));
+    final double baseBrutaAfecta = (e.amount - iepdTotal).clamp(0.0, e.amount);
+    final double iva = (e.customIva != null && e.customIva! > 0)
+        ? e.customIva!
+        : (baseBrutaAfecta - (baseBrutaAfecta / grossFactor));
+    final double netBase = (baseBrutaAfecta - iva).clamp(0.0, e.amount);
+    return netBase / litros;
   }
 
   /// Resuelve el rendimiento real vigente (Km/L) de un vehículo.

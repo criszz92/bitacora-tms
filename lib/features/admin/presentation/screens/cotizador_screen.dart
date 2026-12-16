@@ -71,6 +71,8 @@ class _CotizadorScreenState extends ConsumerState<CotizadorScreen> {
 
   void _syncFormToProvider() {
     final notifier = ref.read(cotizadorFormProvider.notifier);
+    final dieselRaw = _dieselCtrl.text.trim();
+    final margenRaw = _margenCtrl.text.trim();
     notifier.updateField(
       origen: _origenCtrl.text,
       destino: _destinoCtrl.text,
@@ -80,11 +82,13 @@ class _CotizadorScreenState extends ConsumerState<CotizadorScreen> {
       kmPosicionamiento: NumberUtils.parseClDecimal(_kmPosicionamientoCtrl.text) ?? 0,
       kmRuta: NumberUtils.parseClDecimal(_kmRutaCtrl.text) ?? 0,
       tarifaPropuesta: NumberUtils.parseClpInt(_tarifaCtrl.text)?.toDouble() ?? 0,
-      precioDieselNetoManual: NumberUtils.parseClDecimal(_dieselCtrl.text),
+      precioDieselNetoManual: dieselRaw.isEmpty ? null : NumberUtils.parseClDecimal(dieselRaw),
+      clearPrecioDieselManual: dieselRaw.isEmpty,
       peajes: NumberUtils.parseClpInt(_peajesCtrl.text)?.toDouble() ?? 0,
       viaticoManual: NumberUtils.parseClpInt(_viaticoCtrl.text)?.toDouble() ?? 0,
       diasViaje: NumberUtils.parseClpInt(_diasCtrl.text) ?? 1,
-      margenObjetivoManual: NumberUtils.parseClDecimal(_margenCtrl.text),
+      margenObjetivoManual: margenRaw.isEmpty ? null : NumberUtils.parseClDecimal(margenRaw),
+      clearMargenManual: margenRaw.isEmpty,
     );
   }
 
@@ -134,10 +138,10 @@ class _CotizadorScreenState extends ConsumerState<CotizadorScreen> {
         creditoIvaCombustible: result['creditoIvaCombustible'] ?? 0,
         recuperacionLey19764: result['recuperacionLey19764'] ?? 0,
         ivaDebito: result['ivaDebito'] ?? 0,
-        costoTotalReal: result['costoTotalReal'] ?? 0,
-        margenNetoReal: result['margenNetoReal'] ?? 0,
+        costoTotalReal: result['costoNetoTotal'] ?? result['costoTotalReal'] ?? 0,
+        margenNetoReal: result['utilidadNeta'] ?? result['margenNetoReal'] ?? 0,
         margenPorcentaje: result['margenPorcentaje'] ?? 0,
-        cpk: result['tarifaPorKm'] ?? 0,
+        cpk: result['cpk'] ?? 0,
         tarifaMinimaSugerida: result['tarifaMinimaSugerida'] ?? 0,
         estado: 'borrador',
         creadoPor: user.uid,
@@ -159,6 +163,7 @@ class _CotizadorScreenState extends ConsumerState<CotizadorScreen> {
                     final bytes = await CotizacionPdfService.generarProformaPdf(
                       cotizacion: savedCotizacion,
                       config: config,
+                      company: ref.read(currentCompanyProvider).value,
                     );
                     await Printing.sharePdf(bytes: bytes, filename: '${savedCotizacion.numeroCotizacion}.pdf');
                   } catch (e) {
@@ -500,8 +505,10 @@ class _CotizadorScreenState extends ConsumerState<CotizadorScreen> {
     }
 
     final margenPct = result['margenPorcentaje'] ?? 0;
-    final margenNeto = result['margenNetoReal'] ?? 0;
+    final margenNeto = result['utilidadNeta'] ?? result['margenNetoReal'] ?? 0;
     final tarifaMinima = result['tarifaMinimaSugerida'] ?? 0;
+    final bool tarifaInviable = (result['tarifaMinimaInviable'] ?? 0) >= 1.0;
+    final pctComEfectivo = result['pctComisionEfectivo'] ?? 0;
     final tarifa = formState.tarifaPropuesta;
     final config = ref.read(companyConfigProvider).value;
     final margenObj = formState.margenObjetivoManual ?? config?.margenObjetivoCotizacion ?? 25.0;
@@ -546,14 +553,18 @@ class _CotizadorScreenState extends ConsumerState<CotizadorScreen> {
         ),
         SizedBox(height: 16),
 
-        // Tarifa mínima sugerida
+        // Tarifa mínima sugerida (CNT-021: costoSinComision / (1 - margen - comision), con guarda m + c >= 100%)
         Container(
           width: double.infinity,
-          padding: EdgeInsets.all(20),
+          padding: const EdgeInsets.all(20),
           decoration: BoxDecoration(
             color: context.palette.bgSurface,
             borderRadius: BorderRadius.circular(16),
-            border: Border.all(color: context.palette.borderSubtle.withValues(alpha: 0.45)),
+            border: Border.all(
+              color: tarifaInviable
+                  ? Colors.redAccent.withValues(alpha: 0.6)
+                  : context.palette.borderSubtle.withValues(alpha: 0.45),
+            ),
           ),
           child: Row(
             children: [
@@ -561,36 +572,45 @@ class _CotizadorScreenState extends ConsumerState<CotizadorScreen> {
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    Text('Tarifa Mínima Sugerida (margen ${margenObj.toStringAsFixed(0)}%)',
-                        style: TextStyle(color: Colors.grey, fontSize: 11, fontWeight: FontWeight.bold)),
-                    SizedBox(height: 8),
-                    Text(_fmt(tarifaMinima),
-                        style: TextStyle(color: Colors.orange, fontSize: 22, fontWeight: FontWeight.bold)),
+                    Text(
+                      'Tarifa Mínima Sugerida (margen ${margenObj.toStringAsFixed(0)}% · com. ${pctComEfectivo.toStringAsFixed(1)}%)',
+                      style: const TextStyle(color: Colors.grey, fontSize: 11, fontWeight: FontWeight.bold),
+                    ),
+                    const SizedBox(height: 8),
+                    if (tarifaInviable)
+                      const Text(
+                        'Combinación inviable: Margen + Comisión ≥ 100%',
+                        style: TextStyle(color: Colors.redAccent, fontSize: 14, fontWeight: FontWeight.bold),
+                      )
+                    else
+                      Text(_fmt(tarifaMinima),
+                          style: const TextStyle(color: Colors.orange, fontSize: 22, fontWeight: FontWeight.bold)),
                   ],
                 ),
               ),
-              Container(
-                padding: EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-                decoration: BoxDecoration(
-                  color: tarifa >= tarifaMinima
-                      ? context.palette.successText.withValues(alpha: 0.1)
-                      : Colors.redAccent.withValues(alpha: 0.1),
-                  borderRadius: BorderRadius.circular(8),
-                  border: Border.all(
+              if (!tarifaInviable)
+                Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                  decoration: BoxDecoration(
                     color: tarifa >= tarifaMinima
-                        ? context.palette.successText.withValues(alpha: 0.3)
-                        : Colors.redAccent.withValues(alpha: 0.3),
+                        ? context.palette.successText.withValues(alpha: 0.1)
+                        : Colors.redAccent.withValues(alpha: 0.1),
+                    borderRadius: BorderRadius.circular(8),
+                    border: Border.all(
+                      color: tarifa >= tarifaMinima
+                          ? context.palette.successText.withValues(alpha: 0.3)
+                          : Colors.redAccent.withValues(alpha: 0.3),
+                    ),
+                  ),
+                  child: Text(
+                    tarifa >= tarifaMinima ? 'Tarifa rentable ✓' : 'Bajo el mínimo ✗',
+                    style: TextStyle(
+                      color: tarifa >= tarifaMinima ? context.palette.successText : Colors.redAccent,
+                      fontSize: 12,
+                      fontWeight: FontWeight.bold,
+                    ),
                   ),
                 ),
-                child: Text(
-                  tarifa >= tarifaMinima ? 'Tarifa rentable ✓' : 'Bajo el mínimo ✗',
-                  style: TextStyle(
-                    color: tarifa >= tarifaMinima ? context.palette.successText : Colors.redAccent,
-                    fontSize: 12,
-                    fontWeight: FontWeight.bold,
-                  ),
-                ),
-              ),
             ],
           ),
         ),
@@ -611,15 +631,17 @@ class _CotizadorScreenState extends ConsumerState<CotizadorScreen> {
   }
 
   Widget _buildDesglosePanel(Map<String, double> r) {
-
     final formState = ref.read(cotizadorFormProvider);
     final tarifaPropuesta = formState.tarifaPropuesta;
     final peajesEfectivos = formState.idaYVuelta ? formState.peajes * 2 : formState.peajes;
     final viatico = formState.viaticoManual;
-    final resultadoOperacional = tarifaPropuesta - (r['costoTotalReal'] ?? 0);
+    final costoNetoTotal = r['costoNetoTotal'] ?? r['costoTotalReal'] ?? 0.0;
+    final utilidadNeta = r['utilidadNeta'] ?? r['margenNetoReal'] ?? 0.0;
+    final iepdNoRecup = r['iepdNoRecuperable'] ?? 0.0;
+    final recupLey = r['recuperacionLey19764'] ?? 0.0;
 
     return Container(
-      padding: EdgeInsets.all(24),
+      padding: const EdgeInsets.all(24),
       decoration: BoxDecoration(
         color: context.palette.bgSurface,
         borderRadius: BorderRadius.circular(20),
@@ -629,29 +651,48 @@ class _CotizadorScreenState extends ConsumerState<CotizadorScreen> {
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Row(children: [
-            Icon(Icons.analytics_outlined, color: Colors.orange, size: 20),
-            SizedBox(width: 12),
-            Text('DESGLOSE QUIRÚRGICO', style: TextStyle(color: context.palette.textSecondary, fontSize: 11, fontWeight: FontWeight.bold, letterSpacing: 1.2)),
+            const Icon(Icons.analytics_outlined, color: Colors.orange, size: 20),
+            const SizedBox(width: 12),
+            Text('DESGLOSE OPERACIONAL NETO (SIN IVA)', style: TextStyle(color: context.palette.textSecondary, fontSize: 11, fontWeight: FontWeight.bold, letterSpacing: 1.2)),
           ]),
-          const SizedBox(height: 20),
+          const SizedBox(height: 18),
 
           _desgloseRow('Ingreso Neto (tarifa)', tarifaPropuesta, isPositive: true),
           const SizedBox(height: 4),
-          _desgloseRow('(–) Combustible neto', -(r['combustibleNeto'] ?? 0), isNegative: true),
+          _desgloseRow('(–) Combustible base neto', -(r['combustibleNeto'] ?? 0), isNegative: true),
+          _desgloseRow('(–) IEPD no recuperable', -iepdNoRecup, isNegative: true),
           _desgloseRow('(–) Peajes', -peajesEfectivos, isNegative: true),
           _desgloseRow('(–) Comisión chofer', -(r['comision'] ?? 0), isNegative: true),
           _desgloseRow('(–) Viático', -viatico, isNegative: true),
           _desgloseRow('(–) Mantenimiento (provisión)', -(r['mantenimiento'] ?? 0), isNegative: true),
-          _desgloseRow('(–) Costo fijo chofer (${ref.read(cotizadorFormProvider).diasViaje}d)', -(r['costoFijoChofer'] ?? 0), isNegative: true),
-          Divider(color: context.palette.borderSubtle, height: 24),
-          _desgloseRow('= Resultado Operacional', resultadoOperacional, isBold: true),
-          SizedBox(height: 8),
-          _desgloseRow('(+) Crédito IVA combustible', r['creditoIvaCombustible'] ?? 0, isHighlight: true),
-          _desgloseRow('(+) Recuperación Ley 19.764', r['recuperacionLey19764'] ?? 0, isHighlight: true),
-          _desgloseRow('(–) IVA Débito', -(r['ivaDebito'] ?? 0), isNegative: true),
-          Divider(color: Colors.orange, height: 24, thickness: 0.5),
-          _desgloseRow('= Margen Neto Real (al bolsillo)', r['margenNetoReal'] ?? 0, isBold: true,
-              customColor: (r['margenNetoReal'] ?? 0) >= 0 ? context.palette.successText : Colors.redAccent),
+          _desgloseRow('(–) Costo fijo chofer (${formState.diasViaje}d)', -(r['costoFijoChofer'] ?? 0), isNegative: true),
+          Divider(color: context.palette.borderSubtle, height: 22),
+          _desgloseRow('= Costo Operacional Neto Total', -costoNetoTotal, isBold: true, isNegative: true),
+          _desgloseRow(
+            '= Utilidad Neta Real (Tarifa − Costos Netos)',
+            utilidadNeta,
+            isBold: true,
+            customColor: utilidadNeta >= 0 ? context.palette.successText : Colors.redAccent,
+          ),
+          if (recupLey > 0) ...[
+            const SizedBox(height: 4),
+            Text(
+              'Incluye ahorro IEPD Ley 19.764 ya descontado del impuesto específico: ${_fmt(recupLey)}',
+              style: TextStyle(color: context.palette.textMuted, fontSize: 11),
+            ),
+          ],
+
+          const SizedBox(height: 16),
+          Divider(color: Colors.orange.withValues(alpha: 0.4), height: 18, thickness: 0.6),
+          const SizedBox(height: 6),
+          Text(
+            'FLUJO IVA (INFORMATIVO — TRASLACIÓN, NO ALTERA UTILIDAD NETA)',
+            style: TextStyle(color: context.palette.textMuted, fontSize: 10.5, fontWeight: FontWeight.bold, letterSpacing: 0.8),
+          ),
+          const SizedBox(height: 8),
+          _desgloseRow('(+) IVA Débito facturado al cliente', r['ivaDebito'] ?? 0, isHighlight: true),
+          _desgloseRow('(–) Crédito IVA combustible afecto', -(r['creditoIvaCombustible'] ?? 0), isPositive: true),
+          _desgloseRow('= IVA Neto a Enterar (traslación)', r['ivaNetoTraslacion'] ?? 0, isBold: true),
         ],
       ),
     );
@@ -754,6 +795,8 @@ class _CotizadorScreenState extends ConsumerState<CotizadorScreen> {
           _indicador('KM Total', '${(r['kmTotal'] ?? 0).toStringAsFixed(0)} km'),
           _indicadorDivider(),
           _indicador('Litros', '${(r['litrosConsumidos'] ?? 0).toStringAsFixed(1)} L'),
+          _indicadorDivider(),
+          _indicador('CPK (Costo/KM)', _fmt(r['cpk'] ?? 0)),
           _indicadorDivider(),
           _indicador('Tarifa / KM', _fmt(r['tarifaPorKm'] ?? 0)),
         ],
@@ -858,7 +901,11 @@ class _CotizadorScreenState extends ConsumerState<CotizadorScreen> {
                           final config = ref.read(companyConfigProvider).value;
                           if (config == null) return;
                           try {
-                            final bytes = await CotizacionPdfService.generarProformaPdf(cotizacion: c, config: config);
+                            final bytes = await CotizacionPdfService.generarProformaPdf(
+                              cotizacion: c,
+                              config: config,
+                              company: ref.read(currentCompanyProvider).value,
+                            );
                             await Printing.sharePdf(bytes: bytes, filename: '${c.numeroCotizacion.isNotEmpty ? c.numeroCotizacion : 'Cotizacion'}.pdf');
                           } catch (e) {
                             if (mounted) {
@@ -1074,16 +1121,6 @@ class _CotizadorScreenState extends ConsumerState<CotizadorScreen> {
     );
   }
 
-  // Formateador CLP idéntico al del dashboard
-  String _fmt(double amount) {
-    final isNeg = amount < 0;
-    final abs = amount.abs();
-    final parts = abs.toStringAsFixed(0).split('');
-    final buf = StringBuffer(isNeg ? '-\$' : '\$');
-    for (int i = 0; i < parts.length; i++) {
-      if (i > 0 && (parts.length - i) % 3 == 0) buf.write('.');
-      buf.write(parts[i]);
-    }
-    return buf.toString();
-  }
+  // Formateador CLP sin -$0 (`CNT-011`)
+  String _fmt(double amount) => NumberUtils.formatClp(amount);
 }

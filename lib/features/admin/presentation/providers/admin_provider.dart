@@ -9,6 +9,7 @@ import '../../../trips/domain/models/expense_model.dart';
 import '../../../trips/domain/models/shift_model.dart';
 import '../../../trips/domain/models/vehicle_model.dart';
 import '../../../trips/domain/models/viatico_model.dart';
+import '../../../auth/domain/models/company_model.dart';
 import '../../../auth/domain/models/user_model.dart';
 import '../../../auth/domain/models/invitation_model.dart';
 import '../../domain/models/liquidacion_model.dart';
@@ -708,6 +709,20 @@ final threeMonthsWindowProvider = FutureProvider.autoDispose<
   );
 });
 
+/// Stream del documento del tenant (`empresas/{idEmpresa}`: Razón Social y RUT — `CNT-019`).
+final currentCompanyProvider = StreamProvider<CompanyModel?>((ref) {
+  final userScope = ref.watch(
+    currentUserProfileProvider.select(
+      (u) => (isLoading: u.isLoading, idEmpresa: u.value?.idEmpresa ?? ''),
+    ),
+  );
+  if (userScope.isLoading && userScope.idEmpresa.isEmpty) {
+    return _pendingProfileStream<CompanyModel?>();
+  }
+  if (userScope.idEmpresa.isEmpty) return Stream.value(null);
+  return ref.read(adminRepositoryProvider).watchCompany(userScope.idEmpresa);
+});
+
 final financialSummaryProvider = Provider<AsyncValue<Map<String, double>>>((ref) {
   final trips = ref.watch(monthlyTripsProvider).value ?? [];
   final expenses = ref.watch(monthlyExpensesProvider).value ?? [];
@@ -766,27 +781,41 @@ final financialSummaryProvider = Provider<AsyncValue<Map<String, double>>>((ref)
     remanenteAcumuladoMes = carryoverAsync.value ?? 0.0;
   }
 
+  // CNT-022: cuando se filtra por 1 vehículo, prorratear nómina fija según participación real en esa unidad
+  final Map<String, double>? prorationWeights = matchedVehicleObj != null
+      ? ChileanFinancialCalculator.computeDriverProrationForVehicle(
+          vehicle: matchedVehicleObj,
+          allDrivers: choferes,
+          allCompanyMonthlyTrips: trips,
+        )
+      : null;
+
   final summary = ChileanFinancialCalculator.calculateCompanySummary(
     allDrivers: choferes,
     monthlyTrips: filteredTrips,
     directExpenses: filteredExpenses,
     config: config,
-    vehicles: vehicles,
+    vehicles: matchedVehicleObj != null ? [matchedVehicleObj] : vehicles,
     customUtmValue: utmValue,
     customDieselValue: dieselValue,
     customRemanenteAnterior: remanenteAcumuladoMes,
     periodDate: month,
+    driverProrationWeights: prorationWeights,
   );
   return AsyncValue.data(summary);
 });
 
 final kpiProvider = Provider<AsyncValue<KpiData>>((ref) {
   final summaryAsync = ref.watch(financialSummaryProvider);
-  final tripsAsync = ref.watch(monthlyTripsProvider);
   return summaryAsync.when(
     loading: () => const AsyncValue.loading(),
     error: (e, s) => AsyncValue.error(e, s),
-    data: (summary) => AsyncValue.data(KpiData(totalViajes: (tripsAsync.value ?? []).length, summary: summary)),
+    data: (summary) => AsyncValue.data(
+      KpiData(
+        totalViajes: (summary['totalViajes'] ?? 0).round(),
+        summary: summary,
+      ),
+    ),
   );
 });
 
@@ -794,9 +823,18 @@ final kpiProvider = Provider<AsyncValue<KpiData>>((ref) {
 
 final expenseBreakdownProvider = Provider<AsyncValue<Map<String, double>>>((ref) {
   final summary = ref.watch(financialSummaryProvider).value ?? {};
-  final expenses = ref.watch(monthlyExpensesProvider).value ?? [];
+  final allExpenses = ref.watch(monthlyExpensesProvider).value ?? [];
+  final selectedVehicleId = ref.watch(selectedVehicleProvider);
   final config = ref.watch(companyConfigProvider).value ?? CompanyConfigModel(idEmpresa: '');
   final vehicles = ref.watch(adminVehiclesProvider).value ?? const <VehicleModel>[];
+  final matchedFilterVehicle = selectedVehicleId != null
+      ? TmsBackbone.findVehicle(selectedVehicleId, vehicles)
+      : null;
+  final expenses = matchedFilterVehicle != null
+      ? allExpenses.where((e) => TmsBackbone.matchesVehicle(e.vehicleId, matchedFilterVehicle)).toList()
+      : (selectedVehicleId != null
+          ? allExpenses.where((e) => e.vehicleId == selectedVehicleId).toList()
+          : allExpenses);
   final month = ref.watch(selectedMonthProvider);
   final monthKey = '${month.year}-${month.month.toString().padLeft(2, '0')}';
   final utmValue = config.getUtmForMonth(monthKey);
@@ -826,11 +864,24 @@ final expenseBreakdownProvider = Provider<AsyncValue<Map<String, double>>>((ref)
 
 final topClientsProvider = Provider<AsyncValue<List<MapEntry<String, double>>>>((ref) {
   final trips = ref.watch(monthlyTripsProvider).value ?? [];
+  final selectedVehicleId = ref.watch(selectedVehicleProvider);
+  final vehicles = ref.watch(adminVehiclesProvider).value ?? const <VehicleModel>[];
+  final matchedFilterVehicle = selectedVehicleId != null
+      ? TmsBackbone.findVehicle(selectedVehicleId, vehicles)
+      : null;
+
   final Map<String, double> clientMap = {};
   for (final t in trips) {
     if (!t.isRealizadoOperativo) continue;
-    final clientName = t.client.isEmpty ? 'Sin cliente' : t.client;
-    clientMap[clientName] = (clientMap[clientName] ?? 0) + t.value;
+    if (matchedFilterVehicle != null && !TmsBackbone.matchesVehicle(t.vehicleId, matchedFilterVehicle)) {
+      continue;
+    } else if (selectedVehicleId != null && matchedFilterVehicle == null && t.vehicleId != selectedVehicleId) {
+      continue;
+    }
+    final cleanName = t.client.trim();
+    final clientName = cleanName.isEmpty ? 'Sin cliente' : cleanName;
+    final amount = TmsBackbone.tripCommissionableAmount(t);
+    clientMap[clientName] = (clientMap[clientName] ?? 0.0) + amount;
   }
   final sorted = clientMap.entries.toList()..sort((a, b) => b.value.compareTo(a.value));
   return AsyncValue.data(sorted.take(5).toList());
@@ -853,6 +904,7 @@ final routeProfitabilityProvider = Provider<AsyncValue<List<RouteProfitability>>
   final expenses = ref.watch(monthlyExpensesProvider).value ?? [];
   final choferes = ref.watch(choferesProvider).value ?? [];
   final config = ref.watch(companyConfigProvider).value ?? CompanyConfigModel(idEmpresa: '');
+  final selectedMonth = ref.watch(selectedMonthProvider);
   
   final results = ChileanFinancialCalculator.calculateRouteProfitability(
     allTrips: trips,
@@ -860,6 +912,7 @@ final routeProfitabilityProvider = Provider<AsyncValue<List<RouteProfitability>>
     allDrivers: choferes,
     config: config,
     vehicles: (ref.watch(adminVehiclesProvider).value ?? []).where((v) => v.isTractocamion).toList(),
+    periodDate: selectedMonth,
   );
   
   return AsyncValue.data(results);
@@ -941,10 +994,11 @@ final trendProvider = FutureProvider.autoDispose<List<TrendData>>((ref) async {
       runningClpFallback = cierre.nuevoRemanenteFavor;
       runningUtm = cierre.remanenteUtm;
       isFirstUnadjusted = false;
+      // CNT-023: base 100% NETA (ingresosNetos - (gastosNetos + costosPersonal) == resultadoOperacional)
       results.add(TrendData(
         label: months[month.month - 1],
         ingresos: cierre.ingresosNetos,
-        gastos: cierre.gastosBrutos,
+        gastos: cierre.gastosNetos + cierre.costosPersonal,
         margen: cierre.resultadoOperacional,
       ));
       continue;
@@ -989,10 +1043,11 @@ final trendProvider = FutureProvider.autoDispose<List<TrendData>>((ref) async {
     runningClpFallback = nuevoRemClp;
     runningUtm = nuevoRemClp > 0 ? CierreMensualService.clpToUtm(nuevoRemClp, effectiveUtm) : 0.0;
 
+    // CNT-023: base 100% NETA homogénea (gastosNetos + costosPersonal)
     results.add(TrendData(
       label: months[month.month - 1],
       ingresos: summary['ingresosNetos'] ?? 0,
-      gastos: summary['gastosBrutos'] ?? 0,
+      gastos: (summary['gastosNetos'] ?? 0) + (summary['costosPersonal'] ?? 0),
       margen: summary['resultadoOperacional'] ?? 0,
     ));
   }

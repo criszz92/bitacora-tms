@@ -3031,21 +3031,37 @@ class _DriverDashboardScreenState extends ConsumerState<DriverDashboardScreen> {
               ],
             ],
           ),
-          const SizedBox(height: 10),
-          SizedBox(
-            width: double.infinity,
-            child: OutlinedButton.icon(
-              style: OutlinedButton.styleFrom(
-                foregroundColor: AppColors.textSecondary,
-                side: BorderSide(color: Colors.white.withValues(alpha: 0.15)),
-                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
-                padding: const EdgeInsets.symmetric(vertical: 8),
+          if (!trip.isBloqueadoPorLiquidacion &&
+              trip.status != 'Cancelado' &&
+              trip.status != 'Pendiente_Aprobacion') ...[
+            const SizedBox(height: 10),
+            SizedBox(
+              width: double.infinity,
+              child: OutlinedButton.icon(
+                style: OutlinedButton.styleFrom(
+                  foregroundColor: AppColors.textSecondary,
+                  side: BorderSide(color: Colors.white.withValues(alpha: 0.15)),
+                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                  padding: const EdgeInsets.symmetric(vertical: 8),
+                ),
+                onPressed: () => _showEditTripDriverDialog(context, ref, trip),
+                icon: const Icon(Icons.edit, size: 15),
+                label: const Text('EDITAR KM / GUÍA', style: TextStyle(fontSize: 11, fontWeight: FontWeight.bold)),
               ),
-              onPressed: () => _showEditTripDriverDialog(context, ref, trip),
-              icon: const Icon(Icons.edit, size: 15),
-              label: const Text('EDITAR KM / GUÍA', style: TextStyle(fontSize: 11, fontWeight: FontWeight.bold)),
             ),
-          ),
+          ] else ...[
+            const SizedBox(height: 8),
+            Row(
+              children: [
+                const Icon(Icons.lock_outline, size: 13, color: Colors.amber),
+                const SizedBox(width: 6),
+                Text(
+                  'Edición KM/Guía bloqueada (${trip.status})',
+                  style: const TextStyle(color: Colors.amber, fontSize: 11, fontWeight: FontWeight.w600),
+                ),
+              ],
+            ),
+          ],
         ],
       ),
     );
@@ -3747,11 +3763,20 @@ class _DriverDashboardScreenState extends ConsumerState<DriverDashboardScreen> {
 
               final parsedKm = double.tryParse(kmCtrl.text.replaceAll(',', '.').trim()) ?? 0.0;
 
-              await ref.read(tripRepositoryProvider).updateTripDetails(
-                trip.id,
-                guideNumber: guideCtrl.text.trim(),
-                totalKm: parsedKm,
-              );
+              try {
+                await ref.read(tripRepositoryProvider).updateTripDetails(
+                  trip.id,
+                  guideNumber: guideCtrl.text.trim(),
+                  totalKm: parsedKm,
+                );
+              } catch (e) {
+                if (context.mounted) {
+                  ScaffoldMessenger.of(context).showSnackBar(
+                    SnackBar(content: Text('No se pudo actualizar: $e'), backgroundColor: Colors.redAccent),
+                  );
+                }
+                return;
+              }
 
               if (ctx.mounted) Navigator.pop(ctx);
 

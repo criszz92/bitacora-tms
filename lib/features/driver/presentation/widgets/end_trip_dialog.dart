@@ -809,6 +809,36 @@ class EndTripDialogState extends ConsumerState<EndTripDialog> {
               ),
               const SizedBox(height: 12),
 
+              if (widget.trip.isBloqueadoPorLiquidacion ||
+                  widget.trip.status == 'Cancelado') ...[
+                Container(
+                  width: double.infinity,
+                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                  decoration: BoxDecoration(
+                    color: Colors.redAccent.withValues(alpha: 0.14),
+                    borderRadius: BorderRadius.circular(8),
+                    border: Border.all(color: Colors.redAccent.withValues(alpha: 0.45)),
+                  ),
+                  child: const Row(
+                    children: [
+                      Icon(Icons.lock_outline, size: 16, color: Colors.redAccent),
+                      SizedBox(width: 8),
+                      Expanded(
+                        child: Text(
+                          'Viaje bloqueado por liquidación/facturación o cancelación. No se puede modificar ni cerrar desde cabina.',
+                          style: TextStyle(
+                            color: Colors.redAccent,
+                            fontSize: 11.5,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                const SizedBox(height: 10),
+              ],
+
               if (_isRelayedTrip) ...[
                 Container(
                   width: double.infinity,
@@ -1030,7 +1060,9 @@ class EndTripDialogState extends ConsumerState<EndTripDialog> {
             foregroundColor: Colors.black,
             shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
           ),
-          onPressed: _isFinalizing
+          onPressed: (_isFinalizing ||
+                  widget.trip.isBloqueadoPorLiquidacion ||
+                  widget.trip.status == 'Cancelado')
               ? null
               : () async {
                   if (!_formKey.currentState!.validate()) return;

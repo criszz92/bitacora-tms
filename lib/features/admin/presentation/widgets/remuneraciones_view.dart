@@ -1,11 +1,14 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
-import 'package:intl/intl.dart';
 import 'package:printing/printing.dart';
 import '../providers/admin_provider.dart';
+import '../../domain/models/company_config_model.dart';
+import '../../../auth/domain/models/company_model.dart';
 import '../../../auth/domain/models/user_model.dart';
 import '../../../../core/utils/chilean_financial_calculator.dart';
+import '../../../../core/utils/number_utils.dart';
 import '../../../../core/utils/pdf_generator.dart';
+import '../../../../core/utils/tms_backbone.dart';
 import 'package:bitacora/core/theme/app_theme.dart';
 import 'admin_responsive_header.dart';
 
@@ -22,10 +25,9 @@ class _RemuneracionesViewState extends ConsumerState<RemuneracionesView> {
     final currentMonth = ref.watch(selectedMonthProvider);
     final driversAsync = ref.watch(choferesProvider);
     final configAsync = ref.watch(companyConfigProvider);
+    final companyAsync = ref.watch(currentCompanyProvider);
     final tripsAsync = ref.watch(monthlyTripsProvider);
     final viaticosAsync = ref.watch(adminViaticosProvider);
-    
-    final currency = NumberFormat.currency(locale: 'es_CL', symbol: '\$', decimalDigits: 0);
 
     return Padding(
       padding: EdgeInsets.all(MediaQuery.sizeOf(context).width < 1100 ? 20 : 40),
@@ -37,12 +39,12 @@ class _RemuneracionesViewState extends ConsumerState<RemuneracionesView> {
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 Text(
-                  'Remuneraciones',
+                  'Pre-Liquidación / Estimador Laboral',
                   style: TextStyle(fontSize: 28, fontWeight: FontWeight.bold, color: context.palette.textPrimary),
                 ),
                 const SizedBox(height: 6),
                 const Text(
-                  'Liquidaciones de Sueldo (Nómina Mensual).',
+                  'Estimador interno de remuneraciones y costos de nómina mensual (v1).',
                   style: TextStyle(color: Colors.grey, fontSize: 13),
                 ),
               ],
@@ -51,7 +53,34 @@ class _RemuneracionesViewState extends ConsumerState<RemuneracionesView> {
               _buildMonthSelector(ref),
             ],
           ),
-          SizedBox(height: 32),
+          const SizedBox(height: 14),
+          // Banner obligatorio Decisión #1 (`CNT-019`)
+          Container(
+            width: double.infinity,
+            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+            decoration: BoxDecoration(
+              color: Colors.amber.withValues(alpha: 0.12),
+              borderRadius: BorderRadius.circular(10),
+              border: Border.all(color: Colors.amber.withValues(alpha: 0.5)),
+            ),
+            child: const Row(
+              children: [
+                Icon(Icons.info_outline_rounded, color: Colors.amber, size: 18),
+                SizedBox(width: 10),
+                Expanded(
+                  child: Text(
+                    ChileanFinancialCalculator.preLiquidacionBanner,
+                    style: TextStyle(
+                      color: Colors.amber,
+                      fontSize: 11.5,
+                      fontWeight: FontWeight.bold,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(height: 20),
 
           Expanded(
             child: driversAsync.when(
@@ -59,9 +88,10 @@ class _RemuneracionesViewState extends ConsumerState<RemuneracionesView> {
               error: (e, s) => Center(child: Text('Error: $e')),
               data: (drivers) {
                 final config = configAsync.value;
+                final company = companyAsync.value;
                 final trips = tripsAsync.value ?? [];
                 final viaticos = viaticosAsync.value ?? [];
-                
+
                 if (config == null) return const Center(child: Text('Cargando configuración...'));
 
                 if (drivers.isEmpty) {
@@ -72,25 +102,47 @@ class _RemuneracionesViewState extends ConsumerState<RemuneracionesView> {
                   itemCount: drivers.length,
                   itemBuilder: (ctx, i) {
                     final driver = drivers[i];
-                    
-                    // Calcular viáticos reales pagados este mes
-                    final viaticosChofer = viaticos.where((v) {
-                       if (v.idChofer != driver.uid || !v.isPagado) return false;
-                       // Usamos fechaPago si existe, si no, creadoEn
-                       final dateToCompare = v.fechaPago ?? v.creadoEn;
-                       return dateToCompare.month == currentMonth.month && dateToCompare.year == currentMonth.year;
+
+                    // CNT-015: viáticos efectivamente PAGADOS dentro del mes (base caja, monto congelado)
+                    final allPaidViaticosDriver = viaticos
+                        .where((v) => v.idChofer == driver.uid && v.isPagado)
+                        .toList();
+                    final paidInMonth = allPaidViaticosDriver.where((v) {
+                      final dateToCompare = v.fechaPago ?? v.creadoEn;
+                      return dateToCompare.month == currentMonth.month &&
+                          dateToCompare.year == currentMonth.year;
                     }).toList();
-                    
-                    final totalViaticosPagados = viaticosChofer.fold<double>(0, (sum, v) => sum + (v.montoTotal ?? 0));
-                    
+                    final totalViaticosPagados =
+                        paidInMonth.fold<double>(0.0, (sum, v) => sum + (v.montoTotal ?? 0.0));
+
+                    // Saldo informativo de viáticos pendientes por cobrar en próximo ciclo (NO suma ni resta al líquido)
+                    final uncoveredTrips = trips.where((t) {
+                      if (!t.isRealizadoOperativo) return false;
+                      if (t.idChofer != driver.uid) return false;
+                      return !allPaidViaticosDriver.any((v) => v.coversTrip(t.id, t.startDate));
+                    }).toList();
+                    final saldoViaticosPendiente = TmsBackbone.calculateTripsViaticos(
+                      trips: uncoveredTrips,
+                      driver: driver,
+                      config: config,
+                    ).total;
+
                     final payslip = ChileanFinancialCalculator.calculateDriverPayslip(
                       driver: driver,
                       config: config,
                       monthlyTrips: trips,
                       viaticosYaPagados: totalViaticosPagados,
+                      viaticosPendientes: saldoViaticosPendiente,
+                      periodDate: currentMonth,
                     );
-                    
-                    return _buildDriverPayrollCard(driver, payslip, currency, currentMonth);
+
+                    return _buildDriverPayrollCard(
+                      driver,
+                      payslip,
+                      currentMonth,
+                      config: config,
+                      company: company,
+                    );
                   },
                 );
               },
@@ -104,7 +156,7 @@ class _RemuneracionesViewState extends ConsumerState<RemuneracionesView> {
   Widget _buildMonthSelector(WidgetRef ref) {
     final currentMonth = ref.watch(selectedMonthProvider);
     return Container(
-      padding: EdgeInsets.symmetric(horizontal: 16),
+      padding: const EdgeInsets.symmetric(horizontal: 16),
       decoration: BoxDecoration(
         color: context.palette.bgSurface,
         borderRadius: BorderRadius.circular(10),
@@ -142,81 +194,146 @@ class _RemuneracionesViewState extends ConsumerState<RemuneracionesView> {
     );
   }
 
-  Widget _buildDriverPayrollCard(UserModel driver, Map<String, dynamic> payslip, NumberFormat currency, DateTime month) {
+  Widget _buildDriverPayrollCard(
+    UserModel driver,
+    Map<String, dynamic> payslip,
+    DateTime month, {
+    required CompanyConfigModel config,
+    required CompanyModel? company,
+  }) {
+    final double sueldoBase = (payslip['Sueldo Base'] as num?)?.toDouble() ?? 0.0;
+    final double comisiones = (payslip['Comisiones'] as num?)?.toDouble() ?? 0.0;
+    final double gratificacion = (payslip['Gratificación Legal'] as num?)?.toDouble() ?? 0.0;
+    final double viaticosPagados = (payslip['Viáticos pagados en el período'] as num?)?.toDouble() ?? 0.0;
+    final double viaticosTransferidos = (payslip['Viáticos ya transferidos'] as num?)?.toDouble() ?? 0.0;
+    final double descuentosLegales = (payslip['Descuentos Legales'] as num?)?.toDouble() ?? 0.0;
+    final double saldoPendiente = (payslip['Saldo Viáticos Pendiente'] as num?)?.toDouble() ?? 0.0;
+    final bool esPlazoFijo = payslip['Es Plazo Fijo'] == true;
+
     return Container(
-      margin: EdgeInsets.only(bottom: 16),
-      padding: EdgeInsets.all(24),
+      margin: const EdgeInsets.only(bottom: 16),
+      padding: const EdgeInsets.all(22),
       decoration: BoxDecoration(
         color: context.palette.bgSurface,
         borderRadius: BorderRadius.circular(16),
         border: Border.all(color: context.palette.borderSubtle),
       ),
-      child: Row(
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          CircleAvatar(
-            backgroundColor: Colors.white.withValues(alpha: 0.1),
-            radius: 24,
-            child: Icon(Icons.person, color: context.palette.textPrimary),
+          Row(
+            children: [
+              CircleAvatar(
+                backgroundColor: Colors.white.withValues(alpha: 0.1),
+                radius: 24,
+                child: Icon(Icons.person, color: context.palette.textPrimary),
+              ),
+              const SizedBox(width: 18),
+              Expanded(
+                flex: 2,
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(driver.nombre, style: TextStyle(color: context.palette.textPrimary, fontSize: 16, fontWeight: FontWeight.bold)),
+                    Text(
+                      '${driver.rut ?? 'Sin RUT'} · ${driver.tipoContrato ?? 'Indefinido'}${esPlazoFijo ? ' (AFC Trabajador 0%)' : ' (AFC 0,6%)'}',
+                      style: const TextStyle(color: Colors.grey, fontSize: 12),
+                    ),
+                    const SizedBox(height: 6),
+                    Wrap(
+                      spacing: 6,
+                      runSpacing: 4,
+                      children: [
+                        if (driver.empresaAsumeLeyes == true)
+                          Container(
+                            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                            decoration: BoxDecoration(color: Colors.green.withValues(alpha: 0.1), borderRadius: BorderRadius.circular(4)),
+                            child: const Text('SUELDO LÍQUIDO PACTADO', style: TextStyle(color: Colors.green, fontSize: 10, fontWeight: FontWeight.bold)),
+                          ),
+                        Container(
+                          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                          decoration: BoxDecoration(color: Colors.blueAccent.withValues(alpha: 0.12), borderRadius: BorderRadius.circular(4)),
+                          child: const Text('Base Legal: Total Imponible', style: TextStyle(color: Colors.lightBlueAccent, fontSize: 10, fontWeight: FontWeight.w600)),
+                        ),
+                      ],
+                    ),
+                  ],
+                ),
+              ),
+              Expanded(
+                flex: 3,
+                child: Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceAround,
+                  children: [
+                    _statColumn('Total Haberes', (payslip['Total Haberes'] as num?)?.toDouble() ?? 0.0, context.palette.textPrimary),
+                    _statColumn('Descuentos', (payslip['Total Descuentos'] as num?)?.toDouble() ?? 0.0, Colors.redAccent),
+                    _statColumn('Líquido a Transferir', (payslip['Sueldo Líquido'] as num?)?.toDouble() ?? 0.0, Colors.green),
+                  ],
+                ),
+              ),
+              const SizedBox(width: 16),
+              ElevatedButton.icon(
+                onPressed: () => _verLiquidacion(driver, payslip, month, config: config, company: company),
+                icon: const Icon(Icons.receipt_long, size: 18),
+                label: const Text('Ver Pre-Liquidación'),
+                style: ElevatedButton.styleFrom(
+                  backgroundColor: Colors.white.withValues(alpha: 0.1),
+                  foregroundColor: Colors.white,
+                  elevation: 0,
+                ),
+              ),
+            ],
           ),
-          SizedBox(width: 20),
-          Expanded(
-            flex: 2,
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(driver.nombre, style: TextStyle(color: context.palette.textPrimary, fontSize: 16, fontWeight: FontWeight.bold)),
-                Text(driver.rut ?? 'Sin RUT', style: TextStyle(color: Colors.grey, fontSize: 12)),
-                SizedBox(height: 8),
-                if (driver.empresaAsumeLeyes == true)
-                  Container(
-                    padding: EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-                    decoration: BoxDecoration(color: Colors.green.withValues(alpha: 0.1), borderRadius: BorderRadius.circular(4)),
-                    child: Text('SUELDO LÍQUIDO PACTADO', style: TextStyle(color: Colors.green, fontSize: 10, fontWeight: FontWeight.bold)),
-                  )
-              ],
-            ),
+          const SizedBox(height: 12),
+          Divider(color: context.palette.borderSubtle, height: 1),
+          const SizedBox(height: 10),
+          Wrap(
+            spacing: 16,
+            runSpacing: 6,
+            children: [
+              _miniDetail('Sueldo Base', NumberUtils.formatClp(sueldoBase)),
+              _miniDetail('Comisiones', NumberUtils.formatClp(comisiones)),
+              _miniDetail('Gratificación', NumberUtils.formatClp(gratificacion)),
+              _miniDetail('Desc. Legales', NumberUtils.formatClp(-descuentosLegales)),
+              _miniDetail('(+) Viáticos pagados período', NumberUtils.formatClp(viaticosPagados)),
+              _miniDetail('(-) Viáticos ya transferidos', NumberUtils.formatClp(-viaticosTransferidos)),
+            ],
           ),
-          
-          Expanded(
-            flex: 3,
-            child: Row(
-              mainAxisAlignment: MainAxisAlignment.spaceAround,
-              children: [
-                _statColumn('Haberes', payslip['Total Haberes'] ?? 0, currency, context.palette.textPrimary),
-                _statColumn('Descuentos', payslip['Total Descuentos'] ?? 0, currency, Colors.redAccent),
-                _statColumn('A Pago', payslip['Sueldo Líquido'] ?? 0, currency, Colors.green),
-              ],
-            ),
+          const SizedBox(height: 8),
+          Text(
+            'Saldo de viáticos pendiente por cobrar en próximo ciclo: ${NumberUtils.formatClp(saldoPendiente)} (informativo, no suma ni resta al líquido)',
+            style: const TextStyle(color: Colors.amber, fontSize: 11, fontWeight: FontWeight.w600),
           ),
-          
-          const SizedBox(width: 20),
-          ElevatedButton.icon(
-            onPressed: () => _verLiquidacion(driver, payslip, month),
-            icon: const Icon(Icons.receipt_long, size: 18),
-            label: const Text('Ver Liquidación'),
-            style: ElevatedButton.styleFrom(
-              backgroundColor: Colors.white.withValues(alpha: 0.1),
-              foregroundColor: Colors.white,
-              elevation: 0,
-            ),
-          )
         ],
       ),
     );
   }
 
-  Widget _statColumn(String label, double amount, NumberFormat currency, Color color) {
+  Widget _miniDetail(String label, String value) {
+    return Text(
+      '$label: $value',
+      style: TextStyle(color: context.palette.textSecondary, fontSize: 11.5),
+    );
+  }
+
+  Widget _statColumn(String label, double amount, Color color) {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.center,
       children: [
         Text(label, style: const TextStyle(color: Colors.grey, fontSize: 11)),
         const SizedBox(height: 4),
-        Text(currency.format(amount), style: TextStyle(color: color, fontSize: 15, fontWeight: FontWeight.bold)),
+        Text(NumberUtils.formatClp(amount), style: TextStyle(color: color, fontSize: 15, fontWeight: FontWeight.bold)),
       ],
     );
   }
 
-  void _verLiquidacion(UserModel driver, Map<String, dynamic> payslip, DateTime month) {
+  void _verLiquidacion(
+    UserModel driver,
+    Map<String, dynamic> payslip,
+    DateTime month, {
+    required CompanyConfigModel config,
+    required CompanyModel? company,
+  }) {
     showDialog(
       context: context,
       builder: (ctx) => AlertDialog(
@@ -224,7 +341,7 @@ class _RemuneracionesViewState extends ConsumerState<RemuneracionesView> {
         title: Row(
           mainAxisAlignment: MainAxisAlignment.spaceBetween,
           children: [
-            Text('Liquidación de Sueldo', style: TextStyle(color: context.palette.textPrimary)),
+            Text('Pre-Liquidación (Uso Interno)', style: TextStyle(color: context.palette.textPrimary)),
             IconButton(icon: const Icon(Icons.close, color: Colors.grey), onPressed: () => Navigator.pop(ctx)),
           ],
         ),
@@ -236,6 +353,8 @@ class _RemuneracionesViewState extends ConsumerState<RemuneracionesView> {
               driver: driver,
               payslipData: payslip,
               period: month,
+              config: config,
+              company: company,
             ),
             allowPrinting: true,
             allowSharing: true,

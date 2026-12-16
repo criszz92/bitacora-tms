@@ -10,6 +10,7 @@ import '../../../trips/domain/models/expense_model.dart';
 import '../../../trips/domain/models/shift_model.dart';
 import '../../../trips/domain/models/vehicle_model.dart';
 import '../../../trips/domain/models/viatico_model.dart';
+import '../../../auth/domain/models/company_model.dart';
 import '../../../auth/domain/models/user_model.dart';
 import '../../domain/models/liquidacion_model.dart';
 import '../../domain/models/company_config_model.dart';
@@ -234,7 +235,44 @@ class AdminRepository {
         );
       }
     }
-    await docRef.update(data);
+    final payload = Map<String, dynamic>.from(data);
+
+    // CNT-013: sincronizar tarifaFlete y recalcular comisionMontoCalculado al editar tarifas/extras
+    final bool tariffChanged = payload.containsKey('value') ||
+        payload.containsKey('tarifaFlete') ||
+        payload.containsKey('extraCostos') ||
+        payload.containsKey('sobreEstadia');
+    if (tariffChanged && existingData != null) {
+      if (payload.containsKey('value') && !payload.containsKey('tarifaFlete')) {
+        payload['tarifaFlete'] = payload['value'];
+      }
+      if (!payload.containsKey('comisionMontoCalculado')) {
+        final String comTipo =
+            (payload['comisionTipoAplicado'] ?? existingData['comisionTipoAplicado'] ?? '')
+                .toString();
+        final double? comPct =
+            ((payload['comisionPorcentajeAplicado'] ?? existingData['comisionPorcentajeAplicado'])
+                    as num?)
+                ?.toDouble();
+        if ((comTipo == 'porcentaje_conductor' || comTipo == 'porcentaje_empresa') &&
+            comPct != null &&
+            comPct >= 0) {
+          final double newVal =
+              ((payload['value'] ?? existingData['value']) as num?)?.toDouble() ?? 0.0;
+          final double newExtra =
+              ((payload['extraCostos'] ?? existingData['extraCostos']) as num?)?.toDouble() ?? 0.0;
+          final double newEstadia =
+              ((payload['sobreEstadia'] ?? existingData['sobreEstadia']) as num?)?.toDouble() ?? 0.0;
+          final double newBase = newVal + newExtra + newEstadia;
+          payload['comisionMontoCalculado'] =
+              double.parse((newBase * (comPct / 100.0)).toStringAsFixed(0));
+        } else if (comTipo == 'sin_comision') {
+          payload['comisionMontoCalculado'] = 0.0;
+        }
+      }
+    }
+
+    await docRef.update(payload);
     try {
       final empId = existingData?['idEmpresa']?.toString() ?? data['idEmpresa']?.toString() ?? '';
       final prevDt = TmsBackbone.parseNullableDate(existingData?['startDate']);
@@ -952,17 +990,36 @@ class AdminRepository {
         .map((s) => s.docs.length);
   }
 
-  /// Marca una rendición como pagada. El stream del conductor se actualiza en tiempo real.
-  /// Exige `montoTotal > 0` (`ARQ-005` / `SEC-033`: jamás persistir pago en `$0`).
-  Future<void> markViaticoPaid(String viaticoId, double montoTotal) async {
+  /// Marca una rendición como pagada congelando de forma inmutable `montoTotal`, `fechaPago`
+  /// y opcionalmente `diasPagados` y `tripIds` (`CNT-015`, `ARQ-005` / `SEC-033`).
+  /// Si la rendición ya estaba pagada, conserva su snapshot congelado sin sobrescribirlo.
+  Future<void> markViaticoPaid(
+    String viaticoId,
+    double montoTotal, {
+    int? diasPagados,
+    List<String>? tripIds,
+  }) async {
     if (montoTotal <= 0 || !montoTotal.isFinite) {
       throw ArgumentError('El monto del viático a pagar debe ser mayor a \$0.');
     }
-    await _db.collection('viaticos').doc(viaticoId).update({
+    final docRef = _db.collection('viaticos').doc(viaticoId);
+    final existing = await docRef.get();
+    if (existing.exists && existing.data()?['estado'] == 'pagado') {
+      // Comprobante ya pagado e inmutable: no alterar el monto congelado
+      return;
+    }
+    final Map<String, dynamic> updates = {
       'estado': 'pagado',
-      'montoTotal': montoTotal,
+      'montoTotal': montoTotal.round().toDouble(),
       'fechaPago': FieldValue.serverTimestamp(),
-    });
+    };
+    if (diasPagados != null && diasPagados >= 0) {
+      updates['diasPagados'] = diasPagados;
+    }
+    if (tripIds != null) {
+      updates['tripIds'] = tripIds.toSet().toList();
+    }
+    await docRef.update(updates);
   }
 
   /// Elimina una rendición de viáticos pendiente de Firestore (Modo Admin).
@@ -970,32 +1027,38 @@ class AdminRepository {
     await _db.collection('viaticos').doc(viaticoId).delete();
   }
 
-  /// Obtiene los viajes asociados a un chofer en un rango de fechas.
-  /// Usa el índice compuesto `viajes (idEmpresa ASC, idChofer ASC, startDate DESC)`
-  /// preservando exactamente la ventana efectiva `±1 día` (`CNT-015` se atiende en `B04B`).
+  /// Obtiene los viajes operativos realizados de un chofer en el rango calendario EXACTO
+  /// `[start 00:00:00.000, end 23:59:59.999]` (sin desfase `±1 día` e inmune a DST — `CNT-015`, `CNT-018`).
+  /// Usa el índice compuesto `viajes (idEmpresa ASC, idChofer ASC, startDate DESC)`.
   Future<List<TripModel>> getTripsForViatico(
     String idEmpresa,
     String idChofer,
     DateTime start,
     DateTime end,
   ) async {
-    final lowerBound = start.subtract(const Duration(days: 1));
-    final upperBound = end.add(const Duration(days: 1));
+    final startDay = DateTime(start.year, start.month, start.day);
+    final endDay = DateTime(end.year, end.month, end.day);
+    if (endDay.isBefore(startDay)) {
+      return const [];
+    }
+    final rangeStart = DateTime(startDay.year, startDay.month, startDay.day, 0, 0, 0, 0);
+    final rangeEndExclusive = DateTime(endDay.year, endDay.month, endDay.day + 1, 0, 0, 0, 0);
 
     final snapshot = await _db
         .collection('viajes')
         .where('idEmpresa', isEqualTo: idEmpresa)
         .where('idChofer', isEqualTo: idChofer)
-        .where('startDate', isGreaterThanOrEqualTo: lowerBound.toIso8601String())
-        .where('startDate', isLessThanOrEqualTo: upperBound.toIso8601String())
+        .where('startDate', isGreaterThanOrEqualTo: rangeStart.toIso8601String())
+        .where('startDate', isLessThan: rangeEndExclusive.toIso8601String())
         .orderBy('startDate', descending: true)
         .get();
 
     final trips = snapshot.docs.map((doc) => TripModel.fromMap(doc.data(), doc.id)).toList();
 
-    // Filtrado local exacto (estrictamente > lowerBound y < upperBound) para preservar regla actual
     return trips.where((t) {
-      return t.startDate.isAfter(lowerBound) && t.startDate.isBefore(upperBound);
+      return t.isRealizadoOperativo &&
+          !t.startDate.isBefore(rangeStart) &&
+          t.startDate.isBefore(rangeEndExclusive);
     }).toList();
   }
 
@@ -1186,7 +1249,44 @@ class AdminRepository {
       data['fechaResolucion'] = FieldValue.serverTimestamp();
     }
 
-    await docRef.update(data);
+    final payload = Map<String, dynamic>.from(data);
+
+    // CNT-013: sincronizar tarifaFlete y recalcular comisionMontoCalculado al editar tarifas/extras
+    final bool tariffChanged = payload.containsKey('value') ||
+        payload.containsKey('tarifaFlete') ||
+        payload.containsKey('extraCostos') ||
+        payload.containsKey('sobreEstadia');
+    if (tariffChanged && existingData != null) {
+      if (payload.containsKey('value') && !payload.containsKey('tarifaFlete')) {
+        payload['tarifaFlete'] = payload['value'];
+      }
+      if (!payload.containsKey('comisionMontoCalculado')) {
+        final String comTipo =
+            (payload['comisionTipoAplicado'] ?? existingData['comisionTipoAplicado'] ?? '')
+                .toString();
+        final double? comPct =
+            ((payload['comisionPorcentajeAplicado'] ?? existingData['comisionPorcentajeAplicado'])
+                    as num?)
+                ?.toDouble();
+        if ((comTipo == 'porcentaje_conductor' || comTipo == 'porcentaje_empresa') &&
+            comPct != null &&
+            comPct >= 0) {
+          final double newVal =
+              ((payload['value'] ?? existingData['value']) as num?)?.toDouble() ?? 0.0;
+          final double newExtra =
+              ((payload['extraCostos'] ?? existingData['extraCostos']) as num?)?.toDouble() ?? 0.0;
+          final double newEstadia =
+              ((payload['sobreEstadia'] ?? existingData['sobreEstadia']) as num?)?.toDouble() ?? 0.0;
+          final double newBase = newVal + newExtra + newEstadia;
+          payload['comisionMontoCalculado'] =
+              double.parse((newBase * (comPct / 100.0)).toStringAsFixed(0));
+        } else if (comTipo == 'sin_comision') {
+          payload['comisionMontoCalculado'] = 0.0;
+        }
+      }
+    }
+
+    await docRef.update(payload);
   }
 
   Future<void> convertIncidenciaToExpense(
@@ -1292,6 +1392,26 @@ class AdminRepository {
         .doc(idEmpresa)
         .snapshots()
         .map((doc) => doc.exists ? CompanyConfigModel.fromMap(doc.data()!, doc.id) : null);
+  }
+
+  /// Escucha los datos del tenant (`empresas/{idEmpresa}`: Razón Social y RUT) (`CNT-019`).
+  Stream<CompanyModel?> watchCompany(String idEmpresa) {
+    if (idEmpresa.isEmpty) return Stream.value(null);
+    return _db
+        .collection('empresas')
+        .doc(idEmpresa)
+        .snapshots()
+        .map((doc) => (doc.exists && doc.data() != null)
+            ? CompanyModel.fromMap(doc.data()!, doc.id)
+            : null);
+  }
+
+  /// Obtiene puntualmente el documento del tenant (`empresas/{idEmpresa}`).
+  Future<CompanyModel?> getCompany(String idEmpresa) async {
+    if (idEmpresa.isEmpty) return null;
+    final doc = await _db.collection('empresas').doc(idEmpresa).get();
+    if (!doc.exists || doc.data() == null) return null;
+    return CompanyModel.fromMap(doc.data()!, doc.id);
   }
 
   /// Guarda o actualiza la configuración de la empresa.

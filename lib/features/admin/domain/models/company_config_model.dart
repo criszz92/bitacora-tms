@@ -1,7 +1,24 @@
 import '../../../../core/models/fiscal_parameters_model.dart';
+import '../../../auth/domain/models/company_model.dart';
 import 'recurring_expense_model.dart';
 
 class CompanyConfigModel {
+  /// Base imponible legal obligatoria en Chile (Art. 41/42 CT — `CNT-012`).
+  /// El modo legacy `'Sueldo Base'` / `'Imponer sobre Sueldo Base'` está retirado y migra a `'Total'`.
+  static const String baseImponibleLegal = 'Total';
+
+  /// Migra en memoria cualquier configuración legacy de base imponible hacia la base legal (`'Total'`).
+  static String sanitizeBaseImponible(String? raw) {
+    return baseImponibleLegal;
+  }
+
+  /// Indica si un valor legacy correspondía al modo irregular retirado (`CNT-012`).
+  static bool isLegacySueldoBaseMode(String? raw) {
+    if (raw == null) return false;
+    final lower = raw.trim().toLowerCase();
+    return lower == 'sueldo base' || lower == 'imponer sobre sueldo base';
+  }
+
   /// Valores semilla referenciales — [VERIFICAR CON CONTADOR / SII / DT / PREVIRED]
   static const double defaultSeedSueldoMinimo = 553553.0;
   static const double defaultSeedTasaMutual = 3.48;
@@ -175,6 +192,18 @@ class CompanyConfigModel {
 
     final rawAnchor = map['periodoInicioRemanente']?.toString().trim();
 
+    // CNT-012: migrar en memoria cualquier marca legacy `'Sueldo Base'` (en extras o raíz) hacia base legal `'Total'`
+    final Map<String, dynamic> rawExtras =
+        map['extras'] is Map ? Map<String, dynamic>.from(map['extras'] as Map) : {};
+    if (isLegacySueldoBaseMode(rawExtras['baseImponible']?.toString()) ||
+        isLegacySueldoBaseMode(map['baseImponible']?.toString())) {
+      rawExtras['baseImponible'] = baseImponibleLegal;
+    }
+    if (isLegacySueldoBaseMode(rawExtras['modoBaseImponible']?.toString()) ||
+        isLegacySueldoBaseMode(map['modoBaseImponible']?.toString())) {
+      rawExtras['modoBaseImponible'] = baseImponibleLegal;
+    }
+
     return CompanyConfigModel(
       idEmpresa: id,
       sueldoMinimo: (map['sueldoMinimo'] as num?)?.toDouble() ?? defaultSeedSueldoMinimo,
@@ -199,7 +228,7 @@ class CompanyConfigModel {
       periodoInicioRemanente: (rawAnchor != null && rawAnchor.isNotEmpty) ? rawAnchor : null,
       cierresMigrados: map['cierresMigrados'] as bool? ?? false,
       parametrosFiscales: fiscalCatalog,
-      extras: map['extras'] is Map ? Map<String, dynamic>.from(map['extras'] as Map) : const {},
+      extras: rawExtras,
       emisorRazonSocial: map['emisorRazonSocial'] ?? '',
       emisorRut: map['emisorRut'] ?? '',
       emisorGiro: map['emisorGiro'] ?? '',
@@ -321,6 +350,20 @@ class CompanyConfigModel {
       emisorEmail: emisorEmail ?? this.emisorEmail,
       emisorLogoBase64: emisorLogoBase64 ?? this.emisorLogoBase64,
     );
+  }
+
+  /// Resuelve la Razón Social del tenant desde `configuraciones_empresa` y `empresas/{id}` (`CNT-019`).
+  String resolveEmisorRazonSocial([CompanyModel? company]) {
+    if (emisorRazonSocial.trim().isNotEmpty) return emisorRazonSocial.trim();
+    if (company != null && company.nombre.trim().isNotEmpty) return company.nombre.trim();
+    return 'Empresa sin razón social configurada';
+  }
+
+  /// Resuelve el RUT del tenant desde `configuraciones_empresa` y `empresas/{id}` (`CNT-019`).
+  String resolveEmisorRut([CompanyModel? company]) {
+    if (emisorRut.trim().isNotEmpty) return emisorRut.trim();
+    if (company?.rut != null && company!.rut!.trim().isNotEmpty) return company.rut!.trim();
+    return 'RUT no configurado';
   }
 
   /// Retorna el valor de UTM para un mes específico (YYYY-MM)

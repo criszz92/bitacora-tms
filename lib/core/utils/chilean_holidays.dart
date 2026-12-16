@@ -1,76 +1,160 @@
-/// Utilidad oficial para cálculo de días hábiles comerciales en Chile.
-/// Regla estricta: Lunes a Sábado, excluyendo Domingos y Feriados oficiales de Chile.
+/// Utilidad oficial para cálculo dinámico de feriados y días hábiles comerciales en Chile (`CNT-018`).
+/// Regla estricta: Lunes a Sábado, excluyendo Domingos y Feriados legales nacionales de Chile.
+/// Toda aritmética de fechas calendario usa `DateTime(y, m, d + 1)` (inmune a cambios de hora DST).
 class ChileanHolidays {
-  /// Lista de feriados oficiales nacionales de Chile (2025 - 2027)
-  static final Set<String> _feriadosOficiales = {
-    // 2025
-    '2025-01-01', // Año Nuevo
-    '2025-04-18', // Viernes Santo
-    '2025-04-19', // Sábado Santo
-    '2025-05-01', // Día del Trabajo
-    '2025-05-21', // Día de las Glorias Navales
-    '2025-06-20', // Día Nacional de los Pueblos Indígenas
-    '2025-06-29', // San Pedro y San Pablo
-    '2025-07-16', // Día de la Virgen del Carmen
-    '2025-08-15', // Asunción de la Virgen
-    '2025-09-18', // Fiestas Patrias
-    '2025-09-19', // Día de las Glorias del Ejército
-    '2025-10-12', // Encuentro de Dos Mundos
-    '2025-10-31', // Día de las Iglesias Evangélicas
-    '2025-11-01', // Día de Todos los Santos
-    '2025-12-08', // Inmaculada Concepción
-    '2025-12-25', // Navidad
+  static final Map<int, Set<String>> _cacheByYear = {};
 
-    // 2026
-    '2026-01-01', // Año Nuevo
-    '2026-04-03', // Viernes Santo
-    '2026-04-04', // Sábado Santo
-    '2026-05-01', // Día del Trabajo
-    '2026-05-21', // Glorias Navales
-    '2026-06-21', // Pueblos Indígenas
-    '2026-06-29', // San Pedro y San Pablo
-    '2026-07-16', // Virgen del Carmen
-    '2026-08-15', // Asunción de la Virgen
-    '2026-09-18', // Fiestas Patrias
-    '2026-09-19', // Glorias del Ejército
-    '2026-10-12', // Encuentro de Dos Mundos
-    '2026-10-31', // Iglesias Evangélicas
-    '2026-11-01', // Todos los Santos
-    '2026-12-08', // Inmaculada Concepción
-    '2026-12-25', // Navidad
+  /// Formatea fecha calendario como `YYYY-MM-DD`.
+  static String dateKey(DateTime date) =>
+      '${date.year.toString().padLeft(4, '0')}-${date.month.toString().padLeft(2, '0')}-${date.day.toString().padLeft(2, '0')}';
 
-    // 2027
-    '2027-01-01',
-    '2027-03-26',
-    '2027-03-27',
-    '2027-05-01',
-    '2027-05-21',
-    '2027-06-21',
-    '2027-06-28',
-    '2027-07-16',
-    '2027-08-15',
-    '2027-09-17',
-    '2027-09-18',
-    '2027-10-11',
-    '2027-10-31',
-    '2027-11-01',
-    '2027-12-08',
-    '2027-12-25',
-  };
-
-  /// Verifica si una fecha dada es feriado oficial en Chile
-  static bool isFeriado(DateTime date) {
-    final key = "${date.year}-${date.month.toString().padLeft(2, '0')}-${date.day.toString().padLeft(2, '0')}";
-    return _feriadosOficiales.contains(key);
+  /// Calcula el Domingo de Pascua (algoritmo gregoriano anónimo / Computus) para cualquier [year].
+  static DateTime computeEasterSunday(int year) {
+    final int a = year % 19;
+    final int b = year ~/ 100;
+    final int c = year % 100;
+    final int d = b ~/ 4;
+    final int e = b % 4;
+    final int f = (b + 8) ~/ 25;
+    final int g = (b - f + 1) ~/ 3;
+    final int h = (19 * a + b - d - g + 15) % 30;
+    final int i = c ~/ 4;
+    final int k = c % 4;
+    final int l = (32 + 2 * e + 2 * i - h - k) % 7;
+    final int m = (a + 11 * h + 22 * l) ~/ 451;
+    final int month = (h + l - 7 * m + 114) ~/ 31;
+    final int day = ((h + l - 7 * m + 114) % 31) + 1;
+    return DateTime(year, month, day);
   }
 
-  /// Verifica si un día es hábil operativo en Chile para transporte (Lunes a Sábado, no feriado)
+  /// Aplica la regla de lunes trasladables (Ley N° 19.668: San Pedro y San Pablo / Encuentro de Dos Mundos):
+  /// - Martes, Miércoles o Jueves → lunes inmediatamente anterior.
+  /// - Viernes → lunes inmediatamente siguiente.
+  /// - Lunes, Sábado o Domingo → se mantiene en la misma fecha.
+  static DateTime _applyLey19668(DateTime baseDate) {
+    switch (baseDate.weekday) {
+      case DateTime.tuesday:
+        return DateTime(baseDate.year, baseDate.month, baseDate.day - 1);
+      case DateTime.wednesday:
+        return DateTime(baseDate.year, baseDate.month, baseDate.day - 2);
+      case DateTime.thursday:
+        return DateTime(baseDate.year, baseDate.month, baseDate.day - 3);
+      case DateTime.friday:
+        return DateTime(baseDate.year, baseDate.month, baseDate.day + 3);
+      default:
+        return baseDate;
+    }
+  }
+
+  /// Aplica la regla del Día de las Iglesias Evangélicas (Ley N° 20.299, 31 de octubre):
+  /// - Si cae martes → se traslada al viernes inmediatamente anterior (27 oct).
+  /// - Si cae miércoles → se traslada al viernes inmediatamente siguiente (2 nov).
+  static DateTime _applyIglesiasEvangelicas(int year) {
+    final oct31 = DateTime(year, 10, 31);
+    if (oct31.weekday == DateTime.tuesday) {
+      return DateTime(year, 10, 27);
+    }
+    if (oct31.weekday == DateTime.wednesday) {
+      return DateTime(year, 11, 2);
+    }
+    return oct31;
+  }
+
+  /// Día Nacional de los Pueblos Indígenas (Ley N° 21.357, solsticio de invierno austral en Chile).
+  static DateTime _computePueblosIndigenas(int year) {
+    // Tabla astronómica exacta (hora local Chile CLT UTC-4) 2024..2035 y patrón de ciclo bisiesto
+    const june20Years = {2024, 2025, 2028, 2029, 2032, 2033};
+    const june21Years = {2026, 2027, 2030, 2031, 2034, 2035};
+    if (june20Years.contains(year)) return DateTime(year, 6, 20);
+    if (june21Years.contains(year)) return DateTime(year, 6, 21);
+    final mod4 = year % 4;
+    return DateTime(year, 6, (mod4 == 0 || mod4 == 1) ? 20 : 21);
+  }
+
+  /// Calcula dinámicamente los feriados nacionales oficiales de Chile para cualquier [year].
+  /// Incluye siempre 18 y 19 de septiembre (irrenunciables) y feriados adicionales de Fiestas Patrias
+  /// (Ley 20.215 / Ley 20.983: 17 o 20 de septiembre cuando corresponde).
+  static Set<DateTime> getFeriadosForYear(int year) {
+    final easter = computeEasterSunday(year);
+    final viernesSanto = DateTime(easter.year, easter.month, easter.day - 2);
+    final sabadoSanto = DateTime(easter.year, easter.month, easter.day - 1);
+
+    final sep18 = DateTime(year, 9, 18);
+    final sep19 = DateTime(year, 9, 19);
+
+    final holidays = <DateTime>{
+      DateTime(year, 1, 1), // Año Nuevo (irrenunciable)
+      viernesSanto, // Viernes Santo
+      sabadoSanto, // Sábado Santo
+      DateTime(year, 5, 1), // Día del Trabajo (irrenunciable)
+      DateTime(year, 5, 21), // Día de las Glorias Navales
+      _computePueblosIndigenas(year), // Día Nacional de los Pueblos Indígenas
+      _applyLey19668(DateTime(year, 6, 29)), // San Pedro y San Pablo
+      DateTime(year, 7, 16), // Día de la Virgen del Carmen
+      DateTime(year, 8, 15), // Asunción de la Virgen
+      sep18, // Independencia Nacional (irrenunciable)
+      sep19, // Día de las Glorias del Ejército (irrenunciable)
+      _applyLey19668(DateTime(year, 10, 12)), // Encuentro de Dos Mundos
+      _applyIglesiasEvangelicas(year), // Día de las Iglesias Evangélicas
+      DateTime(year, 11, 1), // Día de Todos los Santos
+      DateTime(year, 12, 8), // Inmaculada Concepción
+      DateTime(year, 12, 25), // Navidad (irrenunciable)
+    };
+
+    // Ley 20.215 y Ley 20.983 (feriados adicionales de Fiestas Patrias)
+    if (sep18.weekday == DateTime.tuesday || sep18.weekday == DateTime.saturday) {
+      holidays.add(DateTime(year, 9, 17));
+    }
+    if (sep19.weekday == DateTime.thursday) {
+      holidays.add(DateTime(year, 9, 20));
+    }
+
+    return holidays;
+  }
+
+  static Set<String> _holidayKeysForYear(int year) {
+    return _cacheByYear.putIfAbsent(
+      year,
+      () => getFeriadosForYear(year).map(dateKey).toSet(),
+    );
+  }
+
+  /// Verifica si una fecha dada es feriado oficial en Chile (dinámico para cualquier año).
+  static bool isFeriado(DateTime date) {
+    return _holidayKeysForYear(date.year).contains(dateKey(date));
+  }
+
+  /// Verifica si un día es hábil operativo en Chile para transporte (Lunes a Sábado, no feriado).
   static bool isDiaHabilTransporte(DateTime date) {
     if (date.weekday == DateTime.sunday) return false;
     return !isFeriado(date);
   }
 
-  /// Calcula los días hábiles de transporte (Lunes a Sábado sin feriados) en un mes completo
+  /// Genera todos los días calendario en `[start, end]` usando `DateTime(y, m, d + 1)`
+  /// (100% inmune a cambios de hora DST en Chile). Retorna lista vacía si `end < start`.
+  static List<DateTime> getCalendarDaysInclusive(DateTime start, DateTime end) {
+    DateTime curr = DateTime(start.year, start.month, start.day);
+    final limit = DateTime(end.year, end.month, end.day);
+    if (limit.isBefore(curr)) return const [];
+
+    final days = <DateTime>[];
+    while (!curr.isAfter(limit)) {
+      days.add(curr);
+      curr = DateTime(curr.year, curr.month, curr.day + 1);
+    }
+    return days;
+  }
+
+  /// Cuenta los días calendario inclusivos entre [start] y [end] sin verse afectado por DST
+  /// (días de 23h en septiembre o 25h en abril). Retorna `0` si `end < start`.
+  static int calendarDaysCountInclusive(DateTime start, DateTime end) {
+    final sUtc = DateTime.utc(start.year, start.month, start.day);
+    final eUtc = DateTime.utc(end.year, end.month, end.day);
+    if (eUtc.isBefore(sUtc)) return 0;
+    return eUtc.difference(sUtc).inDays + 1;
+  }
+
+  /// Calcula los días hábiles de transporte (Lunes a Sábado sin feriados) en un mes completo.
   static int getDiasHabilesMes(int year, int month) {
     final daysInMonth = DateTime(year, month + 1, 0).day;
     int count = 0;
@@ -82,11 +166,28 @@ class ChileanHolidays {
     return count;
   }
 
-  /// Calcula los días hábiles detenidos entre dos fechas (inclusive)
-  static int getDiasDetenidosHabiles(DateTime start, DateTime? end) {
+  /// Calcula los días hábiles detenidos entre dos fechas (inclusive),
+  /// con opción de intersectar contra una ventana mensual `[clampStart, clampEnd]` (`CNT-018`).
+  static int getDiasDetenidosHabiles(
+    DateTime start,
+    DateTime? end, {
+    DateTime? clampStart,
+    DateTime? clampEnd,
+  }) {
     final actualEnd = end ?? DateTime.now();
     DateTime curr = DateTime(start.year, start.month, start.day);
-    final limit = DateTime(actualEnd.year, actualEnd.month, actualEnd.day);
+    DateTime limit = DateTime(actualEnd.year, actualEnd.month, actualEnd.day);
+
+    if (limit.isBefore(curr)) return 0;
+
+    if (clampStart != null) {
+      final cStart = DateTime(clampStart.year, clampStart.month, clampStart.day);
+      if (curr.isBefore(cStart)) curr = cStart;
+    }
+    if (clampEnd != null) {
+      final cEnd = DateTime(clampEnd.year, clampEnd.month, clampEnd.day);
+      if (limit.isAfter(cEnd)) limit = cEnd;
+    }
 
     if (curr.isAfter(limit)) return 0;
 
@@ -95,7 +196,7 @@ class ChileanHolidays {
       if (isDiaHabilTransporte(curr)) {
         days++;
       }
-      curr = curr.add(const Duration(days: 1));
+      curr = DateTime(curr.year, curr.month, curr.day + 1);
     }
     return days;
   }

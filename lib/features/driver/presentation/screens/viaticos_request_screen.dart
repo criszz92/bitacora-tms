@@ -6,6 +6,8 @@ import '../../../trips/presentation/providers/trip_provider.dart';
 import '../../../auth/presentation/providers/auth_provider.dart';
 import 'package:bitacora/features/admin/domain/models/company_config_model.dart';
 import 'package:bitacora/core/theme/app_theme.dart';
+import '../../../../core/utils/chilean_holidays.dart';
+import '../../../../core/utils/tms_backbone.dart';
 import '../widgets/viaticos_calendar_picker_modal.dart';
 
 class ViaticosRequestScreen extends ConsumerStatefulWidget {
@@ -43,41 +45,68 @@ class _ViaticosRequestScreenState extends ConsumerState<ViaticosRequestScreen> {
       final config = ref.read(driverCompanyConfigProvider).value ?? CompanyConfigModel(idEmpresa: user?.idEmpresa ?? '');
       if (user == null) throw Exception('No hay usuario activo');
 
+      final sA = DateUtils.dateOnly(_selectedRange!.start);
+      final eA = DateUtils.dateOnly(_selectedRange!.end);
+      if (eA.isBefore(sA)) {
+        throw Exception('La fecha de término no puede ser anterior a la fecha de inicio.');
+      }
+
       final existingViaticos = ref.read(viaticosProvider).value ?? [];
       for (final v in existingViaticos) {
-        // Verificar superposición: StartA <= EndB y EndA >= StartB
-        final sA = DateUtils.dateOnly(_selectedRange!.start);
-        final eA = DateUtils.dateOnly(_selectedRange!.end);
+        // Verificar superposición DST-safe: sA <= eB y eA >= sB (`CNT-018`)
         final sB = DateUtils.dateOnly(v.fechaInicio);
         final eB = DateUtils.dateOnly(v.fechaFin);
-        
-        if (sA.isBefore(eB.add(const Duration(days: 1))) && eA.isAfter(sB.subtract(const Duration(days: 1)))) {
-           throw Exception('El rango seleccionado se superpone con la rendición del ${_fmtDate(v.fechaInicio)} al ${_fmtDate(v.fechaFin)}.\n\nPara corregir, debes eliminar esa rendición pendiente.');
+
+        if (!sA.isAfter(eB) && !eA.isBefore(sB)) {
+          throw Exception('El rango seleccionado se superpone con la rendición del ${_fmtDate(v.fechaInicio)} al ${_fmtDate(v.fechaFin)}.\n\nPara corregir, debes eliminar esa rendición pendiente.');
         }
       }
 
       final trips = await ref.read(tripRepositoryProvider).getTripsByDateRange(
-            _selectedRange!.start,
-            _selectedRange!.end,
+            sA,
+            eA,
           );
 
       if (trips.isEmpty) {
-        throw Exception('No hay viajes registrados en este rango de fechas.');
+        throw Exception('No hay viajes realizados en este rango de fechas.');
       }
 
-      // Genera y comparte el PDF
-      await PdfService.generateAndShareViaticosPdf(
-          user, _selectedRange!.start, _selectedRange!.end, trips, config);
+      final company = await ref.read(tripRepositoryProvider).getCompany(user.idEmpresa);
+      final viaticoCalc = TmsBackbone.calculateTripsViaticos(
+        trips: trips,
+        driver: user,
+        config: config,
+      );
+      final tripIds = trips.where((t) => t.isRealizadoOperativo).map((t) => t.id).toSet().toList();
+      final diasRendidos = trips
+          .where((t) => t.isRealizadoOperativo)
+          .map((t) => '${t.startDate.year}-${t.startDate.month}-${t.startDate.day}')
+          .toSet()
+          .length;
 
-      // Guarda la rendición en Firestore para el marcado visual del calendario
+      // Genera y comparte el PDF con Razón Social/RUT del tenant y bloque de firma (`CNT-019`)
+      await PdfService.generateAndShareViaticosPdf(
+        user,
+        sA,
+        eA,
+        trips,
+        config,
+        company: company,
+        montoTotalCongelado: viaticoCalc.total,
+      );
+
+      // Guarda la rendición en Firestore con montoTotal estimado y tripIds (`CNT-015`)
       final viatico = ViaticoModel(
         id: 'VIAT-${DateTime.now().millisecondsSinceEpoch}',
         idChofer: user.uid,
         idEmpresa: user.idEmpresa,
-        fechaInicio: _selectedRange!.start,
-        fechaFin: _selectedRange!.end,
+        fechaInicio: sA,
+        fechaFin: eA,
         estado: 'pendiente',
         creadoEn: DateTime.now(),
+        montoTotal: viaticoCalc.total > 0 ? viaticoCalc.total.round().toDouble() : null,
+        diasPagados: diasRendidos,
+        tripIds: tripIds,
       );
       await ref.read(tripRepositoryProvider).saveViatico(viatico);
 
@@ -181,7 +210,7 @@ class _ViaticosRequestScreenState extends ConsumerState<ViaticosRequestScreen> {
                           if (_selectedRange != null) ...[
                             const SizedBox(height: 6),
                             Text(
-                              '${_selectedRange!.duration.inDays + 1} día(s) seleccionado(s)',
+                              '${ChileanHolidays.calendarDaysCountInclusive(_selectedRange!.start, _selectedRange!.end)} día(s) seleccionado(s)',
                               style: const TextStyle(color: Colors.grey, fontSize: 13),
                             ),
                           ],
@@ -412,8 +441,17 @@ class _ViaticosRequestScreenState extends ConsumerState<ViaticosRequestScreen> {
          throw Exception('No se encontraron viajes para ese periodo.');
       }
 
+      final company = await ref.read(tripRepositoryProvider).getCompany(user.idEmpresa);
       await PdfService.generateAndShareViaticosPdf(
-          user, v.fechaInicio, v.fechaFin, trips, config);
+        user,
+        v.fechaInicio,
+        v.fechaFin,
+        trips,
+        config,
+        company: company,
+        montoTotalCongelado: v.isPagado ? v.montoTotal : null,
+        fechaPago: v.fechaPago,
+      );
 
     } catch (e) {
       if (mounted) {

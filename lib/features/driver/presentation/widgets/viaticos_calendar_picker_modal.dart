@@ -106,16 +106,17 @@ class _ViaticosCalendarPickerModalState extends State<ViaticosCalendarPickerModa
           end = temp;
         }
 
-        // Validar que en medio del rango no haya días ya cobrados o pendientes
+        // Validar que en medio del rango no haya días ya cobrados o pendientes (inmune a DST — CNT-018)
         bool hasConflict = false;
-        DateTime cur = start;
-        while (!cur.isAfter(end)) {
+        DateTime cur = DateTime(start.year, start.month, start.day);
+        final endDay = DateTime(end.year, end.month, end.day);
+        while (!cur.isAfter(endDay)) {
           final conflict = _findViaticoForDay(cur);
           if (conflict != null) {
             hasConflict = true;
             break;
           }
-          cur = cur.add(const Duration(days: 1));
+          cur = DateTime(cur.year, cur.month, cur.day + 1);
         }
 
         if (hasConflict) {

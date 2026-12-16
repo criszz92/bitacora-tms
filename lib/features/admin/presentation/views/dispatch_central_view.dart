@@ -13,6 +13,7 @@ import 'package:uuid/uuid.dart';
 import 'package:bitacora/core/theme/app_theme.dart';
 import '../../../../core/utils/chilean_financial_calculator.dart';
 import '../../../../core/utils/number_utils.dart';
+import '../../../../core/utils/tms_backbone.dart';
 import '../../../auth/domain/models/user_model.dart';
 import '../../../auth/presentation/providers/auth_provider.dart';
 import '../../../trips/domain/models/shift_model.dart';
@@ -2877,13 +2878,15 @@ class _DispatchCentralViewState extends ConsumerState<DispatchCentralView> {
                   (config?.precioDieselNeto ?? 800.0);
               final selectedTruck = selectedUnitStatus?.vehicle;
               final selectedTrailer = trailers.where((r) => r.patente == _selectedTrailerPlate).firstOrNull;
-              final rend = (selectedTruck?.rendimientoKmPorLitro ?? 2.5).clamp(0.5, 20.0);
+              final rend = TmsBackbone.resolveVehicleEfficiency(selectedTruck).clamp(0.5, 20.0);
               final dieselEst = kmEst > 0 ? (kmEst / rend) * dieselPrice : 0.0;
               final horasAux = NumberUtils.parseClDecimal(_horasAuxCtrl.text) ?? 0.0;
               final dieselAuxEst = (selectedTrailer != null && selectedTrailer.tieneEquipoAuxiliar && horasAux > 0)
                   ? horasAux * selectedTrailer.consumoHoraAuxiliar * dieselPrice
                   : 0.0;
-              final maintPerKm = selectedTruck?.costoMantenimientoPorKm ?? 49.0;
+              final maintPerKm = config != null
+                  ? TmsBackbone.resolveMaintenanceCostPerKm(selectedTruck, config)
+                  : (selectedTruck?.costoMantenimientoPorKm ?? 49.0);
               final desgasteEst = kmEst > 0 ? kmEst * maintPerKm : 0.0;
               final margenNeto = tarifa - dieselEst - dieselAuxEst - peajes - preview.monto - desgasteEst;
               final margenPct = tarifa > 0 ? (margenNeto / tarifa) * 100.0 : 0.0;
@@ -2942,9 +2945,11 @@ class _DispatchCentralViewState extends ConsumerState<DispatchCentralView> {
                     Row(
                       mainAxisAlignment: MainAxisAlignment.spaceBetween,
                       children: [
-                        Text(
-                          'Margen Neto Proyectado',
-                          style: TextStyle(color: titleColor, fontWeight: FontWeight.bold, fontSize: 13),
+                        Expanded(
+                          child: Text(
+                            'Margen de Contribución Estimado (sin sueldo fijo ni gastos grales.)',
+                            style: TextStyle(color: titleColor, fontWeight: FontWeight.bold, fontSize: 12.5),
+                          ),
                         ),
                         Text(
                           '\$${_clp.format(margenNeto)} (${margenPct.toStringAsFixed(1)}%)',
@@ -3124,31 +3129,42 @@ class _DispatchCentralViewState extends ConsumerState<DispatchCentralView> {
             tarifaFlete: parsedTarifa,
             comisionMontoCalculado: null,
           );
-          final calcComision = ChileanFinancialCalculator.resolveTripCommission(
-            trip: TripModel(
-              id: dummyTrip.id,
-              idEmpresa: dummyTrip.idEmpresa,
-              idChofer: selectedDriver?.uid ?? '',
-              idJornada: dummyTrip.idJornada,
-              origin: originCtrl.text.trim(),
-              destination: destCtrl.text.trim(),
-              status: dummyTrip.status,
-              startDate: editDate,
-              cargoType: editTipoOp == 'carga_general' ? 'suelta' : 'completo',
-              client: clientCtrl.text.trim(),
-              mandante: dummyTrip.mandante,
-              value: parsedTarifa,
-              tarifaFlete: parsedTarifa,
-              billingType: dummyTrip.billingType,
-              comments: dummyTrip.comments,
-            ),
-            config: safeConfig,
-            driver: selectedDriver,
-            includeUnfinishedPreview: true,
-          );
+          final bool preserveFijoTramo =
+              trip.comisionTipoAplicado == 'fijo_tramo' &&
+                  trip.comisionMontoCalculado != null &&
+                  selectedDriver?.tipoComision != 'sin_comision';
+          final calcComision = preserveFijoTramo
+              ? trip.comisionMontoCalculado!
+              : ChileanFinancialCalculator.resolveTripCommission(
+                  trip: TripModel(
+                    id: dummyTrip.id,
+                    idEmpresa: dummyTrip.idEmpresa,
+                    idChofer: selectedDriver?.uid ?? '',
+                    idJornada: dummyTrip.idJornada,
+                    origin: originCtrl.text.trim(),
+                    destination: destCtrl.text.trim(),
+                    status: dummyTrip.status,
+                    startDate: editDate,
+                    cargoType: editTipoOp == 'carga_general' ? 'suelta' : 'completo',
+                    client: clientCtrl.text.trim(),
+                    mandante: dummyTrip.mandante,
+                    value: parsedTarifa,
+                    tarifaFlete: parsedTarifa,
+                    extraCostos: dummyTrip.extraCostos,
+                    sobreEstadia: dummyTrip.sobreEstadia,
+                    billingType: dummyTrip.billingType,
+                    comments: dummyTrip.comments,
+                  ),
+                  config: safeConfig,
+                  driver: selectedDriver,
+                  includeUnfinishedPreview: true,
+                );
           final String comTipo;
           final double? comPct;
-          if (selectedDriver?.tipoComision == 'sin_comision') {
+          if (preserveFijoTramo) {
+            comTipo = 'fijo_tramo';
+            comPct = null;
+          } else if (selectedDriver?.tipoComision == 'sin_comision') {
             comTipo = 'sin_comision';
             comPct = 0.0;
           } else if (selectedDriver?.tipoComision == 'porcentaje_personalizado' &&

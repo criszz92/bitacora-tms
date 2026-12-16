@@ -9,6 +9,7 @@ import '../../domain/models/expense_model.dart';
 import '../../domain/models/shift_model.dart';
 import '../../domain/models/vehicle_model.dart';
 import '../../domain/models/viatico_model.dart';
+import '../../../auth/domain/models/company_model.dart';
 import '../../../auth/domain/models/user_model.dart';
 import '../../../admin/domain/models/company_config_model.dart';
 import '../../../admin/domain/models/incidencia_model.dart';
@@ -390,8 +391,17 @@ class TripRepository {
     );
   }
 
-  // Obtiene los viajes de un chofer en un rango de fechas para rendición de viáticos
+  /// Obtiene los viajes operativos realizados del chofer en el rango calendario EXACTO
+  /// `[start 00:00:00.000, end 23:59:59.999]` (sin desfase `±1 día` e inmune a DST — `CNT-015`, `CNT-018`).
   Future<List<TripModel>> getTripsByDateRange(DateTime start, DateTime end) async {
+    final startDay = DateTime(start.year, start.month, start.day);
+    final endDay = DateTime(end.year, end.month, end.day);
+    if (endDay.isBefore(startDay)) {
+      return const [];
+    }
+    final rangeStart = DateTime(startDay.year, startDay.month, startDay.day, 0, 0, 0, 0);
+    final rangeEndExclusive = DateTime(endDay.year, endDay.month, endDay.day + 1, 0, 0, 0, 0);
+
     final snapshot = await _firestore
         .collection('viajes')
         .where('idEmpresa', isEqualTo: currentEmpresaId)
@@ -399,12 +409,27 @@ class TripRepository {
         .get(const GetOptions(source: Source.server));
 
     final trips = snapshot.docs.map((doc) => TripModel.fromMap(doc.data(), doc.id)).toList();
-    
-    // Filtrado local para evitar requerir Composite Indexes en Firestore tempranamente
+
     return trips.where((t) {
-      return t.startDate.isAfter(start.subtract(const Duration(days: 1))) && 
-             t.startDate.isBefore(end.add(const Duration(days: 1)));
+      return t.isRealizadoOperativo &&
+          !t.startDate.isBefore(rangeStart) &&
+          t.startDate.isBefore(rangeEndExclusive);
     }).toList();
+  }
+
+  /// Obtiene datos del tenant (`empresas/{idEmpresa}`) para encabezados PDF (Razón Social y RUT — `CNT-019`).
+  Future<CompanyModel?> getCompany([String? idEmpresaOverride]) async {
+    final targetId = (idEmpresaOverride != null && idEmpresaOverride.trim().isNotEmpty)
+        ? idEmpresaOverride.trim()
+        : currentEmpresaId;
+    if (targetId.isEmpty) return null;
+    try {
+      final doc = await _firestore.collection('empresas').doc(targetId).get();
+      if (!doc.exists || doc.data() == null) return null;
+      return CompanyModel.fromMap(doc.data()!, doc.id);
+    } catch (_) {
+      return null;
+    }
   }
 
   // Escucha en TIEMPO REAL los gastos recientes
@@ -765,7 +790,7 @@ class TripRepository {
           .map((m) => Map<String, dynamic>.from(m))
           .toList();
 
-      if (rawRelays != null && rawRelays.isNotEmpty && hasKmInput) {
+      if (rawRelays != null && rawRelays.isNotEmpty) {
         double kmTramoA = 0.0;
         for (final leg in rawRelays) {
           if (leg['estadoTramo'] == 'cerrado_relevo') {
@@ -785,8 +810,9 @@ class TripRepository {
         }
         kmToApply = effectiveKmTramoB;
 
-        final comisionTotal =
-            (existingTripData['comisionMontoCalculado'] as num?)?.toDouble() ?? 0.0;
+        // CNT-013: solo estampar comisionProporcional si existe snapshot de comisión (jamás forzar 0.0 sin snapshot)
+        final double? comisionSnapshot =
+            (existingTripData['comisionMontoCalculado'] as num?)?.toDouble();
 
         bool hasOpenB = false;
         final updatedRelays = rawRelays.map((leg) {
@@ -797,26 +823,39 @@ class TripRepository {
             copy['estadoTramo'] = 'cerrado_destino';
             copy['fechaCierre'] = nowIso;
           }
-          final kmLeg = (copy['kmRecorridos'] as num?)?.toDouble() ?? 0.0;
-          final prop = effectiveTotalKm > 0 ? (kmLeg / effectiveTotalKm) : 0.0;
-          copy['proporcionKm'] = double.parse(prop.toStringAsFixed(4));
-          copy['comisionProporcional'] =
-              double.parse((comisionTotal * prop).toStringAsFixed(0));
           return copy;
         }).toList();
 
         if (!hasOpenB) {
-          final propB = effectiveTotalKm > 0 ? (effectiveKmTramoB / effectiveTotalKm) : 0.0;
           updatedRelays.add({
             'conductorId': existingTripData['idChofer'] ?? '',
             'patenteTracto': existingTripData['vehicleId'] ?? '',
             'kmRecorridos': effectiveKmTramoB,
             'estadoTramo': 'cerrado_destino',
-            'proporcionKm': double.parse(propB.toStringAsFixed(4)),
-            'comisionProporcional':
-                double.parse((comisionTotal * propB).toStringAsFixed(0)),
             'fechaCierre': nowIso,
           });
+        }
+
+        // Normalizar proporciones contra suma real de tramos (garantiza suma <= 1.0, nunca > 100%)
+        final double sumLegsKm = updatedRelays.fold<double>(
+          0.0,
+          (acc, leg) {
+            final v = (leg['kmRecorridos'] as num?)?.toDouble() ?? 0.0;
+            return acc + (v > 0 ? v : 0.0);
+          },
+        );
+        for (final leg in updatedRelays) {
+          final kmLeg = ((leg['kmRecorridos'] as num?)?.toDouble() ?? 0.0).clamp(0.0, double.infinity);
+          final double prop = sumLegsKm > 0
+              ? (kmLeg / sumLegsKm).clamp(0.0, 1.0)
+              : (1.0 / updatedRelays.length);
+          leg['proporcionKm'] = double.parse(prop.toStringAsFixed(4));
+          if (comisionSnapshot != null) {
+            leg['comisionProporcional'] =
+                double.parse((comisionSnapshot * prop).toStringAsFixed(0));
+          } else {
+            leg.remove('comisionProporcional');
+          }
         }
         finalTripUpdates['tramosRelevo'] = updatedRelays;
       }
@@ -887,16 +926,31 @@ class TripRepository {
     );
   }
 
-  // Permite al conductor o administrador actualizar guía y kilómetros estimados de un viaje
-  Future<void> updateTripDetails(String tripId, {double? totalKm, String? guideNumber}) async {
+  /// Permite al conductor o administrador actualizar guía y kilómetros de un viaje.
+  /// Bloquea edición en viajes inmutables (`Liquidada`, `Facturada`, `Pagada`, `Cancelado`) (`CNT-020`).
+  Future<void> updateTripDetails(
+    String tripId, {
+    double? totalKm,
+    String? guideNumber,
+    bool isAdminOverride = false,
+  }) async {
     final docRef = _firestore.collection('viajes').doc(tripId);
     final preSnap = await docRef.get();
     final preData = preSnap.data();
     if (preData != null) {
       final status = (preData['status'] ?? '').toString();
-      if (TripModel.estadosInmutables.contains(status)) {
+      final bool isLockedStatus = TripModel.estadosInmutables.contains(status) ||
+          status == 'Cancelado';
+      if (isLockedStatus) {
         throw StateError(
-          'Viaje bloqueado por liquidación/facturación ($status). No puede modificarse.',
+          'Viaje bloqueado por liquidación/facturación o anulación ($status). No puede modificarse.',
+        );
+      }
+      final bool isDriverUser =
+          !isAdminOverride && currentUser != null && currentUser!.rol == 'CHOFER';
+      if (isDriverUser && status == 'Pendiente_Aprobacion') {
+        throw StateError(
+          'Viaje pendiente de aprobación por administración. No puede modificarse desde cabina.',
         );
       }
     }
@@ -1512,7 +1566,13 @@ class TripRepository {
   // ================= VIÁTICOS =================
 
   /// Guarda una rendición de viáticos en Firestore con estado 'pendiente'.
+  /// Exige `fechaFin >= fechaInicio` (`CNT-018`).
   Future<void> saveViatico(ViaticoModel viatico) async {
+    final startDay = DateTime(viatico.fechaInicio.year, viatico.fechaInicio.month, viatico.fechaInicio.day);
+    final endDay = DateTime(viatico.fechaFin.year, viatico.fechaFin.month, viatico.fechaFin.day);
+    if (endDay.isBefore(startDay)) {
+      throw ArgumentError('La fecha de término de la rendición no puede ser anterior a la fecha de inicio.');
+    }
     await _firestore.collection('viaticos').doc(viatico.id).set(viatico.toMap());
   }
 

@@ -10,6 +10,7 @@ import '../../../trips/domain/models/expense_model.dart';
 import '../../../trips/domain/models/vehicle_model.dart';
 import '../../domain/models/recurring_expense_model.dart';
 import '../../domain/models/company_config_model.dart';
+import '../../../../core/utils/chilean_financial_calculator.dart';
 import '../../../../core/utils/number_utils.dart';
 import '../../../../core/utils/tms_backbone.dart';
 import '../../domain/services/modogps_service.dart';
@@ -265,7 +266,7 @@ class KpiDashboardView extends ConsumerWidget {
         const SizedBox(width: 12),
         _miniKpiCard(context, 'Costo Personal', _fmt(kpi.totalPersonal), Icons.people_outline, Colors.purple),
         const SizedBox(width: 12),
-        _miniKpiCard(context, 'Margen Op.', '${kpi.margenOperacional.toStringAsFixed(1)}%', Icons.pie_chart_outline, kpi.margenOperacional >= 0 ? AppColors.success : AppColors.error),
+        _miniKpiCard(context, 'Margen Neto Empresa', '${kpi.margenOperacional.toStringAsFixed(1)}%', Icons.pie_chart_outline, kpi.margenOperacional >= 0 ? AppColors.success : AppColors.error),
       ],
     );
   }
@@ -310,6 +311,29 @@ class KpiDashboardView extends ConsumerWidget {
                 ley19764SinConfig ? Colors.amber : AppColors.success,
               ),
             ],
+          ),
+          const SizedBox(height: 12),
+          // Banner obligatorio Decisión #1 (`CNT-019`)
+          Container(
+            width: double.infinity,
+            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+            decoration: BoxDecoration(
+              color: Colors.amber.withValues(alpha: 0.10),
+              borderRadius: BorderRadius.circular(10),
+              border: Border.all(color: Colors.amber.withValues(alpha: 0.45)),
+            ),
+            child: const Row(
+              children: [
+                Icon(Icons.info_outline_rounded, color: Colors.amber, size: 17),
+                SizedBox(width: 8),
+                Expanded(
+                  child: Text(
+                    ChileanFinancialCalculator.borradorTributarioBanner,
+                    style: TextStyle(color: Colors.amber, fontSize: 11.5, fontWeight: FontWeight.bold),
+                  ),
+                ),
+              ],
+            ),
           ),
           if (taxHealth != null && (taxHealth.isStale || taxHealth.isFallback)) ...[
             const SizedBox(height: 14),
@@ -366,13 +390,13 @@ class KpiDashboardView extends ConsumerWidget {
                         ),
                       _taxRow(context, '(-) Costos de Personal (Haberes+SIS)', -kpi.totalPersonal, isNegative: true),
                       Divider(color: dividerColor, height: 20),
-                      _taxRow(context, 'MARGEN OPERATIVO (EBITDA)', kpi.resultadoOperacional,
+                      _taxRow(context, 'MARGEN NETO EMPRESA (POST FIJOS Y NÓMINA)', kpi.resultadoOperacional,
                           isBold: true, customColor: kpi.resultadoOperacional >= 0 ? AppColors.success : AppColors.error),
                       const SizedBox(height: 6),
                       Row(
                         mainAxisAlignment: MainAxisAlignment.end,
                         children: [
-                          _percentageBadge(kpi.margenOperacional, label: 'Rentabilidad Op'),
+                          _percentageBadge(kpi.margenOperacional, label: 'Margen Neto Empresa'),
                         ],
                       ),
                     ],
@@ -523,7 +547,7 @@ class KpiDashboardView extends ConsumerWidget {
                                           fontWeight: FontWeight.bold,
                                           fontFeatures: const [FontFeature.tabularFigures()])),
                                   SizedBox(height: 6),
-                                  _percentageBadge(kpi.margenCajaSinIva, label: 'Margen'),
+                                  _percentageBadge(kpi.margenCajaSinIva, label: 'Margen Caja Sin IVA'),
                                 ],
                               ),
                             ),
