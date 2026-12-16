@@ -713,21 +713,32 @@ service cloud.firestore {
 
       allow create: if isCompanyAdmin() &&
         isCreatingForSameEmpresa() &&
-        request.resource.data.keys().size() <= 20 &&
+        request.resource.data.keys().size() <= 30 &&
+        validOptionalString(request.resource.data, 'numeroLiquidacion', 40) &&
         validOptionalString(request.resource.data, 'referencia', 200) &&
         validOptionalString(request.resource.data, 'nroFactura', 80) &&
+        validOptionalString(request.resource.data, 'folioNotaCredito', 80) &&
+        validOptionalString(request.resource.data, 'motivoAnulacion', 500) &&
+        validOptionalString(request.resource.data, 'anuladoPor', 128) &&
         validOptionalString(request.resource.data, 'estado', 30) &&
         validOptionalList(request.resource.data, 'tripIds', 500) &&
         validOptionalList(request.resource.data, 'detalleCruce', 500);
 
       allow update: if isCompanyAdmin() &&
         isEmpresaImmutable() &&
-        request.resource.data.keys().size() <= 20 &&
+        resource.data.get('estado', '') != 'pagada' &&
+        request.resource.data.keys().size() <= 30 &&
+        validOptionalString(request.resource.data, 'numeroLiquidacion', 40) &&
         validOptionalString(request.resource.data, 'referencia', 200) &&
         validOptionalString(request.resource.data, 'nroFactura', 80) &&
+        validOptionalString(request.resource.data, 'folioNotaCredito', 80) &&
+        validOptionalString(request.resource.data, 'motivoAnulacion', 500) &&
+        validOptionalString(request.resource.data, 'anuladoPor', 128) &&
         validOptionalString(request.resource.data, 'estado', 30);
 
-      allow delete: if isCompanyAdmin() && isSameEmpresa();
+      allow delete: if isCompanyAdmin() &&
+        isSameEmpresa() &&
+        !(resource.data.get('estado', '') in ['facturada', 'pagada']);
     }
 
     match /cotizaciones/{docId} {

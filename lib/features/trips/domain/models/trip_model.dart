@@ -61,6 +61,7 @@ class TripModel {
   final bool? incluyeGenset;    // Suma tara desmontable de Genset (+0.9 t) (CNT-029)
   final bool odometerApplied;
   final double? odometerKmApplied;
+  final String? liquidacionId;  // Referencia inversa a `liquidaciones/{docId}` (`CNT-026`)
 
   static const Set<String> estadosRealizados = {
     'Finalizado',
@@ -87,6 +88,13 @@ class TripModel {
   bool get isRetiroAnticipado => tipoMovimiento == 'retiro_anticipado';
   bool get isMantenimiento => tipoMovimiento == 'traslado_mantenimiento';
   bool get generaGanancia => isOperativo;
+
+  /// Tarifa neta unificada (`value` ↔ `tarifaFlete`) para eliminar desincronización (`CNT-028`).
+  double get effectiveTarifaFlete => (value > 0) ? value : (tarifaFlete ?? 0.0);
+
+  /// Monto neto facturable total del viaje incluyendo `extraCostos` y `sobreEstadia` (`CNT-027`).
+  double get totalFacturableNeto =>
+      effectiveTarifaFlete + (extraCostos ?? 0.0) + (sobreEstadia ?? 0.0);
 
   /// Obtiene el índice del tramo actualmente en curso (o 0 por defecto)
   int get tramoActualIndex {
@@ -205,6 +213,7 @@ class TripModel {
     this.incluyeGenset,
     this.odometerApplied = false,
     this.odometerKmApplied,
+    this.liquidacionId,
   });
 
   Map<String, dynamic> toMap() {
@@ -265,10 +274,22 @@ class TripModel {
       if (incluyeGenset != null) 'incluyeGenset': incluyeGenset,
       'odometerApplied': odometerApplied,
       if (odometerKmApplied != null) 'odometerKmApplied': odometerKmApplied,
+      if (liquidacionId != null && liquidacionId!.trim().isNotEmpty) 'liquidacionId': liquidacionId!.trim(),
     };
   }
 
   factory TripModel.fromMap(Map<String, dynamic> map, String documentId) {
+    final rawValue = (map['value'] as num?)?.toDouble() ?? 0.0;
+    final rawTarifaFlete = (map['tarifaFlete'] as num?)?.toDouble();
+    // CNT-028: Unificar value ↔ tarifaFlete (si value viene 0 pero tarifaFlete > 0, no facturar $0)
+    final double unifiedValue =
+        (rawValue > 0 || rawTarifaFlete == null || rawTarifaFlete <= 0)
+            ? rawValue
+            : rawTarifaFlete;
+    final double? unifiedTarifa =
+        rawTarifaFlete ?? (unifiedValue > 0 ? unifiedValue : null);
+    final rawLiqId = (map['liquidacionId'] as String?)?.trim();
+
     return TripModel(
       id: documentId,
       idEmpresa: map['idEmpresa'] ?? '',
@@ -285,7 +306,7 @@ class TripModel {
       guideNumber: map['guideNumber'],
       client: map['client'] ?? '',
       mandante: map['mandante'] ?? '',
-      value: map['value']?.toDouble() ?? 0.0,
+      value: unifiedValue,
       billingType: map['billingType'] ?? 'OS',
       totalKm: map['totalKm']?.toDouble(),
       vehicleId: map['vehicleId'],
@@ -317,7 +338,7 @@ class TripModel {
           ? (map['tipoOperacion'] as String).trim()
           : 'importacion',
       fechaProgramada: TmsBackbone.parseNullableDate(map['fechaProgramada']),
-      tarifaFlete: (map['tarifaFlete'] as num?)?.toDouble(),
+      tarifaFlete: unifiedTarifa,
       patenteRemolque: map['patenteRemolque'] as String?,
       requiereConfirmacionCambio: map['requiereConfirmacionCambio'] as bool? ?? false,
       cambioConfirmadoAt: TmsBackbone.parseNullableDate(map['cambioConfirmadoAt']),
@@ -340,6 +361,7 @@ class TripModel {
       incluyeGenset: map['incluyeGenset'] is bool ? map['incluyeGenset'] as bool : null,
       odometerApplied: map['odometerApplied'] as bool? ?? false,
       odometerKmApplied: (map['odometerKmApplied'] as num?)?.toDouble(),
+      liquidacionId: (rawLiqId != null && rawLiqId.isNotEmpty) ? rawLiqId : null,
     );
   }
 
@@ -396,6 +418,8 @@ class TripModel {
     bool? incluyeGenset,
     bool? odometerApplied,
     double? odometerKmApplied,
+    String? liquidacionId,
+    bool clearLiquidacionId = false,
   }) {
     return TripModel(
       id: id ?? this.id,
@@ -455,6 +479,7 @@ class TripModel {
       incluyeGenset: incluyeGenset ?? this.incluyeGenset,
       odometerApplied: odometerApplied ?? this.odometerApplied,
       odometerKmApplied: odometerKmApplied ?? this.odometerKmApplied,
+      liquidacionId: clearLiquidacionId ? null : (liquidacionId ?? this.liquidacionId),
     );
   }
 }

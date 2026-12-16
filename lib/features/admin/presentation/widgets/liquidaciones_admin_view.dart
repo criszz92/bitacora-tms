@@ -1,9 +1,13 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:intl/intl.dart';
+import 'package:printing/printing.dart';
 import '../providers/admin_provider.dart';
 import '../../domain/models/liquidacion_model.dart';
-import 'package:intl/intl.dart';
+import '../../../auth/presentation/providers/auth_provider.dart';
 import 'package:bitacora/core/theme/app_theme.dart';
+import 'package:bitacora/core/utils/number_utils.dart';
+import 'package:bitacora/core/utils/pdf_generator.dart';
 import 'admin_responsive_header.dart';
 
 class LiquidacionesAdminView extends ConsumerStatefulWidget {
@@ -15,70 +19,126 @@ class LiquidacionesAdminView extends ConsumerStatefulWidget {
 
 class _LiquidacionesAdminViewState extends ConsumerState<LiquidacionesAdminView> {
   final _facturaController = TextEditingController();
+  final _ncController = TextEditingController();
+  final _motivoAnulacionController = TextEditingController();
+  bool _isSubmitting = false;
 
   @override
   void dispose() {
     _facturaController.dispose();
+    _ncController.dispose();
+    _motivoAnulacionController.dispose();
     super.dispose();
   }
 
+  String _formatSignedClp(double value) {
+    final rounded = value.round();
+    if (rounded == 0) return '\$0';
+    if (rounded > 0) return '+${NumberUtils.formatClp(rounded)}';
+    return NumberUtils.formatClp(rounded);
+  }
+
   Future<void> _vincularFactura(LiquidacionModel liq) async {
+    if (_isSubmitting) return;
     _facturaController.clear();
+    String? errorMsg;
+
     final nroFactura = await showDialog<String>(
       context: context,
-      builder: (ctx) => AlertDialog(
-        backgroundColor: context.palette.bgSurfaceElevated,
-        title: Text('Vincular Factura', style: TextStyle(color: context.palette.textPrimary)),
-        content: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Text('Ingresa el número de factura SII para esta liquidación.', 
-                style: TextStyle(color: Colors.grey, fontSize: 13)),
-            SizedBox(height: 16),
-            TextField(
-              controller: _facturaController,
-              keyboardType: TextInputType.number,
-              style: TextStyle(color: context.palette.textPrimary),
-              decoration: InputDecoration(
-                labelText: 'Nº Factura',
-                labelStyle: TextStyle(color: Colors.grey),
-                filled: true,
-                fillColor: context.palette.bgSurfaceElevated,
-                border: OutlineInputBorder(borderRadius: BorderRadius.circular(8)),
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setDlgState) => AlertDialog(
+          backgroundColor: context.palette.bgSurfaceElevated,
+          title: Text('Vincular Factura SII', style: TextStyle(color: context.palette.textPrimary)),
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              const Text(
+                'Ingresa el folio numérico de la Factura Electrónica SII para esta liquidación.',
+                style: TextStyle(color: Colors.grey, fontSize: 13),
               ),
+              const SizedBox(height: 16),
+              TextField(
+                controller: _facturaController,
+                keyboardType: TextInputType.number,
+                autofocus: true,
+                style: TextStyle(color: context.palette.textPrimary),
+                decoration: InputDecoration(
+                  labelText: 'N° Factura SII',
+                  hintText: 'Ej: 14137',
+                  errorText: errorMsg,
+                  labelStyle: const TextStyle(color: Colors.grey),
+                  filled: true,
+                  fillColor: context.palette.bgSurfaceElevated,
+                  border: OutlineInputBorder(borderRadius: BorderRadius.circular(8)),
+                ),
+                onChanged: (_) {
+                  if (errorMsg != null) setDlgState(() => errorMsg = null);
+                },
+              ),
+            ],
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(ctx),
+              child: const Text('Cancelar', style: TextStyle(color: Colors.grey)),
+            ),
+            ElevatedButton(
+              style: ElevatedButton.styleFrom(backgroundColor: const Color(0xFFE0E0E0)),
+              onPressed: () {
+                final parsed = NumberUtils.parseClpInt(_facturaController.text);
+                if (parsed == null || parsed <= 0) {
+                  setDlgState(() => errorMsg = 'Ingresa un número de factura válido (> 0)');
+                  return;
+                }
+                Navigator.pop(ctx, parsed.toString());
+              },
+              child: const Text('Vincular', style: TextStyle(color: Colors.black, fontWeight: FontWeight.bold)),
             ),
           ],
         ),
-        actions: [
-          TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Cancelar', style: TextStyle(color: Colors.grey))),
-          ElevatedButton(
-            style: ElevatedButton.styleFrom(backgroundColor: const Color(0xFFE0E0E0)),
-            onPressed: () => Navigator.pop(ctx, _facturaController.text.trim()),
-            child: const Text('Vincular', style: TextStyle(color: Colors.black, fontWeight: FontWeight.bold)),
-          ),
-        ],
       ),
     );
 
-    if (nroFactura != null && nroFactura.isNotEmpty) {
-      await ref.read(adminRepositoryProvider).linkFactura(liq.id, nroFactura, liq.tripIds);
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('Factura vinculada correctamente'), backgroundColor: Colors.green),
-        );
-      }
+    if (nroFactura == null || nroFactura.isEmpty || !mounted) return;
+    setState(() => _isSubmitting = true);
+    try {
+      final user = ref.read(currentUserProfileProvider).value;
+      await ref.read(adminRepositoryProvider).linkFactura(
+            liq.id,
+            nroFactura,
+            liq.tripIds,
+            adminUid: user?.uid,
+            adminNombre: user?.nombre,
+          );
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('Factura SII N° $nroFactura vinculada correctamente'),
+          backgroundColor: Colors.green,
+        ),
+      );
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Error al vincular factura: $e'), backgroundColor: Colors.red),
+      );
+    } finally {
+      if (mounted) setState(() => _isSubmitting = false);
     }
   }
 
   Future<void> _marcarPagada(LiquidacionModel liq) async {
+    if (_isSubmitting) return;
     final confirmar = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
         backgroundColor: context.palette.bgSurfaceElevated,
         title: Text('Confirmar Pago', style: TextStyle(color: context.palette.textPrimary)),
-        content: const Text(
-          'Al confirmar el pago, la liquidación y todos sus viajes asociados se marcarán como Pagados. Esta acción no se puede deshacer.',
-          style: TextStyle(color: Colors.grey),
+        content: Text(
+          'Al confirmar el pago de ${liq.displayFolio} (${NumberUtils.formatClp(liq.effectiveMontoBruto)} bruto), '
+          'la liquidación y sus ${liq.viajesCount} viajes quedarán bloqueados como Pagados. Esta acción no se puede deshacer.',
+          style: const TextStyle(color: Colors.grey),
         ),
         actions: [
           TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancelar', style: TextStyle(color: Colors.grey))),
@@ -91,44 +151,189 @@ class _LiquidacionesAdminViewState extends ConsumerState<LiquidacionesAdminView>
       ),
     );
 
-    if (confirmar == true) {
-      await ref.read(adminRepositoryProvider).markLiquidacionPaid(liq.id, liq.tripIds);
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('Liquidación pagada con éxito'), backgroundColor: Colors.green),
-        );
-      }
+    if (confirmar != true || !mounted) return;
+    setState(() => _isSubmitting = true);
+    try {
+      final user = ref.read(currentUserProfileProvider).value;
+      await ref.read(adminRepositoryProvider).markLiquidacionPaid(
+            liq.id,
+            liq.tripIds,
+            adminUid: user?.uid,
+            adminNombre: user?.nombre,
+          );
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Liquidación marcada como Pagada con éxito'), backgroundColor: Colors.green),
+      );
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Error al registrar pago: $e'), backgroundColor: Colors.red),
+      );
+    } finally {
+      if (mounted) setState(() => _isSubmitting = false);
     }
   }
 
-  Future<void> _eliminarLiquidacion(LiquidacionModel liq) async {
-    final confirmar = await showDialog<bool>(
+  Future<void> _anularLiquidacion(LiquidacionModel liq) async {
+    if (_isSubmitting || liq.isPagada || liq.isAnulada) return;
+    final bool requiresNc = liq.isFacturada;
+    _ncController.clear();
+    _motivoAnulacionController.clear();
+    String? errorMsg;
+
+    final result = await showDialog<({String motivo, String? folioNc})>(
       context: context,
-      builder: (ctx) => AlertDialog(
-        backgroundColor: context.palette.bgSurfaceElevated,
-        title: Text('¿Eliminar Liquidación?', style: TextStyle(color: context.palette.textPrimary)),
-        content: Text(
-          'Se eliminará el registro y los viajes volverán a estar disponibles para conciliar. Esta acción es útil si te equivocaste de mes o de OS.',
-          style: TextStyle(color: Colors.grey),
-        ),
-        actions: [
-          TextButton(onPressed: () => Navigator.pop(ctx, false), child: Text('Cancelar', style: TextStyle(color: Colors.grey))),
-          ElevatedButton(
-            style: ElevatedButton.styleFrom(backgroundColor: Colors.redAccent),
-            onPressed: () => Navigator.pop(ctx, true),
-            child: Text('Sí, eliminar', style: TextStyle(color: context.palette.textPrimary, fontWeight: FontWeight.bold)),
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setDlgState) => AlertDialog(
+          backgroundColor: context.palette.bgSurfaceElevated,
+          title: Text(
+            requiresNc ? 'Anular con Nota de Crédito (DTE 61)' : 'Anular Liquidación Pendiente',
+            style: TextStyle(color: context.palette.textPrimary),
           ),
-        ],
+          content: SizedBox(
+            width: 440,
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  requiresNc
+                      ? 'Esta liquidación ya tiene Factura SII N° ${liq.nroFactura ?? '-'}. Conforme al Art. 57 D.L. 825, '
+                          'no puede eliminarse: debe anularse registrando el folio de Nota de Crédito Electrónica (DTE 61) y motivo. '
+                          'Los viajes volverán a estado Finalizado conservando su odómetro aplicado.'
+                      : 'La liquidación quedará registrada como Anulada en auditoría y sus viajes volverán a estado Finalizado '
+                          'disponibles para volver a conciliar.',
+                  style: const TextStyle(color: Colors.grey, fontSize: 12.5),
+                ),
+                const SizedBox(height: 14),
+                if (requiresNc) ...[
+                  TextField(
+                    controller: _ncController,
+                    keyboardType: TextInputType.number,
+                    style: TextStyle(color: context.palette.textPrimary),
+                    decoration: InputDecoration(
+                      labelText: 'Folio Nota de Crédito SII (DTE 61) *',
+                      hintText: 'Ej: 325',
+                      labelStyle: const TextStyle(color: Colors.grey),
+                      filled: true,
+                      fillColor: context.palette.bgSurfaceElevated,
+                      border: OutlineInputBorder(borderRadius: BorderRadius.circular(8)),
+                    ),
+                    onChanged: (_) {
+                      if (errorMsg != null) setDlgState(() => errorMsg = null);
+                    },
+                  ),
+                  const SizedBox(height: 12),
+                ],
+                TextField(
+                  controller: _motivoAnulacionController,
+                  maxLines: 2,
+                  style: TextStyle(color: context.palette.textPrimary),
+                  decoration: InputDecoration(
+                    labelText: 'Motivo de anulación (mín. 5 caracteres) *',
+                    hintText: 'Ej: Error de tarifa en proforma Ziyu / reemplazo de folio',
+                    errorText: errorMsg,
+                    labelStyle: const TextStyle(color: Colors.grey),
+                    filled: true,
+                    fillColor: context.palette.bgSurfaceElevated,
+                    border: OutlineInputBorder(borderRadius: BorderRadius.circular(8)),
+                  ),
+                  onChanged: (_) {
+                    if (errorMsg != null) setDlgState(() => errorMsg = null);
+                  },
+                ),
+              ],
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(ctx),
+              child: const Text('Cancelar', style: TextStyle(color: Colors.grey)),
+            ),
+            ElevatedButton(
+              style: ElevatedButton.styleFrom(backgroundColor: Colors.redAccent, foregroundColor: Colors.white),
+              onPressed: () {
+                final motivo = _motivoAnulacionController.text.trim();
+                if (motivo.length < 5) {
+                  setDlgState(() => errorMsg = 'Ingresa un motivo de al menos 5 caracteres');
+                  return;
+                }
+                String? folioNc;
+                if (requiresNc) {
+                  final parsedNc = NumberUtils.parseClpInt(_ncController.text);
+                  if (parsedNc == null || parsedNc <= 0) {
+                    setDlgState(() => errorMsg = 'Ingresa un Folio de Nota de Crédito válido (> 0)');
+                    return;
+                  }
+                  folioNc = parsedNc.toString();
+                }
+                Navigator.pop(ctx, (motivo: motivo, folioNc: folioNc));
+              },
+              child: Text(
+                requiresNc ? 'Anular con NC' : 'Confirmar Anulación',
+                style: const TextStyle(fontWeight: FontWeight.bold),
+              ),
+            ),
+          ],
+        ),
       ),
     );
 
-    if (confirmar == true) {
-      await ref.read(adminRepositoryProvider).deleteLiquidacion(liq.id, liq.tripIds);
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('Liquidación eliminada correctamente'), backgroundColor: Colors.redAccent),
-        );
-      }
+    if (result == null || !mounted) return;
+    setState(() => _isSubmitting = true);
+    try {
+      final user = ref.read(currentUserProfileProvider).value;
+      await ref.read(adminRepositoryProvider).anularLiquidacion(
+            liqId: liq.id,
+            motivo: result.motivo,
+            folioNotaCredito: result.folioNc,
+            adminUid: user?.uid ?? 'admin',
+            adminNombre: user?.nombre,
+          );
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            requiresNc
+                ? 'Liquidación anulada con Nota de Crédito N° ${result.folioNc}. Viajes revertidos a Finalizado.'
+                : 'Liquidación anulada correctamente. Viajes revertidos a Finalizado.',
+          ),
+          backgroundColor: Colors.orange,
+        ),
+      );
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Error al anular liquidación: $e'), backgroundColor: Colors.red),
+      );
+    } finally {
+      if (mounted) setState(() => _isSubmitting = false);
+    }
+  }
+
+  Future<void> _exportarPdf(LiquidacionModel liq) async {
+    if (_isSubmitting) return;
+    setState(() => _isSubmitting = true);
+    try {
+      final config = ref.read(companyConfigProvider).value;
+      final company = ref.read(currentCompanyProvider).value;
+      final bytes = await PdfGenerator.generateLiquidacionPdf(
+        liquidacion: liq,
+        config: config,
+        company: company,
+      );
+      await Printing.sharePdf(
+        bytes: bytes,
+        filename: '${liq.displayFolio.replaceAll(RegExp(r'[^a-zA-Z0-9_-]'), '_')}.pdf',
+      );
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Error generando PDF: $e'), backgroundColor: Colors.red),
+      );
+    } finally {
+      if (mounted) setState(() => _isSubmitting = false);
     }
   }
 
@@ -201,27 +406,36 @@ class _LiquidacionesAdminViewState extends ConsumerState<LiquidacionesAdminView>
 
   Widget _buildMonthSelector(WidgetRef ref) {
     final currentMonth = ref.watch(selectedMonthProvider);
+    final normalizedSelected = DateTime(currentMonth.year, currentMonth.month, 1);
+    final now = DateTime.now();
+    // CNT-028: Soportar cualquier mes histórico (24 meses + inclusión garantizada del mes activo para evitar AssertionError)
+    final months = <DateTime>[
+      for (int i = 0; i < 24; i++) DateTime(now.year, now.month - i, 1),
+    ];
+    if (!months.any((m) => m.year == normalizedSelected.year && m.month == normalizedSelected.month)) {
+      months.add(normalizedSelected);
+      months.sort((a, b) => b.compareTo(a));
+    }
+
     return Container(
-      padding: EdgeInsets.symmetric(horizontal: 12),
+      padding: const EdgeInsets.symmetric(horizontal: 12),
       decoration: BoxDecoration(
         color: context.palette.bgSurface,
         borderRadius: BorderRadius.circular(10),
         border: Border.all(color: context.palette.borderSubtle),
       ),
       child: DropdownButtonHideUnderline(
-          child: DropdownButton<DateTime>(
-          value: DateTime(currentMonth.year, currentMonth.month),
+        child: DropdownButton<DateTime>(
+          value: normalizedSelected,
           dropdownColor: context.palette.bgSurfaceElevated,
           icon: const Icon(Icons.calendar_month, color: Colors.grey, size: 18),
-          items: List.generate(6, (i) {
-            final date = DateTime(DateTime.now().year, DateTime.now().month - i, 1);
-            // Formato más simple para evitar problemas de locale en Web
-            final dateStr = '${date.month}/${date.year}'; 
-            return DropdownMenuItem(
+          items: months.map((date) {
+            final dateStr = '${date.month.toString().padLeft(2, '0')}/${date.year}';
+            return DropdownMenuItem<DateTime>(
               value: date,
               child: Text(dateStr, style: TextStyle(color: context.palette.textPrimary, fontSize: 13)),
             );
-          }),
+          }).toList(),
           onChanged: (val) {
             if (val != null) ref.read(selectedMonthProvider.notifier).setMonth(val);
           },
@@ -233,10 +447,14 @@ class _LiquidacionesAdminViewState extends ConsumerState<LiquidacionesAdminView>
   Widget _buildVehicleSelector(WidgetRef ref) {
     final vehiclesAsync = ref.watch(adminVehiclesProvider);
     final selectedVehicleId = ref.watch(selectedVehicleProvider);
-    final vehicles = vehiclesAsync.value ?? [];
+    final vehicles = (vehiclesAsync.value ?? []).where((v) => v.isTractocamion).toList();
+    // CNT-028: Evitar AssertionError si selectedVehicleId ya no está presente en items
+    final safeValue = (selectedVehicleId != null && vehicles.any((v) => v.id == selectedVehicleId))
+        ? selectedVehicleId
+        : null;
 
     return Container(
-      padding: EdgeInsets.symmetric(horizontal: 16),
+      padding: const EdgeInsets.symmetric(horizontal: 16),
       decoration: BoxDecoration(
         color: Colors.orange.withValues(alpha: 0.1),
         borderRadius: BorderRadius.circular(10),
@@ -244,7 +462,7 @@ class _LiquidacionesAdminViewState extends ConsumerState<LiquidacionesAdminView>
       ),
       child: DropdownButtonHideUnderline(
         child: DropdownButton<String?>(
-          value: selectedVehicleId,
+          value: safeValue,
           dropdownColor: context.palette.bgSurfaceElevated,
           icon: Padding(
             padding: const EdgeInsets.only(left: 6),
@@ -272,8 +490,6 @@ class _LiquidacionesAdminViewState extends ConsumerState<LiquidacionesAdminView>
   }
 
   void _showLiquidacionDetail(LiquidacionModel liq) {
-    final currency = NumberFormat.currency(locale: 'es_CL', symbol: '\$', decimalDigits: 0);
-
     showDialog(
       context: context,
       builder: (ctx) => AlertDialog(
@@ -282,8 +498,19 @@ class _LiquidacionesAdminViewState extends ConsumerState<LiquidacionesAdminView>
         title: Row(
           mainAxisAlignment: MainAxisAlignment.spaceBetween,
           children: [
-            Text('Auditoría Liq. #${liq.id.length >= 6 ? liq.id.substring(0, 6) : liq.id}', style: TextStyle(color: context.palette.textPrimary)),
-            IconButton(onPressed: () => Navigator.pop(ctx), icon: Icon(Icons.close, color: Colors.grey)),
+            Expanded(
+              child: Text(
+                'Auditoría ${liq.displayFolio}${liq.referencia != null ? ' · ${liq.referencia}' : ''}',
+                style: TextStyle(color: context.palette.textPrimary),
+                overflow: TextOverflow.ellipsis,
+              ),
+            ),
+            IconButton(
+              tooltip: 'Descargar PDF',
+              onPressed: _isSubmitting ? null : () => _exportarPdf(liq),
+              icon: Icon(Icons.picture_as_pdf_outlined, color: context.palette.infoText),
+            ),
+            IconButton(onPressed: () => Navigator.pop(ctx), icon: const Icon(Icons.close, color: Colors.grey)),
           ],
         ),
         content: SizedBox(
@@ -291,21 +518,48 @@ class _LiquidacionesAdminViewState extends ConsumerState<LiquidacionesAdminView>
           child: Column(
             mainAxisSize: MainAxisSize.min,
             children: [
+              // Resumen Neto + IVA = Total Bruto
+              Container(
+                padding: const EdgeInsets.symmetric(vertical: 10, horizontal: 16),
+                margin: const EdgeInsets.only(bottom: 12),
+                decoration: BoxDecoration(
+                  color: context.palette.bgSurface,
+                  borderRadius: BorderRadius.circular(8),
+                  border: Border.all(color: context.palette.borderSubtle),
+                ),
+                child: Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceAround,
+                  children: [
+                    Text(
+                      'Neto: ${NumberUtils.formatClp(liq.effectiveMontoNeto)}',
+                      style: TextStyle(color: context.palette.textPrimary, fontWeight: FontWeight.w600, fontSize: 13),
+                    ),
+                    Text(
+                      'IVA (${(liq.effectiveTasaIva * 100).toStringAsFixed(0)}%): ${NumberUtils.formatClp(liq.effectiveMontoIva)}',
+                      style: TextStyle(color: context.palette.textSecondary, fontWeight: FontWeight.w600, fontSize: 13),
+                    ),
+                    Text(
+                      'Total Bruto: ${NumberUtils.formatClp(liq.effectiveMontoBruto)}',
+                      style: TextStyle(color: context.palette.successText, fontWeight: FontWeight.bold, fontSize: 14),
+                    ),
+                  ],
+                ),
+              ),
               // Encabezados de la pantalla dividida
               Container(
-                padding: EdgeInsets.symmetric(vertical: 12, horizontal: 16),
+                padding: const EdgeInsets.symmetric(vertical: 12, horizontal: 16),
                 decoration: BoxDecoration(color: context.palette.borderSubtle.withValues(alpha: 0.45), borderRadius: BorderRadius.circular(8)),
                 child: Row(
                   children: [
-                    Expanded(flex: 2, child: Text('IDENTIFICACIÓN (OS/CNTR)', style: TextStyle(color: Colors.grey, fontWeight: FontWeight.bold, fontSize: 11))),
-                    Expanded(flex: 2, child: Text('VALOR ZIYU (EXCEL)', style: TextStyle(color: Colors.orange, fontWeight: FontWeight.bold, fontSize: 11))),
-                    Expanded(flex: 2, child: Text('VALOR BITÁCORA', style: TextStyle(color: context.palette.textPrimary, fontWeight: FontWeight.bold, fontSize: 11))),
-                    Expanded(flex: 1, child: Text('DIFERENCIA', style: TextStyle(color: Colors.grey, fontWeight: FontWeight.bold, fontSize: 11))),
+                    const Expanded(flex: 2, child: Text('IDENTIFICACIÓN (OS/CNTR)', style: TextStyle(color: Colors.grey, fontWeight: FontWeight.bold, fontSize: 11))),
+                    const Expanded(flex: 2, child: Text('VALOR ZIYU (NETO)', style: TextStyle(color: Colors.orange, fontWeight: FontWeight.bold, fontSize: 11))),
+                    Expanded(flex: 2, child: Text('VALOR BITÁCORA (NETO)', style: TextStyle(color: context.palette.textPrimary, fontWeight: FontWeight.bold, fontSize: 11))),
+                    const Expanded(flex: 1, child: Text('DIF. (ZIYU - BIT.)', style: TextStyle(color: Colors.grey, fontWeight: FontWeight.bold, fontSize: 11))),
                   ],
                 ),
               ),
               const SizedBox(height: 12),
-              
+
               if (liq.detalleCruce == null || liq.detalleCruce!.isEmpty)
                 const Padding(
                   padding: EdgeInsets.all(40.0),
@@ -318,10 +572,13 @@ class _LiquidacionesAdminViewState extends ConsumerState<LiquidacionesAdminView>
                     itemCount: liq.detalleCruce!.length,
                     itemBuilder: (context, index) {
                       final item = liq.detalleCruce![index];
-                      final diff = (item['diferencia'] as num?)?.toDouble() ?? 0.0;
-                      
+                      final ziyuVal = (item['ziyuValue'] as num?)?.toDouble() ?? 0.0;
+                      final bitVal = (item['bitacoraValue'] as num?)?.toDouble() ?? 0.0;
+                      // CNT-028: Convención diferencia = ziyu - bitacora (negativo = Ziyu paga menos = rojo)
+                      final diff = (item['diferencia'] as num?)?.toDouble() ?? (ziyuVal - bitVal);
+
                       return Container(
-                        padding: EdgeInsets.symmetric(vertical: 12, horizontal: 16),
+                        padding: const EdgeInsets.symmetric(vertical: 12, horizontal: 16),
                         decoration: BoxDecoration(
                           border: Border(bottom: BorderSide(color: context.palette.borderSubtle.withValues(alpha: 0.45))),
                         ),
@@ -332,24 +589,26 @@ class _LiquidacionesAdminViewState extends ConsumerState<LiquidacionesAdminView>
                               child: Column(
                                 crossAxisAlignment: CrossAxisAlignment.start,
                                 children: [
-                                  Text(item['os'] ?? 'Sin OS', style: TextStyle(color: context.palette.textPrimary, fontWeight: FontWeight.bold, fontSize: 13)),
+                                  Text((item['os'] ?? 'Sin OS').toString(), style: TextStyle(color: context.palette.textPrimary, fontWeight: FontWeight.bold, fontSize: 13)),
                                   if (item['contenedor'] != null)
-                                    Text(item['contenedor'], style: TextStyle(color: Colors.grey, fontSize: 10)),
+                                    Text(item['contenedor'].toString(), style: const TextStyle(color: Colors.grey, fontSize: 10)),
                                 ],
                               ),
                             ),
-                            Expanded(flex: 2, child: Text(currency.format(item['ziyuValue'] ?? 0), style: TextStyle(color: Colors.orange, fontWeight: FontWeight.bold))),
-                            Expanded(flex: 2, child: Text(currency.format(item['bitacoraValue'] ?? 0), style: TextStyle(color: context.palette.textPrimary))),
+                            Expanded(flex: 2, child: Text(NumberUtils.formatClp(ziyuVal), style: const TextStyle(color: Colors.orange, fontWeight: FontWeight.bold))),
+                            Expanded(flex: 2, child: Text(NumberUtils.formatClp(bitVal), style: TextStyle(color: context.palette.textPrimary))),
                             Expanded(
-                              flex: 1, 
+                              flex: 1,
                               child: Text(
-                                currency.format(diff), 
+                                _formatSignedClp(diff),
                                 style: TextStyle(
-                                  color: diff == 0 ? Colors.grey : (diff > 0 ? Colors.green : Colors.redAccent),
+                                  color: diff == 0
+                                      ? Colors.grey
+                                      : (diff > 0 ? context.palette.successText : context.palette.dangerText),
                                   fontWeight: FontWeight.bold,
-                                  fontSize: 12
-                                )
-                              )
+                                  fontSize: 12,
+                                ),
+                              ),
                             ),
                           ],
                         ),
@@ -367,28 +626,36 @@ class _LiquidacionesAdminViewState extends ConsumerState<LiquidacionesAdminView>
   Widget _buildLiqCard(LiquidacionModel liq) {
     Color statusColor;
     IconData statusIcon;
+    String statusText;
 
     switch (liq.estado) {
-      case 'facturada':
-        statusColor = context.palette.infoText; // Azul
+      case LiquidacionModel.estadoFacturada:
+        statusColor = context.palette.infoText;
         statusIcon = Icons.receipt_long;
+        statusText = 'FACTURADA';
         break;
-      case 'pagada':
-        statusColor = context.palette.successText; // Verde
+      case LiquidacionModel.estadoPagada:
+        statusColor = context.palette.successText;
         statusIcon = Icons.check_circle;
+        statusText = 'PAGADA';
         break;
-      case 'pendiente':
+      case LiquidacionModel.estadoAnulada:
+      case LiquidacionModel.estadoAnuladaConNc:
+        statusColor = context.palette.dangerText;
+        statusIcon = Icons.cancel_outlined;
+        statusText = liq.estado == LiquidacionModel.estadoAnuladaConNc ? 'ANULADA (NC)' : 'ANULADA';
+        break;
+      case LiquidacionModel.estadoPendiente:
       default:
         statusColor = Colors.orange;
         statusIcon = Icons.pending_actions;
+        statusText = 'PENDIENTE';
         break;
     }
 
-    final currency = NumberFormat.currency(locale: 'es_CL', symbol: '\$', decimalDigits: 0);
-
     return Container(
-      margin: EdgeInsets.only(bottom: 16),
-      padding: EdgeInsets.all(24),
+      margin: const EdgeInsets.only(bottom: 16),
+      padding: const EdgeInsets.all(24),
       decoration: BoxDecoration(
         color: context.palette.bgSurface,
         borderRadius: BorderRadius.circular(16),
@@ -406,7 +673,7 @@ class _LiquidacionesAdminViewState extends ConsumerState<LiquidacionesAdminView>
             child: Icon(statusIcon, color: statusColor, size: 32),
           ),
           const SizedBox(width: 24),
-          
+
           // Datos Liquidación
           Expanded(
             child: Column(
@@ -414,8 +681,15 @@ class _LiquidacionesAdminViewState extends ConsumerState<LiquidacionesAdminView>
               children: [
                 Row(
                   children: [
-                    Text(liq.referencia ?? 'Liq. #${liq.id.substring(0, 6).toUpperCase()}', 
-                        style: TextStyle(fontWeight: FontWeight.bold, fontSize: 18, color: context.palette.textPrimary)),
+                    Flexible(
+                      child: Text(
+                        liq.referencia != null && liq.referencia!.trim().isNotEmpty
+                            ? '${liq.displayFolio} · ${liq.referencia}'
+                            : liq.displayFolio,
+                        style: TextStyle(fontWeight: FontWeight.bold, fontSize: 17, color: context.palette.textPrimary),
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                    ),
                     const SizedBox(width: 12),
                     Container(
                       padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
@@ -423,39 +697,67 @@ class _LiquidacionesAdminViewState extends ConsumerState<LiquidacionesAdminView>
                         color: statusColor.withValues(alpha: 0.1),
                         borderRadius: BorderRadius.circular(6),
                       ),
-                      child: Text(liq.estado.toUpperCase(), 
-                          style: TextStyle(color: statusColor, fontSize: 10, fontWeight: FontWeight.bold)),
+                      child: Text(
+                        statusText,
+                        style: TextStyle(color: statusColor, fontSize: 10, fontWeight: FontWeight.bold),
+                      ),
                     ),
                   ],
                 ),
                 const SizedBox(height: 8),
-                Text('Fecha: ${DateFormat('dd/MM/yyyy HH:mm').format(liq.fechaCreacion)}', 
-                    style: const TextStyle(color: Colors.grey, fontSize: 13)),
-                const SizedBox(height: 4),
-                Text('${liq.viajesCount} viajes consolidados', 
-                    style: const TextStyle(color: Colors.grey, fontSize: 13)),
+                Text(
+                  'Fecha: ${DateFormat('dd/MM/yyyy HH:mm').format(liq.fechaCreacion)} · ${liq.viajesCount} viajes consolidados',
+                  style: const TextStyle(color: Colors.grey, fontSize: 13),
+                ),
                 if (liq.nroFactura != null) ...[
                   const SizedBox(height: 4),
-                  Text('Factura SII: N° ${liq.nroFactura}', 
-                      style: TextStyle(color: context.palette.textPrimary, fontSize: 13, fontWeight: FontWeight.bold)),
-                ]
+                  Text(
+                    'Factura SII: N° ${liq.nroFactura}',
+                    style: TextStyle(color: context.palette.textPrimary, fontSize: 13, fontWeight: FontWeight.bold),
+                  ),
+                ],
+                if (liq.folioNotaCredito != null) ...[
+                  const SizedBox(height: 4),
+                  Text(
+                    'Nota de Crédito (DTE 61): N° ${liq.folioNotaCredito}${liq.motivoAnulacion != null ? ' — ${liq.motivoAnulacion}' : ''}',
+                    style: TextStyle(color: context.palette.dangerText, fontSize: 12, fontWeight: FontWeight.w600),
+                  ),
+                ] else if (liq.isAnulada && liq.motivoAnulacion != null) ...[
+                  const SizedBox(height: 4),
+                  Text(
+                    'Motivo anulación: ${liq.motivoAnulacion}',
+                    style: TextStyle(color: context.palette.dangerText, fontSize: 12),
+                  ),
+                ],
               ],
             ),
           ),
-          
-          // Monto
+
+          // Montos Neto + IVA = Bruto
           Column(
             crossAxisAlignment: CrossAxisAlignment.end,
             children: [
-              Text('Monto Total', style: TextStyle(color: Colors.grey, fontSize: 12)),
-              Text(currency.format(liq.montoTotal), 
-                  style: TextStyle(fontSize: 24, fontWeight: FontWeight.bold, color: context.palette.textPrimary)),
+              Text(
+                'Neto ${NumberUtils.formatClp(liq.effectiveMontoNeto)} + IVA ${NumberUtils.formatClp(liq.effectiveMontoIva)}',
+                style: const TextStyle(color: Colors.grey, fontSize: 11),
+              ),
+              const SizedBox(height: 2),
+              Text(
+                NumberUtils.formatClp(liq.effectiveMontoBruto),
+                style: TextStyle(fontSize: 22, fontWeight: FontWeight.bold, color: context.palette.textPrimary),
+              ),
             ],
           ),
-          const SizedBox(width: 32),
+          const SizedBox(width: 24),
 
-          // Acciones
-          if (liq.estado == 'pendiente')
+          // Acciones por estado (CNT-026: jamás eliminar facturadas/pagadas)
+          IconButton(
+            onPressed: _isSubmitting ? null : () => _exportarPdf(liq),
+            icon: Icon(Icons.picture_as_pdf_outlined, color: context.palette.textSecondary),
+            tooltip: 'Exportar PDF',
+          ),
+          const SizedBox(width: 8),
+          if (liq.isPendiente)
             ElevatedButton.icon(
               style: ElevatedButton.styleFrom(
                 backgroundColor: context.palette.infoSoft,
@@ -463,11 +765,11 @@ class _LiquidacionesAdminViewState extends ConsumerState<LiquidacionesAdminView>
                 side: BorderSide(color: context.palette.infoText.withValues(alpha: 0.45)),
                 elevation: 0,
               ),
-              onPressed: () => _vincularFactura(liq),
+              onPressed: _isSubmitting ? null : () => _vincularFactura(liq),
               icon: const Icon(Icons.add_link),
               label: const Text('Facturar'),
             )
-          else if (liq.estado == 'facturada')
+          else if (liq.isFacturada)
             ElevatedButton.icon(
               style: ElevatedButton.styleFrom(
                 backgroundColor: context.palette.successSoft,
@@ -476,17 +778,22 @@ class _LiquidacionesAdminViewState extends ConsumerState<LiquidacionesAdminView>
                 textStyle: const TextStyle(fontWeight: FontWeight.bold),
                 elevation: 0,
               ),
-              onPressed: () => _marcarPagada(liq),
+              onPressed: _isSubmitting ? null : () => _marcarPagada(liq),
               icon: const Icon(Icons.monetization_on_outlined),
               label: const Text('Marcar Pagada'),
             ),
-          
-          if (liq.estado != 'pagada') ...[
-            const SizedBox(width: 12),
+
+          if (liq.isPendiente || liq.isFacturada) ...[
+            const SizedBox(width: 8),
             IconButton(
-              onPressed: () => _eliminarLiquidacion(liq),
-              icon: const Icon(Icons.delete_outline, color: Colors.redAccent),
-              tooltip: 'Eliminar Liquidación',
+              onPressed: _isSubmitting ? null : () => _anularLiquidacion(liq),
+              icon: Icon(
+                liq.isFacturada ? Icons.assignment_return_outlined : Icons.cancel_outlined,
+                color: Colors.redAccent,
+              ),
+              tooltip: liq.isFacturada
+                  ? 'Anular con Nota de Crédito (DTE 61)'
+                  : 'Anular Liquidación Pendiente',
             ),
           ],
         ],

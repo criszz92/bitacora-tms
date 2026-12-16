@@ -3,6 +3,7 @@ import 'package:pdf/pdf.dart';
 import 'package:pdf/widgets.dart' as pw;
 import 'package:intl/intl.dart';
 import '../../features/admin/domain/models/company_config_model.dart';
+import '../../features/admin/domain/models/liquidacion_model.dart';
 import '../../features/auth/domain/models/company_model.dart';
 import '../../features/auth/domain/models/user_model.dart';
 import '../../features/trips/domain/models/trip_model.dart';
@@ -20,6 +21,255 @@ class PdfGenerator {
     if (config != null) return config.resolveEmisorRut(company);
     if (company?.rut != null && company!.rut!.trim().isNotEmpty) return company.rut!.trim();
     return 'RUT no configurado';
+  }
+
+  static Future<Uint8List> generateLiquidacionPdf({
+    required LiquidacionModel liquidacion,
+    CompanyConfigModel? config,
+    CompanyModel? company,
+  }) async {
+    final pdf = pw.Document();
+    final tenantName = _resolveTenantName(config, company);
+    final tenantRut = _resolveTenantRut(config, company);
+    final neto = liquidacion.effectiveMontoNeto;
+    final iva = liquidacion.effectiveMontoIva;
+    final bruto = neto + iva;
+    final ivaPct = (liquidacion.effectiveTasaIva * 100).toStringAsFixed(0);
+    final dateFmt = DateFormat('dd/MM/yyyy HH:mm');
+    final dateOnlyFmt = DateFormat('dd/MM/yyyy');
+
+    String formatSignedClp(double v) {
+      final rounded = v.round();
+      if (rounded == 0) return '\$0';
+      if (rounded > 0) return '+${NumberUtils.formatClp(rounded)}';
+      return NumberUtils.formatClp(rounded);
+    }
+
+    final detalle = liquidacion.detalleCruce ?? const <Map<String, dynamic>>[];
+    final tableRows = <List<String>>[];
+    if (detalle.isNotEmpty) {
+      for (int i = 0; i < detalle.length; i++) {
+        final item = detalle[i];
+        final ziyuVal = (item['ziyuValue'] as num?)?.toDouble() ?? 0.0;
+        final bitVal = (item['bitacoraValue'] as num?)?.toDouble() ?? 0.0;
+        final diffVal = (item['diferencia'] as num?)?.toDouble() ?? (ziyuVal - bitVal);
+        tableRows.add([
+          '${i + 1}',
+          (item['os'] ?? item['tripId'] ?? '-').toString(),
+          (item['contenedor'] ?? '-').toString(),
+          NumberUtils.formatClp(ziyuVal),
+          NumberUtils.formatClp(bitVal),
+          formatSignedClp(diffVal),
+        ]);
+      }
+    } else {
+      for (int i = 0; i < liquidacion.tripIds.length; i++) {
+        tableRows.add([
+          '${i + 1}',
+          liquidacion.tripIds[i],
+          '-',
+          '-',
+          '-',
+          '\$0',
+        ]);
+      }
+    }
+
+    pdf.addPage(
+      pw.MultiPage(
+        pageFormat: PdfPageFormat.a4,
+        margin: const pw.EdgeInsets.all(28),
+        footer: (context) => pw.Row(
+          mainAxisAlignment: pw.MainAxisAlignment.spaceBetween,
+          children: [
+            pw.Text(
+              'Página ${context.pageNumber} de ${context.pagesCount} | $tenantName (RUT $tenantRut)',
+              style: const pw.TextStyle(fontSize: 7.5, color: PdfColors.grey600),
+            ),
+            pw.Text(
+              'Folio ${liquidacion.displayFolio} · Emitido ${dateFmt.format(DateTime.now())}',
+              style: const pw.TextStyle(fontSize: 7.5, color: PdfColors.grey600),
+            ),
+          ],
+        ),
+        build: (context) => [
+          // ENCABEZADO TENANT REAL + FOLIO
+          pw.Row(
+            mainAxisAlignment: pw.MainAxisAlignment.spaceBetween,
+            crossAxisAlignment: pw.CrossAxisAlignment.start,
+            children: [
+              pw.Expanded(
+                child: pw.Column(
+                  crossAxisAlignment: pw.CrossAxisAlignment.start,
+                  children: [
+                    pw.Text(
+                      tenantName,
+                      style: pw.TextStyle(fontSize: 16, fontWeight: pw.FontWeight.bold),
+                    ),
+                    pw.SizedBox(height: 2),
+                    pw.Text(
+                      'RUT Emisor: $tenantRut',
+                      style: const pw.TextStyle(fontSize: 9.5, color: PdfColors.grey700),
+                    ),
+                    pw.Text(
+                      'Respaldo de Liquidación y Conciliación de Servicios',
+                      style: const pw.TextStyle(fontSize: 9.5, color: PdfColors.grey700),
+                    ),
+                  ],
+                ),
+              ),
+              pw.Container(
+                padding: const pw.EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                decoration: pw.BoxDecoration(
+                  color: PdfColors.grey200,
+                  border: pw.Border.all(color: PdfColors.grey500),
+                  borderRadius: const pw.BorderRadius.all(pw.Radius.circular(4)),
+                ),
+                child: pw.Column(
+                  crossAxisAlignment: pw.CrossAxisAlignment.end,
+                  children: [
+                    pw.Text(
+                      liquidacion.displayFolio,
+                      style: pw.TextStyle(fontWeight: pw.FontWeight.bold, fontSize: 12),
+                    ),
+                    pw.SizedBox(height: 2),
+                    pw.Text(
+                      'Estado: ${liquidacion.estado.toUpperCase()}',
+                      style: pw.TextStyle(fontWeight: pw.FontWeight.bold, fontSize: 8.5),
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          ),
+          pw.SizedBox(height: 14),
+
+          // METADATOS DE LIQUIDACIÓN / FACTURA / NC
+          pw.Container(
+            padding: const pw.EdgeInsets.all(10),
+            decoration: pw.BoxDecoration(
+              border: pw.Border.all(color: PdfColors.grey400),
+              borderRadius: const pw.BorderRadius.all(pw.Radius.circular(4)),
+            ),
+            child: pw.Row(
+              crossAxisAlignment: pw.CrossAxisAlignment.start,
+              children: [
+                pw.Expanded(
+                  child: pw.Column(
+                    crossAxisAlignment: pw.CrossAxisAlignment.start,
+                    children: [
+                      pw.Text(
+                        'Referencia / OS: ${liquidacion.referencia ?? liquidacion.displayFolio}',
+                        style: pw.TextStyle(fontWeight: pw.FontWeight.bold, fontSize: 9.5),
+                      ),
+                      pw.SizedBox(height: 3),
+                      pw.Text(
+                        'Fecha Emisión: ${dateFmt.format(liquidacion.fechaCreacion)}',
+                        style: const pw.TextStyle(fontSize: 9),
+                      ),
+                      pw.SizedBox(height: 3),
+                      pw.Text(
+                        'Viajes Consolidados: ${liquidacion.viajesCount}',
+                        style: const pw.TextStyle(fontSize: 9),
+                      ),
+                    ],
+                  ),
+                ),
+                pw.Expanded(
+                  child: pw.Column(
+                    crossAxisAlignment: pw.CrossAxisAlignment.start,
+                    children: [
+                      pw.Text(
+                        'Factura SII: ${liquidacion.nroFactura ?? 'Pendiente de emisión'}',
+                        style: pw.TextStyle(fontWeight: pw.FontWeight.bold, fontSize: 9.5),
+                      ),
+                      if (liquidacion.fechaPago != null) ...[
+                        pw.SizedBox(height: 3),
+                        pw.Text(
+                          'Fecha Pago: ${dateOnlyFmt.format(liquidacion.fechaPago!)}',
+                          style: const pw.TextStyle(fontSize: 9),
+                        ),
+                      ],
+                      if (liquidacion.folioNotaCredito != null) ...[
+                        pw.SizedBox(height: 3),
+                        pw.Text(
+                          'Nota de Crédito (DTE 61): N° ${liquidacion.folioNotaCredito}',
+                          style: pw.TextStyle(fontSize: 9, fontWeight: pw.FontWeight.bold, color: PdfColors.red800),
+                        ),
+                      ],
+                      if (liquidacion.motivoAnulacion != null) ...[
+                        pw.SizedBox(height: 3),
+                        pw.Text(
+                          'Motivo Anulación: ${liquidacion.motivoAnulacion}',
+                          style: const pw.TextStyle(fontSize: 8.5, color: PdfColors.red800),
+                        ),
+                      ],
+                    ],
+                  ),
+                ),
+              ],
+            ),
+          ),
+          pw.SizedBox(height: 14),
+
+          // TABLA MULTIPÁGINA DE VIAJES CONCILIADOS
+          pw.Text(
+            'Detalle de Viajes Conciliados (Base Neta)',
+            style: pw.TextStyle(fontSize: 11, fontWeight: pw.FontWeight.bold),
+          ),
+          pw.SizedBox(height: 6),
+          pw.TableHelper.fromTextArray(
+            context: context,
+            headers: const ['#', 'OS / Ref.', 'Contenedor', 'Valor Ziyu', 'Valor Bitácora', 'Dif. (Ziyu-Bit.)'],
+            headerStyle: pw.TextStyle(fontWeight: pw.FontWeight.bold, fontSize: 8.5),
+            headerDecoration: const pw.BoxDecoration(color: PdfColors.grey200),
+            cellStyle: const pw.TextStyle(fontSize: 8),
+            cellAlignments: {
+              0: pw.Alignment.center,
+              1: pw.Alignment.centerLeft,
+              2: pw.Alignment.centerLeft,
+              3: pw.Alignment.centerRight,
+              4: pw.Alignment.centerRight,
+              5: pw.Alignment.centerRight,
+            },
+            columnWidths: {
+              0: const pw.FixedColumnWidth(26),
+              1: const pw.FlexColumnWidth(2.0),
+              2: const pw.FlexColumnWidth(1.8),
+              3: const pw.FixedColumnWidth(72),
+              4: const pw.FixedColumnWidth(72),
+              5: const pw.FixedColumnWidth(72),
+            },
+            data: tableRows,
+          ),
+          pw.SizedBox(height: 16),
+
+          // RESUMEN CUADRADO NETO + IVA = TOTAL BRUTO
+          pw.Align(
+            alignment: pw.Alignment.centerRight,
+            child: pw.Container(
+              width: 240,
+              padding: const pw.EdgeInsets.all(10),
+              decoration: pw.BoxDecoration(
+                color: PdfColors.grey100,
+                border: pw.Border.all(color: PdfColors.grey600),
+                borderRadius: const pw.BorderRadius.all(pw.Radius.circular(4)),
+              ),
+              child: pw.Column(
+                children: [
+                  _buildRow('Monto Neto', neto, showZero: true),
+                  _buildRow('IVA ($ivaPct%)', iva, showZero: true),
+                  pw.Divider(color: PdfColors.black),
+                  _buildRow('TOTAL BRUTO', bruto, isBold: true, showZero: true),
+                ],
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+
+    return pdf.save();
   }
 
   static Future<Uint8List> generateLiquidacionSueldo({

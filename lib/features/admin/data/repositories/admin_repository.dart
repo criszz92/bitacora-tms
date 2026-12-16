@@ -754,18 +754,24 @@ class AdminRepository {
     });
   }
 
-  /// Retorna los viajes OS pendientes de liquidar (que no estén Liquidados ni en Ruta)
-  Future<List<TripModel>> getTripsForConciliation(String idEmpresa) async {
+  /// Retorna los viajes OS operativos en estado `'Finalizado'` sin liquidar,
+  /// listos para conciliación Ziyu (`CNT-026`, `CNT-027`). Acotado con `.limit(500)` para Spark.
+  Future<List<TripModel>> getTripsForConciliation(String idEmpresa, {int limit = 500}) async {
     final snapshot = await _db
         .collection('viajes')
         .where('idEmpresa', isEqualTo: idEmpresa)
         .where('billingType', isEqualTo: 'OS')
         .where('status', isEqualTo: 'Finalizado')
+        .limit(limit)
         .get();
-        
+
     return snapshot.docs
         .map((d) => TripModel.fromMap(d.data(), d.id))
-        .where((t) => !t.isRetiroAnticipado && t.tipoMovimiento != 'retiro_anticipado' && t.tipoMovimiento != 'traslado_mantenimiento')
+        .where((t) =>
+            t.isRealizadoOperativo &&
+            t.status == 'Finalizado' &&
+            (t.liquidacionId == null || t.liquidacionId!.trim().isEmpty) &&
+            t.totalFacturableNeto > 0)
         .toList();
   }
 
@@ -1143,10 +1149,14 @@ class AdminRepository {
 
   // ─── LIQUIDACIONES (Facturación y Pagos) ───────────────────────────────────
 
+  /// Tope de viajes por transacción atómica de liquidación (deja margen seguro bajo 500 ops de Firestore:
+  /// 450 viajes + 1 contador + 1 liquidación + 1 auditoría = 453 ops <= 500 — `CNT-026`).
+  static const int maxTripsPerAtomicLiquidacion = 450;
+
   Stream<List<LiquidacionModel>> watchLiquidaciones(String idEmpresa, {DateTime? month, String? vehicleId}) {
     Query query = _db.collection('liquidaciones').where('idEmpresa', isEqualTo: idEmpresa);
 
-    // Si hay mes, filtramos por el rango de ese mes
+    // Si hay mes, filtramos por el rango de ese mes (usa índice liquidaciones: idEmpresa ASC, fechaCreacion ASC)
     if (month != null) {
       final start = Timestamp.fromDate(DateTime(month.year, month.month, 1));
       final end = Timestamp.fromDate(DateTime(month.year, month.month + 1, 1));
@@ -1154,107 +1164,660 @@ class AdminRepository {
     }
 
     return query.snapshots().map((s) {
-      final list = s.docs.map((d) => LiquidacionModel.fromMap(d.data() as Map<String, dynamic>, d.id)).toList();
-      
-      // Filtrado local por vehículo si es necesario (ya que el vehicleId está dentro de detalleCruce o tripIds)
-      if (vehicleId != null) {
+      final list = s.docs
+          .map((d) => LiquidacionModel.fromMap(d.data() as Map<String, dynamic>, d.id))
+          .toList()
+        ..sort((a, b) => b.fechaCreacion.compareTo(a.fechaCreacion));
+
+      if (vehicleId != null && vehicleId.trim().isNotEmpty) {
+        final normTarget = TmsBackbone.normalizePlate(vehicleId);
         return list.where((liq) {
-          return liq.detalleCruce?.any((d) => d['vehicleId'] == vehicleId) ?? false;
+          return liq.detalleCruce?.any((d) {
+                final v = (d['vehicleId'] ?? '').toString().trim();
+                final p = (d['vehiclePlate'] ?? '').toString().trim();
+                return v == vehicleId ||
+                    (normTarget.isNotEmpty &&
+                        (TmsBackbone.normalizePlate(v) == normTarget ||
+                            TmsBackbone.normalizePlate(p) == normTarget));
+              }) ??
+              false;
         }).toList();
       }
-      
+
       return list;
     });
   }
 
-  /// Genera una liquidación de forma transaccional (ACID) y previene duplicidad por concurrencia
-  Future<void> createLiquidacion(LiquidacionModel liq) async {
-    await _db.runTransaction((transaction) async {
-      // 1. Validar que ninguno de los viajes haya sido liquidado previamente por otro operador
-      for (final tripId in liq.tripIds) {
-        final tripRef = _db.collection('viajes').doc(tripId);
-        final snap = await transaction.get(tripRef);
-        if (snap.exists) {
-          final data = snap.data();
-          if (data?['status'] == 'Liquidada') {
-            final cntr = data?['containerNumber'] ?? data?['guideNumber'] ?? tripId;
-            throw Exception('El viaje $cntr ya fue liquidado por otro usuario en otra operación.');
-          }
-        }
+  /// Genera una liquidación de forma estrictamente atómica (ACID) anti doble-facturación (`CNT-026`):
+  /// 1. Valida lote no vacío, deduplicado y `<= 450` viajes.
+  /// 2. Re-lee TODOS los viajes + `contadores/liquidaciones_${idEmpresa}_YYYY` antes de cualquier escritura.
+  /// 3. Exige en cada viaje: existencia, pertenencia a `liq.idEmpresa`, `status == 'Finalizado'`,
+  ///    `tipoMovimiento == 'operativo'` y `liquidacionId == null/vacío`. Si uno falla, aborta todo.
+  /// 4. Genera correlativo secuencial atómico `LIQ-YYYY-NNN` en `contadores/`.
+  /// 5. Calcula y congela `montoNeto`, `montoIva` (según [ivaRate]), `montoBruto` y `montoTotal`
+  ///    directamente desde los viajes re-leídos en la transacción (sin confiar en totales del estado UI).
+  /// 6. Marca todos los viajes como `'Liquidada'` + `liquidacionId`, escribe `auditoria` y encola recálculo si aplica.
+  Future<LiquidacionModel> createLiquidacion(
+    LiquidacionModel liq, {
+    String? adminUid,
+    String? adminNombre,
+    double ivaRate = 0.19,
+  }) async {
+    final cleanEmpresa = liq.idEmpresa.trim();
+    if (cleanEmpresa.isEmpty) {
+      throw ArgumentError('idEmpresa es obligatorio para crear una liquidación.');
+    }
+
+    final uniqueTripIds = <String>[];
+    final seen = <String>{};
+    for (final rawId in liq.tripIds) {
+      final clean = rawId.trim();
+      if (clean.isNotEmpty && seen.add(clean)) {
+        uniqueTripIds.add(clean);
+      }
+    }
+    if (uniqueTripIds.isEmpty) {
+      throw ArgumentError('Debe seleccionar al menos un viaje válido para generar la liquidación.');
+    }
+    if (uniqueTripIds.length > maxTripsPerAtomicLiquidacion) {
+      throw ArgumentError(
+        'El lote supera el máximo de $maxTripsPerAtomicLiquidacion viajes por liquidación atómica '
+        '(recibidos: ${uniqueTripIds.length}). Divide los viajes en lotes menores.',
+      );
+    }
+
+    final effectiveIvaRate = (ivaRate.isFinite && ivaRate >= 0 && ivaRate <= 0.5) ? ivaRate : 0.19;
+    final now = DateTime.now();
+    final year = now.year;
+    final counterRef = _db.collection('contadores').doc('liquidaciones_${cleanEmpresa}_$year');
+    final auditId = const Uuid().v4();
+    final auditRef = _db.collection('auditoria').doc(auditId);
+
+    // Índice del detalleZiyu entrante por tripId para enriquecer metadata de cruce (OS/contenedor/valor Ziyu)
+    final incomingDetailByTrip = <String, Map<String, dynamic>>{};
+    for (final item in liq.detalleCruce ?? const <Map<String, dynamic>>[]) {
+      final tid = (item['tripId'] ?? '').toString().trim();
+      if (tid.isNotEmpty) {
+        incomingDetailByTrip[tid] = Map<String, dynamic>.from(item);
+      }
+    }
+
+    late LiquidacionModel createdModel;
+    DateTime? earliestTripDate;
+
+    await _db.runTransaction<void>((transaction) async {
+      // 1. TODAS LAS LECTURAS (tx.get) ANTES DE CUALQUIER ESCRITURA
+      final counterSnap = await transaction.get(counterRef);
+      final tripSnaps = <String, DocumentSnapshot<Map<String, dynamic>>>{};
+      for (final tripId in uniqueTripIds) {
+        tripSnaps[tripId] = await transaction.get(_db.collection('viajes').doc(tripId));
       }
 
-      // 2. Guardar liquidación con marca de auditoría de servidor (SEC-032)
-      final liqRef = _db.collection('liquidaciones').doc(liq.id);
-      final liqPayload = liq.toMap();
+      // 2. VALIDACIÓN ESTRICTA DE CADA VIAJE + CÁLCULO DE TOTALES DESDE FIRESTORE
+      double computedNeto = 0.0;
+      final refreshedDetalle = <Map<String, dynamic>>[];
+
+      for (final tripId in uniqueTripIds) {
+        final snap = tripSnaps[tripId]!;
+        if (!snap.exists || snap.data() == null) {
+          throw StateError('El viaje $tripId no existe en Firestore. Operación abortada.');
+        }
+        final data = snap.data()!;
+        final tripEmpresa = (data['idEmpresa'] ?? '').toString().trim();
+        if (tripEmpresa != cleanEmpresa) {
+          throw StateError(
+            'El viaje $tripId pertenece a otra empresa ($tripEmpresa). Operación abortada.',
+          );
+        }
+
+        final trip = TripModel.fromMap(data, tripId);
+        final label = (trip.containerNumber?.trim().isNotEmpty == true)
+            ? trip.containerNumber!.trim()
+            : ((trip.guideNumber?.trim().isNotEmpty == true) ? trip.guideNumber!.trim() : tripId);
+
+        if (trip.status != 'Finalizado') {
+          throw StateError(
+            'El viaje $label no está disponible para liquidar (estado actual: "${trip.status}", requiere "Finalizado").',
+          );
+        }
+        if (!trip.isOperativo || trip.isRetiroAnticipado || trip.isMantenimiento) {
+          throw StateError(
+            'El viaje $label no corresponde a un servicio operativo facturable (${trip.tipoMovimiento}).',
+          );
+        }
+        final existingLiqId = (data['liquidacionId'] ?? '').toString().trim();
+        if (existingLiqId.isNotEmpty) {
+          throw StateError(
+            'El viaje $label ya pertenece a la liquidación $existingLiqId (bloqueo anti doble-facturación).',
+          );
+        }
+
+        if (earliestTripDate == null || trip.startDate.isBefore(earliestTripDate!)) {
+          earliestTripDate = trip.startDate;
+        }
+
+        final tripNeto = trip.totalFacturableNeto;
+        computedNeto += tripNeto;
+
+        final prevDetail = incomingDetailByTrip[tripId];
+        final rawZiyuVal = (prevDetail?['ziyuValue'] as num?)?.toDouble();
+        final effectiveZiyuVal =
+            (rawZiyuVal != null && rawZiyuVal.isFinite) ? rawZiyuVal : tripNeto;
+        final diffZiyuMinusBitacora =
+            double.parse((effectiveZiyuVal - tripNeto).toStringAsFixed(0));
+
+        refreshedDetalle.add({
+          'tripId': tripId,
+          'vehicleId': trip.vehicleId,
+          if (prevDetail?['vehiclePlate'] != null) 'vehiclePlate': prevDetail!['vehiclePlate'],
+          'os': prevDetail?['os'] ?? trip.guideNumber ?? trip.containerNumber ?? tripId,
+          'bitacoraValue': tripNeto,
+          'ziyuValue': effectiveZiyuVal,
+          'diferencia': diffZiyuMinusBitacora,
+          'contenedor': prevDetail?['contenedor'] ?? trip.containerNumber,
+        });
+      }
+
+      // 3. CORRELATIVO ATÓMICO EN contadores/liquidaciones_${idEmpresa}_$year
+      final prevSeq = counterSnap.exists ? ((counterSnap.data()?['seq'] as num?)?.toInt() ?? 0) : 0;
+      final nextSeq = prevSeq + 1;
+      final numeroLiquidacion = 'LIQ-$year-${nextSeq.toString().padLeft(3, '0')}';
+      final effectiveDocId = '${cleanEmpresa}_$numeroLiquidacion';
+
+      final montoNeto = computedNeto.roundToDouble();
+      final montoIva = (montoNeto * effectiveIvaRate).roundToDouble();
+      final montoBruto = montoNeto + montoIva;
+
+      final cleanRef = liq.referencia?.trim();
+      final safeRef = (cleanRef != null && cleanRef.isNotEmpty)
+          ? SecurityUtils.sanitizeText(cleanRef)
+          : numeroLiquidacion;
+
+      createdModel = liq.copyWith(
+        id: effectiveDocId,
+        idEmpresa: cleanEmpresa,
+        numeroLiquidacion: numeroLiquidacion,
+        montoNeto: montoNeto,
+        montoIva: montoIva,
+        montoBruto: montoBruto,
+        montoTotal: montoBruto,
+        tasaIvaAplicada: effectiveIvaRate,
+        viajesCount: uniqueTripIds.length,
+        estado: LiquidacionModel.estadoPendiente,
+        referencia: safeRef,
+        fechaCreacion: now,
+        tripIds: uniqueTripIds,
+        detalleCruce: refreshedDetalle,
+      );
+
+      // 4. TODAS LAS ESCRITURAS DESPUÉS DE TODAS LAS LECTURAS
+      transaction.set(
+        counterRef,
+        {
+          'seq': nextSeq,
+          'idEmpresa': cleanEmpresa,
+          'updatedAt': FieldValue.serverTimestamp(),
+        },
+        SetOptions(merge: true),
+      );
+
+      final liqRef = _db.collection('liquidaciones').doc(effectiveDocId);
+      final liqPayload = createdModel.toMap();
       liqPayload['createdAtServer'] = FieldValue.serverTimestamp();
       transaction.set(liqRef, liqPayload);
 
-      // 3. Actualizar estado de los viajes a 'Liquidada'
-      for (final tripId in liq.tripIds) {
-        final tripRef = _db.collection('viajes').doc(tripId);
-        transaction.update(tripRef, {
+      for (final tripId in uniqueTripIds) {
+        transaction.update(_db.collection('viajes').doc(tripId), {
           'status': 'Liquidada',
-          'liquidacionId': liq.id, // Referencia inversa
+          'liquidacionId': effectiveDocId,
+          'updatedAt': FieldValue.serverTimestamp(),
         });
       }
+
+      transaction.set(
+        auditRef,
+        _buildAuditPayload(
+          id: auditId,
+          idEmpresa: cleanEmpresa,
+          adminUid: adminUid ?? 'admin',
+          adminNombre: adminNombre,
+          accion: 'CREACION_LIQUIDACION',
+          coleccion: 'liquidaciones',
+          documentoId: effectiveDocId,
+          detalles: {
+            'numeroLiquidacion': numeroLiquidacion,
+            'viajesCount': uniqueTripIds.length,
+            'montoNeto': montoNeto,
+            'montoIva': montoIva,
+            'montoBruto': montoBruto,
+          },
+        ),
+      );
     });
+
+    if (earliestTripDate != null) {
+      await _queueHistoricalRecalcIfNeeded(cleanEmpresa, earliestTripDate!);
+    }
+
+    return createdModel;
   }
 
-  /// Elimina una liquidación y devuelve los viajes a su estado anterior
-  Future<void> deleteLiquidacion(String liqId, List<String> tripIds) async {
-    final batch = _db.batch();
+  /// Anula de forma atómica y auditable una liquidación no pagada (`CNT-026`):
+  /// - `'pendiente'` → `'anulada'` (revierte viajes a `'Finalizado'`, `liquidacionId: null`, preservando `odometerApplied`).
+  /// - `'facturada'` → `'anulada_con_nc'` (EXIGE `folioNotaCredito` DTE 61 — Art. 57 D.L. 825).
+  /// - `'pagada'` → BLOQUEADO con [StateError].
+  /// Jamás borra el documento histórico de `liquidaciones`.
+  Future<void> anularLiquidacion({
+    required String liqId,
+    required String motivo,
+    String? folioNotaCredito,
+    required String adminUid,
+    String? adminNombre,
+  }) async {
+    final cleanMotivo = SecurityUtils.sanitizeText(motivo.trim());
+    if (cleanMotivo.length < 5) {
+      throw ArgumentError('El motivo de anulación es obligatorio (mínimo 5 caracteres).');
+    }
 
-    // 1. Eliminar documento de liquidación
-    batch.delete(_db.collection('liquidaciones').doc(liqId));
+    final liqRef = _db.collection('liquidaciones').doc(liqId);
+    final preSnap = await liqRef.get();
+    if (!preSnap.exists || preSnap.data() == null) {
+      throw StateError('La liquidación $liqId no existe.');
+    }
+    final preData = preSnap.data()!;
+    final preTripIds = List<String>.from(preData['tripIds'] ?? const <String>[])
+        .map((e) => e.trim())
+        .where((e) => e.isNotEmpty)
+        .toSet()
+        .toList();
+    if (preTripIds.length > maxTripsPerAtomicLiquidacion) {
+      throw StateError(
+        'La liquidación excede el máximo de $maxTripsPerAtomicLiquidacion viajes por transacción.',
+      );
+    }
 
-    // 2. Revertir viajes a estado 'Finalizado' y limpiar referencia de liquidación
-    for (final id in tripIds) {
-      batch.update(_db.collection('viajes').doc(id), {
-        'status': 'Finalizado',
-        'liquidacionId': FieldValue.delete(),
+    final auditId = const Uuid().v4();
+    final auditRef = _db.collection('auditoria').doc(auditId);
+
+    String idEmpresa = '';
+    DateTime? earliestTripDate;
+
+    await _db.runTransaction<void>((tx) async {
+      // 1. TODAS LAS LECTURAS PRIMERO
+      final liqSnap = await tx.get(liqRef);
+      if (!liqSnap.exists || liqSnap.data() == null) {
+        throw StateError('La liquidación $liqId no existe.');
+      }
+      final liqData = liqSnap.data()!;
+      idEmpresa = (liqData['idEmpresa'] ?? '').toString().trim();
+      final estado = (liqData['estado'] ?? '').toString().trim();
+      final storedTripIds = List<String>.from(liqData['tripIds'] ?? const <String>[])
+          .map((e) => e.trim())
+          .where((e) => e.isNotEmpty)
+          .toSet()
+          .toList();
+
+      if (estado == LiquidacionModel.estadoPagada) {
+        throw StateError('No se puede anular ni eliminar una liquidación ya Pagada.');
+      }
+      if (estado == LiquidacionModel.estadoAnulada ||
+          estado == LiquidacionModel.estadoAnuladaConNc) {
+        throw StateError('La liquidación ya fue anulada previamente.');
+      }
+
+      final cleanNc = folioNotaCredito?.trim() ?? '';
+      final String targetEstado;
+      if (estado == LiquidacionModel.estadoFacturada) {
+        if (cleanNc.isEmpty) {
+          throw ArgumentError(
+            'Anular una liquidación facturada exige ingresar el Folio de Nota de Crédito SII (DTE 61 — Art. 57 D.L. 825).',
+          );
+        }
+        targetEstado = LiquidacionModel.estadoAnuladaConNc;
+      } else if (estado == LiquidacionModel.estadoPendiente) {
+        targetEstado = LiquidacionModel.estadoAnulada;
+      } else {
+        throw StateError('Transición de estado inválida desde "$estado".');
+      }
+
+      final tripSnaps = <String, DocumentSnapshot<Map<String, dynamic>>>{};
+      for (final tid in storedTripIds) {
+        tripSnaps[tid] = await tx.get(_db.collection('viajes').doc(tid));
+      }
+
+      // 2. TODAS LAS ESCRITURAS DESPUÉS
+      final liqUpdates = <String, dynamic>{
+        'estado': targetEstado,
+        'motivoAnulacion': cleanMotivo,
+        'fechaAnulacion': FieldValue.serverTimestamp(),
+        'anuladoPor': adminUid,
+        'updatedAt': FieldValue.serverTimestamp(),
+      };
+      if (cleanNc.isNotEmpty) {
+        liqUpdates['folioNotaCredito'] = SecurityUtils.sanitizeText(cleanNc);
+      }
+      tx.update(liqRef, liqUpdates);
+
+      for (final tid in storedTripIds) {
+        final tSnap = tripSnaps[tid];
+        if (tSnap == null || !tSnap.exists || tSnap.data() == null) continue;
+        final tData = tSnap.data()!;
+        final dt = TmsBackbone.parseNullableDate(tData['startDate']);
+        if (dt != null && (earliestTripDate == null || dt.isBefore(earliestTripDate!))) {
+          earliestTripDate = dt;
+        }
+        // Revertir a 'Finalizado' y liquidacionId: null SIN tocar odometerApplied (permanece true)
+        tx.update(_db.collection('viajes').doc(tid), {
+          'status': 'Finalizado',
+          'liquidacionId': null,
+          'updatedAt': FieldValue.serverTimestamp(),
+        });
+      }
+
+      tx.set(
+        auditRef,
+        _buildAuditPayload(
+          id: auditId,
+          idEmpresa: idEmpresa,
+          adminUid: adminUid,
+          adminNombre: adminNombre,
+          accion: 'ANULACION_LIQUIDACION',
+          coleccion: 'liquidaciones',
+          documentoId: liqId,
+          detalles: {
+            'estadoAnterior': estado,
+            'estadoNuevo': targetEstado,
+            'motivoAnulacion': cleanMotivo,
+            if (cleanNc.isNotEmpty) 'folioNotaCredito': cleanNc,
+            'viajesRevertidos': storedTripIds.length,
+          },
+        ),
+      );
+    });
+
+    if (idEmpresa.isNotEmpty && earliestTripDate != null) {
+      await _queueHistoricalRecalcIfNeeded(idEmpresa, earliestTripDate!);
+    }
+  }
+
+  /// Elimina una liquidación únicamente si está en estado `'pendiente'` (borrador no facturado).
+  /// Bloquea estrictamente liquidaciones `'facturada'` (exige `anularLiquidacion` con Nota de Crédito)
+  /// y `'pagada'` (`CNT-026`). Ejecuta reversión atómica en `runTransaction` preservando `odometerApplied`.
+  Future<void> deleteLiquidacion(
+    String liqId,
+    List<String> tripIds, {
+    String? adminUid,
+    String? adminNombre,
+    String? motivo,
+  }) async {
+    final liqRef = _db.collection('liquidaciones').doc(liqId);
+    final preSnap = await liqRef.get();
+    if (!preSnap.exists || preSnap.data() == null) {
+      throw StateError('La liquidación $liqId no existe.');
+    }
+    final auditId = const Uuid().v4();
+    final auditRef = _db.collection('auditoria').doc(auditId);
+
+    String idEmpresa = '';
+    DateTime? earliestTripDate;
+
+    await _db.runTransaction<void>((tx) async {
+      // 1. TODAS LAS LECTURAS PRIMERO
+      final liqSnap = await tx.get(liqRef);
+      if (!liqSnap.exists || liqSnap.data() == null) {
+        throw StateError('La liquidación $liqId no existe.');
+      }
+      final liqData = liqSnap.data()!;
+      idEmpresa = (liqData['idEmpresa'] ?? '').toString().trim();
+      final estado = (liqData['estado'] ?? '').toString().trim();
+
+      if (estado == LiquidacionModel.estadoPagada) {
+        throw StateError('No se puede eliminar una liquidación en estado Pagada.');
+      }
+      if (estado == LiquidacionModel.estadoFacturada) {
+        throw StateError(
+          'No se puede eliminar una liquidación Facturada. Debe anularse con Folio de Nota de Crédito (DTE 61).',
+        );
+      }
+      if (estado != LiquidacionModel.estadoPendiente) {
+        throw StateError('Solo se pueden eliminar liquidaciones en estado Pendiente (actual: "$estado").');
+      }
+
+      final storedTripIds = List<String>.from(liqData['tripIds'] ?? tripIds)
+          .map((e) => e.trim())
+          .where((e) => e.isNotEmpty)
+          .toSet()
+          .toList();
+
+      final tripSnaps = <String, DocumentSnapshot<Map<String, dynamic>>>{};
+      for (final tid in storedTripIds) {
+        tripSnaps[tid] = await tx.get(_db.collection('viajes').doc(tid));
+      }
+
+      // 2. TODAS LAS ESCRITURAS DESPUÉS
+      tx.delete(liqRef);
+
+      for (final tid in storedTripIds) {
+        final tSnap = tripSnaps[tid];
+        if (tSnap == null || !tSnap.exists || tSnap.data() == null) continue;
+        final dt = TmsBackbone.parseNullableDate(tSnap.data()!['startDate']);
+        if (dt != null && (earliestTripDate == null || dt.isBefore(earliestTripDate!))) {
+          earliestTripDate = dt;
+        }
+        tx.update(_db.collection('viajes').doc(tid), {
+          'status': 'Finalizado',
+          'liquidacionId': null,
+          'updatedAt': FieldValue.serverTimestamp(),
+        });
+      }
+
+      tx.set(
+        auditRef,
+        _buildAuditPayload(
+          id: auditId,
+          idEmpresa: idEmpresa,
+          adminUid: adminUid ?? 'admin',
+          adminNombre: adminNombre,
+          accion: 'ELIMINACION_LIQUIDACION_PENDIENTE',
+          coleccion: 'liquidaciones',
+          documentoId: liqId,
+          detalles: {
+            'viajesRevertidos': storedTripIds.length,
+            if (motivo != null && motivo.trim().isNotEmpty) 'motivo': motivo.trim(),
+          },
+        ),
+      );
+    });
+
+    if (idEmpresa.isNotEmpty && earliestTripDate != null) {
+      await _queueHistoricalRecalcIfNeeded(idEmpresa, earliestTripDate!);
+    }
+  }
+
+  /// Vincula una Factura SII única a una liquidación en estado `'pendiente'` (`pendiente` → `facturada`),
+  /// de forma atómica (`runTransaction`) y verificando unicidad de `nroFactura` dentro de la empresa (`CNT-026`).
+  Future<void> linkFactura(
+    String liqId,
+    String nroFactura,
+    List<String> tripIds, {
+    String? adminUid,
+    String? adminNombre,
+  }) async {
+    final cleanFolio = SecurityUtils.sanitizeText(nroFactura.trim());
+    if (cleanFolio.isEmpty) {
+      throw ArgumentError('El número de factura SII es obligatorio.');
+    }
+
+    final liqRef = _db.collection('liquidaciones').doc(liqId);
+    final preSnap = await liqRef.get();
+    if (!preSnap.exists || preSnap.data() == null) {
+      throw StateError('La liquidación $liqId no existe.');
+    }
+    final preEmpresa = (preSnap.data()!['idEmpresa'] ?? '').toString().trim();
+
+    // Validar unicidad de nroFactura dentro de la empresa entre liquidaciones vigentes (no anuladas)
+    if (preEmpresa.isNotEmpty) {
+      final dupSnap = await _db
+          .collection('liquidaciones')
+          .where('idEmpresa', isEqualTo: preEmpresa)
+          .where('nroFactura', isEqualTo: cleanFolio)
+          .limit(5)
+          .get();
+      for (final d in dupSnap.docs) {
+        if (d.id == liqId) continue;
+        final st = (d.data()['estado'] ?? '').toString();
+        if (st != LiquidacionModel.estadoAnulada &&
+            st != LiquidacionModel.estadoAnuladaConNc) {
+          throw StateError(
+            'La Factura SII N° $cleanFolio ya está vinculada a otra liquidación vigente (${d.id}).',
+          );
+        }
+      }
+    }
+
+    final auditId = const Uuid().v4();
+    final auditRef = _db.collection('auditoria').doc(auditId);
+
+    await _db.runTransaction<void>((tx) async {
+      // 1. TODAS LAS LECTURAS PRIMERO
+      final liqSnap = await tx.get(liqRef);
+      if (!liqSnap.exists || liqSnap.data() == null) {
+        throw StateError('La liquidación $liqId no existe.');
+      }
+      final liqData = liqSnap.data()!;
+      final idEmpresa = (liqData['idEmpresa'] ?? '').toString().trim();
+      final estado = (liqData['estado'] ?? '').toString().trim();
+
+      if (estado != LiquidacionModel.estadoPendiente) {
+        throw StateError(
+          'Solo se puede vincular factura a una liquidación Pendiente (estado actual: "$estado").',
+        );
+      }
+
+      final effectiveTripIds = List<String>.from(liqData['tripIds'] ?? tripIds)
+          .map((e) => e.trim())
+          .where((e) => e.isNotEmpty)
+          .toSet()
+          .toList();
+
+      final tripSnaps = <String, DocumentSnapshot<Map<String, dynamic>>>{};
+      for (final tid in effectiveTripIds) {
+        tripSnaps[tid] = await tx.get(_db.collection('viajes').doc(tid));
+      }
+
+      // 2. TODAS LAS ESCRITURAS DESPUÉS
+      tx.update(liqRef, {
+        'estado': LiquidacionModel.estadoFacturada,
+        'nroFactura': cleanFolio,
+        'updatedAt': FieldValue.serverTimestamp(),
       });
-    }
 
-    await batch.commit();
-  }
+      for (final tid in effectiveTripIds) {
+        if (tripSnaps[tid]?.exists ?? false) {
+          tx.update(_db.collection('viajes').doc(tid), {
+            'status': 'Facturada',
+            'updatedAt': FieldValue.serverTimestamp(),
+          });
+        }
+      }
 
-  /// Vincula una factura a la liquidación y la marca como 'facturada'
-  Future<void> linkFactura(String liqId, String nroFactura, List<String> tripIds) async {
-    final batch = _db.batch();
-    
-    batch.update(_db.collection('liquidaciones').doc(liqId), {
-      'estado': 'facturada',
-      'nroFactura': nroFactura,
-      'updatedAt': FieldValue.serverTimestamp(),
+      tx.set(
+        auditRef,
+        _buildAuditPayload(
+          id: auditId,
+          idEmpresa: idEmpresa,
+          adminUid: adminUid ?? 'admin',
+          adminNombre: adminNombre,
+          accion: 'VINCULAR_FACTURA_LIQUIDACION',
+          coleccion: 'liquidaciones',
+          documentoId: liqId,
+          detalles: {
+            'nroFactura': cleanFolio,
+            'viajesCount': effectiveTripIds.length,
+          },
+        ),
+      );
     });
-
-    for (final tripId in tripIds) {
-      batch.update(_db.collection('viajes').doc(tripId), {'status': 'Facturada'});
-    }
-
-    await batch.commit();
   }
 
-  /// Marca la liquidación y todos sus viajes como 'Pagada' guardando `fechaPago` como `Timestamp` (`ARQ-005`).
+  /// Marca la liquidación (`facturada` → `pagada`) y todos sus viajes como `'Pagada'` de forma atómica
+  /// (`runTransaction`), guardando `fechaPago` como `Timestamp` (`ARQ-005`) y bloqueando pagos duplicados (`CNT-026`).
   Future<void> markLiquidacionPaid(
     String liqId,
     List<String> tripIds, {
     DateTime? fechaPago,
+    String? adminUid,
+    String? adminNombre,
   }) async {
-    final batch = _db.batch();
+    final liqRef = _db.collection('liquidaciones').doc(liqId);
+    final auditId = const Uuid().v4();
+    final auditRef = _db.collection('auditoria').doc(auditId);
 
-    batch.update(_db.collection('liquidaciones').doc(liqId), {
-      'estado': 'pagada',
-      'fechaPago': fechaPago != null
-          ? Timestamp.fromDate(fechaPago)
-          : FieldValue.serverTimestamp(),
+    await _db.runTransaction<void>((tx) async {
+      // 1. TODAS LAS LECTURAS PRIMERO
+      final liqSnap = await tx.get(liqRef);
+      if (!liqSnap.exists || liqSnap.data() == null) {
+        throw StateError('La liquidación $liqId no existe.');
+      }
+      final liqData = liqSnap.data()!;
+      final idEmpresa = (liqData['idEmpresa'] ?? '').toString().trim();
+      final estado = (liqData['estado'] ?? '').toString().trim();
+
+      if (estado == LiquidacionModel.estadoPagada) {
+        throw StateError('Esta liquidación ya fue marcada como Pagada.');
+      }
+      if (estado != LiquidacionModel.estadoFacturada) {
+        throw StateError(
+          'Solo se puede registrar pago sobre una liquidación Facturada (estado actual: "$estado").',
+        );
+      }
+
+      final effectiveTripIds = List<String>.from(liqData['tripIds'] ?? tripIds)
+          .map((e) => e.trim())
+          .where((e) => e.isNotEmpty)
+          .toSet()
+          .toList();
+
+      final tripSnaps = <String, DocumentSnapshot<Map<String, dynamic>>>{};
+      for (final tid in effectiveTripIds) {
+        tripSnaps[tid] = await tx.get(_db.collection('viajes').doc(tid));
+      }
+
+      // 2. TODAS LAS ESCRITURAS DESPUÉS
+      tx.update(liqRef, {
+        'estado': LiquidacionModel.estadoPagada,
+        'fechaPago': fechaPago != null
+            ? Timestamp.fromDate(fechaPago)
+            : FieldValue.serverTimestamp(),
+        'updatedAt': FieldValue.serverTimestamp(),
+      });
+
+      for (final tid in effectiveTripIds) {
+        if (tripSnaps[tid]?.exists ?? false) {
+          tx.update(_db.collection('viajes').doc(tid), {
+            'status': 'Pagada',
+            'updatedAt': FieldValue.serverTimestamp(),
+          });
+        }
+      }
+
+      tx.set(
+        auditRef,
+        _buildAuditPayload(
+          id: auditId,
+          idEmpresa: idEmpresa,
+          adminUid: adminUid ?? 'admin',
+          adminNombre: adminNombre,
+          accion: 'PAGO_LIQUIDACION',
+          coleccion: 'liquidaciones',
+          documentoId: liqId,
+          detalles: {
+            'viajesCount': effectiveTripIds.length,
+            if (liqData['nroFactura'] != null) 'nroFactura': liqData['nroFactura'],
+          },
+        ),
+      );
     });
-
-    for (final tripId in tripIds) {
-      batch.update(_db.collection('viajes').doc(tripId), {'status': 'Pagada'});
-    }
-
-    await batch.commit();
   }
 
   // ─── FLOTA (Vehículos) ─────────────────────────────────────────────────────
