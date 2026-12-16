@@ -72,6 +72,7 @@ class ExpenseModel {
   final String? tipoDocumento;      // 'FACTURA_AFECTA' | 'FACTURA_EXENTA' | 'BOLETA' | 'COMPROBANTE_PEAJE' | 'SIN_DOC'
   final String? regimenCombustible; // 'CAMION_PBV_GE_3860' | 'AUXILIAR_GENSET' | 'VEHICULO_LIVIANO_LT_3860'
   final double? iepdFactura;        // IEPD exacto impreso en factura electrónica (prioridad sobre estimación UTM)
+  final String? peajeFingerprint;   // Clave determinística normalizada para deduplicación de peajes (`CNT-036`)
 
   ExpenseModel({
     required this.id,
@@ -100,7 +101,76 @@ class ExpenseModel {
     this.tipoDocumento,
     this.regimenCombustible,
     this.iepdFactura,
+    this.peajeFingerprint,
   });
+
+  /// Normaliza el nombre o descripción de una plaza de peaje para deduplicación robusta (`CNT-036`).
+  /// Remueve acentos, puntuación y palabras genéricas (`peaje`, `plaza`, `troncal`, `lateral`, `tag`).
+  static String normalizePeajeName(String raw) {
+    String s = raw.trim().toLowerCase();
+    // Remover paréntesis con ruta secundaria al final (ej: "(Ruta 5 Sur)")
+    s = s.replaceAll(RegExp(r'\([^)]*\)'), ' ');
+    const replacements = {
+      'á': 'a',
+      'é': 'e',
+      'í': 'i',
+      'ó': 'o',
+      'ú': 'u',
+      'ü': 'u',
+      'ñ': 'n',
+    };
+    replacements.forEach((k, v) => s = s.replaceAll(k, v));
+    s = s.replaceAll(RegExp(r'[^a-z0-9\s]'), ' ');
+    const stopWords = {'peaje', 'plaza', 'troncal', 'lateral', 'tag', 'portico', 'de', 'del', 'la', 'el', 'los', 'las'};
+    final tokens = s
+        .split(RegExp(r'\s+'))
+        .where((t) => t.isNotEmpty && !stopWords.contains(t))
+        .toList();
+    return tokens.join('_');
+  }
+
+  /// Normaliza el sentido vial de una pasada por peaje para distinguir ida vs. vuelta (`CNT-036`).
+  static String normalizePeajeSentido(String? rawSentido) {
+    if (rawSentido == null || rawSentido.trim().isEmpty) return '';
+    String s = rawSentido.trim().toLowerCase();
+    const replacements = {'á': 'a', 'é': 'e', 'í': 'i', 'ó': 'o', 'ú': 'u', 'ñ': 'n'};
+    replacements.forEach((k, v) => s = s.replaceAll(k, v));
+    s = s.replaceAll(RegExp(r'[^a-z0-9]+'), '_').replaceAll(RegExp(r'^_+|_+$'), '');
+    if (s == 'bidireccional' || s == 'ambos' || s == 'ambos_sentidos') return '';
+    return s;
+  }
+
+  /// Genera una clave determinística `peajeFingerprint` para identificar una pasada única de peaje (`CNT-036`).
+  /// Incluye `tripId` (o `idJornada` si no hay viaje), plaza normalizada, sentido (si aplica) y ventana de 20 minutos
+  /// cuando proviene de paso GPS con sentido/hora para permitir ida y vuelta por la misma plaza sin falsos duplicados.
+  static String buildPeajeFingerprint({
+    required String? tripId,
+    required String plazaOrDescription,
+    String? idJornada,
+    String? sentido,
+    DateTime? passTime,
+    double? amount,
+    bool includeTimeBucket = false,
+  }) {
+    final scope = (tripId != null && tripId.trim().isNotEmpty)
+        ? 'trip:${tripId.trim()}'
+        : 'jor:${(idJornada ?? '').trim()}';
+    final normPlaza = normalizePeajeName(plazaOrDescription);
+    final normSentido = normalizePeajeSentido(sentido);
+    final plazaPart = normPlaza.isNotEmpty
+        ? normPlaza
+        : 'amt:${(amount ?? 0).round()}';
+    final parts = <String>[scope, plazaPart];
+    if (normSentido.isNotEmpty) {
+      parts.add('dir:$normSentido');
+    }
+    if (includeTimeBucket && passTime != null) {
+      final bucket20m = passTime.millisecondsSinceEpoch ~/ (20 * 60 * 1000);
+      parts.add('b20:$bucket20m');
+    }
+    final rawKey = parts.join('|');
+    return rawKey.length <= 160 ? rawKey : rawKey.substring(0, 160);
+  }
 
   /// Tipo de documento por defecto para una categoría de gasto (`CNT-003`):
   /// - `'Peaje'` → `'COMPROBANTE_PEAJE'`
@@ -230,6 +300,8 @@ class ExpenseModel {
       if (tipoDocumento != null) 'tipoDocumento': tipoDocumento,
       if (regimenCombustible != null) 'regimenCombustible': regimenCombustible,
       if (iepdFactura != null) 'iepdFactura': iepdFactura,
+      if (peajeFingerprint != null && peajeFingerprint!.trim().isNotEmpty)
+        'peajeFingerprint': peajeFingerprint!.trim(),
     };
   }
 
@@ -282,6 +354,9 @@ class ExpenseModel {
       tipoDocumento: validTipoDoc,
       regimenCombustible: validRegimen,
       iepdFactura: (map['iepdFactura'] as num?)?.toDouble(),
+      peajeFingerprint: (map['peajeFingerprint'] as String?)?.trim().isNotEmpty == true
+          ? (map['peajeFingerprint'] as String).trim()
+          : null,
     );
   }
 
@@ -315,6 +390,8 @@ class ExpenseModel {
     bool clearRegimenCombustible = false,
     double? iepdFactura,
     bool clearIepdFactura = false,
+    String? peajeFingerprint,
+    bool clearPeajeFingerprint = false,
     bool clearVehicleId = false,
     bool clearTripId = false,
   }) {
@@ -347,6 +424,7 @@ class ExpenseModel {
           ? null
           : (regimenCombustible ?? this.regimenCombustible),
       iepdFactura: clearIepdFactura ? null : (iepdFactura ?? this.iepdFactura),
+      peajeFingerprint: clearPeajeFingerprint ? null : (peajeFingerprint ?? this.peajeFingerprint),
     );
   }
 }

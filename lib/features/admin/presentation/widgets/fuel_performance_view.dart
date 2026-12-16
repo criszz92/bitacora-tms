@@ -22,7 +22,7 @@ class _FuelPerformanceViewState extends ConsumerState<FuelPerformanceView> {
   @override
   Widget build(BuildContext context) {
     final vehiclesAsync = ref.watch(adminVehiclesProvider);
-    final expensesAsync = ref.watch(monthlyExpensesProvider);
+    final expensesAsync = ref.watch(recentFuelExpensesProvider);
     final configAsync = ref.watch(companyConfigProvider);
 
     final allVehicles = vehiclesAsync.value ?? [];
@@ -158,7 +158,7 @@ class _FuelPerformanceViewState extends ConsumerState<FuelPerformanceView> {
               _buildKpiCard(
                 title: 'NIVEL PROMEDIO FLOTA',
                 value: '${summary.fleetAveragePercentage.toStringAsFixed(1)}%',
-                subtitle: 'Capacidad total: ${summary.totalFleetCapacityLitros.toStringAsFixed(0)} Lts',
+                subtitle: '${summary.calibratedVehicles}/${summary.totalVehicles} calibradas · Cap: ${summary.totalFleetCapacityLitros.toStringAsFixed(0)} Lts',
                 icon: Icons.speed,
                 color: summary.fleetAveragePercentage < 30 ? Colors.redAccent : context.palette.infoText,
               ),
@@ -205,7 +205,7 @@ class _FuelPerformanceViewState extends ConsumerState<FuelPerformanceView> {
                   separatorBuilder: (context, index) => Divider(color: context.palette.borderSubtle),
                   itemBuilder: (ctx, i) {
                     final v = vehicles[i];
-                    final vExpenses = allExpenses.where((e) => e.vehicleId == v.id || e.vehicleId == v.patente).toList();
+                    final vExpenses = allExpenses.where((e) => TmsBackbone.matchesVehicle(e.vehicleId, v)).toList();
                     final tank = FuelPerformanceService.calculateVehicleTankState(
                       vehicle: v,
                       vehicleExpenses: vExpenses,
@@ -356,14 +356,16 @@ class _FuelPerformanceViewState extends ConsumerState<FuelPerformanceView> {
                     itemBuilder: (ctx, i) {
                       final u = auxUnits[i];
                       final uExpenses = allExpenses
-                          .where((e) => e.vehicleId == u.id || e.vehicleId == u.patente)
+                          .where((e) => TmsBackbone.matchesVehicle(e.vehicleId, u))
                           .toList();
                       final aux = FuelPerformanceService.calculateAuxiliaryTankMetrics(
                         vehicle: u,
                         vehicleExpenses: uExpenses,
                       );
-                      final pctNorm = (aux.percentage / 100.0).clamp(0.0, 1.0);
-                      final barColor = aux.lowFuelAlert ? Colors.redAccent : context.palette.infoText;
+                      final pctNorm = aux.isCalibrated ? (aux.percentage / 100.0).clamp(0.0, 1.0) : 0.05;
+                      final barColor = !aux.isCalibrated
+                          ? Colors.orangeAccent
+                          : (aux.lowFuelAlert ? Colors.redAccent : context.palette.infoText);
 
                       return Padding(
                         padding: const EdgeInsets.symmetric(vertical: 10.0, horizontal: 6.0),
@@ -398,7 +400,7 @@ class _FuelPerformanceViewState extends ConsumerState<FuelPerformanceView> {
                                   ),
                                   const SizedBox(height: 2),
                                   Text(
-                                    'Consumo: ${u.consumoHoraAuxiliar.toStringAsFixed(1)} L/h · Horómetro: ${u.horometroActualAuxiliar != null ? '${u.horometroActualAuxiliar!.toStringAsFixed(1)} h' : 'Sin registro'}',
+                                    'Consumo: ${aux.effectiveLph.toStringAsFixed(1)} L/h${aux.lastRealLph != null ? ' (Real: ${aux.lastRealLph!.toStringAsFixed(1)} L/h)' : ''} · Horómetro: ${u.horometroActualAuxiliar != null ? '${u.horometroActualAuxiliar!.toStringAsFixed(1)} h' : 'Sin registro'}',
                                     style: TextStyle(fontSize: 11.5, color: context.palette.textSecondary),
                                   ),
                                 ],
@@ -414,17 +416,22 @@ class _FuelPerformanceViewState extends ConsumerState<FuelPerformanceView> {
                                     mainAxisAlignment: MainAxisAlignment.spaceBetween,
                                     children: [
                                       Text(
-                                        '${aux.currentLitros.toStringAsFixed(0)} / ${aux.capacityLitros.toStringAsFixed(0)} Lts',
+                                        aux.isCalibrated
+                                            ? '${aux.currentLitros.toStringAsFixed(0)} / ${aux.capacityLitros.toStringAsFixed(0)} Lts'
+                                            : 'Requiere Calibración (Full Tank)',
                                         style: TextStyle(
                                           fontSize: 12,
                                           fontWeight: FontWeight.bold,
-                                          color: context.palette.textPrimary,
+                                          color: aux.isCalibrated
+                                              ? context.palette.textPrimary
+                                              : context.palette.accentText,
                                         ),
                                       ),
-                                      Text(
-                                        '${aux.percentage.toStringAsFixed(0)}%',
-                                        style: TextStyle(fontSize: 12, color: context.palette.textSecondary),
-                                      ),
+                                      if (aux.isCalibrated)
+                                        Text(
+                                          '${aux.percentage.toStringAsFixed(0)}%',
+                                          style: TextStyle(fontSize: 12, color: context.palette.textSecondary),
+                                        ),
                                     ],
                                   ),
                                   const SizedBox(height: 6),
@@ -447,7 +454,7 @@ class _FuelPerformanceViewState extends ConsumerState<FuelPerformanceView> {
                                 crossAxisAlignment: CrossAxisAlignment.end,
                                 children: [
                                   Text(
-                                    '~${aux.autonomyHours.toStringAsFixed(0)} h',
+                                    aux.isCalibrated ? '~${aux.autonomyHours.toStringAsFixed(0)} h' : '--',
                                     style: TextStyle(
                                       fontWeight: FontWeight.bold,
                                       color: barColor,
@@ -455,7 +462,9 @@ class _FuelPerformanceViewState extends ConsumerState<FuelPerformanceView> {
                                     ),
                                   ),
                                   Text(
-                                    aux.lowFuelAlert ? 'Reserva baja' : 'Autonomía Est.',
+                                    !aux.isCalibrated
+                                        ? 'Sin calibrar'
+                                        : (aux.lowFuelAlert ? 'Reserva baja' : 'Autonomía Est.'),
                                     style: TextStyle(
                                       fontSize: 11,
                                       color: aux.lowFuelAlert ? Colors.redAccent : Colors.grey,
@@ -484,7 +493,7 @@ class _FuelPerformanceViewState extends ConsumerState<FuelPerformanceView> {
     List<ExpenseModel> allExpenses,
     double dieselPrice,
   ) {
-    final vExpenses = allExpenses.where((e) => e.vehicleId == vehicle.id || e.vehicleId == vehicle.patente).toList();
+    final vExpenses = allExpenses.where((e) => TmsBackbone.matchesVehicle(e.vehicleId, vehicle)).toList();
     final tank = FuelPerformanceService.calculateVehicleTankState(
       vehicle: vehicle,
       vehicleExpenses: vExpenses,
@@ -654,11 +663,17 @@ class _FuelPerformanceViewState extends ConsumerState<FuelPerformanceView> {
                           child: Column(
                             children: [
                               Text(
-                                '${tank.auxCurrentLitros.toStringAsFixed(0)} L',
-                                style: TextStyle(fontSize: 52, fontWeight: FontWeight.w900, color: context.palette.infoText),
+                                tank.auxIsCalibrated ? '${tank.auxCurrentLitros.toStringAsFixed(0)} L' : '--',
+                                style: TextStyle(
+                                  fontSize: 52,
+                                  fontWeight: FontWeight.w900,
+                                  color: tank.auxIsCalibrated ? context.palette.infoText : Colors.orangeAccent,
+                                ),
                               ),
                               Text(
-                                'de ${tank.auxCapacityLitros.toStringAsFixed(0)} Litros (${tank.auxPercentage.toStringAsFixed(0)}%)',
+                                tank.auxIsCalibrated
+                                    ? 'de ${tank.auxCapacityLitros.toStringAsFixed(0)} Litros (${tank.auxPercentage.toStringAsFixed(0)}%)'
+                                    : 'Requiere Calibración Auxiliar (Full Tank)',
                                 style: TextStyle(fontSize: 14, color: Colors.grey),
                               ),
                             ],
@@ -668,9 +683,11 @@ class _FuelPerformanceViewState extends ConsumerState<FuelPerformanceView> {
                         ClipRRect(
                           borderRadius: BorderRadius.circular(8),
                           child: LinearProgressIndicator(
-                            value: (tank.auxPercentage / 100.0).clamp(0.0, 1.0),
+                            value: tank.auxIsCalibrated ? (tank.auxPercentage / 100.0).clamp(0.0, 1.0) : 0.05,
                             backgroundColor: context.palette.borderSubtle,
-                            valueColor: AlwaysStoppedAnimation<Color>(context.palette.infoText),
+                            valueColor: AlwaysStoppedAnimation<Color>(
+                              tank.auxIsCalibrated ? context.palette.infoText : Colors.orangeAccent,
+                            ),
                             minHeight: 16,
                           ),
                         ),
@@ -678,8 +695,16 @@ class _FuelPerformanceViewState extends ConsumerState<FuelPerformanceView> {
                         Row(
                           mainAxisAlignment: MainAxisAlignment.spaceAround,
                           children: [
-                            _buildSubMetric('Autonomía Frío', '~${tank.auxAutonomyHours.toStringAsFixed(1)} Horas', context.palette.infoText),
-                            _buildSubMetric('Consumo Teórico', '${vehicle.consumoHoraAuxiliar.toStringAsFixed(1)} L/h', context.palette.textPrimary),
+                            _buildSubMetric(
+                              'Autonomía Frío',
+                              tank.auxIsCalibrated ? '~${tank.auxAutonomyHours.toStringAsFixed(1)} Horas' : '--',
+                              context.palette.infoText,
+                            ),
+                            _buildSubMetric(
+                              tank.auxLastRealLph != null ? 'Consumo Real (L/h)' : 'Consumo Teórico',
+                              '${(tank.auxLastRealLph ?? vehicle.consumoHoraAuxiliar).toStringAsFixed(1)} L/h',
+                              context.palette.textPrimary,
+                            ),
                           ],
                         ),
                       ],
@@ -915,7 +940,17 @@ class _FuelPerformanceViewState extends ConsumerState<FuelPerformanceView> {
                           ),
                           DataCell(
                             exp.rendimientoTramo != null
-                                ? Text('${exp.rendimientoTramo} km/L', style: TextStyle(fontWeight: FontWeight.bold, color: context.palette.successText))
+                                ? Text(
+                                    exp.destinoCombustible?.trim().toUpperCase() == 'AUXILIAR'
+                                        ? '${exp.rendimientoTramo!.toStringAsFixed(2)} L/h'
+                                        : '${exp.rendimientoTramo!.toStringAsFixed(2)} km/L',
+                                    style: TextStyle(
+                                      fontWeight: FontWeight.bold,
+                                      color: exp.destinoCombustible?.trim().toUpperCase() == 'AUXILIAR'
+                                          ? context.palette.infoText
+                                          : context.palette.successText,
+                                    ),
+                                  )
                                 : const Text('--', style: TextStyle(color: Colors.grey)),
                           ),
                         ],
@@ -1187,6 +1222,7 @@ class _FuelPerformanceViewState extends ConsumerState<FuelPerformanceView> {
                   tanqueCalibrado: fullTank ? true : vehicle.tanqueCalibrado,
                   ultimoLlenadoKm: fullTank ? odo : vehicle.ultimoLlenadoKm,
                   ultimoLlenadoFecha: fullTank ? DateTime.now() : vehicle.ultimoLlenadoFecha,
+                  litrosParcialesAcumulados: fullTank ? 0.0 : vehicle.litrosParcialesAcumulados,
                   ultimoComputadorAbordoL100km: comp ?? vehicle.ultimoComputadorAbordoL100km,
                 );
 

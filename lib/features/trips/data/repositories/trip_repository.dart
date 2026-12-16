@@ -20,6 +20,44 @@ import '../../../admin/domain/services/cierre_mensual_service.dart';
 import '../../domain/services/container_validator.dart';
 import '../../domain/services/route_mission_service.dart';
 
+/// Resultado del registro atómico de una carga de combustible y actualización de estanque (`CNT-033`, `CNT-034`).
+class FuelFillRecordResult {
+  final ExpenseModel expense;
+  final double? rendimientoTramo; // km/L para CAMION, L/h para AUXILIAR
+  final double? kmRecorridosTramo; // deltaKm para CAMION, deltaHoras para AUXILIAR
+  final double litrosIntermediosAplicados;
+  final double? variacionComputadorPct;
+  final bool vehicleUpdated;
+  final String? warningMessage;
+
+  const FuelFillRecordResult({
+    required this.expense,
+    this.rendimientoTramo,
+    this.kmRecorridosTramo,
+    this.litrosIntermediosAplicados = 0.0,
+    this.variacionComputadorPct,
+    this.vehicleUpdated = false,
+    this.warningMessage,
+  });
+}
+
+/// Resultado idempotente al registrar un peaje con deduplicación (`CNT-036`).
+class TollSaveResult {
+  static const String duplicateNotice = 'Peaje ya registrado — omitido para evitar duplicado';
+
+  final bool saved;
+  final ExpenseModel? expense;
+  final String? duplicateOfId;
+  final String message;
+
+  const TollSaveResult({
+    required this.saved,
+    this.expense,
+    this.duplicateOfId,
+    required this.message,
+  });
+}
+
 class TripRepository {
   final FirebaseFirestore _firestore;
   final UserModel? currentUser;
@@ -54,20 +92,50 @@ class TripRepository {
     });
   }
 
-  Future<void> startShift(ShiftModel shift) async {
+  Future<void> startShift(
+    ShiftModel shift, {
+    String? driverName,
+    String? trailerPlate,
+  }) async {
     await _firestore.collection('jornadas').doc(shift.id).set(shift.toMap());
 
-    // Actualizar el odómetro actual del vehículo
+    final effectiveDriverName = (driverName ?? currentUser?.nombre ?? '').trim();
+    final safeDriverName =
+        effectiveDriverName.isNotEmpty ? effectiveDriverName : 'Otro conductor';
+
+    // Actualizar odómetro (monotónico) y ocupación cross-chofer en vehiculos (solo campos allowlist B05B)
     try {
-      final snap = await _firestore.collection('vehiculos')
-          .where('idEmpresa', isEqualTo: shift.idEmpresa)
-          .where('patente', isEqualTo: shift.patenteCamion)
-          .limit(1)
-          .get();
-      if (snap.docs.isNotEmpty) {
-        await snap.docs.first.reference.update({'currentOdometer': shift.startOdometer.toDouble()});
+      final tractorRef = await _resolveVehicleRef(shift.patenteCamion, shift.idEmpresa);
+      if (tractorRef != null) {
+        final snap = await tractorRef.get();
+        final data = snap.data();
+        final existingOdo = (data?['currentOdometer'] as num?)?.toDouble() ?? 0.0;
+        final patch = <String, dynamic>{
+          'ocupadoPorUid': shift.idChofer,
+          'ocupadoPorNombre': safeDriverName,
+          'jornadaActivaId': shift.id,
+        };
+        if (shift.startOdometer.toDouble() >= existingOdo) {
+          patch['currentOdometer'] = shift.startOdometer.toDouble();
+        }
+        await tractorRef.update(patch);
       }
     } catch (_) {}
+
+    // Marcar también ocupación en el semirremolque/rampla si fue seleccionado (CNT-036)
+    final cleanTrailer = (trailerPlate ?? '').trim();
+    if (cleanTrailer.isNotEmpty) {
+      try {
+        final trailerRef = await _resolveVehicleRef(cleanTrailer, shift.idEmpresa);
+        if (trailerRef != null) {
+          await trailerRef.update({
+            'ocupadoPorUid': shift.idChofer,
+            'ocupadoPorNombre': safeDriverName,
+            'jornadaActivaId': shift.id,
+          });
+        }
+      } catch (_) {}
+    }
   }
 
   Future<void> endShift(
@@ -79,40 +147,98 @@ class TripRepository {
     String? unregisteredReason,
     double? odometerVariationPercent,
   }) async {
+    final shiftRef = _firestore.collection('jornadas').doc(shiftId);
+    final shiftSnap = await shiftRef.get();
+    if (!shiftSnap.exists || shiftSnap.data() == null) {
+      throw StateError('La jornada $shiftId no existe.');
+    }
+    final shiftMap = shiftSnap.data()!;
+    final shiftEmpresa = (shiftMap['idEmpresa'] ?? currentEmpresaId).toString();
+    final shiftChofer = (shiftMap['idChofer'] ?? currentChoferId).toString();
+    final shiftPatente = (shiftMap['patenteCamion'] ?? '').toString();
+    final currentStatus = (shiftMap['status'] ?? '').toString();
+
+    // Idempotencia: si la jornada ya fue cerrada, asegurar liberación de ocupación sin doble cierre ni doble auditoría
+    if (currentStatus == 'Cerrada') {
+      await _releaseShiftVehicleOccupancy(
+        idEmpresa: shiftEmpresa,
+        shiftId: shiftId,
+        driverUid: shiftChofer,
+        tractorPlate: shiftPatente,
+      );
+      return;
+    }
+
+    // CNT-036: Bloquear cierre de jornada si existen viajes 'En Ruta' abiertos para este conductor
+    if (shiftEmpresa.isNotEmpty && shiftChofer.isNotEmpty) {
+      final openTripsSnap = await _firestore
+          .collection('viajes')
+          .where('idEmpresa', isEqualTo: shiftEmpresa)
+          .where('idChofer', isEqualTo: shiftChofer)
+          .where('status', isEqualTo: 'En Ruta')
+          .limit(20)
+          .get();
+      if (openTripsSnap.docs.isNotEmpty) {
+        throw StateError(
+          'No puedes cerrar la jornada mientras tengas ${openTripsSnap.docs.length} viaje(s) En Ruta abierto(s). Finaliza primero tus viajes activos.',
+        );
+      }
+    }
+
+    final startOdometer = (shiftMap['startOdometer'] as num?)?.toInt() ?? 0;
+    if (endOdometer < startOdometer) {
+      throw ArgumentError(
+        'El odómetro final ($endOdometer km) no puede ser menor al odómetro inicial ($startOdometer km).',
+      );
+    }
+
+    final startTime = TmsBackbone.parseDate(shiftMap['startTime']);
+    final now = DateTime.now();
+    final effectiveEndTime = now.isBefore(startTime) ? startTime : now;
+
+    double? sanitizeNonNeg(double? value) {
+      if (value == null || !value.isFinite) return null;
+      return value < 0 ? 0.0 : value;
+    }
+
+    final safeTripsKm = sanitizeNonNeg(tripsKm);
+    final safeGpsKm = sanitizeNonNeg(totalGpsKm);
+    final safeUnregKm = sanitizeNonNeg(unregisteredKm);
+    final safeVariation = sanitizeNonNeg(odometerVariationPercent);
+    final cleanReason = unregisteredReason?.trim();
+
     final updateData = <String, dynamic>{
-      'endTime': DateTime.now().toIso8601String(),
+      'endTime': effectiveEndTime.toIso8601String(),
       'endOdometer': endOdometer,
       'status': 'Cerrada',
     };
-    if (tripsKm != null) updateData['tripsKm'] = tripsKm;
-    if (totalGpsKm != null) updateData['totalGpsKm'] = totalGpsKm;
-    if (unregisteredKm != null) updateData['unregisteredKm'] = unregisteredKm;
-    if (unregisteredReason != null) updateData['unregisteredReason'] = unregisteredReason;
-    if (odometerVariationPercent != null) updateData['odometerVariationPercent'] = odometerVariationPercent;
+    if (safeTripsKm != null) updateData['tripsKm'] = safeTripsKm;
+    if (safeGpsKm != null) updateData['totalGpsKm'] = safeGpsKm;
+    if (safeUnregKm != null) updateData['unregisteredKm'] = safeUnregKm;
+    if (cleanReason != null && cleanReason.isNotEmpty) {
+      updateData['unregisteredReason'] = SecurityUtils.sanitizeText(cleanReason);
+    }
+    if (safeVariation != null) updateData['odometerVariationPercent'] = safeVariation;
 
-    await _firestore.collection('jornadas').doc(shiftId).update(updateData);
+    await shiftRef.update(updateData);
 
-    // Actualizar el odómetro actual del vehículo al cerrar la jornada
-    try {
-      final shiftSnap = await _firestore.collection('jornadas').doc(shiftId).get();
-      if (shiftSnap.exists) {
-        final shiftMap = shiftSnap.data()!;
-        final snap = await _firestore.collection('vehiculos')
-            .where('idEmpresa', isEqualTo: shiftMap['idEmpresa'])
-            .where('patente', isEqualTo: shiftMap['patenteCamion'])
-            .limit(1)
-            .get();
-        if (snap.docs.isNotEmpty) {
-          await snap.docs.first.reference.update({'currentOdometer': endOdometer.toDouble()});
-        }
-      }
-    } catch (_) {}
+    // Actualizar odómetro monotónico y liberar ocupación de tracto y semirremolque vinculados a esta jornada
+    await _releaseShiftVehicleOccupancy(
+      idEmpresa: shiftEmpresa,
+      shiftId: shiftId,
+      driverUid: shiftChofer,
+      tractorPlate: shiftPatente,
+      endOdometer: endOdometer.toDouble(),
+    );
 
-    final auditDetails = <String, dynamic>{'endOdometer': endOdometer};
-    if (tripsKm != null) auditDetails['tripsKm'] = tripsKm;
-    if (totalGpsKm != null) auditDetails['totalGpsKm'] = totalGpsKm;
-    if (unregisteredKm != null) auditDetails['unregisteredKm'] = unregisteredKm;
-    if (odometerVariationPercent != null) auditDetails['odometerVariationPercent'] = odometerVariationPercent;
+    final auditDetails = <String, dynamic>{
+      'endOdometer': endOdometer,
+      'durationMinutes': effectiveEndTime.difference(startTime).inMinutes,
+    };
+    if (safeTripsKm != null) auditDetails['tripsKm'] = safeTripsKm;
+    if (safeGpsKm != null) auditDetails['totalGpsKm'] = safeGpsKm;
+    if (safeUnregKm != null) auditDetails['unregisteredKm'] = safeUnregKm;
+    if (safeVariation != null) auditDetails['odometerVariationPercent'] = safeVariation;
 
     await _logAction(
       accion: 'CIERRE_JORNADA',
@@ -120,6 +246,55 @@ class TripRepository {
       documentoId: shiftId,
       detalles: auditDetails,
     );
+  }
+
+  /// Libera `ocupadoPorUid`, `ocupadoPorNombre` y `jornadaActivaId` en todas las unidades
+  /// (tracto + rampla) asociadas a [shiftId], y actualiza el odómetro del tracto de forma monotónica.
+  /// Solo escribe campos incluidos en la allowlist `vehiculos.update` de `firestore.rules`.
+  Future<void> _releaseShiftVehicleOccupancy({
+    required String idEmpresa,
+    required String shiftId,
+    required String driverUid,
+    required String tractorPlate,
+    double? endOdometer,
+  }) async {
+    if (idEmpresa.isEmpty) return;
+    try {
+      final vehSnap = await _firestore
+          .collection('vehiculos')
+          .where('idEmpresa', isEqualTo: idEmpresa)
+          .get();
+      final normTractor = TmsBackbone.normalizePlate(tractorPlate);
+
+      for (final doc in vehSnap.docs) {
+        final data = doc.data();
+        final vPlate = TmsBackbone.normalizePlate(data['patente'] as String?);
+        final docJornada = (data['jornadaActivaId'] as String?)?.trim() ?? '';
+        final docOcupado = (data['ocupadoPorUid'] as String?)?.trim() ?? '';
+
+        final isTargetTractor = normTractor.isNotEmpty && vPlate == normTractor;
+        final isLinkedToShift = docJornada == shiftId ||
+            (isTargetTractor && driverUid.isNotEmpty && docOcupado == driverUid);
+
+        if (!isTargetTractor && !isLinkedToShift) continue;
+
+        final patch = <String, dynamic>{};
+        if (isTargetTractor && endOdometer != null && endOdometer.isFinite) {
+          final existingOdo = (data['currentOdometer'] as num?)?.toDouble() ?? 0.0;
+          if (endOdometer >= existingOdo) {
+            patch['currentOdometer'] = endOdometer;
+          }
+        }
+        if (isLinkedToShift) {
+          patch['ocupadoPorUid'] = null;
+          patch['ocupadoPorNombre'] = null;
+          patch['jornadaActivaId'] = null;
+        }
+        if (patch.isNotEmpty) {
+          await doc.reference.update(patch);
+        }
+      }
+    } catch (_) {}
   }
 
   // ================= VIAJES Y GASTOS =================
@@ -449,13 +624,15 @@ class TripRepository {
 
   /// Obtiene de forma puntual (`.get()`) cargas parciales de combustible del chofer/vehículo
   /// desde [sinceDate] (o últimos 60 días si es `null`), acotadas a [limit] documentos.
-  /// Usa el índice existente `gastos (idEmpresa ASC, idChofer ASC, date DESC)` y filtra vehículo/tipo en memoria.
-  // TODO(B05B): soportar camiones compartidos entre 2 choferes sin leer gastos ajenos
+  /// Usa el índice existente `gastos (idEmpresa ASC, idChofer ASC, date DESC)` y filtra vehículo/tipo en memoria
+  /// respetando `isOwner()`. Para camiones compartidos entre varios choferes, `recordFuelExpense` acumula
+  /// además atómicamente los litros parciales en `vehiculos.litrosParcialesAcumulados` / `litrosParcialesAuxiliarAcumulados`.
   Future<List<ExpenseModel>> getPartialFuelExpensesSince({
     required String vehicleId,
     String? driverUid,
     String? vehiclePlate,
     DateTime? sinceDate,
+    String destinoCombustible = 'CAMION',
     int limit = 30,
   }) async {
     final effectiveDriverUid = (driverUid ?? currentChoferId).trim();
@@ -463,6 +640,8 @@ class TripRepository {
     final effectiveSince =
         sinceDate ?? DateTime.now().subtract(const Duration(days: 60));
     final sinceIso = effectiveSince.toIso8601String();
+    final targetDestino = destinoCombustible.trim().toUpperCase();
+    final normTargetPlate = TmsBackbone.normalizePlate(vehiclePlate);
 
     final snapshot = await _firestore
         .collection('gastos')
@@ -475,16 +654,463 @@ class TripRepository {
 
     return snapshot.docs
         .map((doc) => ExpenseModel.fromMap(doc.data(), doc.id))
-        .where((exp) =>
-            exp.type.toLowerCase() == 'combustible' &&
-            (exp.vehicleId == vehicleId ||
-                (vehiclePlate != null &&
-                    vehiclePlate.isNotEmpty &&
-                    exp.vehicleId == vehiclePlate)) &&
-            exp.destinoCombustible == 'CAMION' &&
-            !exp.isFullTank &&
-            exp.date.isAfter(effectiveSince))
+        .where((exp) {
+          if (exp.type.trim().toLowerCase() != 'combustible') return false;
+          if (exp.isFullTank) return false;
+          final expDest = (exp.destinoCombustible ?? 'CAMION').trim().toUpperCase();
+          if (expDest != targetDestino) return false;
+          if (!exp.date.isAfter(effectiveSince)) return false;
+
+          final matchId = exp.vehicleId == vehicleId;
+          final matchPlate = vehiclePlate != null &&
+              vehiclePlate.isNotEmpty &&
+              (exp.vehicleId == vehiclePlate ||
+                  (normTargetPlate.isNotEmpty &&
+                      TmsBackbone.normalizePlate(exp.vehicleId) == normTargetPlate));
+          return matchId || matchPlate;
+        })
         .toList();
+  }
+
+  /// Registra una carga de combustible (parcial o Full Tank, `CAMION` o `AUXILIAR`) de forma atómica
+  /// con actualización estrictamente separada del estanque correspondiente en `vehiculos` (`CNT-033`, `CNT-034`, `CNT-035`).
+  ///
+  /// - Cargas parciales (`!isFullTank`) acumulan litros en `litrosParcialesAcumulados` (tracto) o
+  ///   `litrosParcialesAuxiliarAcumulados` (auxiliar) sin reiniciar `ultimoLlenadoKm`/`ultimoLlenadoHorometroAuxiliar`.
+  /// - Cargas Full Tank (`isFullTank`) suman las parciales acumuladas (incluso de otros conductores en camiones
+  ///   compartidos, sin leer `gastos` ajenos), calculan `km/L` (tracto) o `L/h` (auxiliar), protegen contra
+  ///   odómetro/horómetro regresivo (`delta <= 0`) y reinician el acumulador parcial a `0.0`.
+  /// - Solo escribe claves presentes en la allowlist `vehiculos.update` de `firestore.rules`.
+  Future<FuelFillRecordResult> recordFuelExpense({
+    required ExpenseModel expense,
+    required VehicleModel targetVehicle,
+  }) async {
+    if (!expense.amount.isFinite || expense.amount <= 0) {
+      throw ArgumentError('El monto del gasto debe ser mayor a 0.');
+    }
+    final litros = expense.litros;
+    if (litros == null || !litros.isFinite || litros <= 0) {
+      throw ArgumentError('Los litros cargados deben ser mayores a 0.');
+    }
+    if (litros > 2000) {
+      throw ArgumentError('Los litros cargados ($litros L) superan el tope máximo permitido (2.000 L).');
+    }
+
+    final isAux = (expense.destinoCombustible ?? 'CAMION').trim().toUpperCase() == 'AUXILIAR';
+    final tankCapRaw = isAux
+        ? (targetVehicle.capacidadEstanqueAuxiliar ?? 200.0)
+        : targetVehicle.capacidadEstanqueLitros;
+    final tankCap = (tankCapRaw.isFinite && tankCapRaw > 0) ? tankCapRaw : (isAux ? 200.0 : 600.0);
+    final maxAllowedLitros = tankCap * 1.05;
+    if (litros > maxAllowedLitros) {
+      throw ArgumentError(
+        'Los litros ingresados (${litros.toStringAsFixed(1)} L) superan la capacidad máxima permitida del estanque '
+        '(${maxAllowedLitros.toStringAsFixed(0)} L, 105% de ${tankCap.toStringAsFixed(0)} L).',
+      );
+    }
+
+    final effectiveEmpresa =
+        expense.idEmpresa.isNotEmpty ? expense.idEmpresa : currentEmpresaId;
+    final vehicleRef = await _resolveVehicleRef(
+      targetVehicle.id.isNotEmpty ? targetVehicle.id : targetVehicle.patente,
+      effectiveEmpresa,
+    );
+
+    // Respaldo de cargas parciales propias legacy (solo si el acumulador del vehículo aún está en 0.0)
+    double legacyOwnPartials = 0.0;
+    if (expense.isFullTank) {
+      try {
+        final sinceDate = isAux
+            ? targetVehicle.ultimoLlenadoFechaAuxiliar
+            : targetVehicle.ultimoLlenadoFecha;
+        if (sinceDate != null) {
+          final ownPartials = await getPartialFuelExpensesSince(
+            vehicleId: targetVehicle.id,
+            driverUid: expense.idChofer.isNotEmpty ? expense.idChofer : currentChoferId,
+            vehiclePlate: targetVehicle.patente,
+            sinceDate: sinceDate,
+            destinoCombustible: isAux ? 'AUXILIAR' : 'CAMION',
+            limit: 30,
+          );
+          for (final p in ownPartials) {
+            if (p.litros != null && p.litros!.isFinite && p.litros! > 0) {
+              legacyOwnPartials += p.litros!;
+            }
+          }
+        }
+      } catch (_) {}
+    }
+
+    final expenseRef = _firestore.collection('gastos').doc(expense.id);
+
+    late ExpenseModel persistedExpense;
+    double? calcRendimiento;
+    double? calcDelta;
+    double appliedPartials = 0.0;
+    double? calcCompDiffPct;
+    bool vehUpdated = false;
+    String? warningMsg;
+
+    await _firestore.runTransaction<void>((tx) async {
+      // TODAS las lecturas antes de cualquier escritura
+      final vehSnap = vehicleRef != null ? await tx.get(vehicleRef) : null;
+      final liveVeh = (vehSnap != null && vehSnap.exists && vehSnap.data() != null)
+          ? VehicleModel.fromMap(vehSnap.data()!, vehSnap.id)
+          : targetVehicle;
+
+      final vehiclePatch = <String, dynamic>{};
+
+      if (isAux) {
+        final horo = expense.horometroAtFill;
+        final prevUltHoro = liveVeh.effectiveUltimoLlenadoHorometroAuxiliar;
+        final prevCurHoro = liveVeh.horometroActualAuxiliar;
+
+        if (horo != null && (!horo.isFinite || horo < 0)) {
+          throw ArgumentError('El horómetro del equipo auxiliar debe ser un número mayor o igual a 0.');
+        }
+
+        if (horo != null && prevCurHoro != null && horo < prevCurHoro) {
+          warningMsg =
+              'El horómetro ingresado (${horo.toStringAsFixed(1)} h) es menor al actual (${prevCurHoro.toStringAsFixed(1)} h); se guardó el gasto sin retroceder el horómetro.';
+        } else if (horo != null) {
+          vehiclePatch['horometroActualAuxiliar'] = horo;
+        }
+
+        if (!expense.isFullTank) {
+          final currentAcc = liveVeh.litrosParcialesAuxiliarAcumulados.isFinite &&
+                  liveVeh.litrosParcialesAuxiliarAcumulados > 0
+              ? liveVeh.litrosParcialesAuxiliarAcumulados
+              : 0.0;
+          vehiclePatch['litrosParcialesAuxiliarAcumulados'] =
+              double.parse((currentAcc + litros).toStringAsFixed(2));
+        } else {
+          final accAux = liveVeh.litrosParcialesAuxiliarAcumulados.isFinite &&
+                  liveVeh.litrosParcialesAuxiliarAcumulados > 0
+              ? liveVeh.litrosParcialesAuxiliarAcumulados
+              : legacyOwnPartials;
+          appliedPartials = accAux;
+          final totalLiters = accAux + litros;
+
+          if (horo != null && prevUltHoro != null) {
+            final deltaHoras = horo - prevUltHoro;
+            if (deltaHoras > 0 && deltaHoras.isFinite && totalLiters > 0) {
+              final rawLph = totalLiters / deltaHoras;
+              if (rawLph.isFinite && rawLph > 0) {
+                calcDelta = double.parse(deltaHoras.toStringAsFixed(2));
+                calcRendimiento = double.parse(rawLph.toStringAsFixed(2));
+              }
+            } else {
+              warningMsg =
+                  'Horómetro sin avance respecto al último Full Tank auxiliar (${prevUltHoro.toStringAsFixed(1)} h); gasto guardado sin recalcular L/h.';
+            }
+          }
+
+          vehiclePatch['tanqueAuxiliarCalibrado'] = true;
+          vehiclePatch['ultimoLlenadoFechaAuxiliar'] = expense.date.toIso8601String();
+          if (horo != null && (prevUltHoro == null || horo >= prevUltHoro)) {
+            vehiclePatch['ultimoLlenadoHorometroAuxiliar'] = horo;
+            vehiclePatch['ultimoLlenadoHorometroAux'] = horo;
+          }
+          if (calcRendimiento != null && calcRendimiento! > 0 && calcRendimiento!.isFinite) {
+            vehiclePatch['ultimoRendimientoAuxiliarLph'] = calcRendimiento;
+          }
+          vehiclePatch['litrosParcialesAuxiliarAcumulados'] = 0.0;
+        }
+      } else {
+        // Estanque principal del tracto (`CAMION`)
+        final odo = expense.odometerAtFill;
+        final prevUltKm = liveVeh.ultimoLlenadoKm;
+        final prevCurOdo = liveVeh.currentOdometer;
+
+        if (odo != null && (!odo.isFinite || odo < 0)) {
+          throw ArgumentError('El odómetro debe ser un número mayor o igual a 0.');
+        }
+
+        if (odo != null && odo < prevCurOdo) {
+          warningMsg =
+              'El odómetro ingresado (${odo.toStringAsFixed(0)} km) es menor al actual (${prevCurOdo.toStringAsFixed(0)} km); se guardó el gasto sin retroceder el odómetro.';
+        } else if (odo != null) {
+          vehiclePatch['currentOdometer'] = odo;
+        }
+
+        if (!expense.isFullTank) {
+          final currentAcc = liveVeh.litrosParcialesAcumulados.isFinite &&
+                  liveVeh.litrosParcialesAcumulados > 0
+              ? liveVeh.litrosParcialesAcumulados
+              : 0.0;
+          vehiclePatch['litrosParcialesAcumulados'] =
+              double.parse((currentAcc + litros).toStringAsFixed(2));
+        } else {
+          final accMain = liveVeh.litrosParcialesAcumulados.isFinite &&
+                  liveVeh.litrosParcialesAcumulados > 0
+              ? liveVeh.litrosParcialesAcumulados
+              : legacyOwnPartials;
+          appliedPartials = accMain;
+          final totalLiters = accMain + litros;
+
+          double? factorCorr;
+          if (odo != null && prevUltKm != null) {
+            final deltaKm = odo - prevUltKm;
+            if (deltaKm > 0 && deltaKm.isFinite && totalLiters > 0) {
+              final rawKmL = deltaKm / totalLiters;
+              if (rawKmL.isFinite && rawKmL > 0) {
+                calcDelta = double.parse(deltaKm.toStringAsFixed(1));
+                calcRendimiento = double.parse(rawKmL.toStringAsFixed(2));
+                final compL100 = expense.onboardComputerL100km;
+                if (compL100 != null && compL100.isFinite && compL100 > 0) {
+                  final compKmL = 100.0 / compL100;
+                  calcCompDiffPct = double.parse(
+                    (((calcRendimiento! - compKmL) / compKmL) * 100.0).toStringAsFixed(1),
+                  );
+                  factorCorr = double.parse((calcRendimiento! / compKmL).toStringAsFixed(3));
+                }
+              }
+            } else {
+              warningMsg =
+                  'Odómetro sin avance respecto al último Full Tank (${prevUltKm.toStringAsFixed(0)} km); gasto guardado sin recalcular rendimiento.';
+            }
+          }
+
+          vehiclePatch['tanqueCalibrado'] = true;
+          vehiclePatch['ultimoLlenadoFecha'] = expense.date.toIso8601String();
+          if (odo != null && (prevUltKm == null || odo >= prevUltKm)) {
+            vehiclePatch['ultimoLlenadoKm'] = odo;
+          }
+          if (calcRendimiento != null && calcRendimiento! > 0 && calcRendimiento!.isFinite) {
+            vehiclePatch['ultimoRendimientoReal'] = calcRendimiento;
+          }
+          if (expense.onboardComputerL100km != null &&
+              expense.onboardComputerL100km!.isFinite &&
+              expense.onboardComputerL100km! > 0) {
+            vehiclePatch['ultimoComputadorAbordoL100km'] = expense.onboardComputerL100km;
+          }
+          if (factorCorr != null && factorCorr.isFinite && factorCorr > 0) {
+            vehiclePatch['factorCorreccionComputador'] = factorCorr;
+          }
+          vehiclePatch['litrosParcialesAcumulados'] = 0.0;
+        }
+      }
+
+      persistedExpense = expense.copyWith(
+        destinoCombustible: isAux ? 'AUXILIAR' : 'CAMION',
+        kmRecorridosTramo: calcDelta ?? expense.kmRecorridosTramo,
+        rendimientoTramo: calcRendimiento ?? expense.rendimientoTramo,
+        litrosCargasIntermedias: appliedPartials > 0 ? appliedPartials : expense.litrosCargasIntermedias,
+        variacionComputadorPct: calcCompDiffPct ?? expense.variacionComputadorPct,
+      );
+
+      tx.set(expenseRef, persistedExpense.toMap());
+
+      if (vehicleRef != null && (vehSnap?.exists ?? false) && vehiclePatch.isNotEmpty) {
+        tx.update(vehicleRef, vehiclePatch);
+        vehUpdated = true;
+      }
+    });
+
+    await _queueHistoricalRecalcIfNeeded(
+      persistedExpense.idEmpresa,
+      persistedExpense.date,
+    );
+
+    return FuelFillRecordResult(
+      expense: persistedExpense,
+      rendimientoTramo: calcRendimiento,
+      kmRecorridosTramo: calcDelta,
+      litrosIntermediosAplicados: appliedPartials,
+      variacionComputadorPct: calcCompDiffPct,
+      vehicleUpdated: vehUpdated,
+      warningMessage: warningMsg,
+    );
+  }
+
+  /// Consulta los gastos de peaje del propio chofer en la ventana del viaje usando el índice
+  /// desplegado `gastos (idEmpresa ASC, idChofer ASC, date DESC)` (compatible con `isOwner()`).
+  Future<List<ExpenseModel>> getDriverTollsForTrip({
+    required String idEmpresa,
+    required String idChofer,
+    required DateTime since,
+    String? tripId,
+    String? idJornada,
+    int limit = 50,
+  }) async {
+    if (idEmpresa.isEmpty || idChofer.isEmpty) return const [];
+    final lowerIso = since.subtract(const Duration(days: 1)).toIso8601String();
+    final snap = await _firestore
+        .collection('gastos')
+        .where('idEmpresa', isEqualTo: idEmpresa)
+        .where('idChofer', isEqualTo: idChofer)
+        .where('date', isGreaterThanOrEqualTo: lowerIso)
+        .orderBy('date', descending: true)
+        .limit(limit)
+        .get();
+
+    return snap.docs
+        .map((d) => ExpenseModel.fromMap(d.data(), d.id))
+        .where((e) {
+          if (e.type.trim().toLowerCase() != 'peaje') return false;
+          if (tripId != null && tripId.trim().isNotEmpty) {
+            if (e.tripId == tripId) return true;
+            // Incluir peajes manuales de la misma jornada registrados sin tripId dentro de la ventana del viaje
+            if ((e.tripId == null || e.tripId!.trim().isEmpty) &&
+                idJornada != null &&
+                idJornada.trim().isNotEmpty &&
+                e.idJornada == idJornada &&
+                !e.date.isBefore(since.subtract(const Duration(minutes: 15)))) {
+              return true;
+            }
+            return false;
+          }
+          if (idJornada != null && idJornada.trim().isNotEmpty) {
+            return e.idJornada == idJornada;
+          }
+          return true;
+        })
+        .toList();
+  }
+
+  /// Determina si [candidate] coincide con un peaje ya persistido en [existingTolls] (`CNT-036`),
+  /// respetando pasadas de ida y vuelta por la misma plaza separadas por `> 20 min` o con distinto sentido.
+  static ExpenseModel? findDuplicateToll({
+    required ExpenseModel candidate,
+    required List<ExpenseModel> existingTolls,
+    String? sentido,
+    bool isGpsPass = false,
+    Set<String> alreadyMatchedIds = const {},
+  }) {
+    final candFp = candidate.peajeFingerprint?.trim() ?? '';
+    final candNorm = ExpenseModel.normalizePeajeName(candidate.description);
+    final candSentido = ExpenseModel.normalizePeajeSentido(sentido);
+    final candAmt = candidate.amount.round();
+
+    String extractSentidoFromFp(String? fp) {
+      if (fp == null || fp.isEmpty) return '';
+      final match = RegExp(r'\|dir:([^|]+)').firstMatch(fp);
+      return match?.group(1) ?? '';
+    }
+
+    bool isGpsFp(String? fp) => fp != null && fp.contains('|b20:');
+
+    for (final existing in existingTolls) {
+      if (alreadyMatchedIds.contains(existing.id)) continue;
+      if (existing.type.trim().toLowerCase() != 'peaje') continue;
+
+      final existFp = existing.peajeFingerprint?.trim() ?? '';
+      if (candFp.isNotEmpty && existFp.isNotEmpty && candFp == existFp) {
+        return existing;
+      }
+
+      // Verificar alcance compatible (mismo tripId, o uno de ellos sin tripId en la misma jornada)
+      final candTrip = candidate.tripId?.trim() ?? '';
+      final existTrip = existing.tripId?.trim() ?? '';
+      if (candTrip.isNotEmpty && existTrip.isNotEmpty && candTrip != existTrip) {
+        continue;
+      }
+
+      final existSentido = extractSentidoFromFp(existFp);
+      // Si ambos especifican sentidos distintos (ej. norte_a_sur vs sur_a_norte), son pasadas ida/vuelta distintas
+      if (candSentido.isNotEmpty && existSentido.isNotEmpty && candSentido != existSentido) {
+        continue;
+      }
+
+      final diffMin = candidate.date.difference(existing.date).inMinutes.abs();
+      final bothGps = isGpsPass && isGpsFp(existFp);
+      // En dos pasadas GPS por la misma plaza con > 20 min de separación (ida y vuelta), permitir ambas
+      if (bothGps && diffMin > 20) {
+        continue;
+      }
+
+      final existNorm = ExpenseModel.normalizePeajeName(existing.description);
+      final samePlaza = candNorm.isNotEmpty &&
+          existNorm.isNotEmpty &&
+          (candNorm == existNorm ||
+              candNorm.contains(existNorm) ||
+              existNorm.contains(candNorm));
+
+      if (samePlaza) {
+        // Si ambos son manuales en el mismo viaje y están separados > 20 min con monto distinto, permitir;
+        // si tienen mismo monto o ventana <= 20 min, o uno es manual y otro GPS de cierre, es duplicado.
+        if (!isGpsPass && !isGpsFp(existFp) && diffMin > 20 && candAmt != existing.amount.round()) {
+          continue;
+        }
+        return existing;
+      }
+
+      // Respaldo: si uno de los dos se registró de forma genérica ("Peaje") en el mismo viaje con monto idéntico
+      final sameTripStrict = candTrip.isNotEmpty && candTrip == existTrip;
+      final oneGeneric = candNorm.isEmpty || existNorm.isEmpty;
+      if (sameTripStrict && oneGeneric && candAmt > 0 && candAmt == existing.amount.round()) {
+        return existing;
+      }
+    }
+
+    return null;
+  }
+
+  /// Guarda un gasto de peaje verificando previamente que no exista un duplicado en el viaje/jornada (`CNT-036`),
+  /// preservando estrictamente `isExento: true`, `tipoDocumento: 'COMPROBANTE_PEAJE'` y `amount > 0`.
+  Future<TollSaveResult> addTollExpenseIfNotDuplicate({
+    required ExpenseModel expense,
+    String? sentido,
+    bool isGpsPass = false,
+    DateTime? tripStartDate,
+  }) async {
+    if (!expense.amount.isFinite || expense.amount <= 0) {
+      throw ArgumentError('El monto del peaje debe ser mayor a 0.');
+    }
+
+    final effectiveEmpresa =
+        expense.idEmpresa.isNotEmpty ? expense.idEmpresa : currentEmpresaId;
+    final effectiveChofer =
+        expense.idChofer.isNotEmpty ? expense.idChofer : currentChoferId;
+
+    final fingerprint = (expense.peajeFingerprint != null && expense.peajeFingerprint!.trim().isNotEmpty)
+        ? expense.peajeFingerprint!.trim()
+        : ExpenseModel.buildPeajeFingerprint(
+            tripId: expense.tripId,
+            idJornada: expense.idJornada,
+            plazaOrDescription: expense.description,
+            sentido: sentido,
+            passTime: expense.date,
+            amount: expense.amount,
+            includeTimeBucket: isGpsPass,
+          );
+
+    final normalizedToll = expense.copyWith(
+      type: 'Peaje',
+      isExento: true,
+      tipoDocumento: ExpenseModel.docComprobantePeaje,
+      peajeFingerprint: fingerprint,
+    );
+
+    final existingTolls = await getDriverTollsForTrip(
+      idEmpresa: effectiveEmpresa,
+      idChofer: effectiveChofer,
+      since: tripStartDate ?? expense.date,
+      tripId: normalizedToll.tripId,
+      idJornada: normalizedToll.idJornada,
+    );
+
+    final duplicate = findDuplicateToll(
+      candidate: normalizedToll,
+      existingTolls: existingTolls,
+      sentido: sentido,
+      isGpsPass: isGpsPass,
+    );
+
+    if (duplicate != null) {
+      return TollSaveResult(
+        saved: false,
+        duplicateOfId: duplicate.id,
+        message: TollSaveResult.duplicateNotice,
+      );
+    }
+
+    await addExpense(normalizedToll);
+    return TollSaveResult(
+      saved: true,
+      expense: normalizedToll,
+      message: 'Peaje registrado exitosamente',
+    );
   }
 
   // Guarda un gasto directamente en Firestore
@@ -1522,19 +2148,35 @@ class TripRepository {
     });
   }
 
-  /// Consulta segura de patentes ocupadas actualmente por otros conductores.
-  /// Nunca lee la colección `usuarios` (incompatible con aislamiento PII de `B02B`).
-  /// Para rol `CHOFER`, omite lecturas multi-chofer de `jornadas`/`viajes` (se denegarán en `B02B`);
-  /// la disponibilidad por taller/fuera de servicio sigue viniendo desde `vehiculos`.
-  // TODO(B05B): reflejar ocupación activa en campos mínimos de `vehiculos` si se requiere bloqueo cross-chofer en APK
+  /// Consulta segura de patentes ocupadas (tractocamiones y semirremolques) por otros conductores.
+  /// Lee los campos ligeros de ocupación (`ocupadoPorUid`, `ocupadoPorNombre`) directamente desde `vehiculos`
+  /// (legible por `isSameEmpresa()` para `CHOFER` sin consultar jamás `usuarios` ni `jornadas`/`viajes` ajenos).
+  /// Para `ADMIN`/`SUPER_ADMIN`, combina además jornadas/viajes activos legacy.
   Future<Map<String, String>> getOccupiedTractorPlates({
     required String excludeDriverId,
   }) async {
     if (currentEmpresaId.isEmpty) return const {};
-    final isAdmin = currentUser?.rol == 'ADMIN' || currentUser?.rol == 'SUPER_ADMIN';
-    if (!isAdmin) return const {};
 
     final occupied = <String, String>{};
+    try {
+      final vehSnap = await _firestore
+          .collection('vehiculos')
+          .where('idEmpresa', isEqualTo: currentEmpresaId)
+          .get();
+      for (final doc in vehSnap.docs) {
+        final d = doc.data();
+        final occUid = (d['ocupadoPorUid'] ?? '').toString().trim();
+        final plate = (d['patente'] ?? '').toString().trim().toUpperCase();
+        if (plate.isNotEmpty && occUid.isNotEmpty && occUid != excludeDriverId) {
+          final occName = (d['ocupadoPorNombre'] ?? '').toString().trim();
+          occupied[plate] = occName.isNotEmpty ? occName : 'otro conductor';
+        }
+      }
+    } catch (_) {}
+
+    final isAdmin = currentUser?.rol == 'ADMIN' || currentUser?.rol == 'SUPER_ADMIN';
+    if (!isAdmin) return occupied;
+
     try {
       final results = await Future.wait([
         _firestore
@@ -1555,7 +2197,7 @@ class TripRepository {
         final d = doc.data();
         final choferId = (d['idChofer'] ?? '').toString();
         final plate = (d['patenteCamion'] ?? '').toString().trim().toUpperCase();
-        if (plate.isNotEmpty && choferId != excludeDriverId) {
+        if (plate.isNotEmpty && choferId != excludeDriverId && !occupied.containsKey(plate)) {
           occupied[plate] = 'otro conductor';
         }
       }
@@ -1564,11 +2206,18 @@ class TripRepository {
         final d = doc.data();
         final choferId = (d['idChofer'] ?? '').toString();
         final plate = (d['vehicleId'] ?? '').toString().trim().toUpperCase();
+        final trailerPlate = (d['patenteRemolque'] ?? '').toString().trim().toUpperCase();
         final driverName = (d['driverName'] ?? '').toString().trim();
-        if (plate.isNotEmpty && choferId != excludeDriverId) {
-          if (!occupied.containsKey(plate) ||
-              (occupied[plate] == 'otro conductor' && driverName.isNotEmpty)) {
+        if (choferId != excludeDriverId) {
+          if (plate.isNotEmpty &&
+              (!occupied.containsKey(plate) ||
+                  (occupied[plate] == 'otro conductor' && driverName.isNotEmpty))) {
             occupied[plate] = driverName.isNotEmpty ? driverName : 'otro conductor';
+          }
+          if (trailerPlate.isNotEmpty &&
+              (!occupied.containsKey(trailerPlate) ||
+                  (occupied[trailerPlate] == 'otro conductor' && driverName.isNotEmpty))) {
+            occupied[trailerPlate] = driverName.isNotEmpty ? driverName : 'otro conductor';
           }
         }
       }

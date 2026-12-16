@@ -201,8 +201,11 @@ final driverRoadMasterBundleProvider =
         .get(),
   ]);
 
-  final trips =
-      results[0].docs.map((d) => TripModel.fromMap(d.data(), d.id)).toList();
+  final trips = results[0]
+      .docs
+      .map((d) => TripModel.fromMap(d.data(), d.id))
+      .where((t) => t.isRealizadoOperativo)
+      .toList();
   final shifts = results[1]
       .docs
       .map((d) => ShiftModel.fromMap(d.data(), d.id))
@@ -211,7 +214,10 @@ final driverRoadMasterBundleProvider =
   final fuelExpenses = results[2]
       .docs
       .map((d) => ExpenseModel.fromMap(d.data(), d.id))
-      .where((e) => e.type.toLowerCase() == 'combustible' && e.isFullTank)
+      .where((e) =>
+          e.type.toLowerCase() == 'combustible' &&
+          e.isFullTank &&
+          e.destinoCombustible?.trim().toUpperCase() != 'AUXILIAR')
       .toList();
   final incidencias = results[3]
       .docs

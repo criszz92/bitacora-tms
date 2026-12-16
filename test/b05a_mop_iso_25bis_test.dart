@@ -899,7 +899,7 @@ void main() {
     test('vehiculos, jornadas y viajes respetan límites de keys().size() en firestore.rules con margen >= 5', () {
       final rules = File('firestore.rules').readAsStringSync();
 
-      // 1) vehiculos: 44 claves máx vs <= 55 (margen 11)
+      // 1) vehiculos: 53 claves máx (tras campos aditivos B05B) vs <= 65 (margen 12)
       final fullVehicle = VehicleModel(
         id: 'v1',
         idEmpresa: 'emp-b05a',
@@ -939,9 +939,9 @@ void main() {
           'configuracionesContenedor': ["1×40' HC", "2×20'"],
         },
       );
-      expect(fullVehicle.toMap().length, 44);
-      expect(55 - fullVehicle.toMap().length, greaterThanOrEqualTo(5));
-      expect(rules, contains('request.resource.data.keys().size() <= 55'));
+      expect(fullVehicle.toMap().length, 53);
+      expect(65 - fullVehicle.toMap().length, greaterThanOrEqualTo(5));
+      expect(rules, contains('request.resource.data.keys().size() <= 65'));
 
       // 2) jornadas: 17 claves máx vs <= 25 (margen 8)
       final fullShift = ShiftModel(

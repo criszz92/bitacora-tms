@@ -1,4 +1,3 @@
-import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:intl/intl.dart';
@@ -9,8 +8,10 @@ import '../../../../core/utils/tms_backbone.dart';
 import '../../../admin/data/repositories/infraestructura_repository.dart';
 import '../../../admin/domain/models/infraestructura_vial_model.dart';
 import '../../../admin/domain/services/modogps_service.dart';
+import '../../../trips/data/repositories/trip_repository.dart';
 import '../../../trips/domain/models/expense_model.dart';
 import '../../../trips/domain/models/trip_model.dart';
+import '../../../trips/domain/models/vehicle_model.dart';
 import '../../../trips/domain/services/container_validator.dart';
 import '../../../trips/domain/services/distance_service.dart';
 import '../../../trips/presentation/providers/trip_provider.dart';
@@ -55,6 +56,19 @@ class EndTripDialog extends ConsumerStatefulWidget {
     required this.targetPlate,
   });
 
+  /// Resuelve la tarifa de peaje aplicable según `vehicle.categoriaPeaje` (`CNT-036`):
+  /// - `'camion_2_ejes'` prioriza `tarifaCamionSimple`.
+  /// - `'camion_mas_2_ejes'` (o sin vehículo) prioriza `tarifaCamionPesado`.
+  static double resolveTarifaForVehicle(
+    PuntoInfraestructuraModel peaje,
+    VehicleModel? vehicle,
+  ) {
+    if (vehicle?.categoriaPeaje == 'camion_2_ejes') {
+      return peaje.tarifaCamionSimple ?? peaje.tarifaCamionPesado ?? 0.0;
+    }
+    return peaje.tarifaCamionPesado ?? peaje.tarifaCamionSimple ?? 0.0;
+  }
+
   @override
   ConsumerState<EndTripDialog> createState() => EndTripDialogState();
 }
@@ -73,6 +87,15 @@ class EndTripDialogState extends ConsumerState<EndTripDialog> {
 
   List<DetectedTollPass> _detectedTolls = [];
   List<PuntoInfraestructuraModel> _allAvailablePeajes = [];
+  List<ExpenseModel> _existingTripTolls = [];
+
+  VehicleModel? _resolveCurrentVehicle() {
+    final vehicles = ref.read(vehiclesProvider).value ?? const <VehicleModel>[];
+    final targetKey = widget.trip.vehicleId ?? widget.targetPlate;
+    return vehicles
+        .where((v) => v.isTractocamion && TmsBackbone.matchesVehicle(targetKey, v))
+        .firstOrNull;
+  }
 
   bool get _isRelayedTrip =>
       widget.trip.relevoInicioAt != null ||
@@ -160,36 +183,27 @@ class EndTripDialogState extends ConsumerState<EndTripDialog> {
         debugPrint('[Peajes] Error cargando catálogo de peajes: $e');
       }
 
-      // 2. Cargar gastos existentes para este viaje usando el índice compuesto existente
+      // 2. Cargar peajes existentes del propio chofer para este viaje usando el índice compuesto
       //    `gastos (idEmpresa ASC, idChofer ASC, date DESC)` compatible con rules (isOwner + isSameEmpresa).
-      final existingPeajeNames = <String>[];
+      List<ExpenseModel> existingTolls = const [];
       try {
         final targetEmpresa =
             widget.trip.idEmpresa.isNotEmpty ? widget.trip.idEmpresa : (activeShift?.idEmpresa ?? '');
         final targetChofer = widget.trip.idChofer;
         if (targetEmpresa.isNotEmpty && targetChofer.isNotEmpty) {
-          final lowerDateIso = widget.trip.startDate
-              .subtract(const Duration(days: 1))
-              .toIso8601String();
-          final existingGastos = await FirebaseFirestore.instance
-              .collection('gastos')
-              .where('idEmpresa', isEqualTo: targetEmpresa)
-              .where('idChofer', isEqualTo: targetChofer)
-              .where('date', isGreaterThanOrEqualTo: lowerDateIso)
-              .orderBy('date', descending: true)
-              .limit(50)
-              .get();
-          for (final doc in existingGastos.docs) {
-            final data = doc.data();
-            if (data['tripId'] != widget.trip.id) continue;
-            if ((data['type'] ?? '').toString() != 'Peaje') continue;
-            final desc = (data['description'] ?? '').toString().toLowerCase();
-            existingPeajeNames.add(desc);
-          }
+          existingTolls = await ref.read(tripRepositoryProvider).getDriverTollsForTrip(
+                idEmpresa: targetEmpresa,
+                idChofer: targetChofer,
+                since: widget.trip.startDate,
+                tripId: widget.trip.id,
+                idJornada: widget.trip.idJornada,
+              );
         }
       } catch (e) {
         debugPrint('[Peajes] Error consultando gastos existentes: $e');
       }
+      _existingTripTolls = existingTolls;
+      final matchedVehicle = _resolveCurrentVehicle();
 
       // 3. Consultar intervalo GPS
       final hTrip = await modoGps.fetchTripInterval(
@@ -274,15 +288,14 @@ class EndTripDialogState extends ConsumerState<EndTripDialog> {
 
               if (lastDetectionTime == null || pt.timestamp.difference(lastDetectionTime).inMinutes.abs() > 20) {
                 if (lastDetectionTime != null && minDistanceInPass < double.infinity) {
-                  final defaultAmount = peaje.tarifaCamionPesado ?? peaje.tarifaCamionSimple ?? 0.0;
-                  final isSaved = existingPeajeNames.any((n) => n.contains(peaje.nombre.toLowerCase()));
+                  final defaultAmount = EndTripDialog.resolveTarifaForVehicle(peaje, matchedVehicle);
                   candidatePasses.add(DetectedTollPass(
                     id: 'pass-${peaje.id}-${bestPointTime.millisecondsSinceEpoch}',
                     peaje: peaje,
                     passTime: bestPointTime,
                     distanceMeters: minDistanceInPass,
-                    isAlreadySaved: isSaved,
-                    isSelected: !isSaved,
+                    isAlreadySaved: false,
+                    isSelected: true,
                     initialAmount: defaultAmount,
                   ));
                 }
@@ -299,15 +312,14 @@ class EndTripDialogState extends ConsumerState<EndTripDialog> {
           }
 
           if (lastDetectionTime != null && minDistanceInPass < double.infinity) {
-            final defaultAmount = peaje.tarifaCamionPesado ?? peaje.tarifaCamionSimple ?? 0.0;
-            final isSaved = existingPeajeNames.any((n) => n.contains(peaje.nombre.toLowerCase()));
+            final defaultAmount = EndTripDialog.resolveTarifaForVehicle(peaje, matchedVehicle);
             candidatePasses.add(DetectedTollPass(
               id: 'pass-${peaje.id}-${bestPointTime.millisecondsSinceEpoch}',
               peaje: peaje,
               passTime: bestPointTime,
               distanceMeters: minDistanceInPass,
-              isAlreadySaved: isSaved,
-              isSelected: !isSaved,
+              isAlreadySaved: false,
+              isSelected: true,
               initialAmount: defaultAmount,
             ));
           }
@@ -338,10 +350,65 @@ class EndTripDialogState extends ConsumerState<EndTripDialog> {
 
         detected.sort((a, b) => a.passTime.compareTo(b.passTime));
 
+        // Deduplicación 1-a-1 contra peajes ya guardados (permite ida y vuelta > 20 min / distinto sentido
+        // y evita duplicar un peaje manual registrado previamente durante el mismo viaje — CNT-036).
+        final matchedExistingIds = <String>{};
+        final reconciled = <DetectedTollPass>[];
+        for (final pass in detected) {
+          final fp = ExpenseModel.buildPeajeFingerprint(
+            tripId: widget.trip.id,
+            idJornada: widget.trip.idJornada,
+            plazaOrDescription: pass.peaje.nombre,
+            sentido: pass.peaje.sentido,
+            passTime: pass.passTime,
+            amount: pass.amount,
+            includeTimeBucket: true,
+          );
+          final probe = ExpenseModel(
+            id: pass.id,
+            idEmpresa: widget.trip.idEmpresa,
+            idChofer: widget.trip.idChofer,
+            idJornada: widget.trip.idJornada,
+            tripId: widget.trip.id,
+            amount: pass.amount,
+            type: 'Peaje',
+            date: pass.passTime,
+            description: 'Peaje: ${pass.peaje.nombre}',
+            status: 'Pendiente',
+            isExento: true,
+            tipoDocumento: ExpenseModel.docComprobantePeaje,
+            peajeFingerprint: fp,
+          );
+          final dup = TripRepository.findDuplicateToll(
+            candidate: probe,
+            existingTolls: existingTolls,
+            sentido: pass.peaje.sentido,
+            isGpsPass: true,
+            alreadyMatchedIds: matchedExistingIds,
+          );
+          if (dup != null) {
+            matchedExistingIds.add(dup.id);
+            final savedPass = DetectedTollPass(
+              id: pass.id,
+              peaje: pass.peaje,
+              passTime: pass.passTime,
+              distanceMeters: pass.distanceMeters,
+              isFromGps: pass.isFromGps,
+              isAlreadySaved: true,
+              isSelected: false,
+              initialAmount: pass.amount,
+            );
+            pass.dispose();
+            reconciled.add(savedPass);
+          } else {
+            reconciled.add(pass);
+          }
+        }
+
         for (final t in _detectedTolls) {
           t.dispose();
         }
-        _detectedTolls = detected;
+        _detectedTolls = reconciled;
       }
     } catch (e) {
       debugPrint('[FinalizarViaje] Error en telemetría o peajes: $e');
@@ -418,7 +485,7 @@ class EndTripDialogState extends ConsumerState<EndTripDialog> {
                           selectedFromCatalog = val;
                           if (val != null) {
                             nameCtrl.text = val.nombre;
-                            final rate = val.tarifaCamionPesado ?? val.tarifaCamionSimple ?? 0.0;
+                            final rate = EndTripDialog.resolveTarifaForVehicle(val, _resolveCurrentVehicle());
                             if (rate > 0) amountCtrl.text = rate.toInt().toString();
                           }
                         });
@@ -483,10 +550,42 @@ class EndTripDialogState extends ConsumerState<EndTripDialog> {
                       createdAt: DateTime.now(),
                     );
 
+                final now = DateTime.now();
+                final probe = ExpenseModel(
+                  id: 'manual-${now.millisecondsSinceEpoch}',
+                  idEmpresa: widget.trip.idEmpresa,
+                  idChofer: widget.trip.idChofer,
+                  idJornada: widget.trip.idJornada,
+                  tripId: widget.trip.id,
+                  amount: amount,
+                  type: 'Peaje',
+                  date: now,
+                  description: 'Peaje: $name',
+                  status: 'Pendiente',
+                  isExento: true,
+                  tipoDocumento: ExpenseModel.docComprobantePeaje,
+                );
+                final dup = TripRepository.findDuplicateToll(
+                  candidate: probe,
+                  existingTolls: _existingTripTolls,
+                  sentido: model.sentido,
+                  isGpsPass: false,
+                );
+                if (dup != null) {
+                  Navigator.pop(ctx);
+                  ScaffoldMessenger.of(context).showSnackBar(
+                    const SnackBar(
+                      content: Text(TollSaveResult.duplicateNotice),
+                      backgroundColor: Colors.amber,
+                    ),
+                  );
+                  return;
+                }
+
                 final newPass = DetectedTollPass(
-                  id: 'manual-${DateTime.now().millisecondsSinceEpoch}',
+                  id: 'manual-${now.millisecondsSinceEpoch}',
                   peaje: model,
-                  passTime: DateTime.now(),
+                  passTime: now,
                   distanceMeters: 0,
                   isFromGps: false,
                   isSelected: true,
@@ -673,16 +772,21 @@ class EndTripDialogState extends ConsumerState<EndTripDialog> {
                                   color: Colors.green.withValues(alpha: 0.2),
                                   borderRadius: BorderRadius.circular(4),
                                 ),
-                                child: const Text('Rendido', style: TextStyle(color: Colors.greenAccent, fontSize: 9.5, fontWeight: FontWeight.bold)),
+                                child: const Text('Ya registrado', style: TextStyle(color: Colors.greenAccent, fontSize: 9.5, fontWeight: FontWeight.bold)),
                               ),
                           ],
                         ),
                         const SizedBox(height: 2),
                         Text(
-                          toll.isFromGps
-                              ? '${toll.peaje.ruta.isNotEmpty ? "${toll.peaje.ruta} • " : ""}🛰️ ${DateFormat('HH:mm').format(toll.passTime)} hrs (~${toll.distanceMeters.toStringAsFixed(0)}m)'
-                              : '${toll.peaje.ruta.isNotEmpty ? "${toll.peaje.ruta} • " : ""}✍️ Agregado manual',
-                          style: const TextStyle(color: Colors.white54, fontSize: 10.5),
+                          toll.isAlreadySaved
+                              ? TollSaveResult.duplicateNotice
+                              : (toll.isFromGps
+                                  ? '${toll.peaje.ruta.isNotEmpty ? "${toll.peaje.ruta} • " : ""}🛰️ ${DateFormat('HH:mm').format(toll.passTime)} hrs (~${toll.distanceMeters.toStringAsFixed(0)}m)'
+                                  : '${toll.peaje.ruta.isNotEmpty ? "${toll.peaje.ruta} • " : ""}✍️ Agregado manual'),
+                          style: TextStyle(
+                            color: toll.isAlreadySaved ? Colors.greenAccent : Colors.white54,
+                            fontSize: 10.5,
+                          ),
                         ),
                       ],
                     ),
@@ -1090,8 +1194,9 @@ class EndTripDialogState extends ConsumerState<EndTripDialog> {
                       vehicleId: widget.trip.vehicleId ?? widget.targetPlate,
                     );
 
-                    // 2. Guardar y conciliar los peajes seleccionados en /gastos
+                    // 2. Guardar y conciliar los peajes seleccionados en /gastos (con deduplicación CNT-036)
                     int savedTollsCount = 0;
+                    int skippedDuplicatesCount = 0;
                     double totalTollsAmount = 0.0;
 
                     for (final toll in _detectedTolls) {
@@ -1099,8 +1204,19 @@ class EndTripDialogState extends ConsumerState<EndTripDialog> {
                       final tollAmount = toll.amount;
                       if (tollAmount <= 0) continue;
 
-                      final bucket10m = toll.passTime.millisecondsSinceEpoch ~/ 600000;
-                      final expenseId = 'EXP-TOLL-${widget.trip.id}-${toll.peaje.id}-$bucket10m';
+                      final bucket20m = toll.passTime.millisecondsSinceEpoch ~/ (20 * 60 * 1000);
+                      final normDir = ExpenseModel.normalizePeajeSentido(toll.peaje.sentido);
+                      final dirSuffix = normDir.isNotEmpty ? '-$normDir' : '';
+                      final expenseId = 'EXP-TOLL-${widget.trip.id}-${toll.peaje.id}$dirSuffix-$bucket20m';
+                      final fingerprint = ExpenseModel.buildPeajeFingerprint(
+                        tripId: widget.trip.id,
+                        idJornada: widget.trip.idJornada,
+                        plazaOrDescription: toll.peaje.nombre,
+                        sentido: toll.peaje.sentido,
+                        passTime: toll.passTime,
+                        amount: tollAmount,
+                        includeTimeBucket: toll.isFromGps,
+                      );
                       final expense = ExpenseModel(
                         id: expenseId,
                         idEmpresa: activeShift?.idEmpresa ?? widget.trip.idEmpresa,
@@ -1116,11 +1232,21 @@ class EndTripDialogState extends ConsumerState<EndTripDialog> {
                         vehicleId: widget.trip.vehicleId ?? widget.targetPlate,
                         isExento: true,
                         tipoDocumento: ExpenseModel.docComprobantePeaje,
+                        peajeFingerprint: fingerprint,
                       );
 
-                      await ref.read(tripRepositoryProvider).addExpense(expense);
-                      savedTollsCount++;
-                      totalTollsAmount += tollAmount;
+                      final tollResult = await ref.read(tripRepositoryProvider).addTollExpenseIfNotDuplicate(
+                            expense: expense,
+                            sentido: toll.peaje.sentido,
+                            isGpsPass: toll.isFromGps,
+                            tripStartDate: widget.trip.startDate,
+                          );
+                      if (tollResult.saved) {
+                        savedTollsCount++;
+                        totalTollsAmount += tollAmount;
+                      } else {
+                        skippedDuplicatesCount++;
+                      }
                     }
 
                     nav.pop();
@@ -1129,10 +1255,13 @@ class EndTripDialogState extends ConsumerState<EndTripDialog> {
                     final tollsMsg = savedTollsCount > 0
                         ? ' • $savedTollsCount peajes conciliados (${currencyFmt.format(totalTollsAmount)})'
                         : '';
+                    final dupMsg = skippedDuplicatesCount > 0
+                        ? ' • $skippedDuplicatesCount peaje(s) ya registrado(s) omitido(s)'
+                        : '';
 
                     messenger.showSnackBar(
                       SnackBar(
-                        content: Text('✓ Viaje cerrado: ${parsedKm.toStringAsFixed(1)} KM$tollsMsg'),
+                        content: Text('✓ Viaje cerrado: ${parsedKm.toStringAsFixed(1)} KM$tollsMsg$dupMsg'),
                         backgroundColor: Colors.green,
                         duration: const Duration(seconds: 4),
                       ),

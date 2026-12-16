@@ -28,10 +28,15 @@ class _DriverEfficiencyMatrixViewState
   Widget build(BuildContext context) {
     final choferesAsync = ref.watch(choferesProvider);
     final selectedMonth = ref.watch(selectedMonthProvider);
-    final trips = ref.watch(monthlyTripsProvider).value ?? const <TripModel>[];
+    final trips = (ref.watch(monthlyTripsProvider).value ?? const <TripModel>[])
+        .where((t) => t.isRealizadoOperativo)
+        .toList();
     final shifts = ref.watch(monthlyShiftsProvider).value ?? const <ShiftModel>[];
     final fuelExpenses = (ref.watch(monthlyExpensesProvider).value ?? const <ExpenseModel>[])
-        .where((e) => e.type.toLowerCase() == 'combustible' && e.isFullTank)
+        .where((e) =>
+            e.type.toLowerCase() == 'combustible' &&
+            e.isFullTank &&
+            e.destinoCombustible?.trim().toUpperCase() != 'AUXILIAR')
         .toList();
     final vehicles = (ref.watch(adminVehiclesProvider).value ?? const <VehicleModel>[])
         .where((v) => v.isTractocamion)

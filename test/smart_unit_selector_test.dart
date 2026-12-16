@@ -73,10 +73,10 @@ void main() {
       final taller = blocked.firstWhere((o) => o.vehicle.patente == 'AABB11');
       expect(taller.blockReason, 'En taller');
       final enRuta = blocked.firstWhere((o) => o.vehicle.patente == 'GGHH77');
-      expect(enRuta.blockReason, 'En ruta con Carlos Soto');
+      expect(enRuta.blockReason, 'En uso por Carlos Soto');
 
-      // Preselección sugiere habitual disponible
-      expect(SmartUnitSelectorLogic.pickDefaultTractor(options)?.patente, 'EEFF55');
+      // Regla B05B: selección 100% manual (nunca auto-asigna tracto por defecto)
+      expect(SmartUnitSelectorLogic.pickDefaultTractor(options), isNull);
     });
 
     test('si unidad habitual está en taller aparece #1 bloqueada y no se preselecciona', () {

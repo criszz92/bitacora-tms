@@ -477,7 +477,7 @@ service cloud.firestore {
 
       allow create: if isActiveUser() &&
         isCreatingForSameEmpresa() &&
-        request.resource.data.keys().size() <= 30 &&
+        request.resource.data.keys().size() <= 35 &&
         ('amount' in request.resource.data) &&
         request.resource.data.amount is number &&
         request.resource.data.amount > 0 &&
@@ -494,11 +494,12 @@ service cloud.firestore {
         validString(request.resource.data, 'type', 100) &&
         validOptionalString(request.resource.data, 'description', 500) &&
         validOptionalString(request.resource.data, 'status', 40) &&
-        validOptionalString(request.resource.data, 'vehicleId', 80);
+        validOptionalString(request.resource.data, 'vehicleId', 80) &&
+        validOptionalString(request.resource.data, 'peajeFingerprint', 160);
 
       allow update: if isCompanyAdmin() &&
         isEmpresaImmutable() &&
-        request.resource.data.keys().size() <= 30 &&
+        request.resource.data.keys().size() <= 35 &&
         ('amount' in request.resource.data) &&
         request.resource.data.amount is number &&
         request.resource.data.amount > 0 &&
@@ -508,7 +509,8 @@ service cloud.firestore {
           request.resource.data.litros == null ||
           (request.resource.data.litros is number && request.resource.data.litros > 0 && request.resource.data.litros <= 2000)
         ) &&
-        validOptionalString(request.resource.data, 'description', 500);
+        validOptionalString(request.resource.data, 'description', 500) &&
+        validOptionalString(request.resource.data, 'peajeFingerprint', 160);
 
       allow delete: if isCompanyAdmin() && isSameEmpresa();
     }
@@ -569,19 +571,20 @@ service cloud.firestore {
 
       allow create: if isCompanyAdmin() &&
         isCreatingForSameEmpresa() &&
-        request.resource.data.keys().size() <= 55 &&
+        request.resource.data.keys().size() <= 65 &&
         validString(request.resource.data, 'patente', 20);
 
       allow update: if (
         isCompanyAdmin() &&
         isEmpresaImmutable() &&
-        request.resource.data.keys().size() <= 55 &&
+        request.resource.data.keys().size() <= 65 &&
         validString(request.resource.data, 'patente', 20)
       ) || (
         // Lista blanca exacta de campos operativos que actualiza la APK al iniciar/cerrar jornada,
-        // cerrar viaje o registrar Full Tank (verificada en trip_repository.dart y expense_form_screen.dart)
+        // cerrar viaje o registrar cargas de combustible (tracto / auxiliar — B05B)
         isActiveUser() &&
         isEmpresaImmutable() &&
+        request.resource.data.keys().size() <= 65 &&
         request.resource.data.diff(resource.data).affectedKeys().hasOnly([
           'currentOdometer',
           'horometroActualAuxiliar',
@@ -591,7 +594,16 @@ service cloud.firestore {
           'ultimoLlenadoHorometroAux',
           'ultimoRendimientoReal',
           'ultimoComputadorAbordoL100km',
-          'factorCorreccionComputador'
+          'factorCorreccionComputador',
+          'tanqueAuxiliarCalibrado',
+          'ultimoLlenadoFechaAuxiliar',
+          'ultimoLlenadoHorometroAuxiliar',
+          'ultimoRendimientoAuxiliarLph',
+          'litrosParcialesAcumulados',
+          'litrosParcialesAuxiliarAcumulados',
+          'ocupadoPorUid',
+          'ocupadoPorNombre',
+          'jornadaActivaId'
         ]) &&
         (
           !('currentOdometer' in request.resource.data) ||
@@ -602,7 +614,41 @@ service cloud.firestore {
           request.resource.data.horometroActualAuxiliar == null ||
           (request.resource.data.horometroActualAuxiliar is number && request.resource.data.horometroActualAuxiliar >= 0 && request.resource.data.horometroActualAuxiliar <= 500000)
         ) &&
-        validOptionalString(request.resource.data, 'ultimoLlenadoFecha', 40)
+        (
+          !('ultimoLlenadoHorometroAuxiliar' in request.resource.data) ||
+          request.resource.data.ultimoLlenadoHorometroAuxiliar == null ||
+          (request.resource.data.ultimoLlenadoHorometroAuxiliar is number && request.resource.data.ultimoLlenadoHorometroAuxiliar >= 0 && request.resource.data.ultimoLlenadoHorometroAuxiliar <= 500000)
+        ) &&
+        (
+          !('tanqueAuxiliarCalibrado' in request.resource.data) ||
+          request.resource.data.tanqueAuxiliarCalibrado is bool
+        ) &&
+        (
+          !('ultimoRendimientoAuxiliarLph' in request.resource.data) ||
+          request.resource.data.ultimoRendimientoAuxiliarLph == null ||
+          (request.resource.data.ultimoRendimientoAuxiliarLph is number && request.resource.data.ultimoRendimientoAuxiliarLph >= 0 && request.resource.data.ultimoRendimientoAuxiliarLph <= 500)
+        ) &&
+        (
+          !('litrosParcialesAcumulados' in request.resource.data) ||
+          request.resource.data.litrosParcialesAcumulados == null ||
+          (request.resource.data.litrosParcialesAcumulados is number && request.resource.data.litrosParcialesAcumulados >= 0 && request.resource.data.litrosParcialesAcumulados <= 10000)
+        ) &&
+        (
+          !('litrosParcialesAuxiliarAcumulados' in request.resource.data) ||
+          request.resource.data.litrosParcialesAuxiliarAcumulados == null ||
+          (request.resource.data.litrosParcialesAuxiliarAcumulados is number && request.resource.data.litrosParcialesAuxiliarAcumulados >= 0 && request.resource.data.litrosParcialesAuxiliarAcumulados <= 5000)
+        ) &&
+        validOptionalString(request.resource.data, 'ultimoLlenadoFecha', 40) &&
+        validOptionalString(request.resource.data, 'ultimoLlenadoFechaAuxiliar', 40) &&
+        validOptionalString(request.resource.data, 'ocupadoPorUid', 128) &&
+        validOptionalString(request.resource.data, 'ocupadoPorNombre', 120) &&
+        validOptionalString(request.resource.data, 'jornadaActivaId', 120) &&
+        (
+          !('ocupadoPorUid' in request.resource.data) ||
+          request.resource.data.ocupadoPorUid == null ||
+          request.resource.data.ocupadoPorUid == request.auth.uid ||
+          request.resource.data.ocupadoPorUid == resource.data.get('ocupadoPorUid', null)
+        )
       );
 
       allow delete: if isCompanyAdmin() && isSameEmpresa();

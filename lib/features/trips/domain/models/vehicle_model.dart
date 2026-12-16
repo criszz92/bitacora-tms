@@ -32,7 +32,16 @@ class VehicleModel {
   final double? capacidadEstanqueAuxiliar;  // Capacidad estanque del generador (ej: 200L)
   final double consumoHoraAuxiliar;         // Litros/Hora esperados (ej: 2.5 L/h)
   final double? horometroActualAuxiliar;    // Horas acumuladas de motor del equipo de frío
-  final double? ultimoLlenadoHorometroAux;  // Horómetro del último Full Tank del auxiliar
+  final double? ultimoLlenadoHorometroAux;  // Alias legacy del horómetro del último Full Tank auxiliar
+  final bool tanqueAuxiliarCalibrado;       // True si el estanque auxiliar fue calibrado (Full Tank independiente)
+  final DateTime? ultimoLlenadoFechaAuxiliar; // Fecha del último Full Tank del estanque auxiliar (independiente del tracto)
+  final double? ultimoLlenadoHorometroAuxiliar; // Horómetro del último Full Tank del auxiliar (`CNT-034`)
+  final double? ultimoRendimientoAuxiliarLph; // Último consumo real medido del auxiliar en L/h (`CNT-033`)
+  final double litrosParcialesAcumulados;   // Acumulador atómico de cargas parciales tracto entre Full Tanks (`CNT-033`)
+  final double litrosParcialesAuxiliarAcumulados; // Acumulador atómico de cargas parciales auxiliar entre Full Tanks (`CNT-033`)
+  final String? ocupadoPorUid;              // UID del conductor con jornada activa en esta unidad (`TODO(B05B)`)
+  final String? ocupadoPorNombre;           // Nombre del conductor ocupando la unidad
+  final String? jornadaActivaId;            // ID de jornada activa vinculada a esta unidad
 
   // Soporte Ralentí & Cuidado de Turbo
   final double consumoRalentiLitrosHora;    // Consumo estimado con motor encendido detenido (default: 2.0 L/h)
@@ -65,6 +74,9 @@ class VehicleModel {
 
   bool get isSemirremolque => tipoUnidad == 'semirremolque';
   bool get isTractocamion => !isSemirremolque;
+  double? get effectiveUltimoLlenadoHorometroAuxiliar =>
+      ultimoLlenadoHorometroAuxiliar ?? ultimoLlenadoHorometroAux;
+  bool get isOcupado => (ocupadoPorUid ?? '').trim().isNotEmpty;
 
   VehicleModel({
     required this.id,
@@ -93,6 +105,15 @@ class VehicleModel {
     this.consumoHoraAuxiliar = 2.5,
     this.horometroActualAuxiliar,
     this.ultimoLlenadoHorometroAux,
+    this.tanqueAuxiliarCalibrado = false,
+    this.ultimoLlenadoFechaAuxiliar,
+    this.ultimoLlenadoHorometroAuxiliar,
+    this.ultimoRendimientoAuxiliarLph,
+    this.litrosParcialesAcumulados = 0.0,
+    this.litrosParcialesAuxiliarAcumulados = 0.0,
+    this.ocupadoPorUid,
+    this.ocupadoPorNombre,
+    this.jornadaActivaId,
     this.consumoRalentiLitrosHora = 2.0,
     this.maxMinutosRalentiAlerta = 20,
     this.costoMantenimientoPorKm,
@@ -140,7 +161,16 @@ class VehicleModel {
       'capacidadEstanqueAuxiliar': capacidadEstanqueAuxiliar,
       'consumoHoraAuxiliar': consumoHoraAuxiliar,
       'horometroActualAuxiliar': horometroActualAuxiliar,
-      'ultimoLlenadoHorometroAux': ultimoLlenadoHorometroAux,
+      'ultimoLlenadoHorometroAux': ultimoLlenadoHorometroAux ?? ultimoLlenadoHorometroAuxiliar,
+      'tanqueAuxiliarCalibrado': tanqueAuxiliarCalibrado,
+      'ultimoLlenadoFechaAuxiliar': ultimoLlenadoFechaAuxiliar?.toIso8601String(),
+      'ultimoLlenadoHorometroAuxiliar': ultimoLlenadoHorometroAuxiliar ?? ultimoLlenadoHorometroAux,
+      'ultimoRendimientoAuxiliarLph': ultimoRendimientoAuxiliarLph,
+      'litrosParcialesAcumulados': litrosParcialesAcumulados,
+      'litrosParcialesAuxiliarAcumulados': litrosParcialesAuxiliarAcumulados,
+      'ocupadoPorUid': ocupadoPorUid,
+      'ocupadoPorNombre': ocupadoPorNombre,
+      'jornadaActivaId': jornadaActivaId,
       'consumoRalentiLitrosHora': consumoRalentiLitrosHora,
       'maxMinutosRalentiAlerta': maxMinutosRalentiAlerta,
       'costoMantenimientoPorKm': costoMantenimientoPorKm,
@@ -164,6 +194,12 @@ class VehicleModel {
   }
 
   factory VehicleModel.fromMap(Map<String, dynamic> map, String documentId) {
+    final legacyUltHoro = (map['ultimoLlenadoHorometroAux'] as num?)?.toDouble();
+    final newUltHoro = (map['ultimoLlenadoHorometroAuxiliar'] as num?)?.toDouble();
+    final rawOcupadoUid = (map['ocupadoPorUid'] as String?)?.trim();
+    final rawOcupadoNombre = (map['ocupadoPorNombre'] as String?)?.trim();
+    final rawJornadaActivaId = (map['jornadaActivaId'] as String?)?.trim();
+
     return VehicleModel(
       id: documentId,
       idEmpresa: map['idEmpresa'] ?? '',
@@ -190,7 +226,16 @@ class VehicleModel {
       capacidadEstanqueAuxiliar: (map['capacidadEstanqueAuxiliar'] as num?)?.toDouble(),
       consumoHoraAuxiliar: (map['consumoHoraAuxiliar'] as num?)?.toDouble() ?? 2.5,
       horometroActualAuxiliar: (map['horometroActualAuxiliar'] as num?)?.toDouble(),
-      ultimoLlenadoHorometroAux: (map['ultimoLlenadoHorometroAux'] as num?)?.toDouble(),
+      ultimoLlenadoHorometroAux: legacyUltHoro ?? newUltHoro,
+      tanqueAuxiliarCalibrado: map['tanqueAuxiliarCalibrado'] as bool? ?? false,
+      ultimoLlenadoFechaAuxiliar: TmsBackbone.parseNullableDate(map['ultimoLlenadoFechaAuxiliar']),
+      ultimoLlenadoHorometroAuxiliar: newUltHoro ?? legacyUltHoro,
+      ultimoRendimientoAuxiliarLph: (map['ultimoRendimientoAuxiliarLph'] as num?)?.toDouble(),
+      litrosParcialesAcumulados: (map['litrosParcialesAcumulados'] as num?)?.toDouble() ?? 0.0,
+      litrosParcialesAuxiliarAcumulados: (map['litrosParcialesAuxiliarAcumulados'] as num?)?.toDouble() ?? 0.0,
+      ocupadoPorUid: (rawOcupadoUid != null && rawOcupadoUid.isNotEmpty) ? rawOcupadoUid : null,
+      ocupadoPorNombre: (rawOcupadoNombre != null && rawOcupadoNombre.isNotEmpty) ? rawOcupadoNombre : null,
+      jornadaActivaId: (rawJornadaActivaId != null && rawJornadaActivaId.isNotEmpty) ? rawJornadaActivaId : null,
       consumoRalentiLitrosHora: (map['consumoRalentiLitrosHora'] as num?)?.toDouble() ?? 2.0,
       maxMinutosRalentiAlerta: (map['maxMinutosRalentiAlerta'] as num?)?.toInt() ?? 20,
       costoMantenimientoPorKm: (map['costoMantenimientoPorKm'] as num?)?.toDouble(),
@@ -250,6 +295,16 @@ class VehicleModel {
     double? consumoHoraAuxiliar,
     double? horometroActualAuxiliar,
     double? ultimoLlenadoHorometroAux,
+    bool? tanqueAuxiliarCalibrado,
+    DateTime? ultimoLlenadoFechaAuxiliar,
+    double? ultimoLlenadoHorometroAuxiliar,
+    double? ultimoRendimientoAuxiliarLph,
+    double? litrosParcialesAcumulados,
+    double? litrosParcialesAuxiliarAcumulados,
+    String? ocupadoPorUid,
+    String? ocupadoPorNombre,
+    String? jornadaActivaId,
+    bool clearOcupacion = false,
     double? consumoRalentiLitrosHora,
     int? maxMinutosRalentiAlerta,
     double? costoMantenimientoPorKm,
@@ -298,7 +353,19 @@ class VehicleModel {
       capacidadEstanqueAuxiliar: capacidadEstanqueAuxiliar ?? this.capacidadEstanqueAuxiliar,
       consumoHoraAuxiliar: consumoHoraAuxiliar ?? this.consumoHoraAuxiliar,
       horometroActualAuxiliar: horometroActualAuxiliar ?? this.horometroActualAuxiliar,
-      ultimoLlenadoHorometroAux: ultimoLlenadoHorometroAux ?? this.ultimoLlenadoHorometroAux,
+      ultimoLlenadoHorometroAux:
+          ultimoLlenadoHorometroAux ?? ultimoLlenadoHorometroAuxiliar ?? this.ultimoLlenadoHorometroAux,
+      tanqueAuxiliarCalibrado: tanqueAuxiliarCalibrado ?? this.tanqueAuxiliarCalibrado,
+      ultimoLlenadoFechaAuxiliar: ultimoLlenadoFechaAuxiliar ?? this.ultimoLlenadoFechaAuxiliar,
+      ultimoLlenadoHorometroAuxiliar:
+          ultimoLlenadoHorometroAuxiliar ?? ultimoLlenadoHorometroAux ?? this.ultimoLlenadoHorometroAuxiliar,
+      ultimoRendimientoAuxiliarLph: ultimoRendimientoAuxiliarLph ?? this.ultimoRendimientoAuxiliarLph,
+      litrosParcialesAcumulados: litrosParcialesAcumulados ?? this.litrosParcialesAcumulados,
+      litrosParcialesAuxiliarAcumulados:
+          litrosParcialesAuxiliarAcumulados ?? this.litrosParcialesAuxiliarAcumulados,
+      ocupadoPorUid: clearOcupacion ? null : (ocupadoPorUid ?? this.ocupadoPorUid),
+      ocupadoPorNombre: clearOcupacion ? null : (ocupadoPorNombre ?? this.ocupadoPorNombre),
+      jornadaActivaId: clearOcupacion ? null : (jornadaActivaId ?? this.jornadaActivaId),
       consumoRalentiLitrosHora: consumoRalentiLitrosHora ?? this.consumoRalentiLitrosHora,
       maxMinutosRalentiAlerta: maxMinutosRalentiAlerta ?? this.maxMinutosRalentiAlerta,
       costoMantenimientoPorKm: costoMantenimientoPorKm ?? this.costoMantenimientoPorKm,

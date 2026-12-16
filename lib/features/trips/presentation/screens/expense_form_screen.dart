@@ -86,6 +86,10 @@ class _ExpenseFormScreenState extends ConsumerState<ExpenseFormScreen> {
   String _regimenCombustible = ExpenseModel.regimenCamion;
   bool _isFullTank = false; // Evento de calibración / llenado a tope
   bool _isExento = true; // Por defecto Peaje es exento (COMPROBANTE_PEAJE)
+  bool _isSubmitting = false; // Candado anti doble-tap (CNT-033)
+  String? _pendingSubmissionId;
+  bool _didPrefillOdometer = false;
+  bool _didPrefillHorometro = false;
 
   final List<String> _expenseTypes = ['Peaje', 'Combustible', 'Mantenimiento / Taller', 'Repuesto / Insumo', 'Seguro', 'Otros'];
 
@@ -115,193 +119,191 @@ class _ExpenseFormScreenState extends ConsumerState<ExpenseFormScreen> {
   }
 
   Future<void> _submit() async {
-    if (_formKey.currentState!.validate()) {
-      final user = ref.read(currentUserProfileProvider).value;
-      final shift = ref.read(activeShiftProvider).value;
+    if (_isSubmitting) return;
+    if (!_formKey.currentState!.validate()) return;
 
-      if (user == null || shift == null) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(
-            content: Text('Error: No hay jornada activa para asociar este gasto.'),
-            backgroundColor: Colors.red,
-          ),
-        );
-        return;
-      }
+    final user = ref.read(currentUserProfileProvider).value;
+    final shift = ref.read(activeShiftProvider).value;
 
-      final amountValue = NumberUtils.parseClpInt(_amountController.text)?.toDouble() ?? 0.0;
-      final litrosValue = _isCombustible ? NumberUtils.parseClDecimal(_litrosController.text) : null;
-      final odoValue = (_isCombustible && _destinoCombustible == 'CAMION')
-          ? NumberUtils.parseClpInt(_odometerController.text)?.toDouble()
-          : null;
-      final horoValue = (_isCombustible && _destinoCombustible == 'AUXILIAR')
-          ? NumberUtils.parseClDecimal(_horometroController.text)
-          : null;
-
-      // Buscar el vehículo motorizado correspondiente y la rampla auxiliar si aplica
-      final allVehicles = ref.read(vehiclesProvider).value ?? [];
-      final motorizedVehicles = allVehicles.where((v) => v.isTractocamion).toList();
-      final matchedVehicle = motorizedVehicles.where((v) => v.patente == shift.patenteCamion).firstOrNull;
-      final activeTrips = ref.read(activeTripsProvider).value ?? [];
-      final activeTrailerPlate = activeTrips.isNotEmpty ? activeTrips.first.patenteRemolque : null;
-      final auxUnit = ExpenseFuelGuardLogic.resolveActiveAuxiliaryUnit(
-        vehicles: allVehicles,
-        activeTractor: matchedVehicle,
-        activeTrailerPlate: activeTrailerPlate,
+    if (user == null || shift == null) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Error: No hay jornada activa para asociar este gasto.'),
+          backgroundColor: Colors.red,
+        ),
       );
-      final isAuxFuel = _isCombustible && _destinoCombustible == 'AUXILIAR' && auxUnit != null;
-      final vehicleDocId = isAuxFuel ? auxUnit.id : (matchedVehicle?.id ?? shift.patenteCamion);
+      return;
+    }
 
-      // Cálculo automático de rendimiento de tramo si es Full Tank
-      double? kmRecorridos;
-      double? rendimientoTramo;
-      double intermediateLiters = 0.0;
-      double? variacionComputadorPct;
-      final computerL100km = _isCombustible
-          ? NumberUtils.parseClDecimal(_onboardComputerController.text)
-          : null;
+    final amountValue = NumberUtils.parseClpInt(_amountController.text)?.toDouble() ?? 0.0;
+    if (amountValue <= 0) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('El monto ingresado debe ser mayor a \$0.'),
+          backgroundColor: Colors.red,
+        ),
+      );
+      return;
+    }
 
-      if (_isCombustible && _isFullTank && matchedVehicle != null) {
-        if (_destinoCombustible == 'CAMION' && odoValue != null && matchedVehicle.ultimoLlenadoKm != null) {
-          kmRecorridos = (odoValue >= matchedVehicle.ultimoLlenadoKm!)
-              ? (odoValue - matchedVehicle.ultimoLlenadoKm!)
-              : null;
+    final allVehicles = ref.read(vehiclesProvider).value ?? [];
+    final motorizedVehicles = allVehicles.where((v) => v.isTractocamion).toList();
+    final matchedVehicle = motorizedVehicles.where((v) => v.patente == shift.patenteCamion).firstOrNull;
+    final activeTrips = ref.read(activeTripsProvider).value ?? [];
+    final activeTrip = activeTrips.isNotEmpty ? activeTrips.first : null;
+    final activeTrailerPlate = activeTrip?.patenteRemolque;
+    final auxUnit = ExpenseFuelGuardLogic.resolveActiveAuxiliaryUnit(
+      vehicles: allVehicles,
+      activeTractor: matchedVehicle,
+      activeTrailerPlate: activeTrailerPlate,
+    );
+    final effectiveDestino = (_destinoCombustible == 'AUXILIAR' && auxUnit != null)
+        ? 'AUXILIAR'
+        : 'CAMION';
+    final isAuxFuel = _isCombustible && effectiveDestino == 'AUXILIAR' && auxUnit != null;
 
-          // Sumar cargas intermedias ocurridas entre el último Full Tank y este Full Tank
-          try {
-            final partialFills = await ref
-                .read(tripRepositoryProvider)
-                .getPartialFuelExpensesSince(
-                  vehicleId: matchedVehicle.id,
-                  driverUid: user.uid,
-                  vehiclePlate: matchedVehicle.patente,
-                  sinceDate: matchedVehicle.ultimoLlenadoFecha,
-                  limit: 30,
-                );
-            for (final exp in partialFills) {
-              intermediateLiters += (exp.litros ?? 0.0);
-            }
-          } catch (_) {
-            // Si falla la consulta puntual (ej. sin conexión), no bloquear el registro del gasto
-          }
+    final litrosValue = _isCombustible ? NumberUtils.parseClDecimal(_litrosController.text) : null;
+    final odoValue = (_isCombustible && effectiveDestino == 'CAMION')
+        ? NumberUtils.parseClpInt(_odometerController.text)?.toDouble()
+        : null;
+    final horoValue = (_isCombustible && effectiveDestino == 'AUXILIAR')
+        ? NumberUtils.parseClDecimal(_horometroController.text)
+        : null;
+    final computerL100km = (_isCombustible && effectiveDestino == 'CAMION')
+        ? NumberUtils.parseClDecimal(_onboardComputerController.text)
+        : null;
 
-          final totalLiters = intermediateLiters + (litrosValue ?? 0.0);
-          if (kmRecorridos != null && totalLiters > 0) {
-            rendimientoTramo = double.parse((kmRecorridos / totalLiters).toStringAsFixed(2));
+    final vehicleDocId = isAuxFuel ? auxUnit.id : (matchedVehicle?.id ?? shift.patenteCamion);
+    final String effectiveTipoDoc = _selectedType == 'Peaje'
+        ? ExpenseModel.docComprobantePeaje
+        : (_selectedTipoDocumento ?? ExpenseModel.defaultTipoDocumentoForCategory(_selectedType));
+    final bool effectiveIsExento = _selectedType == 'Peaje'
+        ? true
+        : ExpenseModel.isExentoForTipoDocumento(effectiveTipoDoc);
+    final String? effectiveRegimen = _isCombustible
+        ? (isAuxFuel
+            ? ExpenseModel.regimenAuxiliarGenset
+            : (_regimenCombustible == ExpenseModel.regimenAuxiliarGenset
+                ? (ExpenseModel.isLightVehicleForIepd(matchedVehicle)
+                    ? ExpenseModel.regimenVehiculoLiviano
+                    : ExpenseModel.regimenCamion)
+                : _regimenCombustible))
+        : null;
 
-            // Comparar con el computador a bordo si el chofer lo ingresó
-            if (computerL100km != null && computerL100km > 0) {
-              final computerKmPorLitro = 100.0 / computerL100km;
-              variacionComputadorPct = double.parse(
-                  (((rendimientoTramo - computerKmPorLitro) / computerKmPorLitro) * 100.0).toStringAsFixed(1));
-            }
-          }
-        }
-      }
+    final double? parsedIepdFactura = (_isCombustible &&
+            effectiveTipoDoc == ExpenseModel.docFacturaAfecta &&
+            _iepdFacturaController.text.trim().isNotEmpty)
+        ? NumberUtils.parseClpInt(_iepdFacturaController.text)?.toDouble() ??
+            NumberUtils.parseClDecimal(_iepdFacturaController.text)
+        : null;
+    final double? parsedCustomIva = (effectiveTipoDoc == ExpenseModel.docFacturaAfecta &&
+            _customIvaController.text.trim().isNotEmpty)
+        ? NumberUtils.parseClpInt(_customIvaController.text)?.toDouble() ??
+            NumberUtils.parseClDecimal(_customIvaController.text)
+        : null;
 
-      final String effectiveTipoDoc = _selectedType == 'Peaje'
-          ? ExpenseModel.docComprobantePeaje
-          : (_selectedTipoDocumento ?? ExpenseModel.defaultTipoDocumentoForCategory(_selectedType));
-      final bool effectiveIsExento = _selectedType == 'Peaje'
-          ? true
-          : ExpenseModel.isExentoForTipoDocumento(effectiveTipoDoc);
+    setState(() {
+      _isSubmitting = true;
+      _pendingSubmissionId ??= 'EXP-${DateTime.now().millisecondsSinceEpoch}';
+    });
 
-      final double? parsedIepdFactura = (_isCombustible &&
-              effectiveTipoDoc == ExpenseModel.docFacturaAfecta &&
-              _iepdFacturaController.text.trim().isNotEmpty)
-          ? NumberUtils.parseClpInt(_iepdFacturaController.text)?.toDouble() ??
-              NumberUtils.parseClDecimal(_iepdFacturaController.text)
-          : null;
-      final double? parsedCustomIva = (effectiveTipoDoc == ExpenseModel.docFacturaAfecta &&
-              _customIvaController.text.trim().isNotEmpty)
-          ? NumberUtils.parseClpInt(_customIvaController.text)?.toDouble() ??
-              NumberUtils.parseClDecimal(_customIvaController.text)
-          : null;
-
+    try {
+      final repo = ref.read(tripRepositoryProvider);
+      final now = DateTime.now();
       final newExpense = ExpenseModel(
-        id: 'EXP-${DateTime.now().millisecondsSinceEpoch}',
+        id: _pendingSubmissionId!,
         idEmpresa: user.idEmpresa,
         idChofer: user.uid,
         idJornada: shift.id,
-        tripId: null,
+        tripId: activeTrip?.id,
         amount: amountValue,
         type: _selectedType,
         litros: litrosValue,
-        date: DateTime.now(),
-        description: _descriptionController.text,
+        date: now,
+        description: _descriptionController.text.trim(),
         status: 'Pendiente',
         vehicleId: vehicleDocId,
-        destinoCombustible: _isCombustible ? _destinoCombustible : null,
+        destinoCombustible: _isCombustible ? effectiveDestino : null,
         isFullTank: _isCombustible ? _isFullTank : false,
         odometerAtFill: odoValue,
         horometroAtFill: horoValue,
-        kmRecorridosTramo: kmRecorridos,
-        rendimientoTramo: rendimientoTramo,
-        litrosCargasIntermedias: intermediateLiters > 0 ? intermediateLiters : null,
         onboardComputerL100km: computerL100km,
-        variacionComputadorPct: variacionComputadorPct,
         isExento: effectiveIsExento,
         tipoDocumento: effectiveTipoDoc,
-        regimenCombustible: _isCombustible ? _regimenCombustible : null,
+        regimenCombustible: effectiveRegimen,
         iepdFactura: parsedIepdFactura,
         customIva: parsedCustomIva,
       );
 
-      await ref.read(tripRepositoryProvider).addExpense(newExpense);
+      String snackMsg = 'Gasto registrado exitosamente';
+      Color snackColor = AppColors.primary;
 
-      // Si fue Full Tank o actualizó odómetro/horómetro, actualizamos el documento correspondiente en 'vehiculos'
-      if (isAuxFuel) {
-        final updatedAux = auxUnit.copyWith(
-          horometroActualAuxiliar: horoValue ?? auxUnit.horometroActualAuxiliar,
-          ultimoLlenadoHorometroAux: (_isFullTank && horoValue != null)
-              ? horoValue
-              : auxUnit.ultimoLlenadoHorometroAux,
-          ultimoLlenadoFecha: _isFullTank ? DateTime.now() : auxUnit.ultimoLlenadoFecha,
-        );
-        try {
-          await ref.read(tripRepositoryProvider).updateVehicle(updatedAux);
-        } catch (_) {}
-      } else if (_isCombustible && matchedVehicle != null) {
-        final updatedVehicle = matchedVehicle.copyWith(
-          currentOdometer: odoValue ?? matchedVehicle.currentOdometer,
-          tanqueCalibrado: _isFullTank ? true : matchedVehicle.tanqueCalibrado,
-          ultimoLlenadoKm: (_isFullTank && _destinoCombustible == 'CAMION' && odoValue != null)
-              ? odoValue
-              : matchedVehicle.ultimoLlenadoKm,
-          ultimoLlenadoFecha: _isFullTank ? DateTime.now() : matchedVehicle.ultimoLlenadoFecha,
-          ultimoRendimientoReal: rendimientoTramo ?? matchedVehicle.ultimoRendimientoReal,
-          ultimoComputadorAbordoL100km: computerL100km ?? matchedVehicle.ultimoComputadorAbordoL100km,
-          factorCorreccionComputador: (computerL100km != null && computerL100km > 0 && rendimientoTramo != null)
-              ? double.parse((rendimientoTramo / (100.0 / computerL100km)).toStringAsFixed(3))
-              : matchedVehicle.factorCorreccionComputador,
-        );
-        try {
-          await ref.read(tripRepositoryProvider).updateVehicle(updatedVehicle);
-        } catch (_) {
-          // Si el chofer no tiene permisos directos sobre flota, el gasto queda registrado
+      if (_isCombustible) {
+        final targetVeh = isAuxFuel ? auxUnit : matchedVehicle;
+        if (targetVeh != null) {
+          final result = await repo.recordFuelExpense(
+            expense: newExpense,
+            targetVehicle: targetVeh,
+          );
+          if (result.rendimientoTramo != null) {
+            if (isAuxFuel) {
+              snackMsg = '¡Full Tank Auxiliar! Consumo real: ${result.rendimientoTramo!.toStringAsFixed(2)} L/h';
+            } else {
+              final l100 = (100.0 / result.rendimientoTramo!).toStringAsFixed(1);
+              snackMsg =
+                  '¡Full Tank! Rendimiento real: ${result.rendimientoTramo!.toStringAsFixed(2)} km/L ($l100 L/100km)';
+              if (result.litrosIntermediosAplicados > 0) {
+                snackMsg += ' (+${result.litrosIntermediosAplicados.toStringAsFixed(0)} L parciales)';
+              }
+              if (result.variacionComputadorPct != null) {
+                final diff = result.variacionComputadorPct!;
+                snackMsg += ' • Dif. tablero: ${diff > 0 ? "+$diff" : "$diff"}%';
+              }
+            }
+          } else if (result.warningMessage != null) {
+            snackMsg = result.warningMessage!;
+            snackColor = Colors.amber;
+          }
+        } else {
+          await repo.addExpense(newExpense);
         }
+      } else if (_selectedType == 'Peaje') {
+        final tollRes = await repo.addTollExpenseIfNotDuplicate(
+          expense: newExpense,
+          isGpsPass: false,
+          tripStartDate: activeTrip?.startDate,
+        );
+        snackMsg = tollRes.message;
+        if (!tollRes.saved) {
+          snackColor = Colors.amber;
+        }
+      } else {
+        await repo.addExpense(newExpense);
       }
 
       if (!mounted) return;
-      String snackMsg = 'Gasto registrado exitosamente';
-      if (rendimientoTramo != null) {
-        final l100 = (100.0 / rendimientoTramo).toStringAsFixed(1);
-        snackMsg = '¡Full Tank! Rendimiento real: $rendimientoTramo km/L ($l100 L/100km)';
-        if (variacionComputadorPct != null) {
-          snackMsg += ' • Dif. tablero: ${variacionComputadorPct > 0 ? "+$variacionComputadorPct" : "$variacionComputadorPct"}%';
-        }
-      }
+      _pendingSubmissionId = null;
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
           content: Text(
             snackMsg,
             style: const TextStyle(color: Colors.black, fontWeight: FontWeight.bold),
           ),
-          backgroundColor: AppColors.primary,
+          backgroundColor: snackColor,
           behavior: SnackBarBehavior.floating,
         ),
       );
       context.pop();
+    } catch (e) {
+      if (!mounted) return;
+      setState(() => _isSubmitting = false);
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('Error al registrar gasto: $e'),
+          backgroundColor: Colors.red,
+          behavior: SnackBarBehavior.floating,
+        ),
+      );
     }
   }
 
@@ -319,13 +321,34 @@ class _ExpenseFormScreenState extends ConsumerState<ExpenseFormScreen> {
       activeTrailerPlate: activeTrailerPlate,
     );
 
+    final effectiveDestino = (auxUnit == null && _destinoCombustible == 'AUXILIAR')
+        ? 'CAMION'
+        : _destinoCombustible;
+    final bool isSelectedTankUncalibrated = effectiveDestino == 'AUXILIAR'
+        ? (auxUnit != null && !auxUnit.tanqueAuxiliarCalibrado)
+        : (matchedVehicle?.tanqueCalibrado == false);
+    final double activeTankMaxLitros = effectiveDestino == 'AUXILIAR'
+        ? (((auxUnit?.capacidadEstanqueAuxiliar ?? 200.0) > 0
+                ? (auxUnit?.capacidadEstanqueAuxiliar ?? 200.0)
+                : 200.0) *
+            1.05)
+        : (((matchedVehicle?.capacidadEstanqueLitros ?? 600.0) > 0
+                ? (matchedVehicle?.capacidadEstanqueLitros ?? 600.0)
+                : 600.0) *
+            1.05);
+
     if (auxUnit == null && _destinoCombustible == 'AUXILIAR') {
-      _destinoCombustible = 'CAMION';
-      if (_regimenCombustible == ExpenseModel.regimenAuxiliarGenset) {
-        _regimenCombustible = ExpenseModel.isLightVehicleForIepd(matchedVehicle)
-            ? ExpenseModel.regimenVehiculoLiviano
-            : ExpenseModel.regimenCamion;
-      }
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted || _destinoCombustible != 'AUXILIAR') return;
+        setState(() {
+          _destinoCombustible = 'CAMION';
+          if (_regimenCombustible == ExpenseModel.regimenAuxiliarGenset) {
+            _regimenCombustible = ExpenseModel.isLightVehicleForIepd(matchedVehicle)
+                ? ExpenseModel.regimenVehiculoLiviano
+                : ExpenseModel.regimenCamion;
+          }
+        });
+      });
     }
 
     // Doble candado Fail-Closed: bloquear gastos operativos si la jornada está cerrada
@@ -390,15 +413,31 @@ class _ExpenseFormScreenState extends ConsumerState<ExpenseFormScreen> {
       );
     }
 
-    // Precargar odómetro y horómetro sugeridos
-    if (_odometerController.text.isEmpty && matchedVehicle != null && matchedVehicle.currentOdometer > 0) {
-      _odometerController.text = matchedVehicle.currentOdometer.toStringAsFixed(0);
+    // Precargar odómetro y horómetro sugeridos fuera del frame de build (solo una vez)
+    if (!_didPrefillOdometer &&
+        _odometerController.text.isEmpty &&
+        matchedVehicle != null &&
+        matchedVehicle.currentOdometer > 0) {
+      _didPrefillOdometer = true;
+      final initOdo = matchedVehicle.currentOdometer.toStringAsFixed(0);
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted && _odometerController.text.isEmpty) {
+          _odometerController.text = initOdo;
+        }
+      });
     }
-    if (_horometroController.text.isEmpty &&
+    if (!_didPrefillHorometro &&
+        _horometroController.text.isEmpty &&
         auxUnit != null &&
         auxUnit.horometroActualAuxiliar != null &&
         auxUnit.horometroActualAuxiliar! > 0) {
-      _horometroController.text = auxUnit.horometroActualAuxiliar!.toStringAsFixed(1);
+      _didPrefillHorometro = true;
+      final initHoro = auxUnit.horometroActualAuxiliar!.toStringAsFixed(1);
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted && _horometroController.text.isEmpty) {
+          _horometroController.text = initHoro;
+        }
+      });
     }
 
     return Scaffold(
@@ -704,16 +743,24 @@ class _ExpenseFormScreenState extends ConsumerState<ExpenseFormScreen> {
                             crossAxisAlignment: CrossAxisAlignment.start,
                             children: [
                               Text(
-                                matchedVehicle?.tanqueCalibrado == false
-                                    ? '⭐ Calibración Inicial (Lleno a Tope)'
-                                    : 'Estanque Lleno (Full Tank)',
+                                isSelectedTankUncalibrated
+                                    ? (effectiveDestino == 'AUXILIAR'
+                                        ? '⭐ Calibración Inicial Auxiliar (Full Tank)'
+                                        : '⭐ Calibración Inicial (Lleno a Tope)')
+                                    : (effectiveDestino == 'AUXILIAR'
+                                        ? 'Estanque Auxiliar Lleno (Full Tank)'
+                                        : 'Estanque Lleno (Full Tank)'),
                                 style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 15),
                               ),
                               const SizedBox(height: 2),
                               Text(
-                                matchedVehicle?.tanqueCalibrado == false
-                                    ? 'Obligatorio para calibrar el estanque digital al 100%'
-                                    : 'Calcula rendimiento real y calibra el estanque al 100%',
+                                isSelectedTankUncalibrated
+                                    ? (effectiveDestino == 'AUXILIAR'
+                                        ? 'Obligatorio para calibrar el estanque auxiliar (Genset/Frío) al 100%'
+                                        : 'Obligatorio para calibrar el estanque digital al 100%')
+                                    : (effectiveDestino == 'AUXILIAR'
+                                        ? 'Calcula consumo real (L/h) y calibra el estanque auxiliar al 100%'
+                                        : 'Calcula rendimiento real (km/L) y calibra el estanque al 100%'),
                                 style: const TextStyle(fontSize: 12, color: Colors.grey),
                               ),
                             ],
@@ -757,11 +804,12 @@ class _ExpenseFormScreenState extends ConsumerState<ExpenseFormScreen> {
                     ),
                   ),
                   validator: (value) {
-                    if (value == null || value.isEmpty) {
+                    if (value == null || value.trim().isEmpty) {
                       return 'Por favor ingrese un monto';
                     }
-                    if (NumberUtils.parseClpInt(value) == null) {
-                      return 'Monto inválido';
+                    final parsed = NumberUtils.parseClpInt(value);
+                    if (parsed == null || parsed <= 0) {
+                      return 'El monto debe ser mayor a \$0';
                     }
                     return null;
                   },
@@ -796,11 +844,17 @@ class _ExpenseFormScreenState extends ConsumerState<ExpenseFormScreen> {
                       ),
                     ),
                     validator: (value) {
-                      if (_isCombustible && (value == null || value.isEmpty)) {
+                      if (_isCombustible && (value == null || value.trim().isEmpty)) {
                         return 'Ingrese litros';
                       }
-                      if (value != null && value.isNotEmpty && NumberUtils.parseClDecimal(value) == null) {
-                        return 'Formato inválido';
+                      if (value != null && value.trim().isNotEmpty) {
+                        final parsed = NumberUtils.parseClDecimal(value);
+                        if (parsed == null || parsed <= 0) {
+                          return 'Los litros deben ser mayores a 0';
+                        }
+                        if (parsed > activeTankMaxLitros) {
+                          return 'Supera capacidad máx. (${activeTankMaxLitros.toStringAsFixed(0)} L)';
+                        }
                       }
                       return null;
                     },
@@ -832,8 +886,14 @@ class _ExpenseFormScreenState extends ConsumerState<ExpenseFormScreen> {
                         ),
                       ),
                       validator: (value) {
-                        if (_isCombustible && _destinoCombustible == 'CAMION' && (value == null || value.isEmpty)) {
-                          return 'Ingrese el kilometraje del tablero';
+                        if (_isCombustible && effectiveDestino == 'CAMION') {
+                          if (value == null || value.trim().isEmpty) {
+                            return 'Ingrese el kilometraje del tablero';
+                          }
+                          final parsed = NumberUtils.parseClpInt(value);
+                          if (parsed == null || parsed < 0) {
+                            return 'Kilometraje inválido';
+                          }
                         }
                         return null;
                       },
@@ -923,8 +983,14 @@ class _ExpenseFormScreenState extends ConsumerState<ExpenseFormScreen> {
                         ),
                       ),
                       validator: (value) {
-                        if (_isCombustible && _destinoCombustible == 'AUXILIAR' && (value == null || value.isEmpty)) {
-                          return 'Ingrese las horas del horómetro';
+                        if (_isCombustible && effectiveDestino == 'AUXILIAR') {
+                          if (value == null || value.trim().isEmpty) {
+                            return 'Ingrese las horas del horómetro';
+                          }
+                          final parsed = NumberUtils.parseClDecimal(value);
+                          if (parsed == null || parsed < 0) {
+                            return 'Horómetro inválido';
+                          }
                         }
                         return null;
                       },
@@ -1041,16 +1107,23 @@ class _ExpenseFormScreenState extends ConsumerState<ExpenseFormScreen> {
                       width: double.infinity,
                       height: 60,
                       child: ElevatedButton(
-                        onPressed: _submit,
+                        onPressed: _isSubmitting ? null : _submit,
                         style: ElevatedButton.styleFrom(
                           backgroundColor: AppColors.primary,
                           foregroundColor: Colors.black,
+                          disabledBackgroundColor: AppColors.primary.withValues(alpha: 0.45),
                           shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
                         ),
-                        child: const Text(
-                          'GUARDAR GASTO',
-                          style: TextStyle(fontSize: 17, fontWeight: FontWeight.w900, letterSpacing: 1.2),
-                        ),
+                        child: _isSubmitting
+                            ? const SizedBox(
+                                width: 22,
+                                height: 22,
+                                child: CircularProgressIndicator(strokeWidth: 2.5, color: Colors.black),
+                              )
+                            : const Text(
+                                'GUARDAR GASTO',
+                                style: TextStyle(fontSize: 17, fontWeight: FontWeight.w900, letterSpacing: 1.2),
+                              ),
                       ),
                     ),
                   ),
