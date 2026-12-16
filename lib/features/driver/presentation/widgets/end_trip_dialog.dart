@@ -11,6 +11,7 @@ import '../../../admin/domain/models/infraestructura_vial_model.dart';
 import '../../../admin/domain/services/modogps_service.dart';
 import '../../../trips/domain/models/expense_model.dart';
 import '../../../trips/domain/models/trip_model.dart';
+import '../../../trips/domain/services/container_validator.dart';
 import '../../../trips/domain/services/distance_service.dart';
 import '../../../trips/presentation/providers/trip_provider.dart';
 
@@ -983,6 +984,7 @@ class EndTripDialogState extends ConsumerState<EndTripDialog> {
                 TextFormField(
                   controller: _containerCtrl,
                   textCapitalization: TextCapitalization.characters,
+                  autovalidateMode: AutovalidateMode.onUserInteraction,
                   style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold),
                   decoration: InputDecoration(
                     labelText: 'Nº Contenedor Asignado (opcional)',
@@ -994,6 +996,7 @@ class EndTripDialogState extends ConsumerState<EndTripDialog> {
                     fillColor: Colors.black26,
                     border: OutlineInputBorder(borderRadius: BorderRadius.circular(10), borderSide: BorderSide.none),
                   ),
+                  validator: (val) => ContainerValidator.validate(val),
                 ),
                 const SizedBox(height: 14),
               ],

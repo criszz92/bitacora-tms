@@ -30,7 +30,8 @@ void main() {
       expect(res.totalEjes, 6);
       expect(res.pbvMaxTon, 45.0);
       expect(res.taraConjuntoTon, closeTo(15.2, 0.01));
-      expect(res.cargaUtilLegalTon, closeTo(29.8, 0.01));
+      // CNT-029: descuenta margen operacional de combustible (0.5 t) además de la tara vehicular
+      expect(res.cargaUtilLegalTon, closeTo(29.3, 0.01));
       expect(res.tieneSobrepeso, isFalse);
     });
 
@@ -70,7 +71,10 @@ void main() {
         idEmpresa: 'emp_test',
         patente: 'RAMP51',
         tipoUnidad: 'semirremolque',
-        especificacionesTecnicas: const {'configuracionEjesMop': 'RD_2RD'},
+        especificacionesTecnicas: const {
+          'configuracionEjesMop': 'RD_2RD',
+          'separacionEjesMayor240m': true,
+        },
       );
 
       final res = MopComplianceService.evaluate(tracto: tracto, rampla: rampla);
@@ -98,8 +102,9 @@ void main() {
 
       final res = MopComplianceService.evaluate(tracto: tracto, rampla: rampla, pesoCargaTon: 31.5);
       expect(res.tieneSobrepeso, isTrue);
-      expect(res.excesoPesoTon, closeTo(2.5, 0.01));
-      expect(res.advertenciasSobrepeso.first, contains('2.5 t'));
+      // 16.0 t tara + 0.5 t combustible + 31.5 t carga = 48.0 t -> +3.0 t exceso (CNT-029)
+      expect(res.excesoPesoTon, closeTo(3.0, 0.01));
+      expect(res.advertenciasSobrepeso.first, contains('3.0 t'));
     });
 
     test('5) Alerta preventiva cuando tracto/rampla no cumplen requisitos del tramo contratado', () {
