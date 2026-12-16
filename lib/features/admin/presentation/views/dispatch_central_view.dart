@@ -21,6 +21,7 @@ import '../../../trips/domain/models/trip_milestone.dart';
 import '../../../trips/domain/models/trip_model.dart';
 import '../../../trips/domain/models/vehicle_model.dart';
 import '../../../trips/domain/models/vehicle_spec_catalog.dart';
+import '../../../trips/domain/services/container_validator.dart';
 import '../../../trips/domain/services/mop_compliance_service.dart';
 import '../../../trips/presentation/widgets/axle_schematic_widget.dart';
 import '../../../trips/presentation/providers/trip_provider.dart';
@@ -471,6 +472,9 @@ class _DispatchCentralViewState extends ConsumerState<DispatchCentralView> {
   String? _selectedTractorPlate;
   String? _selectedTrailerPlate;
   double? _tramoComisionFija;
+  String _pesoTipo = MopComplianceService.pesoTipoNeto; // 'neto' | 'vgm' (CNT-029)
+  String? _tipoContenedor; // Ej: "40' Reefer", "20' Dry" (CNT-029)
+  bool _incluyeGenset = false;
 
   final _originCtrl = TextEditingController();
   final _clientPlantaCtrl = TextEditingController();
@@ -515,7 +519,10 @@ class _DispatchCentralViewState extends ConsumerState<DispatchCentralView> {
   String _draftUid = '';
   DispatchDraftNotifier? _draftNotifier;
   final _clp = NumberFormat('#,##0', 'es_CL');
-  static final RegExp _iso6346Regex = RegExp(r'^[A-Z]{4}\d{7}$');
+
+  void _syncAvailabilityMonth(DateTime refDate) {
+    ref.read(dispatchAvailabilityMonthProvider.notifier).setMonth(refDate);
+  }
 
   @override
   void initState() {
@@ -638,6 +645,7 @@ class _DispatchCentralViewState extends ConsumerState<DispatchCentralView> {
           if (parsed != null) {
             _fechaProgramada = parsed;
             _hasCustomDate = true;
+            _syncAvailabilityMonth(parsed);
           }
         }
         if (draft.precioDiesel != null && draft.precioDiesel!.trim().isNotEmpty) {
@@ -1144,6 +1152,9 @@ class _DispatchCentralViewState extends ConsumerState<DispatchCentralView> {
         _selectedTractorPlate = null;
         _selectedTrailerPlate = null;
         _tramoComisionFija = null;
+        _pesoTipo = MopComplianceService.pesoTipoNeto;
+        _tipoContenedor = null;
+        _incluyeGenset = false;
         _originCtrl.clear();
         _clientPlantaCtrl.clear();
         _destinationCtrl.clear();
@@ -1177,6 +1188,7 @@ class _DispatchCentralViewState extends ConsumerState<DispatchCentralView> {
         }
         _paradaCtrls.clear();
         _fechaProgramada = DateTime.now();
+        _syncAvailabilityMonth(_fechaProgramada);
         _formVersion++;
       });
     } finally {
@@ -1292,11 +1304,17 @@ class _DispatchCentralViewState extends ConsumerState<DispatchCentralView> {
   bool _canDispatch({
     required DriverAvailabilityStatus? selectedDriverStatus,
     required FleetUnitStatus? selectedUnitStatus,
+    MopCombinationResult? mopResult,
+    double? pesoCarga,
   }) {
     if (_isSubmitting) return false;
     if (_clientPlantaCtrl.text.trim().isEmpty || _destinationCtrl.text.trim().isEmpty) return false;
     if (_selectedDriverId == null || _selectedTractorPlate == null) return false;
-    if (selectedDriverStatus == null || selectedDriverStatus.bloqueado) return false;
+    if (selectedDriverStatus == null ||
+        selectedDriverStatus.bloqueado ||
+        !DispatchAvailabilityService.isDriverLaborallyActive(selectedDriverStatus.driver)) {
+      return false;
+    }
     if (selectedUnitStatus == null || selectedUnitStatus.isBlocked) return false;
 
     final isFuture = _fechaProgramada.isAfter(DateTime.now().add(const Duration(minutes: 15)));
@@ -1305,12 +1323,24 @@ class _DispatchCentralViewState extends ConsumerState<DispatchCentralView> {
     final tarifa = NumberUtils.parseClpInt(_tarifaCtrl.text)?.toDouble() ?? 0.0;
     if (tarifa <= 0) return false;
 
+    // CNT-032: Validación ISO 6346 estricta (U/J/Z/R + dígito verificador)
+    final rawContainer = _containerCtrl.text.trim();
     if (_tipoOperacion == 'importacion') {
-      final cont = _containerCtrl.text.trim().toUpperCase();
-      if (!_iso6346Regex.hasMatch(cont) || _guideCtrl.text.trim().isEmpty) return false;
+      if (ContainerValidator.validateRequired(rawContainer) != null || _guideCtrl.text.trim().isEmpty) {
+        return false;
+      }
     } else if (_tipoOperacion == 'carga_general') {
       if (_guideCtrl.text.trim().isEmpty) return false;
+      if (rawContainer.isNotEmpty && ContainerValidator.validate(rawContainer) != null) return false;
+    } else if (rawContainer.isNotEmpty && ContainerValidator.validate(rawContainer) != null) {
+      return false;
     }
+
+    // CNT-029 / CNT-030: Impedir aprobar peso a ciegas si la ficha MOP está incompleta
+    if (pesoCarga != null && pesoCarga > 0 && mopResult != null && mopResult.tieneFichaIncompleta) {
+      return false;
+    }
+
     return true;
   }
 
@@ -1357,7 +1387,11 @@ class _DispatchCentralViewState extends ConsumerState<DispatchCentralView> {
         _pesoCargaCtrl.text = (draft.pesoCargaTon != null && draft.pesoCargaTon! > 0)
             ? draft.pesoCargaTon!.toStringAsFixed(1)
             : '';
+        _pesoTipo = MopComplianceService.normalizePesoTipo(draft.pesoTipo);
+        _tipoContenedor = draft.tipoContenedor;
+        _incluyeGenset = draft.incluyeGenset ?? MopComplianceService.isReeferContainer(draft.tipoContenedor);
         _fechaProgramada = draft.fechaProgramada ?? draft.startDate;
+        _syncAvailabilityMonth(_fechaProgramada);
         _hasCustomDate = true;
 
         for (final c in _paradaCtrls) {
@@ -1399,17 +1433,25 @@ class _DispatchCentralViewState extends ConsumerState<DispatchCentralView> {
     if (fare <= 0) missing.add('Tarifa > \$0');
 
     final tipo = draft.tipoOperacion;
+    final rawDraftCont = (draft.containerNumber ?? '').trim();
     if (tipo == 'importacion') {
-      final cont = (draft.containerNumber ?? '').trim().toUpperCase();
-      if (!_iso6346Regex.hasMatch(cont)) missing.add('Contenedor ISO 6346');
+      if (ContainerValidator.validateRequired(rawDraftCont) != null) {
+        missing.add('Contenedor ISO 6346 válido');
+      }
       if ((draft.guideNumber ?? '').trim().isEmpty) missing.add('N° Guía');
-    } else if (tipo == 'carga_general') {
-      if ((draft.guideNumber ?? '').trim().isEmpty) missing.add('N° Guía');
+    } else {
+      if (rawDraftCont.isNotEmpty && ContainerValidator.validate(rawDraftCont) != null) {
+        missing.add('Contenedor ISO 6346 válido');
+      }
+      if (tipo == 'carga_general' && (draft.guideNumber ?? '').trim().isEmpty) {
+        missing.add('N° Guía');
+      }
     }
 
     final drvStatus = driverStatuses.where((d) => d.driver.uid == draft.idChofer).firstOrNull;
-    if (drvStatus != null && drvStatus.bloqueado) {
-      missing.add('Conductor bloqueado/ausente');
+    if (drvStatus != null &&
+        (drvStatus.bloqueado || !DispatchAvailabilityService.isDriverLaborallyActive(drvStatus.driver))) {
+      missing.add('Conductor bloqueado/inactivo');
     }
     final unitStatus = fleetStatuses.where((f) => f.vehicle.patente == draft.vehicleId).firstOrNull;
     if (unitStatus != null && unitStatus.isBlocked) {
@@ -1528,12 +1570,29 @@ class _DispatchCentralViewState extends ConsumerState<DispatchCentralView> {
   }) async {
     setState(() => _isSubmitting = true);
     try {
+      // CNT-032: Validar ISO 6346 si el campo contenedor fue informado
+      final rawCont = _containerCtrl.text.trim();
+      if (rawCont.isNotEmpty) {
+        final isoErr = ContainerValidator.validate(rawCont);
+        if (isoErr != null) {
+          throw ArgumentError('Contenedor ISO 6346 inválido: $isoErr');
+        }
+      }
+      // CNT-017: Bloqueo incondicional por estado laboral != 'activo' al despachar
+      if (!asDraft && driver != null && !DispatchAvailabilityService.isDriverLaborallyActive(driver)) {
+        throw StateError(
+          'No se puede despachar a ${driver.nombre}: ${DispatchAvailabilityService.describeLaboralBlock(driver)}.',
+        );
+      }
+
       final tarifa = NumberUtils.parseClpInt(_tarifaCtrl.text)?.toDouble() ?? 0.0;
       final preview = _computeCommissionPreview(tarifa: tarifa, config: config, driver: driver);
       final paradas = _paradaCtrls.map((c) => c.text.trim()).where((s) => s.isNotEmpty).toList();
       final isUpdatingDraft = _editingDraftTripId != null && _editingDraftTripId!.isNotEmpty;
       final docId = isUpdatingDraft ? _editingDraftTripId! : const Uuid().v4();
       final cleanDriverId = (_selectedDriverId ?? '').trim();
+      final parsedPeso = NumberUtils.parseClDecimal(_pesoCargaCtrl.text);
+      final bool isContainerOp = _tipoOperacion != 'carga_general';
 
       final trip = TripModel(
         id: docId,
@@ -1546,7 +1605,7 @@ class _DispatchCentralViewState extends ConsumerState<DispatchCentralView> {
         status: asDraft ? 'Borrador' : 'Programado',
         startDate: _fechaProgramada,
         cargoType: _tipoOperacion == 'carga_general' ? 'suelta' : 'completo',
-        containerNumber: _containerCtrl.text.trim().isNotEmpty ? _containerCtrl.text.trim().toUpperCase() : null,
+        containerNumber: rawCont.isNotEmpty ? ContainerValidator.clean(rawCont) : null,
         guideNumber: _guideCtrl.text.trim().isNotEmpty ? _guideCtrl.text.trim() : null,
         client: _clientPlantaCtrl.text.trim(),
         mandante: client?.razonSocial ?? _clientPlantaCtrl.text.trim(),
@@ -1567,7 +1626,10 @@ class _DispatchCentralViewState extends ConsumerState<DispatchCentralView> {
         comisionPorcentajeAplicado: preview.porcentaje,
         comisionMontoCalculado: preview.monto,
         participantesUids: cleanDriverId.isNotEmpty ? <String>[cleanDriverId] : const <String>[],
-        pesoCargaTon: NumberUtils.parseClDecimal(_pesoCargaCtrl.text),
+        pesoCargaTon: parsedPeso,
+        pesoTipo: parsedPeso != null && parsedPeso > 0 ? _pesoTipo : null,
+        tipoContenedor: isContainerOp ? _tipoContenedor : null,
+        incluyeGenset: isContainerOp && _incluyeGenset ? true : null,
       );
 
       final payload = trip.toMap();
@@ -2054,7 +2116,9 @@ class _DispatchCentralViewState extends ConsumerState<DispatchCentralView> {
             ),
             const SizedBox(height: 4),
             Text(
-              'Mes: ${st.horasMes.toStringAsFixed(0)}h · Cont.: ${st.diasContinuos}d'
+              'Cond.: ${st.horasConduccionMes.toStringAsFixed(0)}h'
+              '${st.horasEsperaMes > 0 ? ' · Esp.: ${st.horasEsperaMes.toStringAsFixed(0)}h' : ''}'
+              ' · Cont.: ${st.diasContinuos}d'
               '${st.driver.patenteAsignada != null ? ' · ${st.driver.patenteAsignada}' : ''}',
               style: TextStyle(color: context.palette.textSecondary, fontSize: 11),
             ),
@@ -2102,9 +2166,30 @@ class _DispatchCentralViewState extends ConsumerState<DispatchCentralView> {
       config: config,
       driver: selectedDriverStatus?.driver,
     );
+    final selectedTrailerForMop = trailers.where((r) => r.patente == _selectedTrailerPlate).firstOrNull;
+    final selectedTramoForMop = selectedClient?.tramosContratados
+        .where((t) => t.id == _selectedTramoId)
+        .firstOrNull;
+    final pesoCargaForMop = NumberUtils.parseClDecimal(_pesoCargaCtrl.text);
+    final isContainerOp = _tipoOperacion != 'carga_general';
+    final effectiveTipoContenedor = isContainerOp ? _tipoContenedor : null;
+    final effectiveIncluyeGenset = isContainerOp ? _incluyeGenset : false;
+    final mopEvaluation = selectedUnitStatus != null
+        ? MopComplianceService.evaluate(
+            tracto: selectedUnitStatus.vehicle,
+            rampla: selectedTrailerForMop,
+            pesoCargaTon: pesoCargaForMop,
+            pesoTipo: _pesoTipo,
+            tipoContenedor: effectiveTipoContenedor,
+            incluyeGenset: effectiveIncluyeGenset,
+            tramo: selectedTramoForMop,
+          )
+        : null;
     final canDispatch = _canDispatch(
       selectedDriverStatus: selectedDriverStatus,
       selectedUnitStatus: selectedUnitStatus,
+      mopResult: mopEvaluation,
+      pesoCarga: pesoCargaForMop,
     );
 
     final draftState = ref.watch(dispatchDraftProvider);
@@ -2350,24 +2435,124 @@ class _DispatchCentralViewState extends ConsumerState<DispatchCentralView> {
 
           // Contenedor / Guía / Tarifa
           const SizedBox(height: 8),
+          Builder(
+            builder: (context) {
+              final rawCont = _containerCtrl.text.trim();
+              final contErr = rawCont.isNotEmpty ? ContainerValidator.validate(rawCont) : null;
+              final contHelper = (rawCont.isNotEmpty && contErr == null)
+                  ? '✓ ISO 6346: ${ContainerValidator.format(rawCont)}'
+                  : null;
+              return AdminResponsiveFormRow(
+                children: [
+                  if (_tipoOperacion == 'importacion')
+                    TextField(
+                      controller: _containerCtrl,
+                      textCapitalization: TextCapitalization.characters,
+                      style: TextStyle(color: context.palette.textPrimary, fontSize: 13),
+                      decoration: _deco(context, 'Contenedor ISO 6346 *', hint: 'MSMU3836691').copyWith(
+                        errorText: contErr,
+                        helperText: contHelper,
+                        helperStyle: const TextStyle(color: Color(0xFF059669), fontSize: 10.5),
+                      ),
+                      onChanged: (_) => setState(() {}),
+                    ),
+                  if (_tipoOperacion != 'exportacion')
+                    _txt(
+                      context,
+                      _guideCtrl,
+                      _tipoOperacion == 'importacion' ? 'N° Guía *' : 'N° Guía / Documento *',
+                    ),
+                  _txt(context, _tarifaCtrl, 'Tarifa Flete (\$) *', isNumber: true),
+                  _txt(
+                    context,
+                    _pesoCargaCtrl,
+                    _pesoTipo == MopComplianceService.pesoTipoVgm ? 'Peso VGM (Ton)' : 'Peso Neto Carga (Ton)',
+                    isNumber: true,
+                  ),
+                ],
+              );
+            },
+          ),
+          const SizedBox(height: 10),
+          // Parámetros MOP D.S. 158: Peso Neto vs VGM, Tipo de Contenedor y Genset (`CNT-029`)
           AdminResponsiveFormRow(
             children: [
-              if (_tipoOperacion == 'importacion')
-                _txt(
-                  context,
-                  _containerCtrl,
-                  'Contenedor ISO 6346 *',
-                  hint: 'ABCD1234567',
-                  uppercase: true,
+              DropdownButtonFormField<String>(
+                key: ValueKey('peso_tipo_dd_$_formVersion'),
+                isExpanded: true,
+                initialValue: _pesoTipo,
+                dropdownColor: cardBg,
+                style: TextStyle(color: titleColor, fontSize: 12.5),
+                decoration: _deco(context, 'Modalidad de Peso (MOP)'),
+                items: const [
+                  DropdownMenuItem(
+                    value: MopComplianceService.pesoTipoNeto,
+                    child: Text('Peso Neto (carga · suma tara cont.)', overflow: TextOverflow.ellipsis),
+                  ),
+                  DropdownMenuItem(
+                    value: MopComplianceService.pesoTipoVgm,
+                    child: Text('VGM (carga + tara cont. ya incluida)', overflow: TextOverflow.ellipsis),
+                  ),
+                ],
+                onChanged: (v) {
+                  if (v != null) setState(() => _pesoTipo = v);
+                },
+              ),
+              if (_tipoOperacion != 'carga_general')
+                DropdownButtonFormField<String?>(
+                  key: ValueKey('tipo_cont_dd_$_formVersion'),
+                  isExpanded: true,
+                  initialValue: VehicleSpecCatalog.tarasContenedorTon.containsKey(_tipoContenedor)
+                      ? _tipoContenedor
+                      : null,
+                  dropdownColor: cardBg,
+                  style: TextStyle(color: titleColor, fontSize: 12.5),
+                  decoration: _deco(context, 'Tipo Contenedor (Tara MOP)'),
+                  items: [
+                    const DropdownMenuItem<String?>(
+                      value: null,
+                      child: Text('Sin contenedor / manual', overflow: TextOverflow.ellipsis),
+                    ),
+                    ...VehicleSpecCatalog.tarasContenedorTon.entries.map(
+                      (e) => DropdownMenuItem<String?>(
+                        value: e.key,
+                        child: Text(
+                          '${e.key} (tara ${e.value.toStringAsFixed(1)} t)',
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                      ),
+                    ),
+                  ],
+                  onChanged: (v) => setState(() {
+                    _tipoContenedor = v;
+                    if (v != null) {
+                      _incluyeGenset = MopComplianceService.isReeferContainer(v);
+                    } else {
+                      _incluyeGenset = false;
+                    }
+                  }),
                 ),
-              if (_tipoOperacion != 'exportacion')
-                _txt(
-                  context,
-                  _guideCtrl,
-                  _tipoOperacion == 'importacion' ? 'N° Guía *' : 'N° Guía / Documento *',
+              if (_tipoOperacion != 'carga_general')
+                Align(
+                  alignment: Alignment.centerLeft,
+                  child: FilterChip(
+                    label: Text(
+                      'Con Genset (+${MopComplianceService.defaultGensetTareTon.toStringAsFixed(1)} t)',
+                      style: TextStyle(
+                        fontSize: 11.5,
+                        fontWeight: FontWeight.w600,
+                        color: _incluyeGenset ? const Color(0xFFD97706) : context.palette.textSecondary,
+                      ),
+                    ),
+                    selected: _incluyeGenset,
+                    selectedColor: context.palette.accentSoft,
+                    backgroundColor: context.palette.bgSurfaceElevated,
+                    side: BorderSide(
+                      color: _incluyeGenset ? const Color(0xFFD97706) : context.palette.borderSubtle,
+                    ),
+                    onSelected: (v) => setState(() => _incluyeGenset = v),
+                  ),
                 ),
-              _txt(context, _tarifaCtrl, 'Tarifa Flete (\$) *', isNumber: true),
-              _txt(context, _pesoCargaCtrl, 'Peso Est. Carga (Ton)', isNumber: true),
             ],
           ),
 
@@ -2394,6 +2579,7 @@ class _DispatchCentralViewState extends ConsumerState<DispatchCentralView> {
                       setState(() {
                         _fechaProgramada = DateTime(date.year, date.month, date.day, time.hour, time.minute);
                         _hasCustomDate = true;
+                        _syncAvailabilityMonth(_fechaProgramada);
                       });
                       _syncDraftToProvider();
                     }
@@ -2594,25 +2780,13 @@ class _DispatchCentralViewState extends ConsumerState<DispatchCentralView> {
           ),
           Builder(
             builder: (context) {
-              final selectedTrailer = trailers.where((r) => r.patente == _selectedTrailerPlate).firstOrNull;
-              final selectedTramo = selectedClient?.tramosContratados
-                  .where((t) => t.id == _selectedTramoId)
-                  .firstOrNull;
-              final pesoCarga = NumberUtils.parseClDecimal(_pesoCargaCtrl.text);
-
+              final selectedTrailer = selectedTrailerForMop;
               final compatWarning = VehicleSpecCatalog.evaluateTrailerCompatibilityWarning(
                 tipoOperacion: _tipoOperacion,
                 trailer: selectedTrailer,
-                containerSizeHint: _containerCtrl.text.trim(),
+                containerSizeHint: effectiveTipoContenedor ?? _containerCtrl.text.trim(),
               );
-              final mop = selectedUnitStatus != null
-                  ? MopComplianceService.evaluate(
-                      tracto: selectedUnitStatus.vehicle,
-                      rampla: selectedTrailer,
-                      pesoCargaTon: pesoCarga,
-                      tramo: selectedTramo,
-                    )
-                  : null;
+              final mop = mopEvaluation;
 
               final allWarnings = <String>[
                 ?compatWarning,
@@ -2696,23 +2870,42 @@ class _DispatchCentralViewState extends ConsumerState<DispatchCentralView> {
                       Container(
                         padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
                         decoration: BoxDecoration(
-                          color: context.palette.infoSoft,
+                          color: (mop.tieneFichaIncompleta || mop.tieneSobrepeso)
+                              ? context.palette.dangerSoft
+                              : context.palette.infoSoft,
                           borderRadius: BorderRadius.circular(10),
-                          border: Border.all(color: context.palette.infoText.withValues(alpha: 0.35)),
+                          border: Border.all(
+                            color: ((mop.tieneFichaIncompleta || mop.tieneSobrepeso)
+                                    ? context.palette.dangerText
+                                    : context.palette.infoText)
+                                .withValues(alpha: 0.4),
+                          ),
                         ),
                         child: Row(
                           children: [
-                            Icon(Icons.balance_outlined, size: 16, color: context.palette.infoText),
+                            Icon(
+                              (mop.tieneFichaIncompleta || mop.tieneSobrepeso)
+                                  ? Icons.gpp_bad_outlined
+                                  : Icons.balance_outlined,
+                              size: 16,
+                              color: (mop.tieneFichaIncompleta || mop.tieneSobrepeso)
+                                  ? context.palette.dangerText
+                                  : context.palette.infoText,
+                            ),
                             const SizedBox(width: 8),
                             Expanded(
                               child: Text(
-                                mop.cargaUtilLegalTon != null
-                                    ? 'Conjunto MOP: ${mop.codigoMop} (${mop.totalEjes} ejes) · PBV Máx: ${mop.pbvMaxTon.toStringAsFixed(1)} t · Carga Útil Legal: ${mop.cargaUtilLegalTon!.toStringAsFixed(1)} t'
-                                    : 'Conjunto MOP: ${mop.codigoMop} (${mop.totalEjes} ejes) · PBV Máx: ${mop.pbvMaxTon.toStringAsFixed(1)} t · Configura taras en Flota para calcular carga útil',
+                                mop.tieneFichaIncompleta
+                                    ? 'MOP ${mop.estadoCumplimiento}: ${mop.codigoMop} · Completa taraKg y configuración de ejes en Flota antes de validar peso'
+                                    : 'Conjunto MOP: ${mop.codigoMop} (${mop.totalEjes} ejes) · PBV Máx: ${mop.pbvMaxTon.toStringAsFixed(1)} t'
+                                        '${mop.cargaUtilLegalTon != null ? ' · Carga Útil Legal: ${mop.cargaUtilLegalTon!.toStringAsFixed(1)} t' : ''}'
+                                        '${mop.pbvEstimadoTon != null ? ' · PBV Est.: ${mop.pbvEstimadoTon!.toStringAsFixed(1)} t' : ''}',
                                 style: TextStyle(
-                                  color: context.palette.infoText,
+                                  color: (mop.tieneFichaIncompleta || mop.tieneSobrepeso)
+                                      ? context.palette.dangerText
+                                      : context.palette.infoText,
                                   fontSize: 11.5,
-                                  fontWeight: FontWeight.w600,
+                                  fontWeight: FontWeight.w700,
                                 ),
                               ),
                             ),
@@ -2724,20 +2917,35 @@ class _DispatchCentralViewState extends ConsumerState<DispatchCentralView> {
                       Container(
                         padding: const EdgeInsets.all(10),
                         decoration: BoxDecoration(
-                          color: context.palette.accentSoft,
+                          color: (mop != null && (mop.tieneFichaIncompleta || mop.tieneSobrepeso))
+                              ? context.palette.dangerSoft
+                              : context.palette.accentSoft,
                           borderRadius: BorderRadius.circular(10),
-                          border: Border.all(color: const Color(0xFFD97706).withValues(alpha: 0.45)),
+                          border: Border.all(
+                            color: ((mop != null && (mop.tieneFichaIncompleta || mop.tieneSobrepeso))
+                                    ? context.palette.dangerText
+                                    : const Color(0xFFD97706))
+                                .withValues(alpha: 0.45),
+                          ),
                         ),
                         child: Row(
                           crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
-                            const Icon(Icons.warning_amber_rounded, size: 17, color: Color(0xFFD97706)),
+                            Icon(
+                              Icons.warning_amber_rounded,
+                              size: 17,
+                              color: (mop != null && (mop.tieneFichaIncompleta || mop.tieneSobrepeso))
+                                  ? context.palette.dangerText
+                                  : const Color(0xFFD97706),
+                            ),
                             const SizedBox(width: 8),
                             Expanded(
                               child: Text(
                                 allWarnings.join('\n'),
                                 style: TextStyle(
-                                  color: context.palette.accentText,
+                                  color: (mop != null && (mop.tieneFichaIncompleta || mop.tieneSobrepeso))
+                                      ? context.palette.dangerText
+                                      : context.palette.accentText,
                                   fontSize: 11.5,
                                   fontWeight: FontWeight.w600,
                                 ),
@@ -3058,17 +3266,14 @@ class _DispatchCentralViewState extends ConsumerState<DispatchCentralView> {
     String? selectedDriverId = drivers.any((d) => d.uid == trip.idChofer) ? trip.idChofer : null;
     String? selectedPlate = tractos.any((t) => t.patente == trip.vehicleId) ? trip.vehicleId : null;
     String? selectedTrailer = ramplas.any((r) => r.patente == trip.patenteRemolque) ? trip.patenteRemolque : null;
+    String editPesoTipo = MopComplianceService.normalizePesoTipo(trip.pesoTipo);
+    String? editTipoContenedor = trip.tipoContenedor;
+    bool editIncluyeGenset =
+        trip.incluyeGenset ?? MopComplianceService.isReeferContainer(trip.tipoContenedor);
     bool saving = false;
 
     bool isDriverAbsentOn(UserModel d, DateTime refDate) {
-      if (d.estadoLaboral == 'activo') return false;
-      if (d.ausenciaDesde != null && d.ausenciaHasta != null) {
-        final day = DateTime(refDate.year, refDate.month, refDate.day);
-        final start = DateTime(d.ausenciaDesde!.year, d.ausenciaDesde!.month, d.ausenciaDesde!.day);
-        final end = DateTime(d.ausenciaHasta!.year, d.ausenciaHasta!.month, d.ausenciaHasta!.day);
-        return !day.isBefore(start) && !day.isAfter(end);
-      }
-      return true;
+      return !DispatchAvailabilityService.isDriverLaborallyActive(d);
     }
 
     Widget dlgGeoField(BuildContext ctx, TextEditingController ctrl, String label, VoidCallback refresh) {
@@ -3181,6 +3386,9 @@ class _DispatchCentralViewState extends ConsumerState<DispatchCentralView> {
                   tracto: selectedTruck,
                   rampla: selectedRampla,
                   pesoCargaTon: parsedPeso,
+                  pesoTipo: editPesoTipo,
+                  tipoContenedor: editTipoOp == 'carga_general' ? null : editTipoContenedor,
+                  incluyeGenset: editTipoOp == 'carga_general' ? false : editIncluyeGenset,
                 )
               : null;
 
@@ -3371,9 +3579,12 @@ class _DispatchCentralViewState extends ConsumerState<DispatchCentralView> {
                               const DropdownMenuItem<String?>(value: null, child: Text('Sin conductor asignado')),
                               ...drivers.map((d) {
                                 final absent = isDriverAbsentOn(d, editDate);
-                                final suffix = absent ? ' [AUSENTE · ${d.estadoLaboral}]' : '';
+                                final suffix = absent
+                                    ? ' [BLOQUEADO · ${DispatchAvailabilityService.describeLaboralBlock(d)}]'
+                                    : '';
                                 return DropdownMenuItem<String?>(
                                   value: d.uid,
+                                  enabled: !absent,
                                   child: Text(
                                     '${d.nombre}$suffix',
                                     overflow: TextOverflow.ellipsis,
@@ -3447,15 +3658,30 @@ class _DispatchCentralViewState extends ConsumerState<DispatchCentralView> {
                               width: double.infinity,
                               padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
                               decoration: BoxDecoration(
-                                color: ctx.palette.infoSoft,
+                                color: (mop.tieneFichaIncompleta || mop.tieneSobrepeso)
+                                    ? ctx.palette.dangerSoft
+                                    : ctx.palette.infoSoft,
                                 borderRadius: BorderRadius.circular(8),
-                                border: Border.all(color: ctx.palette.infoText.withValues(alpha: 0.35)),
+                                border: Border.all(
+                                  color: ((mop.tieneFichaIncompleta || mop.tieneSobrepeso)
+                                          ? ctx.palette.dangerText
+                                          : ctx.palette.infoText)
+                                      .withValues(alpha: 0.4),
+                                ),
                               ),
                               child: Text(
-                                mop.cargaUtilLegalTon != null
-                                    ? 'MOP ${mop.codigoMop} (${mop.totalEjes} ejes) · PBV Máx ${mop.pbvMaxTon.toStringAsFixed(1)} t · Carga Útil ${mop.cargaUtilLegalTon!.toStringAsFixed(1)} t'
-                                    : 'MOP ${mop.codigoMop} (${mop.totalEjes} ejes) · PBV Máx ${mop.pbvMaxTon.toStringAsFixed(1)} t',
-                                style: TextStyle(color: ctx.palette.infoText, fontSize: 11, fontWeight: FontWeight.w600),
+                                mop.tieneFichaIncompleta
+                                    ? 'MOP ${mop.estadoCumplimiento}: ${mop.codigoMop} · Completa taraKg/ejes en Flota'
+                                    : 'MOP ${mop.codigoMop} (${mop.totalEjes} ejes) · PBV Máx ${mop.pbvMaxTon.toStringAsFixed(1)} t'
+                                        '${mop.cargaUtilLegalTon != null ? ' · Carga Útil ${mop.cargaUtilLegalTon!.toStringAsFixed(1)} t' : ''}'
+                                        '${mop.pbvEstimadoTon != null ? ' · PBV Est. ${mop.pbvEstimadoTon!.toStringAsFixed(1)} t' : ''}',
+                                style: TextStyle(
+                                  color: (mop.tieneFichaIncompleta || mop.tieneSobrepeso)
+                                      ? ctx.palette.dangerText
+                                      : ctx.palette.infoText,
+                                  fontSize: 11,
+                                  fontWeight: FontWeight.w700,
+                                ),
                               ),
                             ),
                             if (mop.todasAdvertencias.isNotEmpty) ...[
@@ -3464,13 +3690,26 @@ class _DispatchCentralViewState extends ConsumerState<DispatchCentralView> {
                                 width: double.infinity,
                                 padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
                                 decoration: BoxDecoration(
-                                  color: ctx.palette.accentSoft,
+                                  color: (mop.tieneFichaIncompleta || mop.tieneSobrepeso)
+                                      ? ctx.palette.dangerSoft
+                                      : ctx.palette.accentSoft,
                                   borderRadius: BorderRadius.circular(8),
-                                  border: Border.all(color: const Color(0xFFD97706).withValues(alpha: 0.45)),
+                                  border: Border.all(
+                                    color: ((mop.tieneFichaIncompleta || mop.tieneSobrepeso)
+                                            ? ctx.palette.dangerText
+                                            : const Color(0xFFD97706))
+                                        .withValues(alpha: 0.45),
+                                  ),
                                 ),
                                 child: Text(
                                   mop.todasAdvertencias.join('\n'),
-                                  style: TextStyle(color: ctx.palette.accentText, fontSize: 11, fontWeight: FontWeight.w600),
+                                  style: TextStyle(
+                                    color: (mop.tieneFichaIncompleta || mop.tieneSobrepeso)
+                                        ? ctx.palette.dangerText
+                                        : ctx.palette.accentText,
+                                    fontSize: 11,
+                                    fontWeight: FontWeight.w600,
+                                  ),
                                 ),
                               ),
                             ],
@@ -3519,7 +3758,12 @@ class _DispatchCentralViewState extends ConsumerState<DispatchCentralView> {
                                   controller: containerCtrl,
                                   textCapitalization: TextCapitalization.characters,
                                   style: TextStyle(color: ctx.palette.textPrimary, fontSize: 13),
-                                  decoration: _deco(ctx, 'Contenedor (ISO 6346)', hint: 'MSKU8492014'),
+                                  decoration: _deco(ctx, 'Contenedor (ISO 6346)', hint: 'MSMU3836691').copyWith(
+                                    errorText: containerCtrl.text.trim().isNotEmpty
+                                        ? ContainerValidator.validate(containerCtrl.text)
+                                        : null,
+                                  ),
+                                  onChanged: (_) => setDlgState(() {}),
                                 ),
                               ),
                               const SizedBox(width: 10),
@@ -3530,6 +3774,54 @@ class _DispatchCentralViewState extends ConsumerState<DispatchCentralView> {
                                   decoration: _deco(ctx, 'N° Guía'),
                                 ),
                               ),
+                            ],
+                          ),
+                          const SizedBox(height: 10),
+                          Row(
+                            children: [
+                              Expanded(
+                                child: DropdownButtonFormField<String>(
+                                  isExpanded: true,
+                                  initialValue: editPesoTipo,
+                                  dropdownColor: ctx.palette.bgSurface,
+                                  style: TextStyle(color: ctx.palette.textPrimary, fontSize: 12.5),
+                                  decoration: _deco(ctx, 'Tipo Peso (MOP)'),
+                                  items: const [
+                                    DropdownMenuItem(value: MopComplianceService.pesoTipoNeto, child: Text('Peso Neto')),
+                                    DropdownMenuItem(value: MopComplianceService.pesoTipoVgm, child: Text('VGM')),
+                                  ],
+                                  onChanged: (v) {
+                                    if (v != null) setDlgState(() => editPesoTipo = v);
+                                  },
+                                ),
+                              ),
+                              if (editTipoOp != 'carga_general') ...[
+                                const SizedBox(width: 10),
+                                Expanded(
+                                  child: DropdownButtonFormField<String?>(
+                                    isExpanded: true,
+                                    initialValue: VehicleSpecCatalog.tarasContenedorTon.containsKey(editTipoContenedor)
+                                        ? editTipoContenedor
+                                        : null,
+                                    dropdownColor: ctx.palette.bgSurface,
+                                    style: TextStyle(color: ctx.palette.textPrimary, fontSize: 12.5),
+                                    decoration: _deco(ctx, 'Tipo Contenedor'),
+                                    items: [
+                                      const DropdownMenuItem<String?>(value: null, child: Text('Sin definir')),
+                                      ...VehicleSpecCatalog.tarasContenedorTon.entries.map(
+                                        (e) => DropdownMenuItem<String?>(
+                                          value: e.key,
+                                          child: Text('${e.key} (${e.value.toStringAsFixed(1)} t)'),
+                                        ),
+                                      ),
+                                    ],
+                                    onChanged: (v) => setDlgState(() {
+                                      editTipoContenedor = v;
+                                      if (v != null) editIncluyeGenset = MopComplianceService.isReeferContainer(v);
+                                    }),
+                                  ),
+                                ),
+                              ],
                             ],
                           ),
                           const SizedBox(height: 10),
@@ -3743,6 +4035,31 @@ class _DispatchCentralViewState extends ConsumerState<DispatchCentralView> {
                             onPressed: (saving || trip.isBloqueadoPorLiquidacion)
                                 ? null
                                 : () async {
+                                    final liveCont = containerCtrl.text.trim();
+                                    if (liveCont.isNotEmpty) {
+                                      final isoErr = ContainerValidator.validate(liveCont);
+                                      if (isoErr != null) {
+                                        ScaffoldMessenger.of(context).showSnackBar(
+                                          SnackBar(
+                                            content: Text('Contenedor ISO 6346 inválido: $isoErr'),
+                                            backgroundColor: Colors.red,
+                                          ),
+                                        );
+                                        return;
+                                      }
+                                    }
+                                    if (selectedDriver != null &&
+                                        !DispatchAvailabilityService.isDriverLaborallyActive(selectedDriver)) {
+                                      ScaffoldMessenger.of(context).showSnackBar(
+                                        SnackBar(
+                                          content: Text(
+                                            'Conductor bloqueado: ${DispatchAvailabilityService.describeLaboralBlock(selectedDriver)}.',
+                                          ),
+                                          backgroundColor: Colors.red,
+                                        ),
+                                      );
+                                      return;
+                                    }
                                     setDlgState(() => saving = true);
                                     try {
                                       final paradas = paradasCtrl.text
@@ -3764,7 +4081,10 @@ class _DispatchCentralViewState extends ConsumerState<DispatchCentralView> {
                                             patenteRemolque: selectedTrailer ?? '',
                                             tarifaFlete: parsedTarifa,
                                             pesoCargaTon: parsedPeso ?? 0.0,
-                                            containerNumber: containerCtrl.text.trim(),
+                                            pesoTipo: editPesoTipo,
+                                            tipoContenedor: editTipoOp == 'carga_general' ? '' : (editTipoContenedor ?? ''),
+                                            incluyeGenset: editTipoOp == 'carga_general' ? false : editIncluyeGenset,
+                                            containerNumber: liveCont.isEmpty ? '' : ContainerValidator.clean(liveCont),
                                             guideNumber: guideCtrl.text.trim(),
                                             comisionTipoAplicado: comTipo,
                                             comisionPorcentajeAplicado: comPct,
@@ -3937,7 +4257,9 @@ class _DispatchCentralViewState extends ConsumerState<DispatchCentralView> {
                     style: TextStyle(color: ctx.palette.textPrimary, fontSize: 13),
                     decoration: _deco(ctx, 'Conductor B (Relevo) *'),
                     items: drivers
-                        .where((d) => d.uid != trip.idChofer && d.estadoLaboral == 'activo')
+                        .where((d) =>
+                            d.uid != trip.idChofer &&
+                            DispatchAvailabilityService.isDriverLaborallyActive(d))
                         .map((d) => DropdownMenuItem<String?>(value: d.uid, child: Text(d.nombre)))
                         .toList(),
                     onChanged: (v) => setDlgState(() => conductorBId = v),

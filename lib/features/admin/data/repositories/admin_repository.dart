@@ -4,6 +4,7 @@ import '../../../../core/models/audit_log_model.dart';
 import '../../../../core/utils/security_utils.dart';
 import '../../../../core/utils/tms_backbone.dart';
 import '../../domain/services/cierre_mensual_service.dart';
+import '../../../trips/domain/services/container_validator.dart';
 import '../../../trips/domain/models/trip_milestone.dart';
 import '../../../trips/domain/models/trip_model.dart';
 import '../../../trips/domain/models/expense_model.dart';
@@ -196,7 +197,30 @@ class AdminRepository {
     return payload;
   }
 
+  /// Verifica que el conductor asignado esté laboralmente activo (`CNT-017`).
+  /// Si el documento `usuarios/{driverUid}` existe y tiene `activo == false` o `estadoLaboral != 'activo'`,
+  /// bloquea el despacho/asignación con [StateError]. Omite borradores/cancelados o `driverUid` vacío.
+  Future<void> _assertDriverLaborallyActive(String driverUid, {String? status}) async {
+    final cleanUid = driverUid.trim();
+    if (cleanUid.isEmpty) return;
+    if (status == 'Borrador' || status == 'Cancelado') return;
+    final snap = await _db.collection('usuarios').doc(cleanUid).get();
+    if (!snap.exists || snap.data() == null) return;
+    final data = snap.data()!;
+    final activo = data['activo'] is bool ? data['activo'] as bool : true;
+    final estado = (data['estadoLaboral'] as String?)?.trim().toLowerCase() ?? 'activo';
+    if (!activo || (estado.isNotEmpty && estado != 'activo')) {
+      final motivo = !activo ? 'cuenta inactiva' : estado;
+      throw StateError(
+        'No se puede asignar el servicio al conductor ($cleanUid): estado laboral "$motivo" (requiere activo).',
+      );
+    }
+  }
+
   Future<void> saveTrip(TripModel trip) async {
+    ContainerValidator.assertValidIfPresent(trip.containerNumber);
+    await _assertDriverLaborallyActive(trip.idChofer, status: trip.status);
+
     DateTime? previousStartDate;
     if (trip.id.isEmpty) {
       final docRef = _db.collection('viajes').doc();
@@ -224,6 +248,9 @@ class AdminRepository {
   }
 
   Future<void> updateTripMap(String tripId, Map<String, dynamic> data) async {
+    if (data.containsKey('containerNumber') && data['containerNumber'] is String) {
+      ContainerValidator.assertValidIfPresent(data['containerNumber'] as String);
+    }
     final docRef = _db.collection('viajes').doc(tripId);
     final existingSnap = await docRef.get();
     final existingData = existingSnap.data();
@@ -234,6 +261,13 @@ class AdminRepository {
           'Viaje bloqueado por liquidación/facturación ($existingStatus). No puede modificarse.',
         );
       }
+    }
+    if (data.containsKey('idChofer') && data['idChofer'] is String) {
+      final nextStatus = (data['status'] ?? existingData?['status'])?.toString();
+      await _assertDriverLaborallyActive(
+        (data['idChofer'] as String).trim(),
+        status: nextStatus,
+      );
     }
     final payload = Map<String, dynamic>.from(data);
 
@@ -414,6 +448,7 @@ class AdminRepository {
     if (conductorBId.trim().isEmpty) {
       throw ArgumentError('Debe especificar el conductor de relevo (Conductor B).');
     }
+    await _assertDriverLaborallyActive(conductorBId.trim());
 
     final tripRef = _db.collection('viajes').doc(tripId);
     final preSnap = await tripRef.get();

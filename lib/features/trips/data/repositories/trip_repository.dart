@@ -17,6 +17,7 @@ import '../../../../core/models/audit_log_model.dart';
 import '../../../../core/utils/security_utils.dart';
 import '../../../../core/utils/tms_backbone.dart';
 import '../../../admin/domain/services/cierre_mensual_service.dart';
+import '../../domain/services/container_validator.dart';
 import '../../domain/services/route_mission_service.dart';
 
 class TripRepository {
@@ -505,8 +506,31 @@ class TripRepository {
     );
   }
 
+  /// Verifica que el conductor asignado esté laboralmente activo (`CNT-017`).
+  /// Si el documento `usuarios/{driverUid}` existe y tiene `activo == false` o `estadoLaboral != 'activo'`,
+  /// bloquea la asignación con [StateError]. Omite borradores/cancelados o `driverUid` vacío.
+  Future<void> _assertDriverLaborallyActive(String driverUid, {String? status}) async {
+    final cleanUid = driverUid.trim();
+    if (cleanUid.isEmpty) return;
+    if (status == 'Borrador' || status == 'Cancelado') return;
+    final snap = await _firestore.collection('usuarios').doc(cleanUid).get();
+    if (!snap.exists || snap.data() == null) return;
+    final data = snap.data()!;
+    final activo = data['activo'] is bool ? data['activo'] as bool : true;
+    final estado = (data['estadoLaboral'] as String?)?.trim().toLowerCase() ?? 'activo';
+    if (!activo || (estado.isNotEmpty && estado != 'activo')) {
+      final motivo = !activo ? 'cuenta inactiva' : estado;
+      throw StateError(
+        'No se puede asignar el servicio al conductor ($cleanUid): estado laboral "$motivo" (requiere activo).',
+      );
+    }
+  }
+
   // Inicia un nuevo viaje con hito canónico de TripMilestone (nunca 'Inicio')
   Future<void> startTrip(TripModel trip) async {
+    ContainerValidator.assertValidIfPresent(trip.containerNumber);
+    await _assertDriverLaborallyActive(trip.idChofer, status: trip.status);
+
     final initialMilestone = (trip.hitoActual == null || trip.hitoActual!.trim().isEmpty)
         ? switch (trip.status) {
             'Borrador' => TripMilestone.borrador,
@@ -543,6 +567,7 @@ class TripRepository {
     required bool isAdmin,
     required String registradoPor,
   }) async {
+    ContainerValidator.assertValidIfPresent(trip.containerNumber);
     final cleanChofer = trip.idChofer.trim();
     final participants = trip.participantesUids.isNotEmpty
         ? trip.participantesUids.toSet().toList()
@@ -896,6 +921,7 @@ class TripRepository {
   }) async {
     final sanitizedGuide = guideNumber != null ? SecurityUtils.sanitizeText(guideNumber) : null;
     final sanitizedContainer = containerNumber != null ? SecurityUtils.sanitizeText(containerNumber) : null;
+    ContainerValidator.assertValidIfPresent(sanitizedContainer);
 
     await _commitTripClosure(
       tripId: tripId,
@@ -1000,6 +1026,9 @@ class TripRepository {
     String? patenteRemolque,
     double? tarifaFlete,
     double? pesoCargaTon,
+    String? pesoTipo,
+    String? tipoContenedor,
+    bool? incluyeGenset,
     String? containerNumber,
     String? guideNumber,
     String? comisionTipoAplicado,
@@ -1007,6 +1036,9 @@ class TripRepository {
     double? comisionMontoCalculado,
     bool marcarConfirmacionCambio = true,
   }) async {
+    if (containerNumber != null && containerNumber.trim().isNotEmpty) {
+      ContainerValidator.assertValidIfPresent(containerNumber);
+    }
     final docSnap = await _firestore.collection('viajes').doc(tripId).get();
     final existingTrip = (docSnap.exists && docSnap.data() != null)
         ? TripModel.fromMap(docSnap.data()!, docSnap.id)
@@ -1015,6 +1047,9 @@ class TripRepository {
       throw StateError(
         'Viaje bloqueado por liquidación/facturación (${existingTrip.status}). No puede editarse.',
       );
+    }
+    if (idChofer != null && idChofer.trim().isNotEmpty) {
+      await _assertDriverLaborallyActive(idChofer.trim(), status: existingTrip?.status);
     }
 
     final updates = <String, dynamic>{};
@@ -1119,8 +1154,18 @@ class TripRepository {
     if (pesoCargaTon != null) {
       updates['pesoCargaTon'] = pesoCargaTon > 0 ? pesoCargaTon : null;
     }
+    if (pesoTipo != null && pesoTipo.trim().isNotEmpty) {
+      updates['pesoTipo'] = pesoTipo.trim().toLowerCase() == 'vgm' ? 'vgm' : 'neto';
+    }
+    if (tipoContenedor != null) {
+      updates['tipoContenedor'] = tipoContenedor.trim().isEmpty ? null : tipoContenedor.trim();
+    }
+    if (incluyeGenset != null) {
+      updates['incluyeGenset'] = incluyeGenset;
+    }
     if (containerNumber != null) {
       final cleanCont = SecurityUtils.sanitizeText(containerNumber.trim()).toUpperCase();
+      ContainerValidator.assertValidIfPresent(cleanCont);
       updates['containerNumber'] = cleanCont.isEmpty ? null : cleanCont;
     }
     if (guideNumber != null) {
@@ -1240,6 +1285,7 @@ class TripRepository {
     if (conductorBId.trim().isEmpty) {
       throw ArgumentError('Debe especificar el conductor de relevo (Conductor B).');
     }
+    await _assertDriverLaborallyActive(conductorBId.trim());
 
     final tripRef = _firestore.collection('viajes').doc(tripId);
     final preSnap = await tripRef.get();
@@ -1468,6 +1514,7 @@ class TripRepository {
     required String guideNumber,
   }) async {
     final cleanContainer = SecurityUtils.sanitizeText(containerNumber).toUpperCase();
+    ContainerValidator.assertValidIfPresent(cleanContainer);
     final cleanGuide = SecurityUtils.sanitizeText(guideNumber);
     await _firestore.collection('viajes').doc(tripId).update({
       'containerNumber': cleanContainer,

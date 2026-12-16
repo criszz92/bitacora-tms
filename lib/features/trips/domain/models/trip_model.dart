@@ -56,6 +56,9 @@ class TripModel {
   final DateTime? relevoInicioAt;
   final String? motivoCancelacion;
   final double? pesoCargaTon;
+  final String? pesoTipo;       // 'neto' | 'vgm' (CNT-029)
+  final String? tipoContenedor; // Ej: "20' Dry", "40' HC", "40' Reefer" (CNT-029)
+  final bool? incluyeGenset;    // Suma tara desmontable de Genset (+0.9 t) (CNT-029)
   final bool odometerApplied;
   final double? odometerKmApplied;
 
@@ -197,6 +200,9 @@ class TripModel {
     this.relevoInicioAt,
     this.motivoCancelacion,
     this.pesoCargaTon,
+    this.pesoTipo,
+    this.tipoContenedor,
+    this.incluyeGenset,
     this.odometerApplied = false,
     this.odometerKmApplied,
   });
@@ -254,6 +260,9 @@ class TripModel {
       if (relevoInicioAt != null) 'relevoInicioAt': serializeStartDate(relevoInicioAt!),
       if (motivoCancelacion != null) 'motivoCancelacion': motivoCancelacion,
       if (pesoCargaTon != null) 'pesoCargaTon': pesoCargaTon,
+      if (pesoTipo != null) 'pesoTipo': pesoTipo,
+      if (tipoContenedor != null) 'tipoContenedor': tipoContenedor,
+      if (incluyeGenset != null) 'incluyeGenset': incluyeGenset,
       'odometerApplied': odometerApplied,
       if (odometerKmApplied != null) 'odometerKmApplied': odometerKmApplied,
     };
@@ -326,6 +335,9 @@ class TripModel {
       relevoInicioAt: TmsBackbone.parseNullableDate(map['relevoInicioAt']),
       motivoCancelacion: map['motivoCancelacion'] as String?,
       pesoCargaTon: (map['pesoCargaTon'] as num?)?.toDouble(),
+      pesoTipo: map['pesoTipo'] as String?,
+      tipoContenedor: map['tipoContenedor'] as String?,
+      incluyeGenset: map['incluyeGenset'] is bool ? map['incluyeGenset'] as bool : null,
       odometerApplied: map['odometerApplied'] as bool? ?? false,
       odometerKmApplied: (map['odometerKmApplied'] as num?)?.toDouble(),
     );
@@ -379,6 +391,9 @@ class TripModel {
     DateTime? relevoInicioAt,
     String? motivoCancelacion,
     double? pesoCargaTon,
+    String? pesoTipo,
+    String? tipoContenedor,
+    bool? incluyeGenset,
     bool? odometerApplied,
     double? odometerKmApplied,
   }) {
@@ -435,6 +450,9 @@ class TripModel {
       relevoInicioAt: relevoInicioAt ?? this.relevoInicioAt,
       motivoCancelacion: motivoCancelacion ?? this.motivoCancelacion,
       pesoCargaTon: pesoCargaTon ?? this.pesoCargaTon,
+      pesoTipo: pesoTipo ?? this.pesoTipo,
+      tipoContenedor: tipoContenedor ?? this.tipoContenedor,
+      incluyeGenset: incluyeGenset ?? this.incluyeGenset,
       odometerApplied: odometerApplied ?? this.odometerApplied,
       odometerKmApplied: odometerKmApplied ?? this.odometerKmApplied,
     );

@@ -352,14 +352,73 @@ final companyClientsProvider =
   });
 });
 
-/// Stream memoizado por empresa de jornadas recientes para disponibilidad en Despacho Central.
+/// Notifier del mes evaluado en Despacho Central para la ventana mensual de jornadas Art. 25 bis (`CNT-017`).
+class DispatchAvailabilityMonthNotifier extends Notifier<DateTime> {
+  @override
+  DateTime build() {
+    final now = DateTime.now();
+    return DateTime(now.year, now.month, 1);
+  }
+
+  void setMonth(DateTime date) {
+    final target = DateTime(date.year, date.month, 1);
+    if (state.year != target.year || state.month != target.month) {
+      state = target;
+    }
+  }
+}
+
+/// Mes evaluado en Despacho Central para la ventana mensual de jornadas Art. 25 bis (`CNT-017`).
+final dispatchAvailabilityMonthProvider =
+    NotifierProvider<DispatchAvailabilityMonthNotifier, DateTime>(
+  DispatchAvailabilityMonthNotifier.new,
+);
+
+/// Calcula el rango `[rangeStart, rangeEndExclusive)` para consultar jornadas de un mes
+/// en Despacho Central, incluyendo [lookbackDays] días previos al día 1 para evaluar
+/// conducción continua, descanso 8h/24h y rachas de días al cambio de mes (`CNT-017`).
+({DateTime rangeStart, DateTime rangeEndExclusive}) computeDispatchShiftsRange(
+  DateTime evaluatedMonth, {
+  int lookbackDays = 7,
+}) {
+  final monthStart = DateTime(evaluatedMonth.year, evaluatedMonth.month, 1);
+  final rangeStart = DateTime(monthStart.year, monthStart.month, monthStart.day - lookbackDays);
+  final rangeEndExclusive = DateTime(monthStart.year, monthStart.month + 1, 1);
+  return (rangeStart: rangeStart, rangeEndExclusive: rangeEndExclusive);
+}
+
+/// Construye la consulta acotada de `jornadas` para Despacho Central usando el índice
+/// compuesto ya desplegado `jornadas (idEmpresa ASC, startTime DESC)` con rango mensual +
+/// margen de lookback y `.limit(...)` seguro para Spark (`CNT-017`).
+Query<Map<String, dynamic>> buildDispatchShiftsQuery(
+  FirebaseFirestore db, {
+  required String idEmpresa,
+  required DateTime evaluatedMonth,
+  int lookbackDays = 7,
+  int limit = 350,
+}) {
+  final range = computeDispatchShiftsRange(evaluatedMonth, lookbackDays: lookbackDays);
+  return db
+      .collection('jornadas')
+      .where('idEmpresa', isEqualTo: idEmpresa)
+      .where('startTime', isGreaterThanOrEqualTo: range.rangeStart.toIso8601String())
+      .where('startTime', isLessThan: range.rangeEndExclusive.toIso8601String())
+      .orderBy('startTime', descending: true)
+      .limit(limit);
+}
+
+/// Stream memoizado por empresa de jornadas del mes evaluado (+ margen previo de 7 días)
+/// para disponibilidad Art. 25 bis en Despacho Central (`CNT-017`).
+/// Usa el índice compuesto `jornadas (idEmpresa ASC, startTime DESC)` con límite seguro Spark.
 final dispatchShiftsProvider =
     StreamProvider.autoDispose.family<List<ShiftModel>, String>((ref, idEmpresa) {
   if (idEmpresa.isEmpty) return Stream.value(const <ShiftModel>[]);
-  return FirebaseFirestore.instance
-      .collection('jornadas')
-      .where('idEmpresa', isEqualTo: idEmpresa)
-      .limit(150)
+  final evaluatedMonth = ref.watch(dispatchAvailabilityMonthProvider);
+  return buildDispatchShiftsQuery(
+    FirebaseFirestore.instance,
+    idEmpresa: idEmpresa,
+    evaluatedMonth: evaluatedMonth,
+  )
       .snapshots()
       .map((snap) => snap.docs.map((d) => ShiftModel.fromMap(d.data(), d.id)).toList());
 });

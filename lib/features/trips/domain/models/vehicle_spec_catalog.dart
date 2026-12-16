@@ -27,22 +27,42 @@ class VehicleSpecCatalog {
     'Rodado Simple (RSRD · 16t)',
   ];
   static const Map<String, String> configuracionesEjesMop = {
-    '3RD': '3 ejes juntos / Trídem doble (25t)',
-    'RSRDRD': '3 ejes juntos 2+1 simple (23t)',
-    'RD_2RD': '3 ejes (1 separado + Tándem · 11+18t)',
-    '2RD': '2 ejes juntos / Tándem doble (18t)',
-    'RD_RD': '2 ejes separados >2,4m (11+11t)',
-    'RD': '1 eje rodado doble (11t)',
+    '3RD': '3RD (25 t) · Trídem rodado doble',
+    'RSRDRD': 'RS+2RD (23 t) · 1 simple + 2 dobles',
+    '2RS+RD': '2RS+RD (21 t) · 2 simples + 1 doble',
+    '3RS': '3RS (19 t) · Trídem rodado simple',
+    'RD_2RD': 'RD_2RD (29 t si >2,40 m · 11+18 t)',
+    '2RD': '2RD (18 t) · Tándem rodado doble',
+    '2RS': '2RS (14 t) · Tándem rodado simple',
+    'RD_RD': 'RD_RD (22 t si >2,40 m · 11+11 t)',
+    'RD': 'RD (11 t) · 1 eje rodado doble',
   };
   static const Map<String, String> configuracionesEjesMopShort = {
-    '3RD': 'Trídem 3RD',
-    'RSRDRD': 'Trídem 2+1',
-    'RD_2RD': '1+2 RD_2RD',
-    '2RD': 'Tándem 2RD',
+    '3RD': 'Trídem 3RD (25 t)',
+    'RSRDRD': 'RS+2RD (23 t)',
+    '2RS+RD': '2RS+RD (21 t)',
+    '3RS': 'Trídem 3RS (19 t)',
+    'RD_2RD': 'RD_2RD (>2,40 m)',
+    '2RD': 'Tándem 2RD (18 t)',
+    '2RS': 'Tándem 2RS (14 t)',
     'RD_RD': '2 Sep. RD_RD',
-    'RD': '1 Eje RD',
+    'RD': '1 Eje RD (11 t)',
   };
-  static const List<String> traccionesRequeridas = ['4x2', '6x2 / 6x4', 'Solo 6x4'];
+  static const List<String> traccionesRequeridas = ['4x2', '6x2 / 6x4', 'Solo 6x4', '8x4'];
+
+  /// Taras estándar de contenedores vacíos y equipo auxiliar según D.S. 158 MOP (`CNT-029`).
+  static const Map<String, double> tarasContenedorTon = {
+    "20' Dry": 2.3,
+    "40' Dry": 3.8,
+    "40' HC": 3.9,
+    "20' Reefer": 3.1,
+    "40' Reefer": 4.7,
+    "40' HC Reefer": 4.8,
+    "2×20' Dry": 4.6,
+    "45' HC": 4.8,
+  };
+  static const double taraGensetEstandarTon = 0.9;
+  static const double margenCombustibleOperacionalTon = 0.5;
   static const List<String> tiposSuspension = ['Neumática', 'Paquete de Resortes', 'Mixta'];
   static const List<String> enganchesTracto = ['Quinta Rueda 2"', 'Quinta Rueda 3.5"'];
   static const List<String> enganchesPortacontenedor = ['Quinta Rueda', 'Lanza / Dolly'];
@@ -161,17 +181,31 @@ class VehicleSpecCatalog {
     }
   }
 
+  /// Normaliza códigos MOP equivalentes (ej. `RS+2RD` -> `RSRDRD`, `2RSRD` -> `2RS+RD`).
+  static String normalizeMopTrailerCode(String? raw) {
+    final clean = (raw ?? '').trim().toUpperCase().replaceAll(' ', '');
+    return switch (clean) {
+      'RS+2RD' || 'RS_2RD' || 'RSRDRD' => 'RSRDRD',
+      '2RS+RD' || '2RS_RD' || '2RSRD' => '2RS+RD',
+      _ => clean,
+    };
+  }
+
   /// Sincroniza cantidad de ejes recomendada según código MOP de semirremolque.
   static int? axlesForMopTrailer(String? mopCode) {
-    switch ((mopCode ?? '').trim().toUpperCase()) {
+    switch (normalizeMopTrailerCode(mopCode)) {
       case '3RD':
       case 'RSRDRD':
+      case '2RS+RD':
+      case '3RS':
       case 'RD_2RD':
         return 3;
       case '2RD':
+      case '2RS':
       case 'RD_RD':
         return 2;
       case 'RD':
+      case 'RS':
         return 1;
       default:
         return null;
@@ -392,12 +426,24 @@ class VehicleSpecCatalog {
       }
       final sizeHint = (containerSizeHint ?? '').trim().toUpperCase();
       if (caps.isNotEmpty && sizeHint.isNotEmpty) {
+        if ((sizeHint.contains('2×20') || sizeHint.contains('2X20')) &&
+            !caps.any((c) => c.toUpperCase().contains('2×20') || c.toUpperCase().contains('2X20'))) {
+          return 'Advertencia: La plana ${trailer.patente} solo declara capacidad (${caps.join(', ')}) y no 2×20\'.';
+        }
+        if (sizeHint.contains('45') && !caps.any((c) => c.contains('45'))) {
+          return 'Advertencia: La plana ${trailer.patente} solo declara capacidad (${caps.join(', ')}) y no 45\'.';
+        }
         if (sizeHint.contains('40') && !caps.any((c) => c.contains('40') || c.contains('45'))) {
           return 'Advertencia: La plana ${trailer.patente} solo declara capacidad (${caps.join(', ')}) y no 40\'.';
         }
         if (sizeHint.contains('20') && !caps.any((c) => c.contains('20'))) {
           return 'Advertencia: La plana ${trailer.patente} solo declara capacidad (${caps.join(', ')}) y no 20\'.';
         }
+      }
+      if ((sizeHint.contains('REEFER') || sizeHint.contains('FRIGO')) &&
+          !trailer.tieneEquipoAuxiliar &&
+          specs['soporteReeferGenset'] != true) {
+        return 'Advertencia: La plana ${trailer.patente} no declara soporte Reefer / Genset en su ficha.';
       }
       return null;
     }
@@ -406,12 +452,24 @@ class VehicleSpecCatalog {
       final caps = getContainerConfigs(specs);
       final sizeHint = (containerSizeHint ?? '').trim().toUpperCase();
       if (caps.isNotEmpty && sizeHint.isNotEmpty) {
+        if ((sizeHint.contains('2×20') || sizeHint.contains('2X20')) &&
+            !caps.any((c) => c.toUpperCase().contains('2×20') || c.toUpperCase().contains('2X20'))) {
+          return 'Advertencia: ${trailer.patente} solo declara capacidad (${caps.join(', ')}) y no 2×20\'.';
+        }
+        if (sizeHint.contains('45') && !caps.any((c) => c.contains('45'))) {
+          return 'Advertencia: ${trailer.patente} solo declara capacidad (${caps.join(', ')}) y no 45\'.';
+        }
         if (sizeHint.contains('40') && !caps.any((c) => c.contains('40') || c.contains('45'))) {
           return 'Advertencia: ${trailer.patente} solo declara capacidad (${caps.join(', ')}) y no 40\'.';
         }
         if (sizeHint.contains('20') && !caps.any((c) => c.contains('20'))) {
           return 'Advertencia: ${trailer.patente} solo declara capacidad (${caps.join(', ')}) y no 20\'.';
         }
+      }
+      if ((sizeHint.contains('REEFER') || sizeHint.contains('FRIGO')) &&
+          !trailer.tieneEquipoAuxiliar &&
+          specs['soporteReeferGenset'] != true) {
+        return 'Advertencia: ${trailer.patente} no declara soporte Reefer / Genset en su ficha.';
       }
     }
 

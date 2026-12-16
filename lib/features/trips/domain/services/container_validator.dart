@@ -1,11 +1,19 @@
-/// Validador de Números de Contenedor según la norma ISO 6346.
+/// Validador de Números de Contenedor según la norma ISO 6346 (`CNT-032`, `CNT-041`).
 ///
 /// Formato esperado (sin guión, 11 caracteres):
-///   [3 letras propietario][U][6 dígitos serie][1 dígito verificador]
-///   Ejemplo: MSMU3836691  →  almacenado como MSMU383669-1
+///   [3 letras propietario][U|J|Z|R][6 dígitos serie][1 dígito verificador]
+///   Categorías de equipo admitidas en la 4.ª posición:
+///     - U: Contenedor de carga (freight container)
+///     - J: Equipo desmontable relacionado con contenedores (ej. Genset)
+///     - Z: Remolque y chasis portacontenedor
+///     - R: Contenedor refrigerado / Reefer (ISO 6346:2022)
+///   Ejemplo: MSMU3836691  →  almacenado/formateado como MSMU383669-1
 class ContainerValidator {
-  /// Valores numéricos de cada letra según tabla ISO 6346.
-  /// Nótese que I, O, T no existen para evitar confusión con 1, 0, T.
+  /// Categorías de equipo válidas en el 4.º carácter según ISO 6346 (`CNT-032`).
+  static const Set<String> validCategoryIdentifiers = {'U', 'J', 'Z', 'R'};
+
+  /// Valores numéricos de cada letra según tabla ISO 6346 (`CNT-041`).
+  /// La norma asigna valores 10..38 omitiendo los múltiplos de 11 (11, 22, 33).
   static const Map<String, int> _letterValues = {
     'A': 10, 'B': 12, 'C': 13, 'D': 14, 'E': 15, 'F': 16, 'G': 17,
     'H': 18, 'I': 19, 'J': 20, 'K': 21, 'L': 23, 'M': 24, 'N': 25,
@@ -17,7 +25,7 @@ class ContainerValidator {
   static String clean(String input) =>
       input.trim().toUpperCase().replaceAll(RegExp(r'[-\s]'), '');
 
-  /// Devuelve `null` si el número es válido según ISO 6346.
+  /// Devuelve `null` si el número es válido según ISO 6346 (o si está vacío).
   /// Devuelve un mensaje de error descriptivo si no lo es.
   static String? validate(String? input) {
     if (input == null || input.trim().isEmpty) return null; // Puede ser opcional según contexto
@@ -34,9 +42,9 @@ class ContainerValidator {
       return 'Los primeros 4 caracteres deben ser letras · Ej: MSMU…';
     }
 
-    // La 4ª letra SIEMPRE debe ser U (freight container)
-    if (prefix[3] != 'U') {
-      return 'El 4° carácter debe ser "U" · Ej: MSMU… / MSCU…';
+    // La 4ª letra debe corresponder a una categoría ISO 6346 válida (U, J, Z o R)
+    if (!validCategoryIdentifiers.contains(prefix[3])) {
+      return 'El 4° carácter debe ser U, J, Z o R · Ej: MSMU…, MSCJ…, MSCZ…, MSCR…';
     }
 
     // Posiciones 5–10 deben ser dígitos (número de serie)
@@ -51,7 +59,7 @@ class ContainerValidator {
       return 'El último carácter debe ser un dígito verificador (0-9)';
     }
 
-    // Verificación matemática ISO 6346
+    // Verificación matemática ISO 6346 (preservada intacta · CNT-041)
     final expectedCheck = _calculateCheckDigit(raw.substring(0, 10));
     final actualCheck = int.parse(checkChar);
 
@@ -60,6 +68,16 @@ class ContainerValidator {
     }
 
     return null; // ✓ Válido
+  }
+
+  /// Lanza [ArgumentError] descriptivo si [input] viene informado (no vacío) y falla ISO 6346.
+  /// Permite valores nulos o vacíos para borradores y servicios de carga general (`CNT-032`).
+  static void assertValidIfPresent(String? input) {
+    if (input == null || input.trim().isEmpty) return;
+    final error = validate(input);
+    if (error != null) {
+      throw ArgumentError('Contenedor ISO 6346 inválido ("${input.trim()}"): $error');
+    }
   }
 
   /// Calcula el dígito verificador de los primeros 10 caracteres.

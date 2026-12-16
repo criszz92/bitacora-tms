@@ -518,17 +518,19 @@ service cloud.firestore {
 
       allow create: if isActiveUser() &&
         isCreatingForSameEmpresa() &&
-        request.resource.data.keys().size() <= 20 &&
+        request.resource.data.keys().size() <= 25 &&
         (isCompanyAdmin() || request.resource.data.get('idChofer', '') == request.auth.uid) &&
         validString(request.resource.data, 'patenteCamion', 20) &&
-        validString(request.resource.data, 'status', 30);
+        validString(request.resource.data, 'status', 30) &&
+        validOptionalList(request.resource.data, 'segmentosActividad', 60);
 
       allow update: if isActiveUser() &&
         isEmpresaImmutable() &&
-        request.resource.data.keys().size() <= 20 &&
+        request.resource.data.keys().size() <= 25 &&
         (isCompanyAdmin() || (isOwner() && request.resource.data.get('idChofer', '') == resource.data.idChofer)) &&
         validOptionalString(request.resource.data, 'unregisteredReason', 300) &&
-        validOptionalString(request.resource.data, 'status', 30);
+        validOptionalString(request.resource.data, 'status', 30) &&
+        validOptionalList(request.resource.data, 'segmentosActividad', 60);
 
       allow delete: if isCompanyAdmin() && isSameEmpresa();
     }

@@ -219,12 +219,29 @@ class _TrailerAxlePainter extends CustomPainter {
   const _TrailerAxlePainter({required this.mopCode, required this.compact});
 
   List<_AxleDef> _resolveAxles() {
-    switch (mopCode) {
+    final norm = mopCode.trim().toUpperCase().replaceAll(' ', '');
+    switch (norm) {
       case 'RSRDRD':
+      case 'RS+2RD':
+      case 'RS_2RD':
         return const [
           _AxleDef(0.62, isDual: false, isDrive: false),
           _AxleDef(0.75, isDual: true, isDrive: true),
           _AxleDef(0.88, isDual: true, isDrive: true),
+        ];
+      case '2RS+RD':
+      case '2RSRD':
+      case '2RS_RD':
+        return const [
+          _AxleDef(0.62, isDual: false, isDrive: false),
+          _AxleDef(0.75, isDual: false, isDrive: false),
+          _AxleDef(0.88, isDual: true, isDrive: true),
+        ];
+      case '3RS':
+        return const [
+          _AxleDef(0.62, isDual: false, isDrive: false),
+          _AxleDef(0.75, isDual: false, isDrive: false),
+          _AxleDef(0.88, isDual: false, isDrive: false),
         ];
       case 'RD_2RD':
         return const [
@@ -237,6 +254,11 @@ class _TrailerAxlePainter extends CustomPainter {
           _AxleDef(0.72, isDual: true, isDrive: true),
           _AxleDef(0.86, isDual: true, isDrive: true),
         ];
+      case '2RS':
+        return const [
+          _AxleDef(0.72, isDual: false, isDrive: false),
+          _AxleDef(0.86, isDual: false, isDrive: false),
+        ];
       case 'RD_RD':
         return const [
           _AxleDef(0.50, isDual: true, isDrive: true),
@@ -245,6 +267,10 @@ class _TrailerAxlePainter extends CustomPainter {
       case 'RD':
         return const [
           _AxleDef(0.80, isDual: true, isDrive: true),
+        ];
+      case 'RS':
+        return const [
+          _AxleDef(0.80, isDual: false, isDrive: false),
         ];
       case '3RD':
       default:

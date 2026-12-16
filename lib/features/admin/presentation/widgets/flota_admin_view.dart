@@ -490,10 +490,15 @@ class _FlotaAdminViewState extends ConsumerState<FlotaAdminView> {
     String? selectedSuspension = VehicleSpecCatalog.tiposSuspension.contains(ramplaAEditar?.tipoSuspension)
         ? ramplaAEditar!.tipoSuspension
         : null;
+    final normalizedExistingMop = VehicleSpecCatalog.normalizeMopTrailerCode(
+      existingSpecs['configuracionEjesMop']?.toString(),
+    );
     String? selectedEjesMop = VehicleSpecCatalog.configuracionesEjesMop
-            .containsKey(existingSpecs['configuracionEjesMop']?.toString())
-        ? existingSpecs['configuracionEjesMop'].toString()
+            .containsKey(normalizedExistingMop)
+        ? normalizedExistingMop
         : null;
+    bool separacionEjesMayor240m = existingSpecs['separacionEjesMayor240m'] == true ||
+        ((existingSpecs['separacionEjesM'] as num?)?.toDouble() ?? 0.0) > 2.40;
     bool habilitadoPeligrosas = ramplaAEditar?.habilitadoCargasPeligrosas ?? false;
     final clasePeligrosaCtrl = TextEditingController(text: ramplaAEditar?.claseCargaPeligrosa ?? '');
 
@@ -799,6 +804,30 @@ class _FlotaAdminViewState extends ConsumerState<FlotaAdminView> {
                           ],
                         ),
                       ),
+                      if (selectedEjesMop == 'RD_2RD' || selectedEjesMop == 'RD_RD') ...[
+                        const SizedBox(height: 6),
+                        SwitchListTile(
+                          contentPadding: EdgeInsets.zero,
+                          dense: true,
+                          title: Text(
+                            'Separación entre ejes > 2,40 m acreditada (D.S. 158)',
+                            style: TextStyle(
+                              color: ctx.palette.textPrimary,
+                              fontSize: 12,
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
+                          subtitle: Text(
+                            selectedEjesMop == 'RD_2RD'
+                                ? 'Obligatorio para tope 29 t (11+18 t); sin acreditar aplica tope conservador 25 t.'
+                                : 'Requerido para 22 t (11+11 t); sin acreditar aplica tope conservador 18 t.',
+                            style: TextStyle(color: ctx.palette.textSecondary, fontSize: 10.5),
+                          ),
+                          value: separacionEjesMayor240m,
+                          activeThumbColor: ctx.palette.accent,
+                          onChanged: (v) => setDialogState(() => separacionEjesMayor240m = v),
+                        ),
+                      ],
                     ],
                     SwitchListTile(
                       contentPadding: EdgeInsets.zero,
@@ -1319,6 +1348,9 @@ class _FlotaAdminViewState extends ConsumerState<FlotaAdminView> {
                 final specs = <String, dynamic>{};
                 if (selectedEjesMop != null) {
                   specs['configuracionEjesMop'] = selectedEjesMop;
+                  if (selectedEjesMop == 'RD_2RD' || selectedEjesMop == 'RD_RD') {
+                    specs['separacionEjesMayor240m'] = separacionEjesMayor240m;
+                  }
                 }
                 if (selectedSubtipo == 'Portacontenedor') {
                   specs['capacidadesContenedor'] = selectedContCaps.toList();
@@ -2178,6 +2210,49 @@ class _FlotaAdminViewState extends ConsumerState<FlotaAdminView> {
                           ],
                         ),
                         const SizedBox(height: 10),
+                        if (selectedTraccion != null) ...[
+                          Container(
+                            padding: const EdgeInsets.all(10),
+                            decoration: BoxDecoration(
+                              color: context.palette.bgSurfaceElevated,
+                              borderRadius: BorderRadius.circular(10),
+                              border: Border.all(color: context.palette.borderSubtle),
+                            ),
+                            child: Row(
+                              children: [
+                                TractorAxleSchematic(
+                                  traccion: selectedTraccion,
+                                  rodadoEjeApoyo: selectedTraccion == '6x2' ? selectedRodadoApoyo : null,
+                                  compact: false,
+                                ),
+                                const SizedBox(width: 12),
+                                Expanded(
+                                  child: Column(
+                                    crossAxisAlignment: CrossAxisAlignment.start,
+                                    children: [
+                                      Text(
+                                        selectedTraccion == '8x4'
+                                            ? 'Guía Visual de Ejes · 8x4 (PBV Máx MOP 32 t · 2RS 14t + 2RD 18t)'
+                                            : 'Guía Visual de Ejes · $selectedTraccion',
+                                        style: TextStyle(
+                                          color: context.palette.textPrimary,
+                                          fontSize: 11.5,
+                                          fontWeight: FontWeight.w700,
+                                        ),
+                                      ),
+                                      const SizedBox(height: 3),
+                                      Text(
+                                        'Ámbar = Eje tractor · Doble barra = Rodado doble',
+                                        style: TextStyle(color: context.palette.textSecondary, fontSize: 10.5),
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                          const SizedBox(height: 10),
+                        ],
                         Row(
                           children: [
                             Expanded(
