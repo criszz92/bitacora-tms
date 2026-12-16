@@ -76,12 +76,16 @@ class _ExpenseFormScreenState extends ConsumerState<ExpenseFormScreen> {
   final _odometerController = TextEditingController();
   final _horometroController = TextEditingController();
   final _onboardComputerController = TextEditingController();
+  final _iepdFacturaController = TextEditingController();
+  final _customIvaController = TextEditingController();
   final _descriptionController = TextEditingController();
 
   String _selectedType = 'Peaje';
   String _destinoCombustible = 'CAMION'; // 'CAMION' | 'AUXILIAR'
+  String? _selectedTipoDocumento = ExpenseModel.docComprobantePeaje;
+  String _regimenCombustible = ExpenseModel.regimenCamion;
   bool _isFullTank = false; // Evento de calibración / llenado a tope
-  bool _isExento = true; // Por defecto Peaje es exento
+  bool _isExento = true; // Por defecto Peaje es exento (COMPROBANTE_PEAJE)
 
   final List<String> _expenseTypes = ['Peaje', 'Combustible', 'Mantenimiento / Taller', 'Repuesto / Insumo', 'Seguro', 'Otros'];
 
@@ -92,7 +96,8 @@ class _ExpenseFormScreenState extends ConsumerState<ExpenseFormScreen> {
     super.initState();
     if (widget.initialType != null && _expenseTypes.contains(widget.initialType)) {
       _selectedType = widget.initialType!;
-      _isExento = _selectedType == 'Peaje' || _selectedType == 'Seguro';
+      _selectedTipoDocumento = ExpenseModel.defaultTipoDocumentoForCategory(_selectedType);
+      _isExento = ExpenseModel.isExentoForTipoDocumento(_selectedTipoDocumento);
     }
   }
 
@@ -103,6 +108,8 @@ class _ExpenseFormScreenState extends ConsumerState<ExpenseFormScreen> {
     _odometerController.dispose();
     _horometroController.dispose();
     _onboardComputerController.dispose();
+    _iepdFacturaController.dispose();
+    _customIvaController.dispose();
     _descriptionController.dispose();
     super.dispose();
   }
@@ -192,6 +199,25 @@ class _ExpenseFormScreenState extends ConsumerState<ExpenseFormScreen> {
         }
       }
 
+      final String effectiveTipoDoc = _selectedType == 'Peaje'
+          ? ExpenseModel.docComprobantePeaje
+          : (_selectedTipoDocumento ?? ExpenseModel.defaultTipoDocumentoForCategory(_selectedType));
+      final bool effectiveIsExento = _selectedType == 'Peaje'
+          ? true
+          : ExpenseModel.isExentoForTipoDocumento(effectiveTipoDoc);
+
+      final double? parsedIepdFactura = (_isCombustible &&
+              effectiveTipoDoc == ExpenseModel.docFacturaAfecta &&
+              _iepdFacturaController.text.trim().isNotEmpty)
+          ? NumberUtils.parseClpInt(_iepdFacturaController.text)?.toDouble() ??
+              NumberUtils.parseClDecimal(_iepdFacturaController.text)
+          : null;
+      final double? parsedCustomIva = (effectiveTipoDoc == ExpenseModel.docFacturaAfecta &&
+              _customIvaController.text.trim().isNotEmpty)
+          ? NumberUtils.parseClpInt(_customIvaController.text)?.toDouble() ??
+              NumberUtils.parseClDecimal(_customIvaController.text)
+          : null;
+
       final newExpense = ExpenseModel(
         id: 'EXP-${DateTime.now().millisecondsSinceEpoch}',
         idEmpresa: user.idEmpresa,
@@ -214,7 +240,11 @@ class _ExpenseFormScreenState extends ConsumerState<ExpenseFormScreen> {
         litrosCargasIntermedias: intermediateLiters > 0 ? intermediateLiters : null,
         onboardComputerL100km: computerL100km,
         variacionComputadorPct: variacionComputadorPct,
-        isExento: _isExento,
+        isExento: effectiveIsExento,
+        tipoDocumento: effectiveTipoDoc,
+        regimenCombustible: _isCombustible ? _regimenCombustible : null,
+        iepdFactura: parsedIepdFactura,
+        customIva: parsedCustomIva,
       );
 
       await ref.read(tripRepositoryProvider).addExpense(newExpense);
@@ -291,6 +321,11 @@ class _ExpenseFormScreenState extends ConsumerState<ExpenseFormScreen> {
 
     if (auxUnit == null && _destinoCombustible == 'AUXILIAR') {
       _destinoCombustible = 'CAMION';
+      if (_regimenCombustible == ExpenseModel.regimenAuxiliarGenset) {
+        _regimenCombustible = ExpenseModel.isLightVehicleForIepd(matchedVehicle)
+            ? ExpenseModel.regimenVehiculoLiviano
+            : ExpenseModel.regimenCamion;
+      }
     }
 
     // Doble candado Fail-Closed: bloquear gastos operativos si la jornada está cerrada
@@ -409,8 +444,18 @@ class _ExpenseFormScreenState extends ConsumerState<ExpenseFormScreen> {
                         if (newValue != null) {
                           setState(() {
                             _selectedType = newValue;
-                            // Peaje y Seguro son exentos por defecto (DL 825 Art. 12 E)
-                            _isExento = _selectedType == 'Peaje' || _selectedType == 'Seguro';
+                            // CNT-003: Peaje → COMPROBANTE_PEAJE (exento); Seguro/Combustible/etc. → FACTURA_AFECTA
+                            _selectedTipoDocumento =
+                                ExpenseModel.defaultTipoDocumentoForCategory(_selectedType);
+                            _isExento =
+                                ExpenseModel.isExentoForTipoDocumento(_selectedTipoDocumento);
+                            if (_selectedType == 'Combustible') {
+                              _regimenCombustible = _destinoCombustible == 'AUXILIAR'
+                                  ? ExpenseModel.regimenAuxiliarGenset
+                                  : (ExpenseModel.isLightVehicleForIepd(matchedVehicle)
+                                      ? ExpenseModel.regimenVehiculoLiviano
+                                      : ExpenseModel.regimenCamion);
+                            }
                           });
                         }
                       },
@@ -419,56 +464,70 @@ class _ExpenseFormScreenState extends ConsumerState<ExpenseFormScreen> {
                 ),
                 const SizedBox(height: 16),
 
-                // REGIMEN TRIBUTARIO (EXENTO VS CON IVA)
-                Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
-                  decoration: BoxDecoration(
-                    color: const Color(0xFF161A22),
-                    borderRadius: BorderRadius.circular(12),
-                    border: Border.all(
-                      color: _isExento ? Colors.blueGrey : Colors.greenAccent.withValues(alpha: 0.5),
-                      width: 1,
+                // SELECTOR OBLIGATORIO DE TIPO DE DOCUMENTO TRIBUTARIO (CNT-003)
+                const Text(
+                  'Documento Tributario *',
+                  style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold, color: Colors.grey),
+                ),
+                const SizedBox(height: 10),
+                DropdownButtonFormField<String>(
+                  key: ValueKey('tipo_doc_${_selectedType}_$_selectedTipoDocumento'),
+                  initialValue: _selectedType == 'Peaje'
+                      ? ExpenseModel.docComprobantePeaje
+                      : _selectedTipoDocumento,
+                  isExpanded: true,
+                  dropdownColor: const Color(0xFF161A22),
+                  style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w600, color: Colors.white),
+                  decoration: InputDecoration(
+                    filled: true,
+                    fillColor: const Color(0xFF161A22),
+                    prefixIcon: Icon(
+                      _isExento ? Icons.receipt_long : Icons.verified,
+                      color: _isExento ? Colors.amber : Colors.greenAccent,
+                    ),
+                    helperText: _selectedTipoDocumento == ExpenseModel.docFacturaAfecta
+                        ? 'Solo la Factura Afecta recupera IVA crédito fiscal (19%) e IEPD.'
+                        : 'Sin crédito fiscal IVA (100% costo puro — Art. 23 D.L. 825).',
+                    helperMaxLines: 2,
+                    helperStyle: const TextStyle(color: Colors.grey, fontSize: 11),
+                    border: OutlineInputBorder(
+                      borderRadius: BorderRadius.circular(12),
+                      borderSide: BorderSide(
+                        color: _isExento ? Colors.blueGrey : Colors.greenAccent.withValues(alpha: 0.5),
+                      ),
+                    ),
+                    enabledBorder: OutlineInputBorder(
+                      borderRadius: BorderRadius.circular(12),
+                      borderSide: BorderSide(
+                        color: _isExento ? Colors.blueGrey : Colors.greenAccent.withValues(alpha: 0.5),
+                      ),
                     ),
                   ),
-                  child: Row(
-                    children: [
-                      Icon(
-                        _isExento ? Icons.receipt_long : Icons.verified,
-                        color: _isExento ? Colors.grey : Colors.greenAccent,
-                        size: 24,
-                      ),
-                      const SizedBox(width: 12),
-                      Expanded(
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Text(
-                              _isExento ? 'Documento Exento de IVA' : 'Factura / Boleta Afecta a IVA (19%)',
-                              style: TextStyle(
-                                fontWeight: FontWeight.bold,
-                                color: _isExento ? Colors.white70 : Colors.white,
-                                fontSize: 14,
-                              ),
+                  items: (_selectedType == 'Peaje'
+                          ? const [ExpenseModel.docComprobantePeaje]
+                          : ExpenseModel.tiposDocumentoValidos)
+                      .map((doc) => DropdownMenuItem<String>(
+                            value: doc,
+                            child: Text(
+                              ExpenseModel.tiposDocumentoLabels[doc] ?? doc,
+                              overflow: TextOverflow.ellipsis,
                             ),
-                            Text(
-                              _isExento
-                                  ? '100% costo puro, sin crédito fiscal (Peajes, romanas, etc.)'
-                                  : 'El sistema separará el neto y recuperará el IVA crédito',
-                              style: const TextStyle(color: Colors.grey, fontSize: 11),
-                            ),
-                          ],
-                        ),
-                      ),
-                      Switch(
-                        value: !_isExento,
-                        activeThumbColor: Colors.greenAccent,
-                        inactiveThumbColor: Colors.grey,
-                        onChanged: (conIva) {
-                          setState(() => _isExento = !conIva);
+                          ))
+                      .toList(),
+                  onChanged: _selectedType == 'Peaje'
+                      ? null
+                      : (val) {
+                          setState(() {
+                            _selectedTipoDocumento = val;
+                            _isExento = ExpenseModel.isExentoForTipoDocumento(val);
+                          });
                         },
-                      ),
-                    ],
-                  ),
+                  validator: (val) {
+                    if (val == null || val.isEmpty) {
+                      return 'Selecciona el tipo de documento tributario';
+                    }
+                    return null;
+                  },
                 ),
                 const SizedBox(height: 24),
 
@@ -485,7 +544,13 @@ class _ExpenseFormScreenState extends ConsumerState<ExpenseFormScreen> {
                       children: [
                         Expanded(
                           child: GestureDetector(
-                            onTap: () => setState(() => _destinoCombustible = 'CAMION'),
+                            onTap: () => setState(() {
+                              _destinoCombustible = 'CAMION';
+                              _regimenCombustible =
+                                  ExpenseModel.isLightVehicleForIepd(matchedVehicle)
+                                      ? ExpenseModel.regimenVehiculoLiviano
+                                      : ExpenseModel.regimenCamion;
+                            }),
                             child: Container(
                               padding: const EdgeInsets.symmetric(vertical: 14, horizontal: 8),
                               decoration: BoxDecoration(
@@ -524,7 +589,10 @@ class _ExpenseFormScreenState extends ConsumerState<ExpenseFormScreen> {
                         const SizedBox(width: 12),
                         Expanded(
                           child: GestureDetector(
-                            onTap: () => setState(() => _destinoCombustible = 'AUXILIAR'),
+                            onTap: () => setState(() {
+                              _destinoCombustible = 'AUXILIAR';
+                              _regimenCombustible = ExpenseModel.regimenAuxiliarGenset;
+                            }),
                             child: Container(
                               padding: const EdgeInsets.symmetric(vertical: 14, horizontal: 8),
                               decoration: BoxDecoration(
@@ -568,6 +636,50 @@ class _ExpenseFormScreenState extends ConsumerState<ExpenseFormScreen> {
                     ),
                     const SizedBox(height: 20),
                   ],
+
+                  // RÉGIMEN TRIBUTARIO DE COMBUSTIBLE (CNT-005)
+                  const Text(
+                    'Régimen Tributario Diésel',
+                    style: TextStyle(fontSize: 15, fontWeight: FontWeight.bold, color: Colors.grey),
+                  ),
+                  const SizedBox(height: 10),
+                  DropdownButtonFormField<String>(
+                    key: ValueKey('regimen_$_regimenCombustible'),
+                    initialValue: _regimenCombustible,
+                    isExpanded: true,
+                    dropdownColor: const Color(0xFF161A22),
+                    style: const TextStyle(fontSize: 13.5, fontWeight: FontWeight.w600, color: Colors.white),
+                    decoration: InputDecoration(
+                      filled: true,
+                      fillColor: const Color(0xFF161A22),
+                      prefixIcon: const Icon(Icons.local_gas_station_outlined, color: Colors.cyanAccent),
+                      helperText: 'Separa tracto (Ley 19.764), Genset (100% Ley 18.502) y livianos (0%).',
+                      helperStyle: const TextStyle(color: Colors.grey, fontSize: 11),
+                      border: OutlineInputBorder(
+                        borderRadius: BorderRadius.circular(12),
+                        borderSide: const BorderSide(color: Colors.white12),
+                      ),
+                      enabledBorder: OutlineInputBorder(
+                        borderRadius: BorderRadius.circular(12),
+                        borderSide: const BorderSide(color: Colors.white12),
+                      ),
+                    ),
+                    items: ExpenseModel.regimenesCombustibleValidos
+                        .map((reg) => DropdownMenuItem<String>(
+                              value: reg,
+                              child: Text(
+                                ExpenseModel.regimenesCombustibleLabels[reg] ?? reg,
+                                overflow: TextOverflow.ellipsis,
+                              ),
+                            ))
+                        .toList(),
+                    onChanged: (val) {
+                      if (val != null) {
+                        setState(() => _regimenCombustible = val);
+                      }
+                    },
+                  ),
+                  const SizedBox(height: 20),
 
                   // SWITCH FULL TANK (LLENADO A TOPE / CALIBRACIÓN)
                   Container(
@@ -819,6 +931,84 @@ class _ExpenseFormScreenState extends ConsumerState<ExpenseFormScreen> {
                     ),
                     const SizedBox(height: 24),
                   ],
+                ],
+
+                if (_selectedTipoDocumento == ExpenseModel.docFacturaAfecta) ...[
+                  Container(
+                    padding: const EdgeInsets.all(14),
+                    decoration: BoxDecoration(
+                      color: const Color(0xFF161A22),
+                      borderRadius: BorderRadius.circular(12),
+                      border: Border.all(color: Colors.white12),
+                    ),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Row(
+                          children: [
+                            const Icon(Icons.receipt_outlined, color: Colors.amber, size: 18),
+                            const SizedBox(width: 8),
+                            const Expanded(
+                              child: Text(
+                                'Montos Exactos de Factura (Opcional — MEPCO / SII)',
+                                style: TextStyle(fontWeight: FontWeight.bold, fontSize: 12.5, color: Colors.white),
+                              ),
+                            ),
+                          ],
+                        ),
+                        const SizedBox(height: 6),
+                        const Text(
+                          'Déjalos vacíos para calcular automáticamente. Si los ingresas, se priorizan sobre la estimación UTM.',
+                          style: TextStyle(color: Colors.white60, fontSize: 11),
+                        ),
+                        const SizedBox(height: 12),
+                        if (_isCombustible) ...[
+                          TextFormField(
+                            controller: _iepdFacturaController,
+                            keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                            inputFormatters: [DecimalTextInputFormatter()],
+                            style: const TextStyle(fontSize: 16, fontWeight: FontWeight.bold, color: Colors.white),
+                            decoration: InputDecoration(
+                              labelText: 'IEPD Exacto Factura (\$ opcional)',
+                              prefixText: '\$ ',
+                              filled: true,
+                              fillColor: const Color(0xFF0F172A),
+                              border: OutlineInputBorder(borderRadius: BorderRadius.circular(8), borderSide: BorderSide.none),
+                              isDense: true,
+                            ),
+                            validator: (v) {
+                              if (v == null || v.trim().isEmpty) return null;
+                              final parsed = NumberUtils.parseClDecimal(v);
+                              if (parsed == null || parsed < 0) return 'Monto IEPD inválido';
+                              return null;
+                            },
+                          ),
+                          const SizedBox(height: 10),
+                        ],
+                        TextFormField(
+                          controller: _customIvaController,
+                          keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                          inputFormatters: [DecimalTextInputFormatter()],
+                          style: const TextStyle(fontSize: 16, fontWeight: FontWeight.bold, color: Colors.white),
+                          decoration: InputDecoration(
+                            labelText: 'IVA Exacto Factura (\$ opcional)',
+                            prefixText: '\$ ',
+                            filled: true,
+                            fillColor: const Color(0xFF0F172A),
+                            border: OutlineInputBorder(borderRadius: BorderRadius.circular(8), borderSide: BorderSide.none),
+                            isDense: true,
+                          ),
+                          validator: (v) {
+                            if (v == null || v.trim().isEmpty) return null;
+                            final parsed = NumberUtils.parseClDecimal(v);
+                            if (parsed == null || parsed < 0) return 'Monto IVA inválido';
+                            return null;
+                          },
+                        ),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(height: 24),
                 ],
 
                 const Text(

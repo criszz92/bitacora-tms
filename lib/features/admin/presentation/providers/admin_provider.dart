@@ -125,10 +125,13 @@ class OperationalChatNotifier extends Notifier<AsyncValue<List<ChatMessage>>> {
 
 final operationalChatProvider = NotifierProvider<OperationalChatNotifier, AsyncValue<List<ChatMessage>>>(() => OperationalChatNotifier());
 
-final taxIndicatorServiceProvider = Provider((ref) => TaxIndicatorService());
+final taxIndicatorServiceProvider = Provider<TaxIndicatorService>((ref) {
+  final service = TaxIndicatorService();
+  ref.onDispose(service.dispose);
+  return service;
+});
 
-/// Provider que vigila si el mes seleccionado tiene UTM.
-/// Si no la tiene, gatilla la sincronización automática con la API.
+/// Provider que vigila si el mes seleccionado tiene UTM y sincroniza UF + UTM con estado transparente (`CNT-037`).
 final utmSyncProvider = FutureProvider<void>((ref) async {
   final month = ref.watch(selectedMonthProvider);
   final config = ref.watch(companyConfigProvider).value;
@@ -145,6 +148,19 @@ final utmSyncProvider = FutureProvider<void>((ref) async {
       await ref.read(adminRepositoryProvider).syncUtmHistory(user.idEmpresa, history);
     }
   }
+});
+
+/// Evalúa en segundo plano la salud/frescura de UF y UTM para el mes seleccionado (`CNT-037`).
+/// Expone `isStale`, `isFallback`, `lastUpdatedAt` y `staleWarningMessage` para alertas no bloqueantes.
+final taxIndicatorsHealthProvider = FutureProvider.autoDispose<TaxIndicatorsHealth>((ref) async {
+  final month = ref.watch(selectedMonthProvider);
+  final config = ref.watch(companyConfigProvider).value;
+  final service = ref.read(taxIndicatorServiceProvider);
+  return service.evaluateIndicatorsHealth(
+    referenceMonth: month,
+    persistedUtmHistory: config?.utmHistory ?? const {},
+    fallbackUtmValue: config?.valorUTM,
+  );
 });
 
 // ─── MES SELECCIONADO ────────────────────────────────────────────────────────
@@ -421,9 +437,149 @@ class KpiData {
   const KpiData({required this.totalViajes, required this.summary});
 }
 
+/// Resuelve el remanente inicial aplicable a [targetMonthKey] con reajuste Art. 27 D.L. 825 (UTM),
+/// respetando `periodoInicioRemanente` (jamás retroactivo) y sin tope arbitrario de 6 meses (`CNT-007`).
+Future<({double remanenteClp, double? remanenteUtm, bool sinReajusteUtm})>
+    _resolveCarryoverUpToMonth({
+  required String idEmpresa,
+  required String targetMonthKey,
+  required CompanyConfigModel config,
+  required Map<String, CierreMensualModel> cierresMap,
+  required List<UserModel> choferes,
+  required List<VehicleModel> vehicles,
+  required AdminRepository repo,
+  required CierreMensualService cierreService,
+}) async {
+  final targetUtm = config.getUtmForMonth(targetMonthKey);
+  final anchor = CierreMensualService.isValidMonthKey(config.periodoInicioRemanente)
+      ? config.periodoInicioRemanente!.trim()
+      : null;
+
+  // CNT-007 Bug 2: Si se consulta un mes anterior a periodoInicioRemanente, el remanente es $0.
+  if (anchor != null && targetMonthKey.compareTo(anchor) < 0) {
+    return (remanenteClp: 0.0, remanenteUtm: 0.0, sinReajusteUtm: false);
+  }
+
+  // Si el mes es exactamente el mes-ancla configurado, usar saldo inicial.
+  if (anchor != null && targetMonthKey == anchor) {
+    final initClp = config.remanenteCreditoFiscalAcumulado;
+    return (
+      remanenteClp: initClp,
+      remanenteUtm: initClp > 0 ? CierreMensualService.clpToUtm(initClp, targetUtm) : 0.0,
+      sinReajusteUtm: false,
+    );
+  }
+
+  final prevKey = CierreMensualService.previousMonthKey(targetMonthKey);
+
+  // 1. Lectura O(1) desde cierre materializado del mes inmediatamente anterior (reajustado por UTM).
+  if (cierresMap.containsKey(prevKey)) {
+    return CierreMensualService.resolveCarryoverFromCierre(
+      cierresMap[prevKey]!,
+      targetUtm,
+    );
+  }
+
+  // 2. Buscar el cierre materializado más reciente anterior a targetMonthKey (sin tope de 6 meses).
+  final priorClosedKeys = cierresMap.keys
+      .where((k) => k.compareTo(targetMonthKey) < 0)
+      .toList()
+    ..sort();
+
+  double clpFallback = 0.0;
+  double? runningUtm;
+  bool fromLegacyWithoutUtm = false;
+  bool isAnchorSeed = false;
+  String? startActiveKey;
+
+  if (priorClosedKeys.isNotEmpty) {
+    final latestKey = priorClosedKeys.last;
+    final latest = cierresMap[latestKey]!;
+    clpFallback = latest.nuevoRemanenteFavor;
+    runningUtm = latest.remanenteUtm;
+    fromLegacyWithoutUtm = runningUtm == null && latest.nuevoRemanenteFavor > 0;
+    startActiveKey = CierreMensualService.nextMonthKey(latestKey);
+  } else if (anchor != null) {
+    clpFallback = config.remanenteCreditoFiscalAcumulado;
+    isAnchorSeed = true;
+    startActiveKey = anchor;
+  } else {
+    // CNT-007: elimina el tope arbitrario de 6 meses usando 2 consultas .limit(1) Spark-safe.
+    final earliestKey = await cierreService.findEarliestRecordMonthKey(idEmpresa);
+    if (earliestKey == null || earliestKey.compareTo(targetMonthKey) >= 0) {
+      final initClp = config.remanenteCreditoFiscalAcumulado;
+      return (
+        remanenteClp: initClp,
+        remanenteUtm: initClp > 0 ? CierreMensualService.clpToUtm(initClp, targetUtm) : 0.0,
+        sinReajusteUtm: false,
+      );
+    }
+    clpFallback = config.remanenteCreditoFiscalAcumulado;
+    isAnchorSeed = config.remanenteCreditoFiscalAcumulado > 0;
+    startActiveKey = earliestKey;
+  }
+
+  if (startActiveKey.compareTo(prevKey) <= 0) {
+    final activeMonths = CierreMensualService.monthsBetweenInclusive(startActiveKey, prevKey);
+    for (final pKey in activeMonths) {
+      final mDate = CierreMensualService.parseMonthKey(pKey);
+      final pUtm = config.getUtmForMonth(pKey);
+      final double monthRemClp;
+      if (isAnchorSeed) {
+        monthRemClp = clpFallback;
+        isAnchorSeed = false;
+      } else if (runningUtm != null) {
+        monthRemClp = CierreMensualService.utmToClp(runningUtm, pUtm);
+      } else {
+        monthRemClp = clpFallback;
+      }
+
+      final mTrips = await repo.getTripsForMonth(idEmpresa, mDate);
+      final mExpenses = await repo.getExpensesForMonth(idEmpresa, mDate);
+      final pDiesel = config.getDieselManualForMonth(pKey) ?? config.precioDieselNeto;
+
+      final mSummary = ChileanFinancialCalculator.calculateCompanySummary(
+        allDrivers: choferes,
+        monthlyTrips: mTrips,
+        directExpenses: mExpenses,
+        config: config,
+        vehicles: vehicles,
+        customUtmValue: pUtm,
+        customDieselValue: pDiesel,
+        customRemanenteAnterior: monthRemClp,
+        periodDate: mDate,
+      );
+      final nuevoRemClp = mSummary['nuevoRemanenteFavor'] ?? 0.0;
+      clpFallback = nuevoRemClp;
+      runningUtm = nuevoRemClp > 0 ? CierreMensualService.clpToUtm(nuevoRemClp, pUtm) : 0.0;
+      fromLegacyWithoutUtm = false;
+    }
+  }
+
+  if (isAnchorSeed) {
+    return (
+      remanenteClp: clpFallback,
+      remanenteUtm: clpFallback > 0 ? CierreMensualService.clpToUtm(clpFallback, targetUtm) : 0.0,
+      sinReajusteUtm: false,
+    );
+  }
+  if (runningUtm != null) {
+    return (
+      remanenteClp: CierreMensualService.utmToClp(runningUtm, targetUtm),
+      remanenteUtm: runningUtm,
+      sinReajusteUtm: false,
+    );
+  }
+  return (
+    remanenteClp: clpFallback,
+    remanenteUtm: null,
+    sinReajusteUtm: fromLegacyWithoutUtm,
+  );
+}
+
 /// Calcula el remanente inicial aplicable al mes seleccionado leyendo primero el cierre
-/// materializado del mes anterior y consultando Firestore solo para meses activos posteriores.
-/// Espera a que resuelvan los providers base para evitar cascadas durante el arranque en frío.
+/// materializado del mes anterior (con reajuste UTM Art. 27 D.L. 825) y consultando Firestore
+/// solo para meses abiertos posteriores sin tope arbitrario de 6 meses (`CNT-007`).
 final unclosedCarryoverProvider = FutureProvider.autoDispose<double>((ref) async {
   final userScope = ref.watch(
     currentUserProfileProvider.select(
@@ -448,70 +604,19 @@ final unclosedCarryoverProvider = FutureProvider.autoDispose<double>((ref) async
   ).wait;
   final config = configRaw ?? CompanyConfigModel(idEmpresa: idEmpresa);
   final vehicles = allVehicles.where((v) => v.isTractocamion).toList();
-
   final monthKey = CierreMensualService.monthKeyFromDate(month);
-  final prevKey = CierreMensualService.previousMonthKey(monthKey);
 
-  // 1. Lectura O(1) desde cierre materializado del mes inmediatamente anterior
-  if (cierresMap.containsKey(prevKey)) {
-    return cierresMap[prevKey]!.nuevoRemanenteFavor;
-  }
-
-  // 2. Si el mes actual es exactamente el mes-ancla configurado, usar saldo inicial
-  if (config.periodoInicioRemanente == monthKey) {
-    return config.remanenteCreditoFiscalAcumulado;
-  }
-
-  // 3. Buscar el cierre materializado más reciente anterior a `monthKey` para acotar la consulta
-  final priorClosedKeys = cierresMap.keys.where((k) => k.compareTo(monthKey) < 0).toList()..sort();
-  double remanenteArrastre = config.remanenteCreditoFiscalAcumulado;
-  String? startActiveKey;
-
-  if (priorClosedKeys.isNotEmpty) {
-    final latestKey = priorClosedKeys.last;
-    remanenteArrastre = cierresMap[latestKey]!.nuevoRemanenteFavor;
-    startActiveKey = CierreMensualService.nextMonthKey(latestKey);
-  } else if (config.periodoInicioRemanente != null &&
-      CierreMensualService.isValidMonthKey(config.periodoInicioRemanente)) {
-    final anchor = config.periodoInicioRemanente!.trim();
-    if (anchor.compareTo(monthKey) >= 0) {
-      return config.remanenteCreditoFiscalAcumulado;
-    }
-    startActiveKey = anchor;
-  } else {
-    // Último respaldo acotado (máx. 6 meses atrás si aún no se migra) para no escanear toda la BD
-    startActiveKey = CierreMensualService.monthKeyFromDate(
-      DateTime(month.year, month.month - 6, 1),
-    );
-  }
-
-  if (startActiveKey.compareTo(prevKey) > 0) {
-    return remanenteArrastre;
-  }
-
-  final repo = ref.read(adminRepositoryProvider);
-  final activeMonths = CierreMensualService.monthsBetweenInclusive(startActiveKey, prevKey);
-  for (final pKey in activeMonths) {
-    final mDate = CierreMensualService.parseMonthKey(pKey);
-    final mTrips = await repo.getTripsForMonth(idEmpresa, mDate);
-    final mExpenses = await repo.getExpensesForMonth(idEmpresa, mDate);
-    final pUtm = config.utmHistory[pKey] ?? config.valorUTM;
-    final pDiesel = config.dieselHistory[pKey] ?? config.precioDieselNeto;
-
-    final mSummary = ChileanFinancialCalculator.calculateCompanySummary(
-      allDrivers: choferes,
-      monthlyTrips: mTrips,
-      directExpenses: mExpenses,
-      config: config,
-      vehicles: vehicles,
-      customUtmValue: pUtm,
-      customDieselValue: pDiesel,
-      customRemanenteAnterior: remanenteArrastre,
-    );
-    remanenteArrastre = mSummary['nuevoRemanenteFavor'] ?? 0.0;
-  }
-
-  return remanenteArrastre;
+  final resolved = await _resolveCarryoverUpToMonth(
+    idEmpresa: idEmpresa,
+    targetMonthKey: monthKey,
+    config: config,
+    cierresMap: cierresMap,
+    choferes: choferes,
+    vehicles: vehicles,
+    repo: ref.read(adminRepositoryProvider),
+    cierreService: ref.read(cierreMensualServiceProvider),
+  );
+  return resolved.remanenteClp;
 });
 
 /// Ventana acotada a 3 meses para Informes Mensuales (sin leer todo el historial de Firestore).
@@ -568,46 +673,19 @@ final threeMonthsWindowProvider = FutureProvider.autoDispose<
 
   final startWindowMonth = DateTime(month.year, month.month - 2, 1);
   final startWindowKey = CierreMensualService.monthKeyFromDate(startWindowMonth);
-  final beforeWindowKey = CierreMensualService.previousMonthKey(startWindowKey);
-
-  double initialRemanente = config.remanenteCreditoFiscalAcumulado;
-  if (cierresMap.containsKey(beforeWindowKey)) {
-    initialRemanente = cierresMap[beforeWindowKey]!.nuevoRemanenteFavor;
-  } else if (config.periodoInicioRemanente == startWindowKey) {
-    initialRemanente = config.remanenteCreditoFiscalAcumulado;
-  } else {
-    final priorClosed = cierresMap.keys.where((k) => k.compareTo(startWindowKey) < 0).toList()..sort();
-    String? scanStart;
-    if (priorClosed.isNotEmpty) {
-      initialRemanente = cierresMap[priorClosed.last]!.nuevoRemanenteFavor;
-      scanStart = CierreMensualService.nextMonthKey(priorClosed.last);
-    } else if (config.periodoInicioRemanente != null &&
-        CierreMensualService.isValidMonthKey(config.periodoInicioRemanente) &&
-        config.periodoInicioRemanente!.compareTo(startWindowKey) < 0) {
-      scanStart = config.periodoInicioRemanente!.trim();
-    }
-    if (scanStart != null && scanStart.compareTo(beforeWindowKey) <= 0) {
-      final repo = ref.read(adminRepositoryProvider);
-      for (final pKey in CierreMensualService.monthsBetweenInclusive(scanStart, beforeWindowKey)) {
-        final mDate = CierreMensualService.parseMonthKey(pKey);
-        final mTrips = await repo.getTripsForMonth(idEmpresa, mDate);
-        final mExpenses = await repo.getExpensesForMonth(idEmpresa, mDate);
-        final summary = ChileanFinancialCalculator.calculateCompanySummary(
-          allDrivers: choferes,
-          monthlyTrips: mTrips,
-          directExpenses: mExpenses,
-          config: config,
-          vehicles: vehicles,
-          customUtmValue: config.utmHistory[pKey] ?? config.valorUTM,
-          customDieselValue: config.getDieselManualForMonth(pKey) ?? config.precioDieselNeto,
-          customRemanenteAnterior: initialRemanente,
-        );
-        initialRemanente = summary['nuevoRemanenteFavor'] ?? 0.0;
-      }
-    }
-  }
-
   final repo = ref.read(adminRepositoryProvider);
+
+  final resolvedInitial = await _resolveCarryoverUpToMonth(
+    idEmpresa: idEmpresa,
+    targetMonthKey: startWindowKey,
+    config: config,
+    cierresMap: cierresMap,
+    choferes: choferes,
+    vehicles: vehicles,
+    repo: repo,
+    cierreService: ref.read(cierreMensualServiceProvider),
+  );
+
   final List<TripModel> windowTrips = [];
   final List<ExpenseModel> windowExpenses = [];
   for (int i = 2; i >= 0; i--) {
@@ -625,7 +703,7 @@ final threeMonthsWindowProvider = FutureProvider.autoDispose<
   return (
     trips: windowTrips,
     expenses: windowExpenses,
-    initialRemanente: initialRemanente,
+    initialRemanente: resolvedInitial.remanenteClp,
     cierres: cierresMap,
   );
 });
@@ -663,18 +741,29 @@ final financialSummaryProvider = Provider<AsyncValue<Map<String, double>>>((ref)
   final monthKey = "${month.year}-${month.month.toString().padLeft(2, '0')}";
   final prevMonthKey = CierreMensualService.previousMonthKey(monthKey);
   final utmValue = config.utmHistory[monthKey];
+  final effectiveUtm = utmValue ?? config.valorUTM;
   final dieselValue = config.getDieselManualForMonth(monthKey);
+  final anchor = CierreMensualService.isValidMonthKey(config.periodoInicioRemanente)
+      ? config.periodoInicioRemanente!.trim()
+      : null;
 
-  // Prioridad Spark: usar cierre materializado del mes previo si existe.
-  // Solo observar unclosedCarryoverProvider cuando cierresMensuales ya resolvió y falta prevMonthKey.
+  // Prioridad Spark: usar cierre materializado del mes previo reajustado por UTM si existe.
+  // Respetar mes-ancla (0 si monthKey < anchor) para cerrar CNT-007.
   final double remanenteAcumuladoMes;
-  if (cierresMap.containsKey(prevMonthKey)) {
-    remanenteAcumuladoMes = cierresMap[prevMonthKey]!.nuevoRemanenteFavor;
-  } else if (cierresAsync.isLoading) {
+  if (anchor != null && monthKey.compareTo(anchor) < 0) {
+    remanenteAcumuladoMes = 0.0;
+  } else if (anchor != null && monthKey == anchor) {
     remanenteAcumuladoMes = config.remanenteCreditoFiscalAcumulado;
+  } else if (cierresMap.containsKey(prevMonthKey)) {
+    remanenteAcumuladoMes = CierreMensualService.resolveCarryoverFromCierre(
+      cierresMap[prevMonthKey]!,
+      effectiveUtm,
+    ).remanenteClp;
+  } else if (cierresAsync.isLoading) {
+    remanenteAcumuladoMes = 0.0;
   } else {
     final carryoverAsync = ref.watch(unclosedCarryoverProvider);
-    remanenteAcumuladoMes = carryoverAsync.value ?? config.remanenteCreditoFiscalAcumulado;
+    remanenteAcumuladoMes = carryoverAsync.value ?? 0.0;
   }
 
   final summary = ChileanFinancialCalculator.calculateCompanySummary(
@@ -686,6 +775,7 @@ final financialSummaryProvider = Provider<AsyncValue<Map<String, double>>>((ref)
     customUtmValue: utmValue,
     customDieselValue: dieselValue,
     customRemanenteAnterior: remanenteAcumuladoMes,
+    periodDate: month,
   );
   return AsyncValue.data(summary);
 });
@@ -706,19 +796,24 @@ final expenseBreakdownProvider = Provider<AsyncValue<Map<String, double>>>((ref)
   final summary = ref.watch(financialSummaryProvider).value ?? {};
   final expenses = ref.watch(monthlyExpensesProvider).value ?? [];
   final config = ref.watch(companyConfigProvider).value ?? CompanyConfigModel(idEmpresa: '');
+  final vehicles = ref.watch(adminVehiclesProvider).value ?? const <VehicleModel>[];
   final month = ref.watch(selectedMonthProvider);
   final monthKey = '${month.year}-${month.month.toString().padLeft(2, '0')}';
-  final utmValue = config.utmHistory[monthKey] ?? config.valorUTM;
-  final pctRecup = config.porcentajeRecuperacionIepd > 0
-      ? (config.porcentajeRecuperacionIepd / 100.0)
-      : 0.80;
+  final utmValue = config.getUtmForMonth(monthKey);
+  final fiscalParams = config.resolveFiscalParamsForDate(month);
+  // CNT-004: sin fallback forzado a 80%.
+  final pctRecup = config.resolveLey19764Ratio(month);
 
   final Map<String, double> breakdown = {};
   for (final e in expenses) {
+    final matchedVehicle = TmsBackbone.findVehicle(e.vehicleId, vehicles);
     final tax = TmsBackbone.calculateExpenseTaxBreakdown(
       expense: e,
       utmValue: utmValue,
       pctRecupIepd: pctRecup,
+      ivaRate: fiscalParams.ivaRate,
+      iepdBaseUtmPorM3: fiscalParams.iepdBaseUtmPorM3,
+      vehicle: matchedVehicle,
     );
     if (!tax.isActivoFijo && tax.netoOperativo > 0) {
       breakdown[e.type] = (breakdown[e.type] ?? 0) + tax.netoOperativo;
@@ -817,8 +912,25 @@ final trendProvider = FutureProvider.autoDispose<List<TrendData>>((ref) async {
   final config = configRaw ?? CompanyConfigModel(idEmpresa: idEmpresa);
   final vehicles = allVehicles.where((v) => v.isTractocamion).toList();
   final repo = ref.read(adminRepositoryProvider);
+  final cierreService = ref.read(cierreMensualServiceProvider);
   final results = <TrendData>[];
   final months = ['Ene', 'Feb', 'Mar', 'Abr', 'May', 'Jun', 'Jul', 'Ago', 'Sep', 'Oct', 'Nov', 'Dic'];
+
+  // CNT-007 Bug 3: mantener arrastre real en UTM en meses sin cierre (jamás reaplicar remanente inicial en cada mes).
+  final firstWindowKey = CierreMensualService.monthKeyFromDate(windowMonths.first);
+  final initialTrendCarry = await _resolveCarryoverUpToMonth(
+    idEmpresa: idEmpresa,
+    targetMonthKey: firstWindowKey,
+    config: config,
+    cierresMap: cierresMap,
+    choferes: choferes,
+    vehicles: vehicles,
+    repo: repo,
+    cierreService: cierreService,
+  );
+  double runningClpFallback = initialTrendCarry.remanenteClp;
+  double? runningUtm = initialTrendCarry.remanenteUtm;
+  bool isFirstUnadjusted = true;
 
   for (int i = 5; i >= 0; i--) {
     final month = DateTime(now.year, now.month - i, 1);
@@ -826,6 +938,9 @@ final trendProvider = FutureProvider.autoDispose<List<TrendData>>((ref) async {
     final cierre = cierresMap[monthKey];
 
     if (cierre != null && i > 0) {
+      runningClpFallback = cierre.nuevoRemanenteFavor;
+      runningUtm = cierre.remanenteUtm;
+      isFirstUnadjusted = false;
       results.add(TrendData(
         label: months[month.month - 1],
         ingresos: cierre.ingresosNetos,
@@ -849,7 +964,14 @@ final trendProvider = FutureProvider.autoDispose<List<TrendData>>((ref) async {
     }
 
     final utmValue = config.utmHistory[monthKey];
+    final effectiveUtm = utmValue ?? config.valorUTM;
     final dieselValue = config.getDieselManualForMonth(monthKey);
+    final double monthRemanenteClp = isFirstUnadjusted
+        ? runningClpFallback
+        : (runningUtm != null
+            ? CierreMensualService.utmToClp(runningUtm, effectiveUtm)
+            : runningClpFallback);
+    isFirstUnadjusted = false;
 
     final summary = ChileanFinancialCalculator.calculateCompanySummary(
       allDrivers: choferes,
@@ -859,7 +981,13 @@ final trendProvider = FutureProvider.autoDispose<List<TrendData>>((ref) async {
       vehicles: vehicles,
       customUtmValue: utmValue,
       customDieselValue: dieselValue,
+      customRemanenteAnterior: monthRemanenteClp,
+      periodDate: month,
     );
+
+    final nuevoRemClp = summary['nuevoRemanenteFavor'] ?? 0.0;
+    runningClpFallback = nuevoRemClp;
+    runningUtm = nuevoRemClp > 0 ? CierreMensualService.clpToUtm(nuevoRemClp, effectiveUtm) : 0.0;
 
     results.add(TrendData(
       label: months[month.month - 1],

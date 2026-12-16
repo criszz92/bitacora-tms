@@ -355,27 +355,40 @@ class TmsBackbone {
     return score.clamp(0, 100);
   }
 
-  /// Única fuente de verdad tributaria SII (DL 825 Art. 15 y Art. 12 E / Ley 19.764).
-  /// Separa IEPD antes de extraer IVA crédito de combustibles, descuenta activos fijos
-  /// del gasto operacional mensual y respeta exenciones de IVA.
+  /// Única fuente de verdad tributaria SII (D.L. 825 Art. 15, Art. 23, Ley 19.764 y Ley 18.502 / D.S. 311).
+  ///
+  /// - Preserva `CNT-041`: resta el IEPD **antes** de dividir por `(1 + ivaRate)`.
+  /// - `CNT-003`: **Solo** `'FACTURA_AFECTA'` (con `!isExento`) genera IVA crédito fiscal y recuperación IEPD.
+  ///   `'FACTURA_EXENTA'`, `'BOLETA'`, `'COMPROBANTE_PEAJE'` y `'SIN_DOC'` siempre retornan `ivaCredito = 0`.
+  /// - `CNT-005`: Separa explícitamente `CAMION_PBV_GE_3860` (tramo Ley 19.764),
+  ///   `AUXILIAR_GENSET` (100% IEPD bajo Art. 7° Ley 18.502 / D.S. 311) y
+  ///   `VEHICULO_LIVIANO_LT_3860` (0% IEPD), priorizando `iepdFactura` y `customIva` si existen.
   static ExpenseTaxBreakdown calculateExpenseTaxBreakdown({
     required ExpenseModel expense,
     required double utmValue,
     required double pctRecupIepd,
+    double ivaRate = 0.19,
+    double iepdBaseUtmPorM3 = 1.5,
+    VehicleModel? vehicle,
   }) {
     final double amount = expense.amount;
-    final String typeLower = expense.type.toLowerCase();
+    final String typeLower = expense.type.trim().toLowerCase();
+    final double grossFactor = 1.0 + (ivaRate > 0 ? ivaRate : 0.19);
     final bool isActivoFijo = typeLower.contains('activo') ||
         typeLower.contains('inversión') ||
         typeLower.contains('inversion') ||
         typeLower.contains('equipo');
 
+    final String effectiveDoc = expense.effectiveTipoDocumento;
+    final bool canClaimIvaCredit =
+        effectiveDoc == ExpenseModel.docFacturaAfecta && !expense.isExento;
+
     if (isActivoFijo) {
-      final double iva = expense.isExento
+      final double iva = !canClaimIvaCredit
           ? 0.0
           : ((expense.customIva != null && expense.customIva! > 0)
               ? expense.customIva!
-              : (amount - (amount / 1.19)));
+              : (amount - (amount / grossFactor)));
       return ExpenseTaxBreakdown(
         netoOperativo: 0.0,
         ivaCredito: iva,
@@ -386,7 +399,7 @@ class TmsBackbone {
       );
     }
 
-    if (expense.isExento || typeLower == 'peaje') {
+    if (!canClaimIvaCredit || typeLower == 'peaje') {
       return ExpenseTaxBreakdown(
         netoOperativo: amount,
         ivaCredito: 0.0,
@@ -398,21 +411,44 @@ class TmsBackbone {
     }
 
     if (typeLower == 'combustible') {
+      final String regimen = expense.resolveRegimenCombustible(vehicle: vehicle);
       final double lts = expense.litros ?? 0.0;
-      final double iepdTotal = lts > 0 ? lts * (1.5 * utmValue / 1000.0) : 0.0;
-      final double recupRatio =
+      final double iepdTotal = (expense.iepdFactura != null && expense.iepdFactura! >= 0)
+          ? expense.iepdFactura!
+          : (lts > 0 ? lts * (iepdBaseUtmPorM3 * utmValue / 1000.0) : 0.0);
+
+      final double truckRatio =
           (pctRecupIepd > 1.0 ? pctRecupIepd / 100.0 : pctRecupIepd).clamp(0.0, 1.0);
-      final double recuperacionDiesel = iepdTotal * recupRatio;
+      final double recupLey19764;
+      final double recupAuxiliar;
+      switch (regimen) {
+        case ExpenseModel.regimenAuxiliarGenset:
+          recupLey19764 = 0.0;
+          recupAuxiliar = iepdTotal; // 100% Art. 7° Ley 18.502 / D.S. 311
+          break;
+        case ExpenseModel.regimenVehiculoLiviano:
+          recupLey19764 = 0.0;
+          recupAuxiliar = 0.0; // 0% para vehículos < 3.860 kg
+          break;
+        case ExpenseModel.regimenCamion:
+        default:
+          recupLey19764 = iepdTotal * truckRatio;
+          recupAuxiliar = 0.0;
+          break;
+      }
+
+      final double recuperacionDiesel = recupLey19764 + recupAuxiliar;
       final double iepdNoRecuperable =
           (iepdTotal - recuperacionDiesel).clamp(0.0, double.infinity);
 
+      // CNT-041 PRESERVADO: restar IEPD ANTES de dividir por (1 + ivaRate)
       final double customIva = expense.customIva ?? 0.0;
       final double combustibleNetoReal;
       final double ivaCreditoCombustible;
       if (customIva <= 0) {
         final double baseBrutaAfecta =
             (amount - iepdTotal).clamp(0.0, double.infinity);
-        combustibleNetoReal = baseBrutaAfecta / 1.19;
+        combustibleNetoReal = baseBrutaAfecta / grossFactor;
         ivaCreditoCombustible = baseBrutaAfecta - combustibleNetoReal;
       } else {
         ivaCreditoCombustible = customIva;
@@ -427,6 +463,9 @@ class TmsBackbone {
         recuperacionDiesel: recuperacionDiesel,
         iepdNoRecuperable: iepdNoRecuperable,
         isActivoFijo: false,
+        recuperacionLey19764: recupLey19764,
+        recuperacionAuxiliarGenset: recupAuxiliar,
+        regimenCombustible: regimen,
       );
     }
 
@@ -436,7 +475,7 @@ class TmsBackbone {
       ivaCredito = expense.customIva!;
       netoOperativo = (amount - ivaCredito).clamp(0.0, amount);
     } else {
-      netoOperativo = amount / 1.19;
+      netoOperativo = amount / grossFactor;
       ivaCredito = amount - netoOperativo;
     }
 
@@ -458,6 +497,9 @@ class ExpenseTaxBreakdown {
   final double recuperacionDiesel;
   final double iepdNoRecuperable;
   final bool isActivoFijo;
+  final double recuperacionLey19764;
+  final double recuperacionAuxiliarGenset;
+  final String? regimenCombustible;
 
   const ExpenseTaxBreakdown({
     required this.netoOperativo,
@@ -466,6 +508,9 @@ class ExpenseTaxBreakdown {
     required this.recuperacionDiesel,
     required this.iepdNoRecuperable,
     required this.isActivoFijo,
+    this.recuperacionLey19764 = 0.0,
+    this.recuperacionAuxiliarGenset = 0.0,
+    this.regimenCombustible,
   });
 }
 

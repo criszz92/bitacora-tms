@@ -1,5 +1,7 @@
+import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import '../../../../core/utils/rut_validator.dart';
 import '../../domain/models/invitation_model.dart';
 import '../providers/auth_provider.dart';
 
@@ -28,6 +30,7 @@ class _RegisterProfileScreenState
 
   final _nombreCtrl = TextEditingController();
   final _empresaCtrl = TextEditingController();
+  final _rutEmpresaCtrl = TextEditingController();
   final _codigoCtrl = TextEditingController();
   final _formKey = GlobalKey<FormState>();
 
@@ -41,6 +44,7 @@ class _RegisterProfileScreenState
   void dispose() {
     _nombreCtrl.dispose();
     _empresaCtrl.dispose();
+    _rutEmpresaCtrl.dispose();
     _codigoCtrl.dispose();
     super.dispose();
   }
@@ -55,11 +59,39 @@ class _RegisterProfileScreenState
       final authUser = ref.read(authStateProvider).value;
       if (authUser == null) throw Exception('No hay sesión activa.');
 
+      final rawRutEmpresa = _rutEmpresaCtrl.text.trim();
+      final formattedRutEmpresa = rawRutEmpresa.isEmpty ? null : RutValidator.format(rawRutEmpresa);
+      if (formattedRutEmpresa != null) {
+        _rutEmpresaCtrl.text = formattedRutEmpresa;
+      }
+
       await ref.read(authRepositoryProvider).createAdminProfile(
         authUser: authUser,
         nombre: _nombreCtrl.text.trim(),
         nombreEmpresa: _empresaCtrl.text.trim(),
       );
+
+      // Si el administrador ingresó un RUT de empresa válido, guardarlo en empresas/{idEmpresa}
+      // y en configuraciones_empresa/{idEmpresa} (emisorRut).
+      if (formattedRutEmpresa != null && formattedRutEmpresa.isNotEmpty) {
+        try {
+          final userSnap = await FirebaseFirestore.instance
+              .collection('usuarios')
+              .doc(authUser.uid)
+              .get();
+          final idEmpresa = (userSnap.data()?['idEmpresa'] ?? '').toString().trim();
+          if (idEmpresa.isNotEmpty) {
+            await FirebaseFirestore.instance
+                .collection('empresas')
+                .doc(idEmpresa)
+                .update({'rut': formattedRutEmpresa});
+            await FirebaseFirestore.instance
+                .collection('configuraciones_empresa')
+                .doc(idEmpresa)
+                .set({'emisorRut': formattedRutEmpresa}, SetOptions(merge: true));
+          }
+        } catch (_) {}
+      }
       // El StreamProvider de Firestore detecta el nuevo documento y el router
       // redirige automáticamente al panel correspondiente.
     } catch (_) {
@@ -337,6 +369,32 @@ class _RegisterProfileScreenState
             icon: Icons.business_outlined,
             hint: 'Ej: Transportes Inostroza SpA',
             textCap: TextCapitalization.words,
+          ),
+          const SizedBox(height: 16),
+          Focus(
+            onFocusChange: (hasFocus) {
+              if (!hasFocus &&
+                  _rutEmpresaCtrl.text.trim().isNotEmpty &&
+                  RutValidator.isValid(_rutEmpresaCtrl.text)) {
+                _rutEmpresaCtrl.text = RutValidator.format(_rutEmpresaCtrl.text);
+              }
+            },
+            child: TextFormField(
+              controller: _rutEmpresaCtrl,
+              textCapitalization: TextCapitalization.characters,
+              autovalidateMode: AutovalidateMode.onUserInteraction,
+              decoration: InputDecoration(
+                labelText: 'RUT de tu empresa (opcional)',
+                hintText: 'Ej: 76.543.210-3',
+                filled: true,
+                fillColor: const Color(0xFF1E1E1E),
+                border: OutlineInputBorder(
+                    borderRadius: BorderRadius.circular(12),
+                    borderSide: BorderSide.none),
+                prefixIcon: const Icon(Icons.badge_outlined, color: Colors.grey),
+              ),
+              validator: (v) => RutValidator.validateField(v, required: false),
+            ),
           ),
           const SizedBox(height: 8),
           const Text(

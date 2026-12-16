@@ -246,7 +246,19 @@ class ChileanFinancialCalculator {
     double? customUtmValue,
     double? customDieselValue,
     double? customRemanenteAnterior,
+    DateTime? periodDate,
   }) {
+    final DateTime effectivePeriodDate = periodDate ??
+        (monthlyTrips.isNotEmpty
+            ? monthlyTrips.first.startDate
+            : (directExpenses.isNotEmpty && directExpenses.first is ExpenseModel
+                ? (directExpenses.first as ExpenseModel).date
+                : DateTime.now()));
+    final fiscalParams = config.resolveFiscalParamsForDate(effectivePeriodDate);
+    final double ivaRate = fiscalParams.ivaRate > 0 ? fiscalParams.ivaRate : 0.19;
+    final double iepdBaseUtmPorM3 =
+        fiscalParams.iepdBaseUtmPorM3 > 0 ? fiscalParams.iepdBaseUtmPorM3 : 1.5;
+
     // 1. Ingresos Operacionales Netos (Facturación pura de viajes, sin IVA)
     double totalIngresosNetos = 0;
     double totalKmFlota = 0;
@@ -265,7 +277,7 @@ class ChileanFinancialCalculator {
       }
     }
 
-    final double ivaDebito = totalIngresosNetos * 0.19;
+    final double ivaDebito = totalIngresosNetos * ivaRate;
 
     // 2. Mantenimiento Teórico según KM (Personalizado por camión o global)
     double costoGlobalMantenimientoPorKm = 0.0;
@@ -294,22 +306,24 @@ class ChileanFinancialCalculator {
 
     // 3. Gastos Reales Pagados y Desglose Tributario SII (Fuente de Verdad única en TmsBackbone)
     final double utmToUse = customUtmValue ?? config.valorUTM;
-    final double porcentajeRecup = config.porcentajeRecuperacionIepd > 0
-        ? (config.porcentajeRecuperacionIepd / 100.0)
-        : 0.80;
+    // CNT-004: sin fallback forzado a 80% cuando el tramo no está configurado o es 0%.
+    final double porcentajeRecup = config.resolveLey19764Ratio(effectivePeriodDate);
+    final List<VehicleModel> vehicleList = vehicles ?? const [];
 
     double totalDesembolsoGastosBrutos = 0;
     double totalGastosOperativosNetos = 0;
     double totalIvaCreditoGastos = 0;
     double litrosDieselReales = 0;
     double recuperacionDiesel = 0;
+    double recuperacionLey19764 = 0;
+    double recuperacionAuxiliarGenset = 0;
     double totalGastosRealesMantenimiento = 0;
     double totalPeajesExentos = 0;
 
     for (final rawExpense in directExpenses) {
       final ExpenseModel expense = rawExpense as ExpenseModel;
       final double amount = expense.amount;
-      final String typeLower = expense.type.toLowerCase();
+      final String typeLower = expense.type.trim().toLowerCase();
       final bool isMaintenance = typeLower.contains('manten') ||
           typeLower.contains('taller') ||
           typeLower.contains('repuesto');
@@ -320,21 +334,28 @@ class ChileanFinancialCalculator {
         totalGastosRealesMantenimiento += amount;
       }
 
+      final matchedVehicle = TmsBackbone.findVehicle(expense.vehicleId, vehicleList);
       final tax = TmsBackbone.calculateExpenseTaxBreakdown(
         expense: expense,
         utmValue: utmToUse,
         pctRecupIepd: porcentajeRecup,
+        ivaRate: ivaRate,
+        iepdBaseUtmPorM3: iepdBaseUtmPorM3,
+        vehicle: matchedVehicle,
       );
 
       totalIvaCreditoGastos += tax.ivaCredito;
       if (!tax.isActivoFijo) {
         totalGastosOperativosNetos += tax.netoOperativo;
       }
-      if (typeLower == 'peaje' || (expense.isExento && !tax.isActivoFijo && typeLower == 'peaje')) {
+      if (typeLower == 'peaje' ||
+          expense.effectiveTipoDocumento == ExpenseModel.docComprobantePeaje) {
         totalPeajesExentos += amount;
-      } else if (typeLower == 'combustible' && !expense.isExento) {
+      } else if (typeLower == 'combustible') {
         litrosDieselReales += expense.litros ?? 0.0;
         recuperacionDiesel += tax.recuperacionDiesel;
+        recuperacionLey19764 += tax.recuperacionLey19764;
+        recuperacionAuxiliarGenset += tax.recuperacionAuxiliarGenset;
       }
     }
 
@@ -375,7 +396,7 @@ class ChileanFinancialCalculator {
     final double resultadoOperacionalNeto = totalIngresosNetos - totalGastosOperativosNetos - totalCostosPersonal;
     final double margenOperacionalPct = totalIngresosNetos > 0 ? (resultadoOperacionalNeto / totalIngresosNetos) * 100 : 0.0;
 
-    final double totalIngresosBrutosCobrados = totalIngresosNetos * 1.19;
+    final double totalIngresosBrutosCobrados = totalIngresosNetos * (1.0 + ivaRate);
     // Caja con IVA (Bruta): Se cobra con IVA y se paga F29 (incluye el IVA débito neto y PPM)
     final double flujoCajaRealBolsillo = totalIngresosBrutosCobrados - totalDesembolsoGastosBrutos - totalCostosPersonal - totalF29Pagar;
     final double margenNetoCajaPct = totalIngresosBrutosCobrados > 0 ? (flujoCajaRealBolsillo / totalIngresosBrutosCobrados) * 100 : 0.0;
@@ -396,6 +417,9 @@ class ChileanFinancialCalculator {
       'ivaDebito': ivaDebito,
       'ivaCredito': totalIvaCreditoGastos,
       'recuperacionDiesel': recuperacionDiesel,
+      'recuperacionLey19764': recuperacionLey19764,
+      'recuperacionAuxiliarGenset': recuperacionAuxiliarGenset,
+      'ley19764SinConfigurar': config.ley19764SinConfigurar ? 1.0 : 0.0,
       'remanenteAnterior': remanenteAnterior,
       'nuevoRemanenteFavor': nuevoRemanenteFavor,
       'ppmObligatorio': ppmObligatorio,
@@ -428,11 +452,18 @@ class ChileanFinancialCalculator {
     required List<UserModel> allDrivers,
     required CompanyConfigModel config,
     List<VehicleModel> vehicles = const [],
+    DateTime? periodDate,
   }) {
     final realizedTrips = allTrips
         .where((t) => TripModel.estadosRealizados.contains(t.status))
         .toList();
     if (realizedTrips.isEmpty) return [];
+
+    final DateTime effectivePeriodDate = periodDate ?? realizedTrips.first.startDate;
+    final fiscalParams = config.resolveFiscalParamsForDate(effectivePeriodDate);
+    final double ivaRate = fiscalParams.ivaRate > 0 ? fiscalParams.ivaRate : 0.19;
+    final double iepdBaseUtmPorM3 =
+        fiscalParams.iepdBaseUtmPorM3 > 0 ? fiscalParams.iepdBaseUtmPorM3 : 1.5;
 
     final Map<String, double> vehicleTotalKm = {};
     final Map<String, double> vehicleDieselNetCost = {};
@@ -444,17 +475,20 @@ class ChileanFinancialCalculator {
       vehicleTotalKm[vid] = (vehicleTotalKm[vid] ?? 0) + (trip.totalKm ?? 0);
     }
 
-    final double pctRecupRoute = config.porcentajeRecuperacionIepd > 0
-        ? (config.porcentajeRecuperacionIepd / 100.0)
-        : 0.80;
+    // CNT-004: sin fallback forzado a 80% cuando falta tramo o está en 0%.
+    final double pctRecupRoute = config.resolveLey19764Ratio(effectivePeriodDate);
 
     for (final exp in allExpenses) {
       final vid = TmsBackbone.canonicalVehicleKey(exp.vehicleId, vehicles);
       final typeLower = exp.type.toLowerCase();
+      final matchedVehicle = TmsBackbone.findVehicle(exp.vehicleId, vehicles);
       final tax = TmsBackbone.calculateExpenseTaxBreakdown(
         expense: exp,
         utmValue: config.valorUTM,
         pctRecupIepd: pctRecupRoute,
+        ivaRate: ivaRate,
+        iepdBaseUtmPorM3: iepdBaseUtmPorM3,
+        vehicle: matchedVehicle,
       );
       if (typeLower == 'combustible') {
         vehicleDieselNetCost[vid] = (vehicleDieselNetCost[vid] ?? 0) + tax.netoOperativo;
@@ -699,12 +733,15 @@ class ChileanFinancialCalculator {
         : 0;
     final double costoFijoChofer = costoFijoDiario * diasViaje;
 
-    // 7. Recuperación Ley 19.764 (Aplica el porcentaje de recuperación legal según tramo anual de ventas en UTM)
+    // 7. Recuperación Ley 19.764 (tramo vigente en UF sin fallback forzado a 80% — CNT-004)
+    final DateTime quoteDate = DateTime.now();
+    final quoteFiscalParams = config.resolveFiscalParamsForDate(quoteDate);
     final double utmToUse = customUtmValue ?? config.valorUTM;
-    final double pctRecup = (config.porcentajeRecuperacionIepd > 0) 
-        ? (config.porcentajeRecuperacionIepd / 100.0) 
-        : 0.80;
-    final double recuperacionLey19764 = litrosConsumidos * (1.5 * utmToUse / 1000.0) * pctRecup;
+    final double pctRecup = ExpenseModel.isLightVehicleForIepd(vehicle)
+        ? 0.0
+        : config.resolveLey19764Ratio(quoteDate);
+    final double recuperacionLey19764 =
+        litrosConsumidos * (quoteFiscalParams.iepdBaseUtmPorM3 * utmToUse / 1000.0) * pctRecup;
 
     // 8. Costo total real (suma de todos los costos operativos)
     final double costoTotalReal = combustibleNeto +

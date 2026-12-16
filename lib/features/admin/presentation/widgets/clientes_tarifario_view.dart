@@ -4,6 +4,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:intl/intl.dart';
 import 'package:uuid/uuid.dart';
 import 'package:bitacora/core/theme/app_theme.dart';
+import 'package:bitacora/core/utils/rut_validator.dart';
 import 'admin_responsive_header.dart';
 import '../../../auth/presentation/providers/auth_provider.dart';
 import '../../../trips/domain/models/vehicle_spec_catalog.dart';
@@ -91,6 +92,16 @@ class _ClientesTarifarioViewState extends ConsumerState<ClientesTarifarioView> {
       return;
     }
 
+    final rutError = RutValidator.validateField(_rutCtrl.text, required: false);
+    if (rutError != null) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text(rutError), backgroundColor: Colors.red),
+      );
+      return;
+    }
+    final formattedRut = _rutCtrl.text.trim().isEmpty ? '' : RutValidator.format(_rutCtrl.text);
+    _rutCtrl.text = formattedRut;
+
     setState(() => _isSaving = true);
     try {
       final docId = _selectedClientId ?? const Uuid().v4();
@@ -103,7 +114,7 @@ class _ClientesTarifarioViewState extends ConsumerState<ClientesTarifarioView> {
         id: docId,
         idEmpresa: idEmpresa,
         razonSocial: razon,
-        rut: _rutCtrl.text.trim(),
+        rut: formattedRut,
         contactoNombre: _contactoNombreCtrl.text.trim(),
         contactoTelefono: _contactoTelefonoCtrl.text.trim(),
         geocercasAsociadas: geocercas,
@@ -830,7 +841,24 @@ class _ClientesTarifarioViewState extends ConsumerState<ClientesTarifarioView> {
                   children: [
                     Expanded(flex: 3, child: _field(context, _razonSocialCtrl, 'Razón Social *', required: true)),
                     const SizedBox(width: 12),
-                    Expanded(flex: 2, child: _field(context, _rutCtrl, 'RUT', required: false)),
+                    Expanded(
+                      flex: 2,
+                      child: Focus(
+                        onFocusChange: (hasFocus) {
+                          if (!hasFocus && _rutCtrl.text.trim().isNotEmpty && RutValidator.isValid(_rutCtrl.text)) {
+                            _rutCtrl.text = RutValidator.format(_rutCtrl.text);
+                          }
+                        },
+                        child: TextFormField(
+                          controller: _rutCtrl,
+                          keyboardType: TextInputType.text,
+                          style: TextStyle(color: context.palette.textPrimary, fontSize: 13.5),
+                          decoration: _inputDeco(context, 'RUT (ej: 76.543.210-3)'),
+                          autovalidateMode: AutovalidateMode.onUserInteraction,
+                          validator: (v) => RutValidator.validateField(v, required: false),
+                        ),
+                      ),
+                    ),
                   ],
                 ),
                 const SizedBox(height: 12),

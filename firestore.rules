@@ -714,12 +714,12 @@ service cloud.firestore {
 
       allow create: if isCompanyAdmin() &&
         isCreatingForSameEmpresa() &&
-        request.resource.data.keys().size() <= 30 &&
+        request.resource.data.keys().size() <= 45 &&
         validString(request.resource.data, 'monthKey', 10);
 
       allow update: if isCompanyAdmin() &&
         isEmpresaImmutable() &&
-        request.resource.data.keys().size() <= 30 &&
+        request.resource.data.keys().size() <= 45 &&
         validString(request.resource.data, 'monthKey', 10);
 
       allow delete: if isCompanyAdmin() && isSameEmpresa();

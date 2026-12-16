@@ -1,6 +1,14 @@
+import '../../../../core/models/fiscal_parameters_model.dart';
 import 'recurring_expense_model.dart';
 
 class CompanyConfigModel {
+  /// Valores semilla referenciales — [VERIFICAR CON CONTADOR / SII / DT / PREVIRED]
+  static const double defaultSeedSueldoMinimo = 553553.0;
+  static const double defaultSeedTasaMutual = 3.48;
+  static const double defaultSeedTasaSis = 3.5;
+  static const double defaultSeedValorUtm = 69500.0;
+  static const double defaultSeedPrecioDieselNeto = 950.0;
+
   final String idEmpresa;
   final double sueldoMinimo;
   final double umbralKilometrosViatico;
@@ -8,10 +16,10 @@ class CompanyConfigModel {
   final double tasaSIS;
   final double porcentajeComision;
   final String tipoViatico; // 'POR_VIAJE' o 'POR_JORNADA'
-  final double valorUTM;    // Valor base de respaldo
-  final Map<String, double> utmHistory; // Historial mensual {"2024-05": 65443.0}
+  final double valorUTM;    // Valor base de respaldo [VERIFICAR CON CONTADOR / SII / DT / PREVIRED]
+  final Map<String, double> utmHistory; // Historial mensual {"2026-12": 69500.0}
   final double precioDieselNeto; // Precio de referencia neto base
-  final Map<String, double> dieselHistory; // Historial mensual {"2024-05": 1050.0}
+  final Map<String, double> dieselHistory; // Historial mensual {"2026-12": 950.0}
   final List<Map<String, dynamic>> maintenanceRules; // Reglas dinámicas de mantenimiento
   final int diasLaboralesMes;            // default: 22
   final double margenObjetivoCotizacion; // default: 25.0 (porcentaje)
@@ -19,11 +27,19 @@ class CompanyConfigModel {
   final List<String> mesesGastosFijosAplicados; // Meses donde ya se aplicaron ("2026-09")
   
   // ─── Parámetros Tributarios F29 Avanzados (Fuente de Verdad SII) ───────────
-  final double tasaPPM; // % de Pago Provisional Mensual sobre ventas netas (default: 1.5%)
-  final double porcentajeRecuperacionIepd; // % según Ley 19.764 (default: 80% para ventas <= 2400 UF)
+  final double tasaPPM; // % de Pago Provisional Mensual sobre ventas netas (semilla: 1.5%)
+  /// % según Ley 19.764 (`0 / 31 / 52.5 / 70 / 80%`).
+  /// Si no está configurado (`ley19764TramoConfigurado == false`), aplica `0.0%` conservador
+  /// sin fallback forzado a `80%` (`CNT-004`).
+  final double porcentajeRecuperacionIepd;
+  final bool ley19764TramoConfigurado;
   final double remanenteCreditoFiscalAcumulado; // Saldo de IVA crédito arrastrado (ej. por compra de camión)
   final String? periodoInicioRemanente; // Mes-ancla explícito (YYYY-MM) al que corresponde el remanente inicial
   final bool cierresMigrados; // Indica si ya se ejecutó el bootstrapping de cierres_mensuales
+
+  /// Catálogo único anidado de vigencias tributarias/laborales (`CNT-037`).
+  /// Retrocompatible cuando es `null` en Firestore.
+  final FiscalParametersCatalog? parametrosFiscales;
 
   final Map<String, dynamic> extras;
 
@@ -38,15 +54,15 @@ class CompanyConfigModel {
 
   CompanyConfigModel({
     required this.idEmpresa,
-    this.sueldoMinimo = 539000,
+    this.sueldoMinimo = defaultSeedSueldoMinimo,
     this.umbralKilometrosViatico = 100,
-    this.tasaMutual = 0.90,
-    this.tasaSIS = 1.49,
+    this.tasaMutual = defaultSeedTasaMutual,
+    this.tasaSIS = defaultSeedTasaSis,
     this.porcentajeComision = 0.0,
     this.tipoViatico = 'POR_JORNADA',
-    this.valorUTM = 65000,
+    this.valorUTM = defaultSeedValorUtm,
     this.utmHistory = const {},
-    this.precioDieselNeto = 800,
+    this.precioDieselNeto = defaultSeedPrecioDieselNeto,
     this.dieselHistory = const {},
     this.maintenanceRules = const [],
     this.diasLaboralesMes = 22,
@@ -54,10 +70,12 @@ class CompanyConfigModel {
     this.gastosRecurrentes = const [],
     this.mesesGastosFijosAplicados = const [],
     this.tasaPPM = 1.5,
-    this.porcentajeRecuperacionIepd = 80.0,
+    double? porcentajeRecuperacionIepd,
+    bool? ley19764TramoConfigurado,
     this.remanenteCreditoFiscalAcumulado = 0.0,
     this.periodoInicioRemanente,
     this.cierresMigrados = false,
+    this.parametrosFiscales,
     this.extras = const {},
     this.emisorRazonSocial = '',
     this.emisorRut = '',
@@ -66,7 +84,43 @@ class CompanyConfigModel {
     this.emisorTelefono = '',
     this.emisorEmail = '',
     this.emisorLogoBase64 = '',
-  });
+  })  : porcentajeRecuperacionIepd = (porcentajeRecuperacionIepd ?? 0.0).clamp(0.0, 100.0),
+        ley19764TramoConfigurado = ley19764TramoConfigurado ??
+            (porcentajeRecuperacionIepd != null ||
+                (parametrosFiscales?.selectedLey19764TramoId?.trim().isNotEmpty ?? false));
+
+  /// Catálogo efectivo de parámetros fiscales (usa el persistido o la semilla referencial).
+  FiscalParametersCatalog get effectiveFiscalCatalog =>
+      parametrosFiscales ?? FiscalParametersCatalog.defaultSeed();
+
+  /// Resuelve el set de parámetros tributarios/laborales vigente para [date].
+  FiscalParameterSet resolveFiscalParamsForDate(DateTime date) =>
+      effectiveFiscalCatalog.resolveForDate(date);
+
+  /// Indica si falta configurar el tramo Ley 19.764 de la empresa (`CNT-004`).
+  bool get ley19764SinConfigurar => !ley19764TramoConfigurado;
+
+  /// Mensaje de advertencia cuando falta configurar el tramo Ley 19.764.
+  String? get ley19764WarningMessage => ley19764SinConfigurar
+      ? 'Tramo Ley 19.764 no configurado: aplicando 0% conservador — $kFiscalVerificationTag'
+      : null;
+
+  /// Resuelve el porcentaje de recuperación IEPD (`0.0` a `100.0`) vigente para [periodDate].
+  /// Jamás aplica fallback forzado a `80%` cuando no hay tramo configurado (`CNT-004`).
+  double resolveLey19764Percentage(DateTime periodDate) {
+    final selectedBracket = parametrosFiscales?.resolveSelectedBracket(periodDate);
+    if (selectedBracket != null) {
+      return selectedBracket.porcentajeRecuperacion.clamp(0.0, 100.0);
+    }
+    if (ley19764TramoConfigurado) {
+      return porcentajeRecuperacionIepd.clamp(0.0, 100.0);
+    }
+    return 0.0;
+  }
+
+  /// Resuelve la proporción (`0.0` a `1.0`) de recuperación IEPD Ley 19.764 para [periodDate].
+  double resolveLey19764Ratio(DateTime periodDate) =>
+      resolveLey19764Percentage(periodDate) / 100.0;
 
   factory CompanyConfigModel.fromMap(Map<String, dynamic> map, String id) {
     // Procesamos el mapa de historial asegurando tipos correctos
@@ -109,17 +163,29 @@ class CompanyConfigModel {
       }
     }
 
+    final FiscalParametersCatalog? fiscalCatalog = map['parametrosFiscales'] is Map
+        ? FiscalParametersCatalog.fromMap(
+            Map<String, dynamic>.from(map['parametrosFiscales'] as Map),
+          )
+        : null;
+
+    final double? rawIepdPct = (map['porcentajeRecuperacionIepd'] as num?)?.toDouble();
+    final bool hasTramoConfig = rawIepdPct != null ||
+        (fiscalCatalog?.selectedLey19764TramoId?.trim().isNotEmpty ?? false);
+
+    final rawAnchor = map['periodoInicioRemanente']?.toString().trim();
+
     return CompanyConfigModel(
       idEmpresa: id,
-      sueldoMinimo: (map['sueldoMinimo'] as num?)?.toDouble() ?? 539000,
+      sueldoMinimo: (map['sueldoMinimo'] as num?)?.toDouble() ?? defaultSeedSueldoMinimo,
       umbralKilometrosViatico: (map['umbralKilometrosViatico'] as num?)?.toDouble() ?? 100,
-      tasaMutual: (map['tasaMutual'] as num?)?.toDouble() ?? 0.90,
-      tasaSIS: (map['tasaSIS'] as num?)?.toDouble() ?? 1.49,
+      tasaMutual: (map['tasaMutual'] as num?)?.toDouble() ?? defaultSeedTasaMutual,
+      tasaSIS: (map['tasaSIS'] as num?)?.toDouble() ?? defaultSeedTasaSis,
       porcentajeComision: (map['porcentajeComision'] as num?)?.toDouble() ?? 0.0,
       tipoViatico: map['tipoViatico'] ?? 'POR_JORNADA',
-      valorUTM: (map['valorUTM'] as num?)?.toDouble() ?? 65000,
+      valorUTM: (map['valorUTM'] as num?)?.toDouble() ?? defaultSeedValorUtm,
       utmHistory: history,
-      precioDieselNeto: (map['precioDieselNeto'] as num?)?.toDouble() ?? 800,
+      precioDieselNeto: (map['precioDieselNeto'] as num?)?.toDouble() ?? defaultSeedPrecioDieselNeto,
       dieselHistory: dHistory,
       maintenanceRules: mRules,
       diasLaboralesMes: map['diasLaboralesMes'] as int? ?? 22,
@@ -127,11 +193,13 @@ class CompanyConfigModel {
       gastosRecurrentes: gRecurrentes,
       mesesGastosFijosAplicados: mesesAplicados,
       tasaPPM: (map['tasaPPM'] as num?)?.toDouble() ?? 1.5,
-      porcentajeRecuperacionIepd: (map['porcentajeRecuperacionIepd'] as num?)?.toDouble() ?? 80.0,
+      porcentajeRecuperacionIepd: rawIepdPct,
+      ley19764TramoConfigurado: hasTramoConfig,
       remanenteCreditoFiscalAcumulado: (map['remanenteCreditoFiscalAcumulado'] as num?)?.toDouble() ?? 0.0,
-      periodoInicioRemanente: map['periodoInicioRemanente']?.toString(),
+      periodoInicioRemanente: (rawAnchor != null && rawAnchor.isNotEmpty) ? rawAnchor : null,
       cierresMigrados: map['cierresMigrados'] as bool? ?? false,
-      extras: map['extras'] ?? {},
+      parametrosFiscales: fiscalCatalog,
+      extras: map['extras'] is Map ? Map<String, dynamic>.from(map['extras'] as Map) : const {},
       emisorRazonSocial: map['emisorRazonSocial'] ?? '',
       emisorRut: map['emisorRut'] ?? '',
       emisorGiro: map['emisorGiro'] ?? '',
@@ -160,10 +228,13 @@ class CompanyConfigModel {
       'gastosRecurrentes': gastosRecurrentes.map((g) => g.toMap()).toList(),
       'mesesGastosFijosAplicados': mesesGastosFijosAplicados,
       'tasaPPM': tasaPPM,
-      'porcentajeRecuperacionIepd': porcentajeRecuperacionIepd,
+      if (ley19764TramoConfigurado)
+        'porcentajeRecuperacionIepd': porcentajeRecuperacionIepd,
       'remanenteCreditoFiscalAcumulado': remanenteCreditoFiscalAcumulado,
-      if (periodoInicioRemanente != null) 'periodoInicioRemanente': periodoInicioRemanente,
+      'periodoInicioRemanente': periodoInicioRemanente,
       'cierresMigrados': cierresMigrados,
+      if (parametrosFiscales != null)
+        'parametrosFiscales': parametrosFiscales!.toMap(),
       'extras': extras,
       'emisorRazonSocial': emisorRazonSocial,
       'emisorRut': emisorRut,
@@ -194,10 +265,12 @@ class CompanyConfigModel {
     List<String>? mesesGastosFijosAplicados,
     double? tasaPPM,
     double? porcentajeRecuperacionIepd,
+    bool? ley19764TramoConfigurado,
     double? remanenteCreditoFiscalAcumulado,
     String? periodoInicioRemanente,
     bool clearPeriodoInicioRemanente = false,
     bool? cierresMigrados,
+    FiscalParametersCatalog? parametrosFiscales,
     Map<String, dynamic>? extras,
     String? emisorRazonSocial,
     String? emisorRut,
@@ -207,6 +280,12 @@ class CompanyConfigModel {
     String? emisorEmail,
     String? emisorLogoBase64,
   }) {
+    final nextCatalog = parametrosFiscales ?? this.parametrosFiscales;
+    final nextConfigured = ley19764TramoConfigurado ??
+        (porcentajeRecuperacionIepd != null
+            ? true
+            : (this.ley19764TramoConfigurado ||
+                (nextCatalog?.selectedLey19764TramoId?.trim().isNotEmpty ?? false)));
     return CompanyConfigModel(
       idEmpresa: idEmpresa ?? this.idEmpresa,
       sueldoMinimo: sueldoMinimo ?? this.sueldoMinimo,
@@ -226,11 +305,13 @@ class CompanyConfigModel {
       mesesGastosFijosAplicados: mesesGastosFijosAplicados ?? this.mesesGastosFijosAplicados,
       tasaPPM: tasaPPM ?? this.tasaPPM,
       porcentajeRecuperacionIepd: porcentajeRecuperacionIepd ?? this.porcentajeRecuperacionIepd,
+      ley19764TramoConfigurado: nextConfigured,
       remanenteCreditoFiscalAcumulado: remanenteCreditoFiscalAcumulado ?? this.remanenteCreditoFiscalAcumulado,
       periodoInicioRemanente: clearPeriodoInicioRemanente
           ? null
           : (periodoInicioRemanente ?? this.periodoInicioRemanente),
       cierresMigrados: cierresMigrados ?? this.cierresMigrados,
+      parametrosFiscales: nextCatalog,
       extras: extras ?? this.extras,
       emisorRazonSocial: emisorRazonSocial ?? this.emisorRazonSocial,
       emisorRut: emisorRut ?? this.emisorRut,

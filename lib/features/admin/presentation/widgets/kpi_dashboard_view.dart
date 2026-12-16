@@ -13,6 +13,7 @@ import '../../domain/models/company_config_model.dart';
 import '../../../../core/utils/number_utils.dart';
 import '../../../../core/utils/tms_backbone.dart';
 import '../../domain/services/modogps_service.dart';
+import '../../domain/services/tax_indicator_service.dart';
 import '../../../trips/domain/services/route_tariff_baseline_service.dart';
 
 class KpiDashboardView extends ConsumerWidget {
@@ -34,7 +35,8 @@ class KpiDashboardView extends ConsumerWidget {
     
     final summaryAsync = ref.watch(financialSummaryProvider);
     final summary = summaryAsync.value ?? {};
-    final dieselUsed = summary['precioDieselNeto'] ?? config?.precioDieselNeto ?? 800.0;
+    final dieselUsed = summary['precioDieselNeto'] ?? config?.precioDieselNeto ?? CompanyConfigModel.defaultSeedPrecioDieselNeto;
+    final taxHealth = ref.watch(taxIndicatorsHealthProvider).value;
 
     // Normalización bidireccional (ID interno vs Patente física)
     final selectedVehicleObj = vehicles.where((v) => v.id == selectedVehicleId || v.patente == selectedVehicleId).firstOrNull;
@@ -67,7 +69,15 @@ class KpiDashboardView extends ConsumerWidget {
               children: [
                 _buildOperationalKpis(context, kpi),
                 const SizedBox(height: 24),
-                _buildTaxAnalysisPanel(context, kpi, utmUsed, dieselUsed, config),
+                _buildTaxAnalysisPanel(
+                  context,
+                  kpi,
+                  utmUsed,
+                  dieselUsed,
+                  config,
+                  selectedMonth,
+                  taxHealth,
+                ),
               ],
             ),
           ),
@@ -260,11 +270,21 @@ class KpiDashboardView extends ConsumerWidget {
     );
   }
 
-  Widget _buildTaxAnalysisPanel(BuildContext context, KpiData kpi, double utmUsed, double dieselUsed, CompanyConfigModel? config) {
+  Widget _buildTaxAnalysisPanel(
+    BuildContext context,
+    KpiData kpi,
+    double utmUsed,
+    double dieselUsed,
+    CompanyConfigModel? config,
+    DateTime selectedMonth,
+    TaxIndicatorsHealth? taxHealth,
+  ) {
     final dark = AppTheme.isDark(context);
     final innerBg = dark ? context.palette.borderSubtle.withValues(alpha: 0.45) : AppLightColors.surfaceElevated.withValues(alpha: 0.65);
     final innerBorder = AppTheme.panelBorder(context);
     final dividerColor = dark ? context.palette.borderSubtle : AppLightColors.surfaceBorder;
+    final bool ley19764SinConfig = config == null || config.ley19764SinConfigurar;
+    final double iepdPct = config?.resolveLey19764Percentage(selectedMonth) ?? 0.0;
 
     return Container(
       padding: const EdgeInsets.all(28),
@@ -283,9 +303,39 @@ class KpiDashboardView extends ConsumerWidget {
               const SizedBox(width: 8),
               _infoBadge('UTM Mes: ${_fmt(utmUsed)}', Colors.orange),
               const SizedBox(width: 8),
-              _infoBadge('Recuperación IEPD ${(config?.porcentajeRecuperacionIepd ?? 80.0).toStringAsFixed(0)}% Activa', AppColors.success),
+              _infoBadge(
+                ley19764SinConfig
+                    ? 'Ley 19.764 sin configurar (0%)'
+                    : 'IEPD Ley 19.764: ${iepdPct % 1 == 0 ? iepdPct.toStringAsFixed(0) : iepdPct.toStringAsFixed(1)}%',
+                ley19764SinConfig ? Colors.amber : AppColors.success,
+              ),
             ],
           ),
+          if (taxHealth != null && (taxHealth.isStale || taxHealth.isFallback)) ...[
+            const SizedBox(height: 14),
+            Container(
+              width: double.infinity,
+              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+              decoration: BoxDecoration(
+                color: Colors.amber.withValues(alpha: 0.12),
+                borderRadius: BorderRadius.circular(10),
+                border: Border.all(color: Colors.amber.withValues(alpha: 0.45)),
+              ),
+              child: Row(
+                children: [
+                  const Icon(Icons.warning_amber_rounded, color: Colors.amber, size: 18),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: Text(
+                      taxHealth.staleWarningMessage ??
+                          'Indicadores UF/UTM desactualizados o en modo respaldo — verificar antes de declarar F29.',
+                      style: const TextStyle(color: Colors.amber, fontSize: 12, fontWeight: FontWeight.w600),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ],
           const SizedBox(height: 24),
 
           // ─── 3 BLOQUES EJECUTIVOS CONEXOS ───
@@ -1124,6 +1174,8 @@ class KpiDashboardView extends ConsumerWidget {
     final montoCtrl = TextEditingController();
     final descCtrl = TextEditingController();
     final litrosCtrl = TextEditingController();
+    final iepdFacturaCtrl = TextEditingController();
+    final customIvaCtrl = TextEditingController();
     
     final dashboardMonth = ref.read(selectedMonthProvider);
     final now = DateTime.now();
@@ -1131,7 +1183,8 @@ class KpiDashboardView extends ConsumerWidget {
         ? now : DateTime(dashboardMonth.year, dashboardMonth.month, 1);
 
     String type = 'Otros';
-    bool isExento = false;
+    String tipoDocumento = ExpenseModel.defaultTipoDocumentoForCategory(type);
+    String regimenCombustible = ExpenseModel.regimenCamion;
     String? selectedVehicle;
     String? selectedTripId;
     final trips = ref.read(monthlyTripsProvider).value ?? [];
@@ -1140,114 +1193,214 @@ class KpiDashboardView extends ConsumerWidget {
       backgroundColor: context.palette.bgSurface,
       shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(24)),
       child: Container(
-        width: adminResponsiveDialogWidth(ctx, 450),
-        constraints: const BoxConstraints(maxHeight: 750),
-        padding: EdgeInsets.all(24),
-        child: StatefulBuilder(builder: (context, setDialogState) => Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Text('Registrar Gasto', style: TextStyle(color: context.palette.textPrimary, fontSize: 24, fontWeight: FontWeight.bold)),
-            const SizedBox(height: 24),
-            Flexible(
-              child: SingleChildScrollView(
-                child: Column(
-                  children: [
-                    InkWell(
-                      onTap: () async {
-                        final d = await showDatePicker(context: context, initialDate: selectedDate, firstDate: DateTime(2020), lastDate: DateTime(2100));
-                        if (d != null) setDialogState(() => selectedDate = d);
-                      },
-                      child: Container(padding: EdgeInsets.all(16), decoration: BoxDecoration(color: context.palette.borderSubtle.withValues(alpha: 0.45), border: Border.all(color: context.palette.borderSubtle), borderRadius: BorderRadius.circular(12)), child: Row(children: [const Icon(Icons.calendar_today, color: Colors.orange, size: 16), const SizedBox(width: 12), Column(crossAxisAlignment: CrossAxisAlignment.start, children: [const Text('Fecha del Gasto', style: TextStyle(color: Colors.grey, fontSize: 10)), Text('${selectedDate.day}/${selectedDate.month}/${selectedDate.year}', style: TextStyle(color: context.palette.textPrimary, fontWeight: FontWeight.bold))])])),
-                    ),
-                    SizedBox(height: 16),
-                    DropdownButtonFormField<String>(initialValue: type, dropdownColor: context.palette.bgSurface, style: TextStyle(color: context.palette.textPrimary), decoration: const InputDecoration(labelText: 'Tipo de Gasto', labelStyle: TextStyle(color: Colors.grey)), items: [
-                      'Combustible',
-                      'Peaje',
-                      'Mantención',
-                      'Seguro',
-                      'Sueldo',
-                      'Compra Activo / Camión',
-                      'Otros'
-                    ].map((t) => DropdownMenuItem(value: t, child: Text(t))).toList(),
-                    onChanged: (val) {
-                      setDialogState(() {
-                        type = val!;
-                        final tLower = type.toLowerCase();
-                        isExento = tLower == 'peaje' || tLower == 'seguro';
-                      });
-                    }),
-                    SizedBox(height: 12),
-                    SwitchListTile(
-                      contentPadding: EdgeInsets.zero,
-                      title: Text(
-                        isExento ? 'Documento Exento de IVA' : 'Factura con IVA Recuperable (19%)',
-                        style: TextStyle(
-                          color: isExento ? Colors.grey : Colors.orange,
-                          fontSize: 13,
-                          fontWeight: FontWeight.bold,
-                        ),
+        width: adminResponsiveDialogWidth(ctx, 470),
+        constraints: const BoxConstraints(maxHeight: 780),
+        padding: const EdgeInsets.all(24),
+        child: StatefulBuilder(builder: (context, setDialogState) {
+          final isPeaje = type.toLowerCase() == 'peaje';
+          final isSueldo = ExpenseModel.isSueldoCategory(type);
+          final isCombustible = type.toLowerCase() == 'combustible';
+          final allowedDocs = isPeaje
+              ? const [ExpenseModel.docComprobantePeaje]
+              : (isSueldo
+                  ? ExpenseModel.tiposDocumentoValidos
+                      .where((d) => d != ExpenseModel.docFacturaAfecta)
+                      .toList()
+                  : ExpenseModel.tiposDocumentoValidos);
+          if (!allowedDocs.contains(tipoDocumento)) {
+            tipoDocumento = allowedDocs.first;
+          }
+          final isExento = ExpenseModel.isExentoForTipoDocumento(tipoDocumento);
+          return Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text('Registrar Gasto', style: TextStyle(color: context.palette.textPrimary, fontSize: 24, fontWeight: FontWeight.bold)),
+              const SizedBox(height: 20),
+              Flexible(
+                child: SingleChildScrollView(
+                  child: Column(
+                    children: [
+                      InkWell(
+                        onTap: () async {
+                          final d = await showDatePicker(context: context, initialDate: selectedDate, firstDate: DateTime(2020), lastDate: DateTime(2100));
+                          if (d != null) setDialogState(() => selectedDate = d);
+                        },
+                        child: Container(padding: const EdgeInsets.all(16), decoration: BoxDecoration(color: context.palette.borderSubtle.withValues(alpha: 0.45), border: Border.all(color: context.palette.borderSubtle), borderRadius: BorderRadius.circular(12)), child: Row(children: [const Icon(Icons.calendar_today, color: Colors.orange, size: 16), const SizedBox(width: 12), Column(crossAxisAlignment: CrossAxisAlignment.start, children: [const Text('Fecha del Gasto', style: TextStyle(color: Colors.grey, fontSize: 10)), Text('${selectedDate.day}/${selectedDate.month}/${selectedDate.year}', style: TextStyle(color: context.palette.textPrimary, fontWeight: FontWeight.bold))])])),
                       ),
-                      subtitle: Text(
-                        isExento
-                            ? 'El total pagado va 100% al costo (Peajes, contratos s/IVA).'
-                            : 'El IVA (19%) se separa automáticamente para el F29.',
-                        style: TextStyle(color: context.palette.textMuted, fontSize: 11),
-                      ),
-                      value: isExento,
-                      activeTrackColor: Colors.grey,
-                      onChanged: (val) => setDialogState(() => isExento = val),
-                    ),
-                    SizedBox(height: 16),
-                    if (type.toLowerCase() == 'combustible') ...[ _buildNumericField(litrosCtrl, 'Litros Reales'), SizedBox(height: 16)],
-                    DropdownButtonFormField<String>(initialValue: selectedVehicle, dropdownColor: context.palette.bgSurface, style: TextStyle(color: context.palette.textPrimary), decoration: InputDecoration(labelText: 'Vehículo', labelStyle: TextStyle(color: Colors.grey)), items: [DropdownMenuItem(value: null, child: Text('General')), ...vehicles.map((v) => DropdownMenuItem(value: v.id, child: Text(v.patente)))], onChanged: (val) => setDialogState(() => selectedVehicle = val)),
-                    SizedBox(height: 16),
-                    if (type.toLowerCase() == 'peaje') ...[
-                      DropdownButtonFormField<String>(initialValue: selectedTripId, dropdownColor: context.palette.bgSurface, style: TextStyle(color: context.palette.textPrimary, fontSize: 13), decoration: const InputDecoration(labelText: 'Vincular a Viaje (Opcional)', labelStyle: TextStyle(color: Colors.orange, fontWeight: FontWeight.bold, fontSize: 12)), items: [const DropdownMenuItem(value: null, child: Text('Gasto General (Prorrateado)')), ...trips.where((t) => selectedVehicle == null || t.vehicleId == selectedVehicle).map((t) => DropdownMenuItem(value: t.id, child: Text('${t.origin} -> ${t.destination} (${t.guideNumber ?? "S/G"})', style: const TextStyle(fontSize: 12))))], onChanged: (val) {
-                        setDialogState(() {
-                          selectedTripId = val;
-                          if (val != null) {
-                            final trip = trips.firstWhere((t) => t.id == val);
-                            selectedDate = trip.startDate; // Actualizar fecha automáticamente
-                          }
-                        });
-                      }),
                       const SizedBox(height: 16),
+                      DropdownButtonFormField<String>(
+                        initialValue: type,
+                        dropdownColor: context.palette.bgSurface,
+                        style: TextStyle(color: context.palette.textPrimary),
+                        decoration: const InputDecoration(labelText: 'Tipo de Gasto', labelStyle: TextStyle(color: Colors.grey)),
+                        items: const [
+                          'Combustible',
+                          'Peaje',
+                          'Mantención',
+                          'Seguro',
+                          'Arriendo',
+                          'Sueldo',
+                          'Compra Activo / Camión',
+                          'Otros'
+                        ].map((t) => DropdownMenuItem(value: t, child: Text(t))).toList(),
+                        onChanged: (val) {
+                          setDialogState(() {
+                            type = val!;
+                            tipoDocumento = ExpenseModel.defaultTipoDocumentoForCategory(type);
+                          });
+                        },
+                      ),
+                      const SizedBox(height: 14),
+                      DropdownButtonFormField<String>(
+                        key: ValueKey('add_doc_${type}_$tipoDocumento'),
+                        initialValue: tipoDocumento,
+                        isExpanded: true,
+                        dropdownColor: context.palette.bgSurface,
+                        style: TextStyle(color: context.palette.textPrimary, fontSize: 13),
+                        decoration: InputDecoration(
+                          labelText: 'Documento Tributario *',
+                          labelStyle: const TextStyle(color: Colors.grey),
+                          helperText: isExento
+                              ? 'Sin crédito fiscal IVA (100% costo puro — Art. 23 D.L. 825).'
+                              : 'Solo Factura Afecta genera IVA Crédito (19%) e IEPD.',
+                          helperStyle: TextStyle(color: isExento ? Colors.amber : Colors.greenAccent, fontSize: 11),
+                        ),
+                        items: allowedDocs
+                            .map((d) => DropdownMenuItem(
+                                  value: d,
+                                  child: Text(ExpenseModel.tiposDocumentoLabels[d] ?? d, overflow: TextOverflow.ellipsis),
+                                ))
+                            .toList(),
+                        onChanged: isPeaje
+                            ? null
+                            : (val) {
+                                if (val != null) setDialogState(() => tipoDocumento = val);
+                              },
+                      ),
+                      const SizedBox(height: 16),
+                      if (isCombustible) ...[
+                        DropdownButtonFormField<String>(
+                          key: ValueKey('add_regimen_$regimenCombustible'),
+                          initialValue: regimenCombustible,
+                          isExpanded: true,
+                          dropdownColor: context.palette.bgSurface,
+                          style: TextStyle(color: context.palette.textPrimary, fontSize: 13),
+                          decoration: const InputDecoration(
+                            labelText: 'Régimen Tributario Diésel',
+                            labelStyle: TextStyle(color: Colors.grey),
+                          ),
+                          items: ExpenseModel.regimenesCombustibleValidos
+                              .map((r) => DropdownMenuItem(
+                                    value: r,
+                                    child: Text(ExpenseModel.regimenesCombustibleLabels[r] ?? r, overflow: TextOverflow.ellipsis),
+                                  ))
+                              .toList(),
+                          onChanged: (val) {
+                            if (val != null) setDialogState(() => regimenCombustible = val);
+                          },
+                        ),
+                        const SizedBox(height: 14),
+                        _buildNumericField(litrosCtrl, 'Litros Reales'),
+                        const SizedBox(height: 16),
+                      ],
+                      if (tipoDocumento == ExpenseModel.docFacturaAfecta) ...[
+                        if (isCombustible) ...[
+                          _buildNumericField(iepdFacturaCtrl, 'IEPD Exacto Factura (\$ opcional)'),
+                          const SizedBox(height: 12),
+                        ],
+                        _buildNumericField(customIvaCtrl, 'IVA Exacto Factura (\$ opcional)'),
+                        const SizedBox(height: 16),
+                      ],
+                      DropdownButtonFormField<String>(initialValue: selectedVehicle, dropdownColor: context.palette.bgSurface, style: TextStyle(color: context.palette.textPrimary), decoration: const InputDecoration(labelText: 'Vehículo', labelStyle: TextStyle(color: Colors.grey)), items: [const DropdownMenuItem(value: null, child: Text('General')), ...vehicles.map((v) => DropdownMenuItem(value: v.id, child: Text(v.patente)))], onChanged: (val) => setDialogState(() => selectedVehicle = val)),
+                      const SizedBox(height: 16),
+                      if (isPeaje) ...[
+                        DropdownButtonFormField<String>(initialValue: selectedTripId, dropdownColor: context.palette.bgSurface, style: TextStyle(color: context.palette.textPrimary, fontSize: 13), decoration: const InputDecoration(labelText: 'Vincular a Viaje (Opcional)', labelStyle: TextStyle(color: Colors.orange, fontWeight: FontWeight.bold, fontSize: 12)), items: [const DropdownMenuItem(value: null, child: Text('Gasto General (Prorrateado)')), ...trips.where((t) => selectedVehicle == null || t.vehicleId == selectedVehicle).map((t) => DropdownMenuItem(value: t.id, child: Text('${t.origin} -> ${t.destination} (${t.guideNumber ?? "S/G"})', style: const TextStyle(fontSize: 12))))], onChanged: (val) {
+                          setDialogState(() {
+                            selectedTripId = val;
+                            if (val != null) {
+                              final trip = trips.firstWhere((t) => t.id == val);
+                              selectedDate = trip.startDate; // Actualizar fecha automáticamente
+                            }
+                          });
+                        }),
+                        const SizedBox(height: 16),
+                      ],
+                      _buildNumericField(montoCtrl, 'Monto Total (\$)'),
+                      const SizedBox(height: 16),
+                      _buildField(descCtrl, 'Descripción'),
                     ],
-                    _buildNumericField(montoCtrl, 'Monto Total (\$)'),
-                    const SizedBox(height: 16),
-                    _buildField(descCtrl, 'Descripción'),
-                  ],
+                  ),
                 ),
               ),
-            ),
-            const SizedBox(height: 32),
-            Row(mainAxisAlignment: MainAxisAlignment.end, children: [
-              TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Cancelar', style: TextStyle(color: Colors.grey))),
-              const SizedBox(width: 12),
-              ElevatedButton(onPressed: () async {
-                  final profile = ref.read(currentUserProfileProvider).value;
-                  final idEmpresa = (profile?.idEmpresa ?? '').trim();
-                  if (idEmpresa.isEmpty) {
-                    if (context.mounted) {
-                      ScaffoldMessenger.of(context).showSnackBar(
-                        const SnackBar(
-                          content: Text('No se pudo identificar tu empresa. Recarga la sesión e intenta nuevamente.'),
-                          backgroundColor: Colors.redAccent,
-                        ),
-                      );
+              const SizedBox(height: 24),
+              Row(mainAxisAlignment: MainAxisAlignment.end, children: [
+                TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Cancelar', style: TextStyle(color: Colors.grey))),
+                const SizedBox(width: 12),
+                ElevatedButton(onPressed: () async {
+                    final profile = ref.read(currentUserProfileProvider).value;
+                    final idEmpresa = (profile?.idEmpresa ?? '').trim();
+                    if (idEmpresa.isEmpty) {
+                      if (context.mounted) {
+                        ScaffoldMessenger.of(context).showSnackBar(
+                          const SnackBar(
+                            content: Text('No se pudo identificar tu empresa. Recarga la sesión e intenta nuevamente.'),
+                            backgroundColor: Colors.redAccent,
+                          ),
+                        );
+                      }
+                      return;
                     }
-                    return;
-                  }
-                  final expense = ExpenseModel(id: '', idEmpresa: idEmpresa, idChofer: profile?.uid ?? 'ADMIN', idJornada: 'ADMIN', amount: NumberUtils.parseClpInt(montoCtrl.text)?.toDouble() ?? 0, type: type, litros: NumberUtils.parseClDecimal(litrosCtrl.text), date: selectedDate, description: descCtrl.text, status: 'Pagado', vehicleId: selectedVehicle, tripId: selectedTripId, isExento: isExento);
-                  await ref.read(adminRepositoryProvider).saveExpense(expense);
-                  if (ctx.mounted) Navigator.pop(ctx);
-              }, style: ElevatedButton.styleFrom(backgroundColor: Colors.white, foregroundColor: Colors.black, shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)), padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 16)), child: const Text('Guardar')),
-            ])
-          ],
-        )),
+                    final effectiveDoc = isPeaje ? ExpenseModel.docComprobantePeaje : tipoDocumento;
+                    final effectiveExento = isPeaje ? true : ExpenseModel.isExentoForTipoDocumento(effectiveDoc);
+                    final parsedIepd = (isCombustible &&
+                            effectiveDoc == ExpenseModel.docFacturaAfecta &&
+                            iepdFacturaCtrl.text.trim().isNotEmpty)
+                        ? (NumberUtils.parseClpInt(iepdFacturaCtrl.text)?.toDouble() ??
+                            NumberUtils.parseClDecimal(iepdFacturaCtrl.text))
+                        : null;
+                    final parsedIva = (effectiveDoc == ExpenseModel.docFacturaAfecta &&
+                            customIvaCtrl.text.trim().isNotEmpty)
+                        ? (NumberUtils.parseClpInt(customIvaCtrl.text)?.toDouble() ??
+                            NumberUtils.parseClDecimal(customIvaCtrl.text))
+                        : null;
+                    final expense = ExpenseModel(
+                      id: '',
+                      idEmpresa: idEmpresa,
+                      idChofer: profile?.uid ?? 'ADMIN',
+                      idJornada: 'ADMIN',
+                      amount: NumberUtils.parseClpInt(montoCtrl.text)?.toDouble() ?? 0,
+                      type: type,
+                      litros: isCombustible ? NumberUtils.parseClDecimal(litrosCtrl.text) : null,
+                      date: selectedDate,
+                      description: descCtrl.text,
+                      status: 'Pagado',
+                      vehicleId: selectedVehicle,
+                      tripId: selectedTripId,
+                      isExento: effectiveExento,
+                      tipoDocumento: effectiveDoc,
+                      regimenCombustible: isCombustible ? regimenCombustible : null,
+                      destinoCombustible: isCombustible
+                          ? (regimenCombustible == ExpenseModel.regimenAuxiliarGenset ? 'AUXILIAR' : 'CAMION')
+                          : null,
+                      iepdFactura: parsedIepd,
+                      customIva: parsedIva,
+                    );
+                    await ref.read(adminRepositoryProvider).saveExpense(expense);
+                    if (ctx.mounted) Navigator.pop(ctx);
+                }, style: ElevatedButton.styleFrom(backgroundColor: Colors.white, foregroundColor: Colors.black, shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)), padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 16)), child: const Text('Guardar')),
+              ])
+            ],
+          );
+        }),
       ),
-    ));
+    )).whenComplete(() {
+      montoCtrl.dispose();
+      descCtrl.dispose();
+      litrosCtrl.dispose();
+      iepdFacturaCtrl.dispose();
+      customIvaCtrl.dispose();
+    });
   }
 
   void _showAddTripDialog(BuildContext context, WidgetRef ref, List<VehicleModel> vehicles) {
@@ -1986,10 +2139,13 @@ class KpiDashboardView extends ConsumerWidget {
     final montoCtrl = TextEditingController(text: e.amount.toStringAsFixed(0));
     final descCtrl = TextEditingController(text: e.description);
     final litrosCtrl = TextEditingController(text: e.litros?.toString() ?? '');
+    final iepdFacturaCtrl = TextEditingController(text: e.iepdFactura != null ? e.iepdFactura!.toStringAsFixed(0) : '');
+    final customIvaCtrl = TextEditingController(text: e.customIva != null ? e.customIva!.toStringAsFixed(0) : '');
     
     DateTime selectedDate = e.date;
     String type = e.type;
-    bool isExento = e.isExento;
+    String tipoDocumento = e.effectiveTipoDocumento;
+    String regimenCombustible = e.effectiveRegimenCombustible;
     final matchedVehicle = vehicles.where((v) => v.id == e.vehicleId || v.patente == e.vehicleId).firstOrNull;
     String? selectedVehicle = matchedVehicle?.id;
     String? selectedTripId = e.tripId;
@@ -2001,6 +2157,7 @@ class KpiDashboardView extends ConsumerWidget {
       'Mantenimiento / Taller',
       'Repuesto / Insumo',
       'Seguro',
+      'Arriendo',
       'Sueldo',
       'Compra Activo / Camión',
       'Otros',
@@ -2011,115 +2168,197 @@ class KpiDashboardView extends ConsumerWidget {
       backgroundColor: context.palette.bgSurface,
       shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(24)),
       child: Container(
-        width: adminResponsiveDialogWidth(ctx, 450),
-        constraints: const BoxConstraints(maxHeight: 750),
-        padding: EdgeInsets.all(24),
-        child: StatefulBuilder(builder: (context, setDialogState) => Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Row(mainAxisAlignment: MainAxisAlignment.spaceBetween, children: [
-              Text('Editar Gasto', style: TextStyle(color: context.palette.textPrimary, fontSize: 24, fontWeight: FontWeight.bold)),
-              TextButton(onPressed: () async {
-                final confirm = await _showDeleteConfirm(context, 'gasto');
-                if (confirm) { await ref.read(adminRepositoryProvider).deleteExpense(e.id); if (ctx.mounted) Navigator.pop(ctx); }
-              }, child: const Text('Eliminar', style: TextStyle(color: Colors.redAccent))),
-            ]),
-            const SizedBox(height: 24),
-            Flexible(
-              child: SingleChildScrollView(
-                child: Column(
-                  children: [
-                    InkWell(
-                      onTap: () async {
-                        final d = await showDatePicker(context: context, initialDate: selectedDate, firstDate: DateTime(2020), lastDate: DateTime(2100));
-                        if (d != null) setDialogState(() => selectedDate = d);
-                      },
-                      child: Container(padding: EdgeInsets.all(16), decoration: BoxDecoration(color: context.palette.borderSubtle.withValues(alpha: 0.45), border: Border.all(color: context.palette.borderSubtle), borderRadius: BorderRadius.circular(12)), child: Row(children: [const Icon(Icons.calendar_today, color: Colors.orange, size: 16), const SizedBox(width: 12), Column(crossAxisAlignment: CrossAxisAlignment.start, children: [const Text('Fecha del Gasto', style: TextStyle(color: Colors.grey, fontSize: 10)), Text('${selectedDate.day}/${selectedDate.month}/${selectedDate.year}', style: TextStyle(color: context.palette.textPrimary, fontWeight: FontWeight.bold))])])),
-                    ),
-                    SizedBox(height: 16),
-                    DropdownButtonFormField<String>(
-                      initialValue: type,
-                      dropdownColor: context.palette.bgSurface,
-                      style: TextStyle(color: context.palette.textPrimary),
-                      decoration: const InputDecoration(labelText: 'Tipo', labelStyle: TextStyle(color: Colors.grey)),
-                      items: expenseTypes.map((t) => DropdownMenuItem(value: t, child: Text(t))).toList(),
-                      onChanged: (val) => setDialogState(() {
-                        type = val!;
-                        final tLower = type.toLowerCase();
-                        isExento = tLower == 'peaje' || tLower == 'seguro';
-                      }),
-                    ),
-                    SizedBox(height: 12),
-                    SwitchListTile(
-                      contentPadding: EdgeInsets.zero,
-                      title: Text(
-                        isExento ? 'Documento Exento de IVA' : 'Factura con IVA Recuperable (19%)',
-                        style: TextStyle(
-                          color: isExento ? Colors.grey : Colors.orange,
-                          fontSize: 13,
-                          fontWeight: FontWeight.bold,
-                        ),
+        width: adminResponsiveDialogWidth(ctx, 470),
+        constraints: const BoxConstraints(maxHeight: 780),
+        padding: const EdgeInsets.all(24),
+        child: StatefulBuilder(builder: (context, setDialogState) {
+          final isPeaje = type.toLowerCase() == 'peaje';
+          final isSueldo = ExpenseModel.isSueldoCategory(type);
+          final isCombustible = type.toLowerCase() == 'combustible';
+          final allowedDocs = isPeaje
+              ? const [ExpenseModel.docComprobantePeaje]
+              : (isSueldo
+                  ? ExpenseModel.tiposDocumentoValidos
+                      .where((d) => d != ExpenseModel.docFacturaAfecta)
+                      .toList()
+                  : ExpenseModel.tiposDocumentoValidos);
+          if (!allowedDocs.contains(tipoDocumento)) {
+            tipoDocumento = allowedDocs.first;
+          }
+          final isExento = ExpenseModel.isExentoForTipoDocumento(tipoDocumento);
+          return Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Row(mainAxisAlignment: MainAxisAlignment.spaceBetween, children: [
+                Text('Editar Gasto', style: TextStyle(color: context.palette.textPrimary, fontSize: 24, fontWeight: FontWeight.bold)),
+                TextButton(onPressed: () async {
+                  final confirm = await _showDeleteConfirm(context, 'gasto');
+                  if (confirm) { await ref.read(adminRepositoryProvider).deleteExpense(e.id); if (ctx.mounted) Navigator.pop(ctx); }
+                }, child: const Text('Eliminar', style: TextStyle(color: Colors.redAccent))),
+              ]),
+              const SizedBox(height: 20),
+              Flexible(
+                child: SingleChildScrollView(
+                  child: Column(
+                    children: [
+                      InkWell(
+                        onTap: () async {
+                          final d = await showDatePicker(context: context, initialDate: selectedDate, firstDate: DateTime(2020), lastDate: DateTime(2100));
+                          if (d != null) setDialogState(() => selectedDate = d);
+                        },
+                        child: Container(padding: const EdgeInsets.all(16), decoration: BoxDecoration(color: context.palette.borderSubtle.withValues(alpha: 0.45), border: Border.all(color: context.palette.borderSubtle), borderRadius: BorderRadius.circular(12)), child: Row(children: [const Icon(Icons.calendar_today, color: Colors.orange, size: 16), const SizedBox(width: 12), Column(crossAxisAlignment: CrossAxisAlignment.start, children: [const Text('Fecha del Gasto', style: TextStyle(color: Colors.grey, fontSize: 10)), Text('${selectedDate.day}/${selectedDate.month}/${selectedDate.year}', style: TextStyle(color: context.palette.textPrimary, fontWeight: FontWeight.bold))])])),
                       ),
-                      subtitle: Text(
-                        isExento
-                            ? 'El total pagado va 100% al costo (Peajes, seguros, contratos s/IVA).'
-                            : 'El IVA (19%) se separa automáticamente para el F29.',
-                        style: TextStyle(color: context.palette.textMuted, fontSize: 11),
-                      ),
-                      value: isExento,
-                      activeTrackColor: Colors.grey,
-                      onChanged: (val) => setDialogState(() => isExento = val),
-                    ),
-                    SizedBox(height: 16),
-                    if (type.toLowerCase() == 'combustible') ...[ _buildNumericField(litrosCtrl, 'Litros Reales'), SizedBox(height: 16)],
-                    DropdownButtonFormField<String>(initialValue: selectedVehicle, dropdownColor: context.palette.bgSurface, style: TextStyle(color: context.palette.textPrimary), decoration: InputDecoration(labelText: 'Vehículo', labelStyle: TextStyle(color: Colors.grey)), items: [DropdownMenuItem(value: null, child: Text('General')), ...vehicles.map((v) => DropdownMenuItem(value: v.id, child: Text(v.patente)))], onChanged: (val) => setDialogState(() => selectedVehicle = val)),
-                    SizedBox(height: 16),
-                    if (type.toLowerCase() == 'peaje') ...[
-                      DropdownButtonFormField<String>(initialValue: selectedTripId, dropdownColor: context.palette.bgSurface, style: TextStyle(color: context.palette.textPrimary, fontSize: 13), decoration: const InputDecoration(labelText: 'Vincular a Viaje (Opcional)', labelStyle: TextStyle(color: Colors.orange, fontWeight: FontWeight.bold, fontSize: 12)), items: [const DropdownMenuItem(value: null, child: Text('Gasto General (Prorrateado)')), ...trips.where((t) => selectedVehicle == null || t.vehicleId == selectedVehicle).map((t) => DropdownMenuItem(value: t.id, child: Text('${t.origin} -> ${t.destination} (${t.guideNumber ?? "S/G"})', style: const TextStyle(fontSize: 12))))], onChanged: (val) {
-                        setDialogState(() {
-                          selectedTripId = val;
-                          if (val != null) {
-                            try {
-                              final trip = trips.firstWhere((t) => t.id == val);
-                              selectedDate = trip.startDate;
-                            } catch (_) {}
-                          }
-                        });
-                      }),
                       const SizedBox(height: 16),
+                      DropdownButtonFormField<String>(
+                        initialValue: type,
+                        dropdownColor: context.palette.bgSurface,
+                        style: TextStyle(color: context.palette.textPrimary),
+                        decoration: const InputDecoration(labelText: 'Tipo', labelStyle: TextStyle(color: Colors.grey)),
+                        items: expenseTypes.map((t) => DropdownMenuItem(value: t, child: Text(t))).toList(),
+                        onChanged: (val) => setDialogState(() {
+                          type = val!;
+                          tipoDocumento = ExpenseModel.defaultTipoDocumentoForCategory(type);
+                        }),
+                      ),
+                      const SizedBox(height: 14),
+                      DropdownButtonFormField<String>(
+                        key: ValueKey('edit_doc_${type}_$tipoDocumento'),
+                        initialValue: tipoDocumento,
+                        isExpanded: true,
+                        dropdownColor: context.palette.bgSurface,
+                        style: TextStyle(color: context.palette.textPrimary, fontSize: 13),
+                        decoration: InputDecoration(
+                          labelText: 'Documento Tributario *',
+                          labelStyle: const TextStyle(color: Colors.grey),
+                          helperText: isExento
+                              ? 'Sin crédito fiscal IVA (100% costo puro — Art. 23 D.L. 825).'
+                              : 'Solo Factura Afecta genera IVA Crédito (19%) e IEPD.',
+                          helperStyle: TextStyle(color: isExento ? Colors.amber : Colors.greenAccent, fontSize: 11),
+                        ),
+                        items: allowedDocs
+                            .map((d) => DropdownMenuItem(
+                                  value: d,
+                                  child: Text(ExpenseModel.tiposDocumentoLabels[d] ?? d, overflow: TextOverflow.ellipsis),
+                                ))
+                            .toList(),
+                        onChanged: isPeaje
+                            ? null
+                            : (val) {
+                                if (val != null) setDialogState(() => tipoDocumento = val);
+                              },
+                      ),
+                      const SizedBox(height: 16),
+                      if (isCombustible) ...[
+                        DropdownButtonFormField<String>(
+                          key: ValueKey('edit_regimen_$regimenCombustible'),
+                          initialValue: regimenCombustible,
+                          isExpanded: true,
+                          dropdownColor: context.palette.bgSurface,
+                          style: TextStyle(color: context.palette.textPrimary, fontSize: 13),
+                          decoration: const InputDecoration(
+                            labelText: 'Régimen Tributario Diésel',
+                            labelStyle: TextStyle(color: Colors.grey),
+                          ),
+                          items: ExpenseModel.regimenesCombustibleValidos
+                              .map((r) => DropdownMenuItem(
+                                    value: r,
+                                    child: Text(ExpenseModel.regimenesCombustibleLabels[r] ?? r, overflow: TextOverflow.ellipsis),
+                                  ))
+                              .toList(),
+                          onChanged: (val) {
+                            if (val != null) setDialogState(() => regimenCombustible = val);
+                          },
+                        ),
+                        const SizedBox(height: 14),
+                        _buildNumericField(litrosCtrl, 'Litros Reales'),
+                        const SizedBox(height: 16),
+                      ],
+                      if (tipoDocumento == ExpenseModel.docFacturaAfecta) ...[
+                        if (isCombustible) ...[
+                          _buildNumericField(iepdFacturaCtrl, 'IEPD Exacto Factura (\$ opcional)'),
+                          const SizedBox(height: 12),
+                        ],
+                        _buildNumericField(customIvaCtrl, 'IVA Exacto Factura (\$ opcional)'),
+                        const SizedBox(height: 16),
+                      ],
+                      DropdownButtonFormField<String>(initialValue: selectedVehicle, dropdownColor: context.palette.bgSurface, style: TextStyle(color: context.palette.textPrimary), decoration: const InputDecoration(labelText: 'Vehículo', labelStyle: TextStyle(color: Colors.grey)), items: [const DropdownMenuItem(value: null, child: Text('General')), ...vehicles.map((v) => DropdownMenuItem(value: v.id, child: Text(v.patente)))], onChanged: (val) => setDialogState(() => selectedVehicle = val)),
+                      const SizedBox(height: 16),
+                      if (isPeaje) ...[
+                        DropdownButtonFormField<String>(initialValue: selectedTripId, dropdownColor: context.palette.bgSurface, style: TextStyle(color: context.palette.textPrimary, fontSize: 13), decoration: const InputDecoration(labelText: 'Vincular a Viaje (Opcional)', labelStyle: TextStyle(color: Colors.orange, fontWeight: FontWeight.bold, fontSize: 12)), items: [const DropdownMenuItem(value: null, child: Text('Gasto General (Prorrateado)')), ...trips.where((t) => selectedVehicle == null || t.vehicleId == selectedVehicle).map((t) => DropdownMenuItem(value: t.id, child: Text('${t.origin} -> ${t.destination} (${t.guideNumber ?? "S/G"})', style: const TextStyle(fontSize: 12))))], onChanged: (val) {
+                          setDialogState(() {
+                            selectedTripId = val;
+                            if (val != null) {
+                              try {
+                                final trip = trips.firstWhere((t) => t.id == val);
+                                selectedDate = trip.startDate;
+                              } catch (_) {}
+                            }
+                          });
+                        }),
+                        const SizedBox(height: 16),
+                      ],
+                      _buildNumericField(montoCtrl, 'Monto (\$)'),
+                      const SizedBox(height: 16),
+                      _buildField(descCtrl, 'Descripción'),
                     ],
-                    _buildNumericField(montoCtrl, 'Monto (\$)'),
-                    const SizedBox(height: 16),
-                    _buildField(descCtrl, 'Descripción'),
-                  ],
+                  ),
                 ),
               ),
-            ),
-            const SizedBox(height: 32),
-            Row(mainAxisAlignment: MainAxisAlignment.end, children: [
-              TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Cancelar', style: TextStyle(color: Colors.grey))),
-              const SizedBox(width: 12),
-              ElevatedButton(onPressed: () async {
-                final updated = e.copyWith(
-                  amount: NumberUtils.parseClpInt(montoCtrl.text)?.toDouble() ?? 0,
-                  type: type,
-                  description: descCtrl.text,
-                  vehicleId: selectedVehicle,
-                  clearVehicleId: selectedVehicle == null,
-                  tripId: selectedTripId,
-                  clearTripId: selectedTripId == null,
-                  litros: NumberUtils.parseClDecimal(litrosCtrl.text),
-                  date: selectedDate,
-                  isExento: isExento,
-                );
-                await ref.read(adminRepositoryProvider).saveExpense(updated);
-                if (ctx.mounted) Navigator.pop(ctx);
-              }, style: ElevatedButton.styleFrom(backgroundColor: Colors.white, foregroundColor: Colors.black, shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)), padding: const EdgeInsets.symmetric(horizontal: 32, vertical: 16)), child: const Text('Guardar')),
-            ]),
-          ],
-        )),
+              const SizedBox(height: 24),
+              Row(mainAxisAlignment: MainAxisAlignment.end, children: [
+                TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Cancelar', style: TextStyle(color: Colors.grey))),
+                const SizedBox(width: 12),
+                ElevatedButton(onPressed: () async {
+                  final effectiveDoc = isPeaje ? ExpenseModel.docComprobantePeaje : tipoDocumento;
+                  final effectiveExento = isPeaje ? true : ExpenseModel.isExentoForTipoDocumento(effectiveDoc);
+                  final parsedIepd = (isCombustible &&
+                          effectiveDoc == ExpenseModel.docFacturaAfecta &&
+                          iepdFacturaCtrl.text.trim().isNotEmpty)
+                      ? (NumberUtils.parseClpInt(iepdFacturaCtrl.text)?.toDouble() ??
+                          NumberUtils.parseClDecimal(iepdFacturaCtrl.text))
+                      : null;
+                  final parsedIva = (effectiveDoc == ExpenseModel.docFacturaAfecta &&
+                          customIvaCtrl.text.trim().isNotEmpty)
+                      ? (NumberUtils.parseClpInt(customIvaCtrl.text)?.toDouble() ??
+                          NumberUtils.parseClDecimal(customIvaCtrl.text))
+                      : null;
+                  final updated = e.copyWith(
+                    amount: NumberUtils.parseClpInt(montoCtrl.text)?.toDouble() ?? 0,
+                    type: type,
+                    description: descCtrl.text,
+                    vehicleId: selectedVehicle,
+                    clearVehicleId: selectedVehicle == null,
+                    tripId: selectedTripId,
+                    clearTripId: selectedTripId == null,
+                    litros: isCombustible ? NumberUtils.parseClDecimal(litrosCtrl.text) : null,
+                    date: selectedDate,
+                    isExento: effectiveExento,
+                    tipoDocumento: effectiveDoc,
+                    regimenCombustible: isCombustible ? regimenCombustible : null,
+                    clearRegimenCombustible: !isCombustible,
+                    destinoCombustible: isCombustible
+                        ? (regimenCombustible == ExpenseModel.regimenAuxiliarGenset ? 'AUXILIAR' : 'CAMION')
+                        : e.destinoCombustible,
+                    iepdFactura: parsedIepd,
+                    clearIepdFactura: parsedIepd == null,
+                    customIva: parsedIva,
+                    clearCustomIva: parsedIva == null,
+                  );
+                  await ref.read(adminRepositoryProvider).saveExpense(updated);
+                  if (ctx.mounted) Navigator.pop(ctx);
+                }, style: ElevatedButton.styleFrom(backgroundColor: Colors.white, foregroundColor: Colors.black, shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)), padding: const EdgeInsets.symmetric(horizontal: 32, vertical: 16)), child: const Text('Guardar')),
+              ]),
+            ],
+          );
+        }),
       ),
-    ));
+    )).whenComplete(() {
+      montoCtrl.dispose();
+      descCtrl.dispose();
+      litrosCtrl.dispose();
+      iepdFacturaCtrl.dispose();
+      customIvaCtrl.dispose();
+    });
   }
 
   void _showApplyRecurringExpensesDialog(BuildContext context, WidgetRef ref, List<RecurringExpenseModel> gastosFijos, List<VehicleModel> vehicles) {
