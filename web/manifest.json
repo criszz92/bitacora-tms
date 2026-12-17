@@ -1,11 +1,11 @@
 {
-    "name": "HEIRLOG-TMS",
-    "short_name": "HEIRLOG-TMS",
+    "name": "HEIRLOG TMS",
+    "short_name": "HEIRLOG",
     "start_url": ".",
     "display": "standalone",
-    "background_color": "#ffffff",
-    "theme_color": "#ffffff",
-    "description": "A new Flutter project.",
+    "background_color": "#0F172A",
+    "theme_color": "#0F172A",
+    "description": "HEIRLOG TMS — Plataforma SaaS de Gestión de Transporte, Despacho, Telemetría y Control de Flota.",
     "orientation": "portrait-primary",
     "prefer_related_applications": false,
     "icons": [

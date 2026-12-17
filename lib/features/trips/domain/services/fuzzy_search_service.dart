@@ -9,17 +9,24 @@ class FuzzySearchService {
   List<String> _clients = [];
   bool _isLoaded = false;
 
-  // Llama a esto al iniciar la app para cargar los clientes a la memoria RAM
+  // Carga opcional desde asset; degrada a lista vacía si el catálogo privado fue retirado (SEC-012)
   Future<void> loadClientsFromAsset(String assetPath) async {
     if (_isLoaded) return;
     try {
       final data = await rootBundle.loadString(assetPath);
       _clients = data.split('\n').map((e) => e.trim()).where((e) => e.isNotEmpty).toList();
       _isLoaded = true;
-    } catch (e) {
-      // Manejar error en caso de que el archivo no exista
+    } catch (_) {
+      // Degradación segura SEC-012: colección vacía sin lanzar FlutterError
       _clients = [];
+      _isLoaded = false;
     }
+  }
+
+  /// Permite poblar la lista de clientes desde Firestore filtrada por tenant `idEmpresa`.
+  void loadClients(Iterable<String> clients) {
+    _clients = clients.map((e) => e.trim()).where((e) => e.isNotEmpty).toList();
+    _isLoaded = _clients.isNotEmpty;
   }
 
   // Motor de Búsqueda Difusa (Fuzzy Search)

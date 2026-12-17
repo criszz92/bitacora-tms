@@ -7,6 +7,7 @@ import '../../features/admin/domain/models/liquidacion_model.dart';
 import '../../features/auth/domain/models/company_model.dart';
 import '../../features/auth/domain/models/user_model.dart';
 import '../../features/trips/domain/models/trip_model.dart';
+import '../constants/app_branding.dart';
 import 'chilean_financial_calculator.dart';
 import 'number_utils.dart';
 
@@ -87,7 +88,7 @@ class PdfGenerator {
               style: const pw.TextStyle(fontSize: 7.5, color: PdfColors.grey600),
             ),
             pw.Text(
-              'Folio ${liquidacion.displayFolio} · Emitido ${dateFmt.format(DateTime.now())}',
+              'Folio ${liquidacion.displayFolio} · Emitido ${dateFmt.format(DateTime.now())} · ${AppBranding.pdfBrandFooter}',
               style: const pw.TextStyle(fontSize: 7.5, color: PdfColors.grey600),
             ),
           ],
@@ -220,7 +221,7 @@ class PdfGenerator {
           pw.SizedBox(height: 6),
           pw.TableHelper.fromTextArray(
             context: context,
-            headers: const ['#', 'OS / Ref.', 'Contenedor', 'Valor Ziyu', 'Valor Bitácora', 'Dif. (Ziyu-Bit.)'],
+            headers: const ['#', 'OS / Ref.', 'Contenedor', 'Valor Ziyu', 'Valor TMS', 'Dif. (Ziyu-TMS)'],
             headerStyle: pw.TextStyle(fontWeight: pw.FontWeight.bold, fontSize: 8.5),
             headerDecoration: const pw.BoxDecoration(color: PdfColors.grey200),
             cellStyle: const pw.TextStyle(fontSize: 8),
@@ -573,6 +574,13 @@ class PdfGenerator {
                   ),
                 ],
               ),
+              pw.SizedBox(height: 10),
+              pw.Center(
+                child: pw.Text(
+                  '$tenantName (RUT $tenantRut) · ${AppBranding.pdfBrandFooter}',
+                  style: const pw.TextStyle(fontSize: 7.5, color: PdfColors.grey600),
+                ),
+              ),
             ],
           );
         },
@@ -745,7 +753,10 @@ class PdfGenerator {
             pw.SizedBox(height: 20),
 
             pw.Center(
-              child: pw.Text('$tenantName · RUT $tenantRut · Reporte interno de operaciones', style: const pw.TextStyle(fontSize: 9, color: PdfColors.grey700)),
+              child: pw.Text(
+                '$tenantName · RUT $tenantRut · Reporte interno de operaciones · ${AppBranding.pdfBrandFooter}',
+                style: const pw.TextStyle(fontSize: 9, color: PdfColors.grey700),
+              ),
             ),
           ];
         },

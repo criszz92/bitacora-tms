@@ -7,6 +7,7 @@ import 'package:geolocator/geolocator.dart';
 import 'package:latlong2/latlong.dart' as ll;
 import 'package:maplibre_gl/maplibre_gl.dart';
 import 'package:url_launcher/url_launcher.dart';
+import 'package:wakelock_plus/wakelock_plus.dart';
 import '../../../../core/services/location_service.dart';
 import '../../../../core/utils/road_infrastructure_detector.dart';
 import '../../../auth/presentation/providers/auth_provider.dart';
@@ -158,6 +159,14 @@ class _CabinNavigatorScreenState extends ConsumerState<CabinNavigatorScreen>
   String get _vehicleCooldownKey =>
       widget.vehicleId.isNotEmpty ? widget.vehicleId : widget.tripId;
 
+  /// Mantiene la pantalla encendida exclusivamente mientras la cabina está en primer plano
+  /// (`PRF-002` / `B09A`), reemplazando el antiguo WakeLock permanente de CPU.
+  void _setScreenWakelock(bool enable) {
+    unawaited(
+      (enable ? WakelockPlus.enable() : WakelockPlus.disable()).catchError((_) {}),
+    );
+  }
+
   @override
   void initState() {
     super.initState();
@@ -180,6 +189,7 @@ class _CabinNavigatorScreenState extends ConsumerState<CabinNavigatorScreen>
       _isInsideClientGeofence = true;
     }
     LocationService.setCabinForeground(true);
+    _setScreenWakelock(true);
     final initialTrip = widget.tripId.trim().isEmpty
         ? null
         : ref.read(activeTripProvider(widget.tripId));
@@ -287,6 +297,7 @@ class _CabinNavigatorScreenState extends ConsumerState<CabinNavigatorScreen>
     _directFallbackTimer?.cancel();
     _voiceService.stop();
     LocationService.setCabinForeground(false);
+    _setScreenWakelock(false);
 
     final cleanMotivo = (motivo ?? '').trim();
     final title = cancelled ? 'Servicio Anulado' : 'Servicio Reasignado / Relevado';
@@ -394,11 +405,13 @@ class _CabinNavigatorScreenState extends ConsumerState<CabinNavigatorScreen>
         _directFallbackTimer?.cancel();
         _directFallbackTimer = null;
         LocationService.setCabinForeground(false);
+        _setScreenWakelock(false);
       }
     } else if (state == AppLifecycleState.resumed) {
       if (_isAppPaused) {
         _isAppPaused = false;
         LocationService.setCabinForeground(true);
+        _setScreenWakelock(true);
         if (_posSub != null) {
           _posSub!.resume();
         } else {
@@ -418,6 +431,7 @@ class _CabinNavigatorScreenState extends ConsumerState<CabinNavigatorScreen>
     _directFallbackTimer?.cancel();
     _directFallbackTimer = null;
     LocationService.setCabinForeground(false);
+    _setScreenWakelock(false);
     _altSearchController.dispose();
     _voiceService.stop();
     super.dispose();

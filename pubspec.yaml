@@ -1,5 +1,5 @@
 name: bitacora
-description: "A new Flutter project."
+description: "HEIRLOG TMS — Plataforma SaaS de gestión de transporte, despacho, telemetría y control de flota."
 # The following line prevents the package from being accidentally published to
 # pub.dev using `flutter pub publish`. This is preferred for private packages.
 publish_to: 'none' # Remove this line if you wish to publish to pub.dev
@@ -35,14 +35,11 @@ dependencies:
   # Use with the CupertinoIcons class for iOS style icons.
   cupertino_icons: ^1.0.8
   flutter_riverpod: ^3.3.1
-  riverpod_annotation: ^4.0.2
   go_router: ^17.2.2
   firebase_core: ^4.7.0
-  dartz: ^0.10.1
-  freezed_annotation: ^3.1.0
-  json_annotation: ^4.11.0
   cloud_firestore: ^6.3.0
   firebase_auth: ^6.4.0
+  crypto: ^3.0.7
   pdf: ^3.12.0
   printing: ^5.14.3
   spreadsheet_decoder: ^2.1.1
@@ -70,6 +67,7 @@ dependencies:
   just_audio: ^0.10.6
   flutter_tts: ^4.2.5
   maplibre_gl: ^0.25.0
+  wakelock_plus: ^1.5.2
 
 dev_dependencies:
   flutter_test:
@@ -107,12 +105,9 @@ flutter:
   # the material Icons class.
   uses-material-design: true
 
-  # Assets bundled inside the app (Fuzzy Search clients list + Distance lookup table)
+  # Assets públicos mínimos requeridos en runtime (catálogos privados retirados por SEC-012)
   assets:
-    - assets/clientes_limpio_mayusculas.txt
-    - assets/distancias_clientes.json
     - assets/sounds/bitacora_alert.wav
-    - assets/data/clientes_geocercas.csv
 
   # An image asset can refer to one or more resolution-specific "variants", see
   # https://flutter.dev/to/resolution-aware-images

@@ -32,7 +32,9 @@ import '../../../../core/services/location_service.dart';
 import '../../../trips/domain/services/fuzzy_search_service.dart';
 import 'dart:ui';
 import 'package:flutter/foundation.dart' show kIsWeb;
+import 'package:package_info_plus/package_info_plus.dart';
 import 'package:url_launcher/url_launcher.dart';
+import '../../../../core/constants/app_branding.dart';
 import '../../../../core/theme/app_theme.dart';
 import '../../../../core/widgets/glass_container.dart';
 
@@ -117,6 +119,7 @@ class _DriverDashboardScreenState extends ConsumerState<DriverDashboardScreen> {
 
   String? _keepAliveShiftId;
   String? _keepAlivePlate;
+  String _appVersionLabel = AppBranding.appShortName;
   final Set<String> _dismissedCancelledTripIds = <String>{};
   final Map<String, TripModel> _detectedCancelledTrips = <String, TripModel>{};
   final Set<String> _checkedDisappearedTripIds = <String>{};
@@ -281,9 +284,43 @@ class _DriverDashboardScreenState extends ConsumerState<DriverDashboardScreen> {
   @override
   void initState() {
     super.initState();
+    unawaited(_loadAppVersion());
     WidgetsBinding.instance.addPostFrameCallback((_) {
       _runInitialDashboardChecks();
     });
+  }
+
+  Future<void> _loadAppVersion() async {
+    try {
+      final info = await PackageInfo.fromPlatform();
+      if (!mounted) return;
+      final ver = info.version.trim();
+      if (ver.isNotEmpty) {
+        setState(() => _appVersionLabel = 'v$ver');
+      }
+    } catch (_) {
+      // Mantiene fallback de marca si PackageInfo no está disponible en test.
+    }
+  }
+
+  Future<void> _openVerifiedOfficialApk() async {
+    final release = await AppUpdateService.fetchLatestVerifiedRelease();
+    if (!mounted) return;
+    if (release == null || !AppUpdateService.isAllowedOtaUrl(release.apkUrl)) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text(
+            'No hay un APK oficial verificado publicado en este momento. Solicita el instalador a tu administrador.',
+          ),
+          backgroundColor: Colors.orange,
+        ),
+      );
+      return;
+    }
+    await launchUrl(
+      Uri.parse(release.apkUrl),
+      mode: LaunchMode.externalApplication,
+    );
   }
 
   Future<void> _runInitialDashboardChecks() async {
@@ -309,7 +346,7 @@ class _DriverDashboardScreenState extends ConsumerState<DriverDashboardScreen> {
     _keepAliveShiftId = shift.id;
     _keepAlivePlate = shift.patenteCamion;
     LocationService.startKeepAlive(
-      title: 'Bitácora TMS - Jornada Activa',
+      title: AppBranding.driverKeepAliveTitle,
       content: 'Camión: ${shift.patenteCamion} • Monitoreo Activo',
     );
   }
@@ -460,7 +497,7 @@ class _DriverDashboardScreenState extends ConsumerState<DriverDashboardScreen> {
             ),
             const SizedBox(width: 10),
             const Text(
-              'Bitácora Conductor',
+              AppBranding.driverAppBarTitle,
               style: TextStyle(
                 fontWeight: FontWeight.w700,
                 fontSize: 18,
@@ -1340,10 +1377,7 @@ class _DriverDashboardScreenState extends ConsumerState<DriverDashboardScreen> {
                                 ? SnackBarAction(
                                     label: 'DESCARGAR APK',
                                     textColor: Colors.amberAccent,
-                                    onPressed: () => launchUrl(
-                                      Uri.parse('https://github.com/criszz92/bitacora-tms/releases/download/v1.1.0/bitacora-tms-v1.1.0.apk'),
-                                      mode: LaunchMode.externalApplication,
-                                    ),
+                                    onPressed: () => unawaited(_openVerifiedOfficialApk()),
                                   )
                                 : null,
                           ),
@@ -1436,9 +1470,9 @@ class _DriverDashboardScreenState extends ConsumerState<DriverDashboardScreen> {
                                   color: Colors.white.withValues(alpha: 0.08),
                                   borderRadius: BorderRadius.circular(6),
                                 ),
-                                child: const Text(
-                                  'v1.1.0',
-                                  style: TextStyle(color: Colors.white70, fontSize: 10, fontWeight: FontWeight.bold),
+                                child: Text(
+                                  _appVersionLabel,
+                                  style: const TextStyle(color: Colors.white70, fontSize: 10, fontWeight: FontWeight.bold),
                                 ),
                               ),
                             ],
@@ -1453,10 +1487,7 @@ class _DriverDashboardScreenState extends ConsumerState<DriverDashboardScreen> {
                           if (kIsWeb) ...[
                             const SizedBox(height: 8),
                             InkWell(
-                              onTap: () => launchUrl(
-                                Uri.parse('https://github.com/criszz92/bitacora-tms/releases/download/v1.1.0/bitacora-tms-v1.1.0.apk'),
-                                mode: LaunchMode.externalApplication,
-                              ),
+                              onTap: () => unawaited(_openVerifiedOfficialApk()),
                               child: const Row(
                                 children: [
                                   Icon(Icons.download_for_offline_rounded, size: 14, color: Colors.amberAccent),

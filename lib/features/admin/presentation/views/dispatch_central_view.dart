@@ -3,7 +3,6 @@ import 'dart:convert';
 import 'dart:math' as math;
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart' show rootBundle;
 import 'package:flutter_map/flutter_map.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:http/http.dart' as http;
@@ -754,13 +753,8 @@ class _DispatchCentralViewState extends ConsumerState<DispatchCentralView> {
       final displayNames = <String>{};
       List<Map<String, dynamic>> officialRoutes = _officialRoutes;
 
-      // 1) CSV local institucional (100% inmune a CORS y a errores de red en Web)
-      try {
-        final rawCsv = await rootBundle.loadString('assets/data/clientes_geocercas.csv');
-        final csvCoords = DispatchKmCascadeCalculator.parseClientesGeocercasCsv(rawCsv);
-        coords.addAll(csvCoords);
-        displayNames.addAll(csvCoords.keys);
-      } catch (_) {}
+      // 1) Catálogo privado CSV retirado del bundle público por SEC-012:
+      //    las coordenadas de clientes provienen ahora de Firestore por tenant (`idEmpresa`).
 
       // Respaldo determinista portuario San Vicente / SVTI si no venía en CSV
       coords.putIfAbsent('PUERTO SAN VICENTE', () => (lat: -36.7277, lng: -73.1286));

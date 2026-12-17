@@ -38,6 +38,8 @@ app.*.symbols
 
 # Obfuscation related
 app.*.map.json
+build/debug-info/
+/build/debug-info/
 
 # Android Studio will place build artifacts here
 /android/app/debug
@@ -52,6 +54,7 @@ app.*.map.json
 *.jks
 *.keystore
 key.properties
+android/key.properties
 *.json
 !firebase.json
 !firestore.indexes.json
@@ -71,5 +74,8 @@ docs/audit_raw_blocks.json
 *.wlp
 scratch/
 
-# App bundled assets (allow files in assets/)
+# App bundled assets (allow files in assets/, except private SEC-012 catalogs)
 !assets/*
+assets/clientes_limpio_mayusculas.txt
+assets/distancias_clientes.json
+assets/data/clientes_geocercas.csv
