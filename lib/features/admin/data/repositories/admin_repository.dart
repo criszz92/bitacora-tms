@@ -8,6 +8,8 @@ import '../../../../core/utils/tms_backbone.dart';
 import '../../domain/services/cierre_mensual_service.dart';
 import '../../../trips/data/repositories/trip_repository.dart';
 import '../../../trips/domain/services/container_validator.dart';
+import '../../../trips/domain/services/mop_compliance_service.dart';
+import '../../../trips/domain/services/route_mission_service.dart';
 import '../../../trips/domain/models/trip_milestone.dart';
 import '../../../trips/domain/models/trip_model.dart';
 import '../../../trips/domain/models/expense_model.dart';
@@ -364,6 +366,341 @@ class AdminRepository {
     }
   }
 
+  /// Crea o actualiza un servicio/borrador de Despacho Central a través del repositorio (`ARQ-011`, `B07A` #4).
+  /// - Valida `idEmpresa` no vacío y limpia/ignora campos de contenedor cuando `tipoOperacion == 'carga_general'`.
+  /// - Aplica `ContainerValidator` en `'importacion'` / `'exportacion'` cuando hay contenedor (y exige contenedor + guía
+  ///   en `'importacion'` si no es borrador ni tiene `documentosPendientes == true`).
+  /// - Sincroniza `value == tarifaFlete`, serializa `startDate` vía `TripModel.serializeStartDate`, genera `tramos`
+  ///   con `RouteMissionService.buildMissionLegs(..., tipoOperacion: ...)` y registra auditoría atómica con
+  ///   `FieldValue.serverTimestamp()`.
+  /// - Dispara `queueRecalculation` vía `CierreMensualService` si la fecha despachada afecta un mes cerrado/retroactivo.
+  Future<TripModel> createDispatchTrip({
+    required TripModel trip,
+    required String adminUid,
+    String? adminNombre,
+    String? driverName,
+    bool isUpdatingDraft = false,
+    bool documentosPendientes = false,
+  }) async {
+    final cleanEmpresa = trip.idEmpresa.trim();
+    if (cleanEmpresa.isEmpty) {
+      throw ArgumentError('No se puede despachar un servicio sin idEmpresa válido.');
+    }
+
+    final tipoOp = TripModel.normalizeTipoOperacion(trip.tipoOperacion);
+    final isContainerOp = tipoOp != TripModel.opCargaGeneral;
+    final isDraft = trip.status == 'Borrador';
+
+    // ARQ-011: Carga General jamás valida ni persiste campos exclusivos de contenedor
+    String? effectiveContainer;
+    if (isContainerOp) {
+      final rawCont = (trip.containerNumber ?? '').trim();
+      if (rawCont.isNotEmpty) {
+        ContainerValidator.assertValidIfPresent(rawCont);
+        effectiveContainer = ContainerValidator.clean(rawCont);
+      } else if (!isDraft && !documentosPendientes && tipoOp == TripModel.opImportacion) {
+        final err = ContainerValidator.validateRequired(rawCont);
+        if (err != null) {
+          throw ArgumentError('Contenedor ISO 6346 requerido en Importación: $err');
+        }
+      }
+    }
+
+    final cleanGuide = TripModel.normalizeOptionalString(
+      trip.guideNumber != null ? SecurityUtils.sanitizeText(trip.guideNumber!.trim()) : null,
+    );
+    if (!isDraft && !documentosPendientes) {
+      if (tipoOp == TripModel.opImportacion && cleanGuide == null) {
+        throw ArgumentError('La guía de despacho es obligatoria en Importación (o marca Documentos pendientes).');
+      }
+      if (tipoOp == TripModel.opCargaGeneral && cleanGuide == null) {
+        throw ArgumentError('La guía / documento es obligatoria en Carga General (o marca Documentos pendientes).');
+      }
+    }
+
+    final cleanDriverId = trip.idChofer.trim();
+    if (!isDraft && cleanDriverId.isNotEmpty) {
+      await _assertDriverLaborallyActive(cleanDriverId, status: trip.status);
+    }
+
+    final cleanOrigin = SecurityUtils.sanitizeText(
+      trip.origin.trim().isNotEmpty ? trip.origin.trim() : 'BASE',
+    );
+    final cleanClient = SecurityUtils.sanitizeText(trip.client.trim());
+    final cleanDest = SecurityUtils.sanitizeText(
+      (trip.puntoDescarga ?? trip.destination).trim().isNotEmpty
+          ? (trip.puntoDescarga ?? trip.destination).trim()
+          : trip.destination.trim(),
+    );
+    final cleanMandante = SecurityUtils.sanitizeText(
+      trip.mandante.trim().isNotEmpty ? trip.mandante.trim() : cleanClient,
+    );
+    final cleanOs = TripModel.normalizeOptionalString(
+      trip.osNumber != null ? SecurityUtils.sanitizeText(trip.osNumber!.trim()) : null,
+    );
+    final cleanParadas = (trip.paradasIntermedias ?? const <String>[])
+        .map((s) => SecurityUtils.sanitizeText(s.trim()))
+        .where((s) => s.isNotEmpty)
+        .toList();
+
+    final double syncedTarifa = trip.effectiveTarifaFlete;
+    final String normalizedBilling = TripModel.billingTypesValidos.contains(trip.billingType)
+        ? trip.billingType
+        : TripModel.billingTypeOs;
+    final double? normalizedPeso =
+        (trip.pesoCargaTon != null && trip.pesoCargaTon! > 0) ? trip.pesoCargaTon : null;
+    final String? normalizedPesoTipo = normalizedPeso != null
+        ? (isContainerOp
+            ? MopComplianceService.normalizePesoTipo(trip.pesoTipo)
+            : MopComplianceService.pesoTipoNeto)
+        : null;
+    final String? normalizedTipoCont =
+        isContainerOp ? TripModel.normalizeOptionalString(trip.tipoContenedor) : null;
+    final bool? normalizedGenset =
+        (isContainerOp && trip.incluyeGenset == true) ? true : null;
+
+    final List<Map<String, dynamic>>? missionLegs =
+        (trip.tramos != null && trip.tramos!.isNotEmpty)
+            ? trip.tramos
+            : (trip.isOperativo && cleanDest.isNotEmpty
+                ? RouteMissionService.buildMissionLegs(
+                    origin: cleanOrigin,
+                    client: cleanClient,
+                    puntoDescarga: cleanDest,
+                    paradasIntermedias: cleanParadas.isNotEmpty ? cleanParadas : null,
+                    tipoOperacion: tipoOp,
+                  )
+                : null);
+
+    final participants = <String>{
+      ...trip.participantesUids.map((s) => s.trim()).where((s) => s.isNotEmpty),
+      if (cleanDriverId.isNotEmpty) cleanDriverId,
+    }.toList();
+
+    final docId = trip.id.trim().isNotEmpty ? trip.id.trim() : const Uuid().v4();
+    final normalizedTrip = TripModel(
+      id: docId,
+      idEmpresa: cleanEmpresa,
+      idChofer: cleanDriverId,
+      idJornada: trip.idJornada,
+      origin: cleanOrigin,
+      destination: cleanDest,
+      puntoDescarga: cleanDest.isNotEmpty ? cleanDest : null,
+      status: trip.status.trim().isNotEmpty ? trip.status.trim() : 'Programado',
+      startDate: trip.startDate,
+      endDate: trip.endDate,
+      cargoType: isContainerOp ? 'completo' : 'suelta',
+      containerNumber: effectiveContainer,
+      bookingNumber: trip.bookingNumber,
+      guideNumber: cleanGuide,
+      client: cleanClient,
+      mandante: cleanMandante,
+      value: syncedTarifa,
+      tarifaFlete: syncedTarifa,
+      billingType: normalizedBilling,
+      totalKm: trip.totalKm,
+      vehicleId: TripModel.normalizeOptionalString(trip.vehicleId)?.toUpperCase(),
+      patenteRemolque: TripModel.normalizeOptionalString(trip.patenteRemolque)?.toUpperCase(),
+      comments: SecurityUtils.sanitizeText(trip.comments.trim()),
+      extraCostos: trip.extraCostos,
+      sobreEstadia: trip.sobreEstadia,
+      hitoActual: trip.hitoActual ??
+          (isDraft
+              ? TripMilestone.borrador.persistedValue
+              : TripMilestone.asignado.persistedValue),
+      hitos: trip.hitos,
+      tipoMovimiento: trip.tipoMovimiento,
+      geocercaCarga: trip.geocercaCarga ?? RouteMissionService.findGeofenceForClient(cleanClient),
+      geocercaDescarga:
+          trip.geocercaDescarga ?? RouteMissionService.findGeofenceForDestination(cleanDest),
+      tramos: missionLegs,
+      paradasIntermedias: cleanParadas.isNotEmpty ? cleanParadas : null,
+      comisionTipoAplicado: trip.comisionTipoAplicado,
+      comisionPorcentajeAplicado: trip.comisionPorcentajeAplicado,
+      comisionMontoCalculado: trip.comisionMontoCalculado,
+      origenRegistro: trip.origenRegistro.trim().isNotEmpty ? trip.origenRegistro.trim() : 'web_despacho',
+      tipoOperacion: tipoOp,
+      fechaProgramada: trip.fechaProgramada ?? trip.startDate,
+      requiereConfirmacionCambio: trip.requiereConfirmacionCambio,
+      cambioConfirmadoAt: trip.cambioConfirmadoAt,
+      ultimoCambioResumen: trip.ultimoCambioResumen,
+      participantesUids: participants,
+      pesoCargaTon: normalizedPeso,
+      pesoTipo: normalizedPesoTipo,
+      tipoContenedor: normalizedTipoCont,
+      incluyeGenset: normalizedGenset,
+      osNumber: cleanOs,
+      cerradoDesdeWeb: trip.cerradoDesdeWeb,
+      cerradoPorAdminUid: trip.cerradoPorAdminUid,
+    );
+
+    final payload = normalizedTrip.toMap();
+    // Asegurar limpieza explícita en Firestore si un borrador previo migró de contenedor a carga_general
+    if (!isContainerOp) {
+      payload['containerNumber'] = null;
+      payload['tipoContenedor'] = null;
+      payload['incluyeGenset'] = null;
+    }
+    if (driverName != null && driverName.trim().isNotEmpty) {
+      payload['driverName'] = SecurityUtils.sanitizeText(driverName.trim());
+    }
+    payload['updatedAt'] = FieldValue.serverTimestamp();
+
+    final tripRef = _db.collection('viajes').doc(docId);
+    final auditId = const Uuid().v4();
+    final auditRef = _db.collection('auditoria').doc(auditId);
+    final auditPayload = _buildAuditPayload(
+      id: auditId,
+      idEmpresa: cleanEmpresa,
+      adminUid: adminUid.trim().isNotEmpty ? adminUid.trim() : 'ADMIN',
+      adminNombre: adminNombre,
+      accion: isDraft
+          ? (isUpdatingDraft ? 'ACTUALIZACION_BORRADOR_DESPACHO' : 'CREACION_BORRADOR_DESPACHO')
+          : (isUpdatingDraft ? 'DESPACHO_DESDE_BORRADOR' : 'CREACION_DESPACHO_CENTRAL'),
+      coleccion: 'viajes',
+      documentoId: docId,
+      detalles: {
+        'tipoOperacion': tipoOp,
+        'status': normalizedTrip.status,
+        'idChofer': cleanDriverId,
+        'vehicleId': normalizedTrip.vehicleId,
+        'value': syncedTarifa,
+        'tarifaFlete': syncedTarifa,
+        'startDate': TripModel.serializeStartDate(normalizedTrip.startDate),
+        'osNumber': ?cleanOs,
+        'containerNumber': ?effectiveContainer,
+      },
+    );
+
+    DateTime? previousStartDate;
+    await _db.runTransaction<void>((tx) async {
+      // TODAS las lecturas (tx.get) ANTES de cualquier escritura
+      final existingSnap = await tx.get(tripRef);
+      if (existingSnap.exists && existingSnap.data() != null) {
+        final existingData = existingSnap.data()!;
+        final existingEmpresa = (existingData['idEmpresa'] ?? '').toString().trim();
+        if (existingEmpresa.isNotEmpty && existingEmpresa != cleanEmpresa) {
+          throw StateError('El servicio pertenece a otra empresa y no puede sobrescribirse.');
+        }
+        final existingStatus = (existingData['status'] ?? '').toString();
+        if (TripModel.estadosInmutables.contains(existingStatus)) {
+          throw StateError(
+            'Viaje bloqueado por liquidación/facturación ($existingStatus). No puede modificarse.',
+          );
+        }
+        previousStartDate = TmsBackbone.parseNullableDate(existingData['startDate']);
+      }
+
+      // TODAS las escrituras después de las lecturas
+      if (isUpdatingDraft && existingSnap.exists) {
+        tx.update(tripRef, payload);
+      } else {
+        tx.set(tripRef, payload);
+      }
+      tx.set(auditRef, auditPayload);
+    });
+
+    await _queueHistoricalRecalcForDateSpan(
+      cleanEmpresa,
+      previousStartDate,
+      normalizedTrip.startDate,
+    );
+    return normalizedTrip;
+  }
+
+  /// Promueve un borrador (`status == 'Borrador'`) a `'Programado'` de forma transaccional y auditada (`ARQ-003`, `ARQ-011`).
+  Future<void> dispatchDraftTrip({
+    required TripModel draft,
+    required String adminUid,
+    String? adminNombre,
+  }) async {
+    final cleanEmpresa = draft.idEmpresa.trim();
+    if (cleanEmpresa.isEmpty) {
+      throw ArgumentError('El borrador no tiene idEmpresa válido.');
+    }
+    final cleanDriverId = draft.idChofer.trim();
+    if (cleanDriverId.isEmpty) {
+      throw ArgumentError('Debe asignar un conductor antes de despachar el borrador.');
+    }
+    await _assertDriverLaborallyActive(cleanDriverId, status: 'Programado');
+
+    final tipoOp = TripModel.normalizeTipoOperacion(draft.tipoOperacion);
+    final isContainerOp = tipoOp != TripModel.opCargaGeneral;
+    if (isContainerOp && (draft.containerNumber ?? '').trim().isNotEmpty) {
+      ContainerValidator.assertValidIfPresent(draft.containerNumber);
+    }
+
+    final refDate = draft.fechaProgramada ?? draft.startDate;
+    final tripRef = _db.collection('viajes').doc(draft.id);
+    final auditId = const Uuid().v4();
+    final auditRef = _db.collection('auditoria').doc(auditId);
+
+    DateTime? previousStartDate;
+    await _db.runTransaction<void>((tx) async {
+      // TODAS las lecturas antes de escrituras
+      final snap = await tx.get(tripRef);
+      if (!snap.exists || snap.data() == null) {
+        throw StateError('El borrador ya no existe.');
+      }
+      final data = snap.data()!;
+      final existingEmpresa = (data['idEmpresa'] ?? '').toString().trim();
+      if (existingEmpresa != cleanEmpresa) {
+        throw StateError('El borrador no pertenece a la empresa activa.');
+      }
+      final status = (data['status'] ?? '').toString();
+      if (status != 'Borrador') {
+        throw StateError('Solo se pueden despachar borradores (estado actual: "$status").');
+      }
+      previousStartDate = TmsBackbone.parseNullableDate(data['startDate']);
+
+      final dest = (draft.puntoDescarga ?? draft.destination).trim();
+      final updates = <String, dynamic>{
+        'status': 'Programado',
+        'hitoActual': TripMilestone.asignado.persistedValue,
+        'startDate': TripModel.serializeStartDate(refDate),
+        'participantesUids': <String>[cleanDriverId],
+        'updatedAt': FieldValue.serverTimestamp(),
+      };
+      if (!isContainerOp) {
+        updates['containerNumber'] = null;
+        updates['tipoContenedor'] = null;
+        updates['incluyeGenset'] = null;
+        updates['cargoType'] = 'suelta';
+      }
+      if ((data['tramos'] is! List || (data['tramos'] as List).isEmpty) && dest.isNotEmpty) {
+        updates['tramos'] = RouteMissionService.buildMissionLegs(
+          origin: draft.origin.trim().isNotEmpty ? draft.origin.trim() : 'BASE',
+          client: draft.client.trim(),
+          puntoDescarga: dest,
+          paradasIntermedias: draft.paradasIntermedias,
+          tipoOperacion: tipoOp,
+        );
+      }
+
+      tx.update(tripRef, updates);
+      tx.set(
+        auditRef,
+        _buildAuditPayload(
+          id: auditId,
+          idEmpresa: cleanEmpresa,
+          adminUid: adminUid.trim().isNotEmpty ? adminUid.trim() : 'ADMIN',
+          adminNombre: adminNombre,
+          accion: 'DESPACHO_DESDE_BORRADOR',
+          coleccion: 'viajes',
+          documentoId: draft.id,
+          detalles: {
+            'tipoOperacion': tipoOp,
+            'idChofer': cleanDriverId,
+            'vehicleId': draft.vehicleId,
+            'startDate': TripModel.serializeStartDate(refDate),
+          },
+        ),
+      );
+    });
+
+    await _queueHistoricalRecalcForDateSpan(cleanEmpresa, previousStartDate, refDate);
+  }
+
   /// Elimina un borrador de despacho únicamente si su estado actual es `'Borrador'` (`ARQ-003`).
   Future<void> deleteDraftTrip(String tripId) async {
     final docRef = _db.collection('viajes').doc(tripId);
@@ -593,6 +930,9 @@ class AdminRepository {
         'participantesUids': participants.toList(),
         'requiereConfirmacionCambio': true,
         'cambioConfirmadoAt': null,
+        'ultimoCambioResumen': SecurityUtils.sanitizeText(
+          'Relevo en ruta: Tracto ${patenteTractoB.trim().toUpperCase()} · Conductor ${conductorBNombre.trim()}',
+        ),
         'updatedAt': FieldValue.serverTimestamp(),
       });
 

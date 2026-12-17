@@ -557,6 +557,7 @@ class _DispatchCentralViewState extends ConsumerState<DispatchCentralView> {
   }
 
   DispatchDraftState _buildCurrentDraftState() {
+    final isContainerOp = _tipoOperacion != TripModel.opCargaGeneral;
     return DispatchDraftState(
       tipoOperacion: _tipoOperacion,
       selectedClientId: _selectedClientId,
@@ -565,8 +566,14 @@ class _DispatchCentralViewState extends ConsumerState<DispatchCentralView> {
       client: _clientPlantaCtrl.text,
       destination: _destinationCtrl.text,
       intermediateStops: _paradaCtrls.map((c) => c.text).toList(),
-      containerNumber: _containerCtrl.text,
+      containerNumber: isContainerOp ? _containerCtrl.text : '',
       guideNumber: _guideCtrl.text,
+      osNumber: _osNumberCtrl.text,
+      billingType: _billingType,
+      pesoTipo: isContainerOp ? _pesoTipo : MopComplianceService.pesoTipoNeto,
+      tipoContenedor: isContainerOp ? _tipoContenedor : null,
+      incluyeGenset: isContainerOp && _incluyeGenset,
+      documentosPendientes: _documentosPendientes,
       tarifaFlete: _tarifaCtrl.text,
       pesoCargaTon: _pesoCargaCtrl.text,
       fechaProgramadaIso: _hasCustomDate ? TripModel.serializeStartDate(_fechaProgramada) : null,
@@ -635,8 +642,19 @@ class _DispatchCentralViewState extends ConsumerState<DispatchCentralView> {
         _originCtrl.text = draft.origin;
         _clientPlantaCtrl.text = draft.client;
         _destinationCtrl.text = draft.destination;
-        _containerCtrl.text = draft.containerNumber;
+        final isContainerOp = draft.tipoOperacion != TripModel.opCargaGeneral;
+        _containerCtrl.text = isContainerOp ? draft.containerNumber : '';
         _guideCtrl.text = draft.guideNumber;
+        _osNumberCtrl.text = draft.osNumber;
+        _billingType = TripModel.billingTypesValidos.contains(draft.billingType)
+            ? draft.billingType
+            : TripModel.billingTypeOs;
+        _pesoTipo = isContainerOp
+            ? MopComplianceService.normalizePesoTipo(draft.pesoTipo)
+            : MopComplianceService.pesoTipoNeto;
+        _tipoContenedor = isContainerOp ? draft.tipoContenedor : null;
+        _incluyeGenset = isContainerOp && draft.incluyeGenset;
+        _documentosPendientes = draft.documentosPendientes;
         _tarifaCtrl.text = draft.tarifaFlete;
         _pesoCargaCtrl.text = draft.pesoCargaTon;
         _kmEstimadosCtrl.text = draft.kmEstimados;
@@ -1332,18 +1350,19 @@ class _DispatchCentralViewState extends ConsumerState<DispatchCentralView> {
     final tarifa = NumberUtils.parseClpInt(_tarifaCtrl.text)?.toDouble() ?? 0.0;
     if (tarifa <= 0) return false;
 
-    // CNT-032 + ARQ-010: Validación ISO 6346 estricta (U/J/Z/R + dígito verificador)
-    // Con opción explícita "Documentos pendientes (completar al cierre/conciliación)" sin bloqueo duro.
-    final rawContainer = _containerCtrl.text.trim();
-    if (rawContainer.isNotEmpty && ContainerValidator.validate(rawContainer) != null) {
+    // CNT-032 + ARQ-010 + ARQ-011: Validación ISO 6346 estricta solo en Importación/Exportación
+    // (Carga General jamás valida ni serializa containerNumber oculto).
+    final bool isContainerOp = _tipoOperacion != TripModel.opCargaGeneral;
+    final rawContainer = isContainerOp ? _containerCtrl.text.trim() : '';
+    if (isContainerOp && rawContainer.isNotEmpty && ContainerValidator.validate(rawContainer) != null) {
       return false;
     }
     if (!_documentosPendientes) {
-      if (_tipoOperacion == 'importacion') {
+      if (_tipoOperacion == TripModel.opImportacion) {
         if (ContainerValidator.validateRequired(rawContainer) != null || _guideCtrl.text.trim().isEmpty) {
           return false;
         }
-      } else if (_tipoOperacion == 'carga_general') {
+      } else if (_tipoOperacion == TripModel.opCargaGeneral) {
         if (_guideCtrl.text.trim().isEmpty) return false;
       }
     }
@@ -1392,7 +1411,8 @@ class _DispatchCentralViewState extends ConsumerState<DispatchCentralView> {
         _originCtrl.text = draft.origin;
         _clientPlantaCtrl.text = draft.client;
         _destinationCtrl.text = draft.puntoDescarga ?? draft.destination;
-        _containerCtrl.text = draft.containerNumber ?? '';
+        final isDraftContainerOp = _tipoOperacion != TripModel.opCargaGeneral;
+        _containerCtrl.text = isDraftContainerOp ? (draft.containerNumber ?? '') : '';
         _guideCtrl.text = draft.guideNumber ?? '';
         _osNumberCtrl.text = draft.osNumber ?? '';
         _billingType = TripModel.billingTypesValidos.contains(draft.billingType)
@@ -1406,9 +1426,12 @@ class _DispatchCentralViewState extends ConsumerState<DispatchCentralView> {
         _pesoCargaCtrl.text = (draft.pesoCargaTon != null && draft.pesoCargaTon! > 0)
             ? draft.pesoCargaTon!.toStringAsFixed(1)
             : '';
-        _pesoTipo = MopComplianceService.normalizePesoTipo(draft.pesoTipo);
-        _tipoContenedor = draft.tipoContenedor;
-        _incluyeGenset = draft.incluyeGenset ?? MopComplianceService.isReeferContainer(draft.tipoContenedor);
+        _pesoTipo = isDraftContainerOp
+            ? MopComplianceService.normalizePesoTipo(draft.pesoTipo)
+            : MopComplianceService.pesoTipoNeto;
+        _tipoContenedor = isDraftContainerOp ? draft.tipoContenedor : null;
+        _incluyeGenset = isDraftContainerOp &&
+            (draft.incluyeGenset ?? MopComplianceService.isReeferContainer(draft.tipoContenedor));
         _fechaProgramada = draft.fechaProgramada ?? draft.startDate;
         _syncAvailabilityMonth(_fechaProgramada);
         _hasCustomDate = true;
@@ -1451,18 +1474,19 @@ class _DispatchCentralViewState extends ConsumerState<DispatchCentralView> {
     if ((draft.vehicleId ?? '').trim().isEmpty) missing.add('Tractocamión');
     if (fare <= 0) missing.add('Tarifa > \$0');
 
-    final tipo = draft.tipoOperacion;
-    final rawDraftCont = (draft.containerNumber ?? '').trim();
-    if (tipo == 'importacion') {
+    final tipo = TripModel.normalizeTipoOperacion(draft.tipoOperacion);
+    final rawDraftCont = tipo == TripModel.opCargaGeneral ? '' : (draft.containerNumber ?? '').trim();
+    if (tipo == TripModel.opImportacion) {
       if (ContainerValidator.validateRequired(rawDraftCont) != null) {
         missing.add('Contenedor ISO 6346 válido');
       }
       if ((draft.guideNumber ?? '').trim().isEmpty) missing.add('N° Guía');
-    } else {
+    } else if (tipo == TripModel.opExportacion) {
       if (rawDraftCont.isNotEmpty && ContainerValidator.validate(rawDraftCont) != null) {
         missing.add('Contenedor ISO 6346 válido');
       }
-      if (tipo == 'carga_general' && (draft.guideNumber ?? '').trim().isEmpty) {
+    } else if (tipo == TripModel.opCargaGeneral) {
+      if ((draft.guideNumber ?? '').trim().isEmpty) {
         missing.add('N° Guía');
       }
     }
@@ -1494,14 +1518,12 @@ class _DispatchCentralViewState extends ConsumerState<DispatchCentralView> {
     }
 
     try {
-      final refDate = draft.fechaProgramada ?? draft.startDate;
-      await FirebaseFirestore.instance.collection('viajes').doc(draft.id).update({
-        'status': 'Programado',
-        'hitoActual': TripMilestone.asignado.persistedValue,
-        'startDate': TripModel.serializeStartDate(refDate),
-        'participantesUids': <String>[draft.idChofer.trim()],
-        'updatedAt': FieldValue.serverTimestamp(),
-      });
+      final currentUser = ref.read(currentUserProfileProvider).value;
+      await ref.read(adminRepositoryProvider).dispatchDraftTrip(
+            draft: draft,
+            adminUid: currentUser?.uid ?? '',
+            adminNombre: currentUser?.nombre,
+          );
       if (_editingDraftTripId == draft.id) {
         _resetForm(config: config, showFeedback: false);
       }
@@ -1589,9 +1611,10 @@ class _DispatchCentralViewState extends ConsumerState<DispatchCentralView> {
   }) async {
     setState(() => _isSubmitting = true);
     try {
-      // CNT-032: Validar ISO 6346 si el campo contenedor fue informado
-      final rawCont = _containerCtrl.text.trim();
-      if (rawCont.isNotEmpty) {
+      final bool isContainerOp = _tipoOperacion != TripModel.opCargaGeneral;
+      // CNT-032 + ARQ-011: Validar ISO 6346 únicamente para Importación/Exportación (jamás en Carga General)
+      final rawCont = isContainerOp ? _containerCtrl.text.trim() : '';
+      if (isContainerOp && rawCont.isNotEmpty) {
         final isoErr = ContainerValidator.validate(rawCont);
         if (isoErr != null) {
           throw ArgumentError('Contenedor ISO 6346 inválido: $isoErr');
@@ -1611,7 +1634,7 @@ class _DispatchCentralViewState extends ConsumerState<DispatchCentralView> {
       final docId = isUpdatingDraft ? _editingDraftTripId! : const Uuid().v4();
       final cleanDriverId = (_selectedDriverId ?? '').trim();
       final parsedPeso = NumberUtils.parseClDecimal(_pesoCargaCtrl.text);
-      final bool isContainerOp = _tipoOperacion != 'carga_general';
+      final currentUser = ref.read(currentUserProfileProvider).value;
 
       final trip = TripModel(
         id: docId,
@@ -1623,8 +1646,8 @@ class _DispatchCentralViewState extends ConsumerState<DispatchCentralView> {
         puntoDescarga: _destinationCtrl.text.trim(),
         status: asDraft ? 'Borrador' : 'Programado',
         startDate: _fechaProgramada,
-        cargoType: _tipoOperacion == 'carga_general' ? 'suelta' : 'completo',
-        containerNumber: rawCont.isNotEmpty ? ContainerValidator.clean(rawCont) : null,
+        cargoType: isContainerOp ? 'completo' : 'suelta',
+        containerNumber: (isContainerOp && rawCont.isNotEmpty) ? ContainerValidator.clean(rawCont) : null,
         guideNumber: _guideCtrl.text.trim().isNotEmpty ? _guideCtrl.text.trim() : null,
         osNumber: _osNumberCtrl.text.trim().isNotEmpty ? _osNumberCtrl.text.trim() : null,
         client: _clientPlantaCtrl.text.trim(),
@@ -1647,23 +1670,22 @@ class _DispatchCentralViewState extends ConsumerState<DispatchCentralView> {
         comisionMontoCalculado: preview.monto,
         participantesUids: cleanDriverId.isNotEmpty ? <String>[cleanDriverId] : const <String>[],
         pesoCargaTon: parsedPeso,
-        pesoTipo: parsedPeso != null && parsedPeso > 0 ? _pesoTipo : null,
+        pesoTipo: parsedPeso != null && parsedPeso > 0
+            ? (isContainerOp ? _pesoTipo : MopComplianceService.pesoTipoNeto)
+            : null,
         tipoContenedor: isContainerOp ? _tipoContenedor : null,
         incluyeGenset: isContainerOp && _incluyeGenset ? true : null,
       );
 
-      final payload = trip.toMap();
-      if (driver != null && driver.nombre.trim().isNotEmpty) {
-        payload['driverName'] = driver.nombre.trim();
-      }
-      payload['updatedAt'] = FieldValue.serverTimestamp();
-
-      final docRef = FirebaseFirestore.instance.collection('viajes').doc(docId);
-      if (isUpdatingDraft) {
-        await docRef.update(payload);
-      } else {
-        await docRef.set(payload);
-      }
+      // Migración B07A #4 + ARQ-011: escritura de despacho a través de AdminRepository
+      await ref.read(adminRepositoryProvider).createDispatchTrip(
+            trip: trip,
+            adminUid: currentUser?.uid ?? '',
+            adminNombre: currentUser?.nombre,
+            driverName: driver?.nombre,
+            isUpdatingDraft: isUpdatingDraft,
+            documentosPendientes: _documentosPendientes,
+          );
 
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
@@ -2354,7 +2376,7 @@ class _DispatchCentralViewState extends ConsumerState<DispatchCentralView> {
                   const SizedBox(width: 8),
                   Expanded(
                     child: Text(
-                      'Contenedor y Guía quedarán pendientes para ingreso en cabina',
+                      'Exportación: si aún no tienes el contenedor ISO 6346 o la guía, puedes dejarlos vacíos aquí y el conductor deberá ingresarlos obligatoriamente en cabina al cerrar.',
                       style: TextStyle(color: context.palette.infoText, fontSize: 12, fontWeight: FontWeight.w600),
                     ),
                   ),
@@ -2432,13 +2454,41 @@ class _DispatchCentralViewState extends ConsumerState<DispatchCentralView> {
           const SizedBox(height: 12),
           Row(
             children: [
-              Expanded(child: _geoTxt(context, _originCtrl, 'Origen')),
+              Expanded(
+                child: _geoTxt(
+                  context,
+                  _originCtrl,
+                  _tipoOperacion == TripModel.opImportacion
+                      ? 'Puerto / Retiro Cargado'
+                      : (_tipoOperacion == TripModel.opExportacion
+                          ? 'Base / Retiro Vacío'
+                          : 'Origen / Punto de Carga'),
+                ),
+              ),
               const SizedBox(width: 10),
-              Expanded(child: _geoTxt(context, _clientPlantaCtrl, 'Cliente / Planta *')),
+              Expanded(
+                child: _geoTxt(
+                  context,
+                  _clientPlantaCtrl,
+                  _tipoOperacion == TripModel.opImportacion
+                      ? 'Cliente / Planta Descarga *'
+                      : (_tipoOperacion == TripModel.opExportacion
+                          ? 'Cliente / Planta Carga *'
+                          : 'Cliente / Planta *'),
+                ),
+              ),
             ],
           ),
           const SizedBox(height: 10),
-          _geoTxt(context, _destinationCtrl, 'Destino Final *'),
+          _geoTxt(
+            context,
+            _destinationCtrl,
+            _tipoOperacion == TripModel.opImportacion
+                ? 'Depósito Devolución Vacío *'
+                : (_tipoOperacion == TripModel.opExportacion
+                    ? 'Puerto / Destino Final *'
+                    : 'Destino de Entrega *'),
+          ),
 
           // Paradas intermedias dinámicas
           const SizedBox(height: 8),
@@ -2484,21 +2534,26 @@ class _DispatchCentralViewState extends ConsumerState<DispatchCentralView> {
           const SizedBox(height: 8),
           Builder(
             builder: (context) {
-              final rawCont = _containerCtrl.text.trim();
-              final contErr = rawCont.isNotEmpty ? ContainerValidator.validate(rawCont) : null;
-              final contHelper = (rawCont.isNotEmpty && contErr == null)
+              final isContainerOp = _tipoOperacion != TripModel.opCargaGeneral;
+              final rawCont = isContainerOp ? _containerCtrl.text.trim() : '';
+              final contErr = (isContainerOp && rawCont.isNotEmpty)
+                  ? ContainerValidator.validate(rawCont)
+                  : null;
+              final contHelper = (isContainerOp && rawCont.isNotEmpty && contErr == null)
                   ? '✓ ISO 6346: ${ContainerValidator.format(rawCont)}'
                   : null;
               return AdminResponsiveFormRow(
                 children: [
-                  if (_tipoOperacion == 'importacion')
+                  if (isContainerOp)
                     TextField(
                       controller: _containerCtrl,
                       textCapitalization: TextCapitalization.characters,
                       style: TextStyle(color: context.palette.textPrimary, fontSize: 13),
                       decoration: _deco(
                         context,
-                        _documentosPendientes ? 'Contenedor ISO 6346 (pendiente)' : 'Contenedor ISO 6346 *',
+                        _tipoOperacion == TripModel.opExportacion
+                            ? 'Contenedor ISO 6346 (opcional · exigido al cierre)'
+                            : (_documentosPendientes ? 'Contenedor ISO 6346 (pendiente)' : 'Contenedor ISO 6346 *'),
                         hint: 'MSMU3836691',
                       ).copyWith(
                         errorText: contErr,
@@ -2507,19 +2562,22 @@ class _DispatchCentralViewState extends ConsumerState<DispatchCentralView> {
                       ),
                       onChanged: (_) => setState(() {}),
                     ),
-                  if (_tipoOperacion != 'exportacion')
-                    _txt(
-                      context,
-                      _guideCtrl,
-                      _documentosPendientes
-                          ? 'N° Guía (pendiente)'
-                          : (_tipoOperacion == 'importacion' ? 'N° Guía *' : 'N° Guía / Documento *'),
-                    ),
+                  _txt(
+                    context,
+                    _guideCtrl,
+                    _tipoOperacion == TripModel.opExportacion
+                        ? 'N° Guía (opcional · exigida al cierre)'
+                        : (_documentosPendientes
+                            ? 'N° Guía (pendiente)'
+                            : (_tipoOperacion == TripModel.opImportacion ? 'N° Guía *' : 'N° Guía / Documento *')),
+                  ),
                   _txt(context, _tarifaCtrl, 'Tarifa Flete (\$) *', isNumber: true),
                   _txt(
                     context,
                     _pesoCargaCtrl,
-                    _pesoTipo == MopComplianceService.pesoTipoVgm ? 'Peso VGM (Ton)' : 'Peso Neto Carga (Ton)',
+                    (isContainerOp && _pesoTipo == MopComplianceService.pesoTipoVgm)
+                        ? 'Peso VGM (Ton)'
+                        : 'Peso Neto Carga (Ton)',
                     isNumber: true,
                   ),
                 ],
@@ -2549,13 +2607,19 @@ class _DispatchCentralViewState extends ConsumerState<DispatchCentralView> {
                   DropdownMenuItem(value: TripModel.billingTypeDirecto, child: Text('Directo')),
                 ],
                 onChanged: (v) {
-                  if (v != null) setState(() => _billingType = v);
+                  if (v != null) {
+                    setState(() => _billingType = v);
+                    _syncDraftToProvider();
+                  }
                 },
               ),
               if (_tipoOperacion != 'exportacion')
                 CheckboxListTile(
                   value: _documentosPendientes,
-                  onChanged: (v) => setState(() => _documentosPendientes = v ?? false),
+                  onChanged: (v) {
+                    setState(() => _documentosPendientes = v ?? false);
+                    _syncDraftToProvider();
+                  },
                   dense: true,
                   contentPadding: EdgeInsets.zero,
                   controlAffinity: ListTileControlAffinity.leading,
@@ -2570,27 +2634,31 @@ class _DispatchCentralViewState extends ConsumerState<DispatchCentralView> {
           // Parámetros MOP D.S. 158: Peso Neto vs VGM, Tipo de Contenedor y Genset (`CNT-029`)
           AdminResponsiveFormRow(
             children: [
-              DropdownButtonFormField<String>(
-                key: ValueKey('peso_tipo_dd_$_formVersion'),
-                isExpanded: true,
-                initialValue: _pesoTipo,
-                dropdownColor: cardBg,
-                style: TextStyle(color: titleColor, fontSize: 12.5),
-                decoration: _deco(context, 'Modalidad de Peso (MOP)'),
-                items: const [
-                  DropdownMenuItem(
-                    value: MopComplianceService.pesoTipoNeto,
-                    child: Text('Peso Neto (carga · suma tara cont.)', overflow: TextOverflow.ellipsis),
-                  ),
-                  DropdownMenuItem(
-                    value: MopComplianceService.pesoTipoVgm,
-                    child: Text('VGM (carga + tara cont. ya incluida)', overflow: TextOverflow.ellipsis),
-                  ),
-                ],
-                onChanged: (v) {
-                  if (v != null) setState(() => _pesoTipo = v);
-                },
-              ),
+              if (_tipoOperacion != 'carga_general')
+                DropdownButtonFormField<String>(
+                  key: ValueKey('peso_tipo_dd_$_formVersion'),
+                  isExpanded: true,
+                  initialValue: _pesoTipo,
+                  dropdownColor: cardBg,
+                  style: TextStyle(color: titleColor, fontSize: 12.5),
+                  decoration: _deco(context, 'Modalidad de Peso (MOP)'),
+                  items: const [
+                    DropdownMenuItem(
+                      value: MopComplianceService.pesoTipoNeto,
+                      child: Text('Peso Neto (carga · suma tara cont.)', overflow: TextOverflow.ellipsis),
+                    ),
+                    DropdownMenuItem(
+                      value: MopComplianceService.pesoTipoVgm,
+                      child: Text('VGM (carga + tara cont. ya incluida)', overflow: TextOverflow.ellipsis),
+                    ),
+                  ],
+                  onChanged: (v) {
+                    if (v != null) {
+                      setState(() => _pesoTipo = v);
+                      _syncDraftToProvider();
+                    }
+                  },
+                ),
               if (_tipoOperacion != 'carga_general')
                 DropdownButtonFormField<String?>(
                   key: ValueKey('tipo_cont_dd_$_formVersion'),
@@ -2616,14 +2684,17 @@ class _DispatchCentralViewState extends ConsumerState<DispatchCentralView> {
                       ),
                     ),
                   ],
-                  onChanged: (v) => setState(() {
-                    _tipoContenedor = v;
-                    if (v != null) {
-                      _incluyeGenset = MopComplianceService.isReeferContainer(v);
-                    } else {
-                      _incluyeGenset = false;
-                    }
-                  }),
+                  onChanged: (v) {
+                    setState(() {
+                      _tipoContenedor = v;
+                      if (v != null) {
+                        _incluyeGenset = MopComplianceService.isReeferContainer(v);
+                      } else {
+                        _incluyeGenset = false;
+                      }
+                    });
+                    _syncDraftToProvider();
+                  },
                 ),
               if (_tipoOperacion != 'carga_general')
                 Align(
@@ -2643,7 +2714,10 @@ class _DispatchCentralViewState extends ConsumerState<DispatchCentralView> {
                     side: BorderSide(
                       color: _incluyeGenset ? const Color(0xFFD97706) : context.palette.borderSubtle,
                     ),
-                    onSelected: (v) => setState(() => _incluyeGenset = v),
+                    onSelected: (v) {
+                      setState(() => _incluyeGenset = v);
+                      _syncDraftToProvider();
+                    },
                   ),
                 ),
             ],
@@ -3579,7 +3653,15 @@ class _DispatchCentralViewState extends ConsumerState<DispatchCentralView> {
                                         label: Text(op.$2, style: const TextStyle(fontSize: 11.5)),
                                         selected: editTipoOp == op.$1,
                                         selectedColor: ctx.palette.accentSoft,
-                                        onSelected: (_) => setDlgState(() => editTipoOp = op.$1),
+                                        onSelected: (_) => setDlgState(() {
+                                          editTipoOp = op.$1;
+                                          if (editTipoOp == TripModel.opCargaGeneral) {
+                                            containerCtrl.clear();
+                                            editTipoContenedor = null;
+                                            editIncluyeGenset = false;
+                                            editPesoTipo = MopComplianceService.pesoTipoNeto;
+                                          }
+                                        }),
                                       ),
                                   ],
                                 ),
@@ -3853,25 +3935,30 @@ class _DispatchCentralViewState extends ConsumerState<DispatchCentralView> {
                           const SizedBox(height: 10),
                           Row(
                             children: [
-                              Expanded(
-                                child: TextField(
-                                  controller: containerCtrl,
-                                  textCapitalization: TextCapitalization.characters,
-                                  style: TextStyle(color: ctx.palette.textPrimary, fontSize: 13),
-                                  decoration: _deco(ctx, 'Contenedor (ISO 6346)', hint: 'MSMU3836691').copyWith(
-                                    errorText: containerCtrl.text.trim().isNotEmpty
-                                        ? ContainerValidator.validate(containerCtrl.text)
-                                        : null,
+                              if (editTipoOp != TripModel.opCargaGeneral) ...[
+                                Expanded(
+                                  child: TextField(
+                                    controller: containerCtrl,
+                                    textCapitalization: TextCapitalization.characters,
+                                    style: TextStyle(color: ctx.palette.textPrimary, fontSize: 13),
+                                    decoration: _deco(ctx, 'Contenedor (ISO 6346)', hint: 'MSMU3836691').copyWith(
+                                      errorText: containerCtrl.text.trim().isNotEmpty
+                                          ? ContainerValidator.validate(containerCtrl.text)
+                                          : null,
+                                    ),
+                                    onChanged: (_) => setDlgState(() {}),
                                   ),
-                                  onChanged: (_) => setDlgState(() {}),
                                 ),
-                              ),
-                              const SizedBox(width: 10),
+                                const SizedBox(width: 10),
+                              ],
                               Expanded(
                                 child: TextField(
                                   controller: guideCtrl,
                                   style: TextStyle(color: ctx.palette.textPrimary, fontSize: 13),
-                                  decoration: _deco(ctx, 'N° Guía'),
+                                  decoration: _deco(
+                                    ctx,
+                                    editTipoOp == TripModel.opCargaGeneral ? 'N° Guía / Documento' : 'N° Guía',
+                                  ),
                                 ),
                               ),
                             ],
@@ -4168,8 +4255,9 @@ class _DispatchCentralViewState extends ConsumerState<DispatchCentralView> {
                             onPressed: (saving || trip.isBloqueadoPorLiquidacion)
                                 ? null
                                 : () async {
-                                    final liveCont = containerCtrl.text.trim();
-                                    if (liveCont.isNotEmpty) {
+                                    final isLiveContainerOp = editTipoOp != TripModel.opCargaGeneral;
+                                    final liveCont = isLiveContainerOp ? containerCtrl.text.trim() : '';
+                                    if (isLiveContainerOp && liveCont.isNotEmpty) {
                                       final isoErr = ContainerValidator.validate(liveCont);
                                       if (isoErr != null) {
                                         ScaffoldMessenger.of(context).showSnackBar(
@@ -4214,10 +4302,12 @@ class _DispatchCentralViewState extends ConsumerState<DispatchCentralView> {
                                             patenteRemolque: selectedTrailer ?? '',
                                             tarifaFlete: parsedTarifa,
                                             pesoCargaTon: parsedPeso ?? 0.0,
-                                            pesoTipo: editPesoTipo,
-                                            tipoContenedor: editTipoOp == 'carga_general' ? '' : (editTipoContenedor ?? ''),
-                                            incluyeGenset: editTipoOp == 'carga_general' ? false : editIncluyeGenset,
-                                            containerNumber: liveCont.isEmpty ? '' : ContainerValidator.clean(liveCont),
+                                            pesoTipo: isLiveContainerOp ? editPesoTipo : MopComplianceService.pesoTipoNeto,
+                                            tipoContenedor: isLiveContainerOp ? (editTipoContenedor ?? '') : '',
+                                            incluyeGenset: isLiveContainerOp ? editIncluyeGenset : false,
+                                            containerNumber: isLiveContainerOp
+                                                ? (liveCont.isEmpty ? '' : ContainerValidator.clean(liveCont))
+                                                : '',
                                             guideNumber: guideCtrl.text.trim(),
                                             osNumber: osNumberCtrl.text.trim(),
                                             billingType: editBillingType,
@@ -5606,7 +5696,16 @@ class _DispatchCentralViewState extends ConsumerState<DispatchCentralView> {
       backgroundColor: context.palette.bgSurfaceElevated,
       side: BorderSide(color: active ? const Color(0xFFD97706) : context.palette.borderSubtle),
       onSelected: (_) {
-        setState(() => _tipoOperacion = value);
+        setState(() {
+          _tipoOperacion = value;
+          // ARQ-011: al pasar a carga_general, limpiar inmediatamente campos exclusivos de contenedor
+          if (value == TripModel.opCargaGeneral) {
+            _containerCtrl.clear();
+            _tipoContenedor = null;
+            _incluyeGenset = false;
+            _pesoTipo = MopComplianceService.pesoTipoNeto;
+          }
+        });
         _syncDraftToProvider();
       },
     );

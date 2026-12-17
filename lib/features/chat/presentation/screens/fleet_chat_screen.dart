@@ -1,10 +1,12 @@
-import 'package:just_audio/just_audio.dart';
 import 'dart:async';
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:intl/intl.dart';
+import 'package:just_audio/just_audio.dart';
 import '../../../../core/services/push_notification_service.dart';
 import '../../../../core/theme/app_theme.dart';
+import '../../../auth/domain/models/user_model.dart';
 import '../../../auth/presentation/providers/auth_provider.dart';
 import '../../data/repositories/fleet_chat_repository.dart';
 import '../../domain/models/fleet_message_model.dart';
@@ -21,12 +23,18 @@ class _FleetChatScreenState extends ConsumerState<FleetChatScreen> with SingleTi
   late TabController _tabController;
   final TextEditingController _textController = TextEditingController();
   final ScrollController _scrollController = ScrollController();
+
+  bool _isPressingMic = false;
+  bool _isStartingRecording = false;
   bool _isHoldingMic = false;
+  bool _autoStopTriggered = false;
   int _recordSeconds = 0;
   Timer? _recordTimer;
-  String? _currentlyPlayingUrl;
-  StreamSubscription? _playerSub;
-  final Set<String> _markedReadIds = {};
+
+  // PRF-004: comparar por `msg.id` (nunca por el string Base64 de 80 KB en cada rebuild)
+  String? _currentlyPlayingMessageId;
+  StreamSubscription<PlayerState>? _playerSub;
+  DateTime? _lastQueuedReadAt;
 
   @override
   void initState() {
@@ -35,6 +43,7 @@ class _FleetChatScreenState extends ConsumerState<FleetChatScreen> with SingleTi
 
     // Suscribir al tópico de avisos masivos de la empresa
     WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
       final user = ref.read(currentUserProfileProvider).value;
       if (user?.idEmpresa != null && user!.idEmpresa.isNotEmpty) {
         PushNotificationService.subscribeToCompanyAnnouncements(user.idEmpresa);
@@ -49,14 +58,33 @@ class _FleetChatScreenState extends ConsumerState<FleetChatScreen> with SingleTi
     _scrollController.dispose();
     _recordTimer?.cancel();
     _playerSub?.cancel();
+    // PRF-004: detener audio y cancelar grabación activa al salir de la pantalla
+    try {
+      final voiceService = ref.read(audioVoiceServiceProvider);
+      unawaited(voiceService.stopAudio());
+      if (voiceService.isRecording) {
+        unawaited(voiceService.cancelRecording());
+      }
+    } catch (_) {}
     super.dispose();
   }
 
-  void _startRecordTimer() {
+  void _startRecordTimer(String companyId, UserModel? user) {
     _recordSeconds = 0;
     _recordTimer?.cancel();
     _recordTimer = Timer.periodic(const Duration(seconds: 1), (timer) {
-      if (mounted) setState(() => _recordSeconds++);
+      if (!mounted) {
+        timer.cancel();
+        return;
+      }
+      final nextSec = _recordSeconds + 1;
+      if (nextSec >= AudioVoiceService.maxDurationSeconds) {
+        setState(() => _recordSeconds = AudioVoiceService.maxDurationSeconds);
+        timer.cancel();
+        unawaited(_finalizeAutoStoppedRecording(companyId, user));
+      } else {
+        setState(() => _recordSeconds = nextSec);
+      }
     });
   }
 
@@ -65,11 +93,114 @@ class _FleetChatScreenState extends ConsumerState<FleetChatScreen> with SingleTi
     _recordTimer = null;
   }
 
+  Future<void> _finalizeAutoStoppedRecording(String companyId, UserModel? user) async {
+    if (_autoStopTriggered) return;
+    _autoStopTriggered = true;
+    _isPressingMic = false;
+    _stopRecordTimer();
+    if (mounted) {
+      setState(() => _isHoldingMic = false);
+    }
+
+    final voiceService = ref.read(audioVoiceServiceProvider);
+    try {
+      final result = await voiceService.stopRecording();
+      if (result.file != null && result.durationSec >= 1) {
+        await ref.read(fleetChatRepositoryProvider).sendAudioMessage(
+              companyId: companyId,
+              senderId: user?.uid ?? '',
+              senderName: user?.nombre ?? 'Conductor',
+              senderRole: user?.rol ?? 'DRIVER',
+              patente: user?.patenteAsignada,
+              audioFile: result.file!,
+              durationSec: result.durationSec,
+            );
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(
+              content: Text('Límite máximo de 30 s alcanzado. Audio PTT enviado.'),
+              backgroundColor: Colors.green,
+              duration: Duration(seconds: 3),
+            ),
+          );
+        }
+      }
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text('No se pudo enviar el audio PTT: $e'),
+            backgroundColor: Colors.red,
+          ),
+        );
+      }
+    }
+  }
+
+  /// Actualiza `usuarios/{uid}.chatLastReadAt` (con throttle y sin mutar `readBy` en mensajes `PRF-004`).
+  void _scheduleChatLastReadSync({
+    required UserModel? user,
+    required List<FleetMessageModel> messages,
+  }) {
+    if (user == null || user.uid.isEmpty || messages.isEmpty) return;
+    final latestIncoming = FleetChatRepository.findLatestIncomingTimestamp(
+      messages,
+      currentUserId: user.uid,
+    );
+    if (latestIncoming == null) return;
+
+    final known = user.chatLastReadAt;
+    if (known != null && !latestIncoming.isAfter(known)) return;
+    if (_lastQueuedReadAt != null && !latestIncoming.isAfter(_lastQueuedReadAt!)) return;
+
+    _lastQueuedReadAt = latestIncoming;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      unawaited(
+        ref.read(fleetChatRepositoryProvider).updateChatLastReadAt(
+              userId: user.uid,
+              latestMessageAt: latestIncoming,
+              currentChatLastReadAt: user.chatLastReadAt,
+            ),
+      );
+    });
+  }
+
+  String _formatCountdown(int elapsedSeconds) {
+    final remaining = (AudioVoiceService.maxDurationSeconds - elapsedSeconds)
+        .clamp(0, AudioVoiceService.maxDurationSeconds);
+    return '00:${remaining.toString().padLeft(2, '0')}';
+  }
+
   @override
   Widget build(BuildContext context) {
     final userAsync = ref.watch(currentUserProfileProvider);
     final user = userAsync.value;
     final companyId = user?.idEmpresa ?? '';
+
+    final announcements = companyId.isEmpty
+        ? const <FleetMessageModel>[]
+        : (ref.watch(
+              fleetMessagesStreamProvider((companyId: companyId, channelType: 'announcements')),
+            ).value ??
+            const <FleetMessageModel>[]);
+    final fleetMsgs = companyId.isEmpty
+        ? const <FleetMessageModel>[]
+        : (ref.watch(
+              fleetMessagesStreamProvider((companyId: companyId, channelType: 'fleet_chat')),
+            ).value ??
+            const <FleetMessageModel>[]);
+
+    final unreadAnnouncements = FleetChatRepository.countUnreadMessages(
+      messages: announcements,
+      currentUserId: user?.uid ?? '',
+      chatLastReadAt: user?.chatLastReadAt,
+    );
+    final unreadFleet = FleetChatRepository.countUnreadMessages(
+      messages: fleetMsgs,
+      currentUserId: user?.uid ?? '',
+      chatLastReadAt: user?.chatLastReadAt,
+    );
 
     return Scaffold(
       backgroundColor: const Color(0xFF0F1216),
@@ -98,14 +229,18 @@ class _FleetChatScreenState extends ConsumerState<FleetChatScreen> with SingleTi
           labelColor: AppColors.primary,
           unselectedLabelColor: Colors.white60,
           labelStyle: const TextStyle(fontWeight: FontWeight.bold, fontSize: 14),
-          tabs: const [
+          tabs: [
             Tab(
-              icon: Icon(Icons.campaign_rounded),
-              text: 'Avisos Oficiales',
+              icon: const Icon(Icons.campaign_rounded),
+              text: unreadAnnouncements > 0
+                  ? 'Avisos ($unreadAnnouncements)'
+                  : 'Avisos Oficiales',
             ),
             Tab(
-              icon: Icon(Icons.radio_rounded),
-              text: 'Canal Radial Flota',
+              icon: const Icon(Icons.radio_rounded),
+              text: unreadFleet > 0
+                  ? 'Canal Radial ($unreadFleet)'
+                  : 'Canal Radial Flota',
             ),
           ],
         ),
@@ -120,7 +255,7 @@ class _FleetChatScreenState extends ConsumerState<FleetChatScreen> with SingleTi
           : TabBarView(
               controller: _tabController,
               children: [
-                _buildAnnouncementsTab(companyId, user?.uid ?? ''),
+                _buildAnnouncementsTab(companyId, user),
                 _buildFleetChatTab(companyId, user),
               ],
             ),
@@ -128,7 +263,8 @@ class _FleetChatScreenState extends ConsumerState<FleetChatScreen> with SingleTi
   }
 
   // ================= PESTAÑA 1: AVISOS OFICIALES =================
-  Widget _buildAnnouncementsTab(String companyId, String currentUserId) {
+  Widget _buildAnnouncementsTab(String companyId, UserModel? user) {
+    final currentUserId = user?.uid ?? '';
     final messagesAsync = ref.watch(
       fleetMessagesStreamProvider((companyId: companyId, channelType: 'announcements')),
     );
@@ -153,19 +289,19 @@ class _FleetChatScreenState extends ConsumerState<FleetChatScreen> with SingleTi
           );
         }
 
+        // PRF-004: actualizar únicamente usuarios/{uid}.chatLastReadAt (0 escrituras readBy sobre mensajes)
+        _scheduleChatLastReadSync(user: user, messages: messages);
+
         return ListView.builder(
           padding: const EdgeInsets.all(16),
           itemCount: messages.length,
           itemBuilder: (context, index) {
             final msg = messages[index];
-            final isRead = msg.readBy.contains(currentUserId);
-
-            // Marcar como leído automáticamente una sola vez por ID
-            if (!isRead && currentUserId.isNotEmpty && _markedReadIds.add(msg.id)) {
-              WidgetsBinding.instance.addPostFrameCallback((_) {
-                ref.read(fleetChatRepositoryProvider).markAsRead(companyId, msg.id, currentUserId);
-              });
-            }
+            final isRead = FleetChatRepository.isMessageRead(
+              message: msg,
+              currentUserId: currentUserId,
+              chatLastReadAt: user?.chatLastReadAt,
+            );
 
             return Container(
               margin: const EdgeInsets.only(bottom: 14),
@@ -245,29 +381,20 @@ class _FleetChatScreenState extends ConsumerState<FleetChatScreen> with SingleTi
                     ),
                     const SizedBox(height: 12),
                     Row(
-                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
                       children: [
-                        Row(
-                          children: [
-                            Icon(
-                              isRead ? Icons.done_all_rounded : Icons.mark_chat_unread_rounded,
-                              size: 16,
-                              color: isRead ? Colors.tealAccent : Colors.orangeAccent,
-                            ),
-                            const SizedBox(width: 6),
-                            Text(
-                              isRead ? 'Confirmado leído' : 'Nuevo aviso',
-                              style: TextStyle(
-                                fontSize: 12,
-                                color: isRead ? Colors.tealAccent : Colors.orangeAccent,
-                                fontWeight: FontWeight.w600,
-                              ),
-                            ),
-                          ],
+                        Icon(
+                          isRead ? Icons.done_all_rounded : Icons.mark_chat_unread_rounded,
+                          size: 16,
+                          color: isRead ? Colors.tealAccent : Colors.orangeAccent,
                         ),
+                        const SizedBox(width: 6),
                         Text(
-                          '${msg.readBy.length} choferes lo leyeron',
-                          style: const TextStyle(fontSize: 11, color: Colors.white54),
+                          isRead ? 'Confirmado leído' : 'Nuevo aviso',
+                          style: TextStyle(
+                            fontSize: 12,
+                            color: isRead ? Colors.tealAccent : Colors.orangeAccent,
+                            fontWeight: FontWeight.w600,
+                          ),
                         ),
                       ],
                     ),
@@ -282,7 +409,7 @@ class _FleetChatScreenState extends ConsumerState<FleetChatScreen> with SingleTi
   }
 
   // ================= PESTAÑA 2: CANAL RADIAL FLOTA =================
-  Widget _buildFleetChatTab(String companyId, dynamic user) {
+  Widget _buildFleetChatTab(String companyId, UserModel? user) {
     final messagesAsync = ref.watch(
       fleetMessagesStreamProvider((companyId: companyId, channelType: 'fleet_chat')),
     );
@@ -306,13 +433,15 @@ class _FleetChatScreenState extends ConsumerState<FleetChatScreen> with SingleTi
                       Icon(Icons.radio_rounded, size: 60, color: Colors.white.withValues(alpha: 0.3)),
                       const SizedBox(height: 12),
                       const Text(
-                        'Canal libre. Mantén presionado el micrófono para hablar.',
+                        'Canal libre. Mantén presionado el micrófono para hablar (máx. 30 s).',
                         style: TextStyle(color: Colors.white60, fontSize: 14),
                       ),
                     ],
                   ),
                 );
               }
+
+              _scheduleChatLastReadSync(user: user, messages: messages);
 
               return ListView.builder(
                 controller: _scrollController,
@@ -335,7 +464,7 @@ class _FleetChatScreenState extends ConsumerState<FleetChatScreen> with SingleTi
     );
   }
 
-  Widget _buildQuickStatusRow(String companyId, dynamic user) {
+  Widget _buildQuickStatusRow(String companyId, UserModel? user) {
     return Container(
       padding: const EdgeInsets.symmetric(vertical: 8, horizontal: 10),
       color: const Color(0xFF13171D),
@@ -356,21 +485,23 @@ class _FleetChatScreenState extends ConsumerState<FleetChatScreen> with SingleTi
     );
   }
 
-  Widget _quickStatusChip(String label, String companyId, dynamic user) {
+  Widget _quickStatusChip(String label, String companyId, UserModel? user) {
     return ActionChip(
       backgroundColor: const Color(0xFF1E242E),
       side: const BorderSide(color: Colors.white12),
       label: Text(label, style: const TextStyle(fontSize: 12, color: Colors.white)),
       onPressed: () {
-        ref.read(fleetChatRepositoryProvider).sendTextMessage(
-          companyId: companyId,
-          channelType: 'fleet_chat',
-          senderId: user?.uid ?? '',
-          senderName: user?.nombre ?? 'Conductor',
-          senderRole: user?.rol ?? 'DRIVER',
-          patente: user?.patenteAsignada,
-          content: label,
-          type: MessageType.quickStatus,
+        unawaited(
+          ref.read(fleetChatRepositoryProvider).sendTextMessage(
+                companyId: companyId,
+                channelType: 'fleet_chat',
+                senderId: user?.uid ?? '',
+                senderName: user?.nombre ?? 'Conductor',
+                senderRole: user?.rol ?? 'DRIVER',
+                patente: user?.patenteAsignada,
+                content: label,
+                type: MessageType.quickStatus,
+              ),
         );
       },
     );
@@ -378,7 +509,7 @@ class _FleetChatScreenState extends ConsumerState<FleetChatScreen> with SingleTi
 
   Widget _buildMessageBubble(FleetMessageModel msg, bool isMe) {
     final voiceService = ref.watch(audioVoiceServiceProvider);
-    final isPlaying = _currentlyPlayingUrl == msg.content;
+    final isPlaying = _currentlyPlayingMessageId == msg.id;
 
     return Align(
       alignment: isMe ? Alignment.centerRight : Alignment.centerLeft,
@@ -405,7 +536,7 @@ class _FleetChatScreenState extends ConsumerState<FleetChatScreen> with SingleTi
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            // Cabecera identificadora: [NOMBRE] • [PATENTE] • [DESTINO]
+            // Cabecera identificadora: [NOMBRE] • [PATENTE] • [HORA]
             Wrap(
               crossAxisAlignment: WrapCrossAlignment.center,
               spacing: 6,
@@ -445,7 +576,6 @@ class _FleetChatScreenState extends ConsumerState<FleetChatScreen> with SingleTi
 
             // Contenido según el tipo
             if (msg.type == MessageType.audio) ...[
-              // Audio Player bajo demanda (Push to talk)
               Row(
                 mainAxisSize: MainAxisSize.min,
                 children: [
@@ -458,16 +588,28 @@ class _FleetChatScreenState extends ConsumerState<FleetChatScreen> with SingleTi
                     onPressed: () async {
                       if (isPlaying) {
                         await voiceService.stopAudio();
-                        setState(() => _currentlyPlayingUrl = null);
+                        if (mounted) setState(() => _currentlyPlayingMessageId = null);
                       } else {
-                        setState(() => _currentlyPlayingUrl = msg.content);
+                        setState(() => _currentlyPlayingMessageId = msg.id);
                         await _playerSub?.cancel();
-                        await voiceService.playAudio(msg.content);
-                        _playerSub = voiceService.player.playerStateStream.listen((state) {
-                          if (state.processingState == ProcessingState.completed) {
-                            if (mounted) setState(() => _currentlyPlayingUrl = null);
+                        try {
+                          await voiceService.playAudio(msg.content);
+                          _playerSub = voiceService.player.playerStateStream.listen((state) {
+                            if (state.processingState == ProcessingState.completed) {
+                              if (mounted) setState(() => _currentlyPlayingMessageId = null);
+                            }
+                          });
+                        } catch (e) {
+                          if (mounted) {
+                            setState(() => _currentlyPlayingMessageId = null);
+                            ScaffoldMessenger.of(context).showSnackBar(
+                              SnackBar(
+                                content: Text('No se pudo reproducir el audio: $e'),
+                                backgroundColor: Colors.red,
+                              ),
+                            );
                           }
-                        });
+                        }
                       }
                     },
                   ),
@@ -480,7 +622,7 @@ class _FleetChatScreenState extends ConsumerState<FleetChatScreen> with SingleTi
                         style: TextStyle(fontWeight: FontWeight.w600, fontSize: 13, color: Colors.white),
                       ),
                       Text(
-                        '${msg.audioDurationSec ?? 0}s • 16kbps Opus',
+                        '${msg.audioDurationSec ?? 0}s • 16kbps AAC',
                         style: const TextStyle(fontSize: 11, color: Colors.white60),
                       ),
                     ],
@@ -499,7 +641,7 @@ class _FleetChatScreenState extends ConsumerState<FleetChatScreen> with SingleTi
     );
   }
 
-  Widget _buildBottomInputBar(String companyId, dynamic user) {
+  Widget _buildBottomInputBar(String companyId, UserModel? user) {
     final voiceService = ref.read(audioVoiceServiceProvider);
 
     return Container(
@@ -508,31 +650,109 @@ class _FleetChatScreenState extends ConsumerState<FleetChatScreen> with SingleTi
       child: SafeArea(
         child: Row(
           children: [
-            // Botón Micrófono PTT (Push to Talk)
+            // Botón Micrófono PTT (Push to Talk) con verificación real de permiso y corte 30 s (`ARQ-013`, `PRF-004`)
             GestureDetector(
               onLongPressStart: (_) async {
-                setState(() => _isHoldingMic = true);
-                _startRecordTimer();
-                await voiceService.startRecording();
+                if (kIsWeb) {
+                  if (mounted) {
+                    ScaffoldMessenger.of(context).showSnackBar(
+                      const SnackBar(
+                        content: Text('La grabación de voz PTT solo está disponible en la app móvil Android.'),
+                        backgroundColor: Colors.orange,
+                      ),
+                    );
+                  }
+                  return;
+                }
+                if (_isStartingRecording || _isHoldingMic) return;
+
+                _isPressingMic = true;
+                _isStartingRecording = true;
+                _autoStopTriggered = false;
+
+                final started = await voiceService.startRecording(
+                  onMaxDurationReached: () {
+                    unawaited(_finalizeAutoStoppedRecording(companyId, user));
+                  },
+                );
+                _isStartingRecording = false;
+
+                if (!mounted) {
+                  if (started) unawaited(voiceService.cancelRecording());
+                  return;
+                }
+
+                if (!started) {
+                  _isPressingMic = false;
+                  ScaffoldMessenger.of(context).showSnackBar(
+                    const SnackBar(
+                      content: Text('No se pudo grabar: verifica el permiso de micrófono en Android.'),
+                      backgroundColor: Colors.orange,
+                    ),
+                  );
+                  return;
+                }
+
+                // Si el conductor soltó el dedo mientras se pedía el permiso, cancelar de inmediato (cero grabación fantasma)
+                if (!_isPressingMic) {
+                  await voiceService.cancelRecording();
+                  return;
+                }
+
+                setState(() {
+                  _isHoldingMic = true;
+                  _recordSeconds = 0;
+                });
+                _startRecordTimer(companyId, user);
               },
               onLongPressEnd: (_) async {
+                _isPressingMic = false;
+                if (_autoStopTriggered) return;
+                if (!_isHoldingMic) {
+                  if (!_isStartingRecording && voiceService.isRecording) {
+                    await voiceService.cancelRecording();
+                  }
+                  return;
+                }
                 setState(() => _isHoldingMic = false);
                 _stopRecordTimer();
-                final result = await voiceService.stopRecording();
-                if (result.file != null && result.durationSec >= 1) {
-                  await ref.read(fleetChatRepositoryProvider).sendAudioMessage(
-                    companyId: companyId,
-                    senderId: user?.uid ?? '',
-                    senderName: user?.nombre ?? 'Conductor',
-                    senderRole: user?.rol ?? 'DRIVER',
-                    patente: user?.patenteAsignada,
-                    audioFile: result.file!,
-                    durationSec: result.durationSec,
-                  );
+                try {
+                  final result = await voiceService.stopRecording();
+                  if (result.file != null && result.durationSec >= 1) {
+                    await ref.read(fleetChatRepositoryProvider).sendAudioMessage(
+                          companyId: companyId,
+                          senderId: user?.uid ?? '',
+                          senderName: user?.nombre ?? 'Conductor',
+                          senderRole: user?.rol ?? 'DRIVER',
+                          patente: user?.patenteAsignada,
+                          audioFile: result.file!,
+                          durationSec: result.durationSec,
+                        );
+                  } else if (mounted) {
+                    ScaffoldMessenger.of(context).showSnackBar(
+                      const SnackBar(
+                        content: Text('Mantén presionado al menos 1 segundo para enviar voz PTT.'),
+                        duration: Duration(seconds: 2),
+                      ),
+                    );
+                  }
+                } catch (e) {
+                  if (mounted) {
+                    ScaffoldMessenger.of(context).showSnackBar(
+                      SnackBar(
+                        content: Text('Error al enviar audio PTT: $e'),
+                        backgroundColor: Colors.red,
+                      ),
+                    );
+                  }
                 }
               },
               onLongPressCancel: () async {
-                setState(() => _isHoldingMic = false);
+                _isPressingMic = false;
+                if (_autoStopTriggered) return;
+                if (mounted && _isHoldingMic) {
+                  setState(() => _isHoldingMic = false);
+                }
                 _stopRecordTimer();
                 await voiceService.cancelRecording();
               },
@@ -555,11 +775,11 @@ class _FleetChatScreenState extends ConsumerState<FleetChatScreen> with SingleTi
             ),
             const SizedBox(width: 10),
 
-            // Si está grabando, muestra indicador de segundos
+            // Si está grabando, muestra contador regresivo claro hasta 00:30
             if (_isHoldingMic)
               Expanded(
                 child: Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+                  padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
                   decoration: BoxDecoration(
                     color: Colors.redAccent.withValues(alpha: 0.15),
                     borderRadius: BorderRadius.circular(24),
@@ -569,9 +789,12 @@ class _FleetChatScreenState extends ConsumerState<FleetChatScreen> with SingleTi
                     children: [
                       const Icon(Icons.fiber_manual_record, color: Colors.redAccent, size: 16),
                       const SizedBox(width: 8),
-                      Text(
-                        'Transmitiendo Radio PTT: ${_recordSeconds}s (Suelta para enviar)',
-                        style: const TextStyle(color: Colors.redAccent, fontWeight: FontWeight.bold, fontSize: 13),
+                      Expanded(
+                        child: Text(
+                          'PTT ${_recordSeconds}s / 30s · Restan ${_formatCountdown(_recordSeconds)} (suelta para enviar)',
+                          style: const TextStyle(color: Colors.redAccent, fontWeight: FontWeight.bold, fontSize: 12.5),
+                          overflow: TextOverflow.ellipsis,
+                        ),
                       ),
                     ],
                   ),
@@ -605,14 +828,16 @@ class _FleetChatScreenState extends ConsumerState<FleetChatScreen> with SingleTi
                   final text = _textController.text.trim();
                   if (text.isEmpty) return;
 
-                  ref.read(fleetChatRepositoryProvider).sendTextMessage(
-                    companyId: companyId,
-                    channelType: 'fleet_chat',
-                    senderId: user?.uid ?? '',
-                    senderName: user?.nombre ?? 'Conductor',
-                    senderRole: user?.rol ?? 'DRIVER',
-                    patente: user?.patenteAsignada,
-                    content: text,
+                  unawaited(
+                    ref.read(fleetChatRepositoryProvider).sendTextMessage(
+                          companyId: companyId,
+                          channelType: 'fleet_chat',
+                          senderId: user?.uid ?? '',
+                          senderName: user?.nombre ?? 'Conductor',
+                          senderRole: user?.rol ?? 'DRIVER',
+                          patente: user?.patenteAsignada,
+                          content: text,
+                        ),
                   );
 
                   _textController.clear();
@@ -631,4 +856,3 @@ class BoxInsets {
     return BoxShadow(color: color, blurRadius: 10, offset: const Offset(0, 4));
   }
 }
-
