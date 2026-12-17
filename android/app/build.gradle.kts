@@ -1,3 +1,7 @@
+import java.io.FileInputStream
+import java.util.Properties
+import org.gradle.api.GradleException
+
 plugins {
     id("com.android.application")
     // START: FlutterFire Configuration
@@ -8,8 +12,43 @@ plugins {
     id("dev.flutter.flutter-gradle-plugin")
 }
 
+val keystoreProperties = Properties()
+val keystorePropertiesFile = rootProject.file("key.properties")
+val hasReleaseKeystore = keystorePropertiesFile.exists()
+if (hasReleaseKeystore) {
+    FileInputStream(keystorePropertiesFile).use { keystoreProperties.load(it) }
+}
+
+val isReleaseTaskRequested = gradle.startParameter.taskNames.any { task ->
+    task.contains("Release", ignoreCase = true) || task.contains("bundle", ignoreCase = true)
+}
+
+if (isReleaseTaskRequested) {
+    if (!hasReleaseKeystore) {
+        throw GradleException(
+            "Falta android/key.properties para compilar en modo release (SEC-014). " +
+                "Copia android/key.properties.example a android/key.properties, genera tu keystore " +
+                "fuera del repositorio con keytool y configura storeFile, storePassword, keyAlias y keyPassword. " +
+                "Para desarrollo local ejecuta compilaciones debug."
+        )
+    }
+    val requiredKeys = listOf("storeFile", "storePassword", "keyAlias", "keyPassword")
+    val missingKeys = requiredKeys.filter { keystoreProperties.getProperty(it).isNullOrBlank() }
+    if (missingKeys.isNotEmpty()) {
+        throw GradleException(
+            "android/key.properties está incompleto. Faltan las claves obligatorias: ${missingKeys.joinToString(", ")}."
+        )
+    }
+    val resolvedStoreFile = file(keystoreProperties.getProperty("storeFile").trim())
+    if (!resolvedStoreFile.exists()) {
+        throw GradleException(
+            "No se encontró el archivo keystore indicado en android/key.properties: ${resolvedStoreFile.path}"
+        )
+    }
+}
+
 android {
-    namespace = "cl.medlog.bitacora.bitacora"
+    namespace = "cl.heirlog.tms"
     compileSdk = flutter.compileSdkVersion
     ndkVersion = flutter.ndkVersion
 
@@ -24,29 +63,43 @@ android {
     }
 
     defaultConfig {
-        // TODO: Specify your own unique Application ID (https://developer.android.com/studio/build/application-id.html).
-        applicationId = "cl.medlog.bitacora.bitacora"
-        // You can update the following values to match your application needs.
-        // For more information, see: https://flutter.dev/to/review-gradle-config.
+        applicationId = "cl.heirlog.tms"
         minSdk = flutter.minSdkVersion
         targetSdk = flutter.targetSdkVersion
         versionCode = flutter.versionCode
         versionName = flutter.versionName
     }
 
+    signingConfigs {
+        create("release") {
+            if (hasReleaseKeystore) {
+                val storeFilePath = keystoreProperties.getProperty("storeFile")?.trim().orEmpty()
+                val alias = keystoreProperties.getProperty("keyAlias")?.trim().orEmpty()
+                val storePass = keystoreProperties.getProperty("storePassword")?.trim().orEmpty()
+                val keyPass = keystoreProperties.getProperty("keyPassword")?.trim().orEmpty()
+                if (storeFilePath.isNotEmpty() && alias.isNotEmpty() && storePass.isNotEmpty() && keyPass.isNotEmpty()) {
+                    storeFile = file(storeFilePath)
+                    keyAlias = alias
+                    storePassword = storePass
+                    keyPassword = keyPass
+                }
+            }
+        }
+    }
+
     buildTypes {
         release {
-            // Habilitar ofuscación R8 pero mantener nombres y recursos completos de Android
+            // Ofuscación R8 + reducción de recursos (res/raw/keep.xml protege bitacora_alert.wav)
             isMinifyEnabled = true
-            isShrinkResources = false
+            isShrinkResources = true
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
             )
-            
-            // TODO: Add your own signing config for the release build.
-            // Signing with the debug keys for now, so `flutter run --release` works.
-            signingConfig = signingConfigs.getByName("debug")
+            // Nunca firmar release con clave de debug (SEC-014)
+            if (hasReleaseKeystore) {
+                signingConfig = signingConfigs.getByName("release")
+            }
         }
     }
 }

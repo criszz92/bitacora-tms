@@ -6,6 +6,7 @@ import '../models/trip_model.dart';
 import '../../../auth/domain/models/company_model.dart';
 import '../../../auth/domain/models/user_model.dart';
 import 'package:bitacora/features/admin/domain/models/company_config_model.dart';
+import '../../../../core/constants/app_branding.dart';
 import '../../../../core/utils/number_utils.dart';
 import '../../../../core/utils/tms_backbone.dart';
 
@@ -71,6 +72,19 @@ class PdfService {
       pw.MultiPage(
         pageFormat: PdfPageFormat.a4.landscape,
         margin: const pw.EdgeInsets.all(36),
+        footer: (context) => pw.Row(
+          mainAxisAlignment: pw.MainAxisAlignment.spaceBetween,
+          children: [
+            pw.Text(
+              'Página ${context.pageNumber} de ${context.pagesCount} | $tenantName (RUT $tenantRut)',
+              style: const pw.TextStyle(fontSize: 7.5, color: PdfColors.grey600),
+            ),
+            pw.Text(
+              AppBranding.pdfBrandFooter,
+              style: const pw.TextStyle(fontSize: 7.5, color: PdfColors.grey600),
+            ),
+          ],
+        ),
         build: (pw.Context context) {
           return [
             // HEADER CON RAZÓN SOCIAL Y RUT REAL DEL TENANT (`CNT-019`)

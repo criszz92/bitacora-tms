@@ -24,6 +24,8 @@ import 'package:bitacora/features/admin/presentation/widgets/clientes_tarifario_
 import 'package:bitacora/features/admin/presentation/providers/admin_provider.dart';
 import 'package:bitacora/features/admin/domain/services/cierre_mensual_service.dart';
 import 'package:intl/intl.dart';
+import 'package:package_info_plus/package_info_plus.dart';
+import 'package:bitacora/core/constants/app_branding.dart';
 import 'package:bitacora/core/theme/app_theme.dart';
 
 class AdminDashboardScreen extends ConsumerStatefulWidget {
@@ -38,6 +40,7 @@ class _AdminDashboardScreenState extends ConsumerState<AdminDashboardScreen> {
   String? _cierreCheckedEmpresaId;
   bool _anchorDialogVisible = false;
   bool _runningStartupRecalc = false;
+  String? _appVersionLabel;
   StreamSubscription<CierreRecalcStatus>? _cierreStatusSub;
   final ScrollController _sidebarScrollController = ScrollController();
   final ScrollController _drawerScrollController = ScrollController();
@@ -80,6 +83,20 @@ class _AdminDashboardScreenState extends ConsumerState<AdminDashboardScreen> {
       }
     });
     WidgetsBinding.instance.addPostFrameCallback((_) => _runCierreStartupFlow());
+    unawaited(_loadAppVersion());
+  }
+
+  Future<void> _loadAppVersion() async {
+    try {
+      final info = await PackageInfo.fromPlatform();
+      if (!mounted) return;
+      final ver = info.version.trim();
+      if (ver.isNotEmpty) {
+        setState(() => _appVersionLabel = 'v$ver');
+      }
+    } catch (_) {
+      // Mantiene pie de página limpio sin versión si PackageInfo no está disponible en entorno de test.
+    }
   }
 
   @override
@@ -312,7 +329,7 @@ class _AdminDashboardScreenState extends ConsumerState<AdminDashboardScreen> {
               title: Row(
                 children: [
                   Text(
-                    'HEIRLOG TMS',
+                    AppBranding.appName,
                     style: TextStyle(
                       color: context.palette.accentText,
                       fontSize: 13,
@@ -487,9 +504,9 @@ class _AdminDashboardScreenState extends ConsumerState<AdminDashboardScreen> {
             ),
           ),
           Padding(
-            padding: EdgeInsets.fromLTRB(20, 8, 20, 16),
+            padding: const EdgeInsets.fromLTRB(20, 8, 20, 16),
             child: Text(
-              'HEIRLOG-TMS v1.0\npowered by Bitácora TMS',
+              '${AppBranding.appName}${_appVersionLabel != null ? ' $_appVersionLabel' : ''}\n${AppBranding.adminFooterSubtitle}',
               style: TextStyle(color: context.palette.textMuted, fontSize: 10, height: 1.4),
             ),
           ),

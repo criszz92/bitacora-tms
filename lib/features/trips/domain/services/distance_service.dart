@@ -31,14 +31,23 @@ class DistanceService {
     'PTO ANTOFAGASTA': 'Pto Antofagasta',
   };
 
-  /// Carga el JSON de distancias desde los assets. Llamar una sola vez al inicio.
+  /// Carga un JSON de distancias si existe en el bundle; degrada limpiamente a tabla vacía
+  /// cuando el catálogo privado no está empaquetado (`SEC-012`).
   Future<void> loadFromAsset(String assetPath) async {
     try {
       final raw = await rootBundle.loadString(assetPath);
-      _data = jsonDecode(raw) as Map<String, dynamic>;
-      _loaded = true;
+      final decoded = jsonDecode(raw);
+      if (decoded is Map<String, dynamic>) {
+        _data = decoded;
+        _loaded = true;
+      } else {
+        _data = {};
+        _loaded = false;
+      }
     } catch (_) {
-      // Fallo silencioso — la función de sugerencia simplemente devuelve null
+      // Degradación segura SEC-012: sin catálogo local privado, lookupKm retorna null sin crashear.
+      _data = {};
+      _loaded = false;
     }
   }
 

@@ -5,6 +5,7 @@ import 'package:flutter/foundation.dart';
 import 'package:firebase_core/firebase_core.dart';
 import 'package:firebase_messaging/firebase_messaging.dart';
 import 'package:intl/date_symbol_data_local.dart';
+import 'core/constants/app_branding.dart';
 import 'core/theme/app_theme.dart';
 import 'core/router/app_router.dart';
 import 'firebase_options.dart';
@@ -53,16 +54,10 @@ void main() async {
     await LocationService.initializeService();
   }
 
-  // Pre-carga los 3.647 clientes de Ziyu en RAM al iniciar la app.
-  // Esto garantiza que el Fuzzy Search sea instantáneo desde el primer uso,
-  // incluso sin conexión a internet.
+  // SEC-012: Catálogos comerciales privados retirados del bundle público.
+  // Los servicios se inicializan vacíos y se alimentan desde Firestore por tenant (`idEmpresa`).
   final fuzzyService = FuzzySearchService();
-  await fuzzyService.loadClientsFromAsset('assets/clientes_limpio_mayusculas.txt');
-
-  // Pre-carga la tabla de distancias cliente-puerto (1.376 entradas) en RAM.
-  // Permite sugerir KM estimados automáticamente al cerrar un viaje.
   final distanceService = DistanceService();
-  await distanceService.loadFromAsset('assets/distancias_clientes.json');
   await AppTheme.themeNotifier.load();
 
   runApp(
@@ -94,7 +89,7 @@ class BitacoraApp extends ConsumerWidget {
       valueListenable: AppTheme.themeNotifier,
       builder: (context, themeMode, _) {
         return MaterialApp.router(
-          title: 'HEIRLOG-TMS',
+          title: AppBranding.appName,
           theme: AppTheme.lightTheme,
           darkTheme: AppTheme.darkTheme,
           themeMode: themeMode,

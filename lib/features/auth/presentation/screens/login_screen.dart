@@ -1,6 +1,7 @@
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import '../../../../core/constants/app_branding.dart';
 import '../providers/auth_provider.dart';
 
 /// Longitud mínima exigida exclusivamente en registro de nuevas cuentas (`SEC-017`).
@@ -249,7 +250,7 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
               const Icon(Icons.local_shipping, size: 80, color: Color(0xFFFFFFFF)),
               const SizedBox(height: 24),
               const Text(
-                'HEIRLOG-TMS',
+                AppBranding.appName,
                 textAlign: TextAlign.center,
                 style: TextStyle(fontSize: 32, fontWeight: FontWeight.w900, letterSpacing: 2),
               ),

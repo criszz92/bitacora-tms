@@ -896,14 +896,22 @@ service cloud.firestore {
       allow write: if false;
     }
 
-    // SEC-013 (parcial): solo SuperAdmin puede publicar versiones OTA
+    // SEC-013 (B09A): lectura autenticada y publicación OTA exclusiva de SUPER_ADMIN con validación sha256/packageId
     match /app_version/{docId} {
-      allow read: if true;
+      allow read: if isSignedIn();
       allow create, update: if isSuperAdmin() &&
         request.resource.data.keys().size() <= 20 &&
+        validOptionalString(request.resource.data, 'version', 40) &&
         validOptionalString(request.resource.data, 'versionName', 40) &&
         validOptionalString(request.resource.data, 'apkUrl', 500) &&
-        validOptionalString(request.resource.data, 'releaseNotes', 2000);
+        validOptionalString(request.resource.data, 'packageId', 80) &&
+        validOptionalString(request.resource.data, 'releaseNotes', 2000) &&
+        (
+          !('sha256' in request.resource.data) ||
+          request.resource.data.sha256 == null ||
+          (request.resource.data.sha256 is string &&
+            request.resource.data.sha256.matches('^[0-9a-fA-F]{64}$'))
+        );
       allow delete: if isSuperAdmin();
     }
 

@@ -1,0 +1,15 @@
+# Plantilla de configuración de firma Release Android para HEIRLOG TMS (cl.heirlog.tms).
+#
+# Instrucciones (ejecutar fuera del repositorio Git):
+# 1. Genera tu keystore de producción fuera del repo:
+#    keytool -genkey -v -keystore C:\ruta-segura\heirlog-tms-release.jks -storetype JKS -keyalg RSA -keysize 2048 -validity 10000 -alias heirlog_release
+# 2. Copia este archivo como `android/key.properties` (ignorado por .gitignore) y completa los 4 valores reales.
+# 3. Extrae el SHA-1 con `keytool -list -v -keystore ...` y regístralo en Firebase Console junto a `cl.heirlog.tms`.
+#
+# NUNCA subas `android/key.properties` ni archivos `*.jks`/`*.keystore` al repositorio.
+
+storePassword=REEMPLAZAR_PASSWORD_KEYSTORE
+keyPassword=REEMPLAZAR_PASSWORD_KEY
+keyAlias=heirlog_release
+storeFile=C:/ruta-segura-fuera-del-repo/heirlog-tms-release.jks
+
