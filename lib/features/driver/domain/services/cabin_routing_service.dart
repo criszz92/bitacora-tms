@@ -1,10 +1,13 @@
+import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
 import 'dart:math' as math;
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:http/http.dart' as http;
 import 'package:latlong2/latlong.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import '../../../../core/utils/app_logger.dart';
 import '../../../admin/domain/services/modogps_service.dart';
 import '../../../trips/domain/models/trip_milestone.dart';
 import '../../../trips/domain/models/trip_model.dart';
@@ -45,6 +48,24 @@ class RouteManeuverStep {
     required this.distanceMeters,
     required this.location,
   });
+
+  Map<String, dynamic> toMap() => {
+        'instruction': instruction,
+        'distanceMeters': distanceMeters,
+        'lat': location.latitude,
+        'lng': location.longitude,
+      };
+
+  static RouteManeuverStep? fromMap(Map<String, dynamic> map) {
+    final lat = (map['lat'] as num?)?.toDouble();
+    final lng = (map['lng'] as num?)?.toDouble();
+    if (lat == null || lng == null) return null;
+    return RouteManeuverStep(
+      instruction: (map['instruction'] ?? '').toString(),
+      distanceMeters: (map['distanceMeters'] as num?)?.toDouble() ?? 0.0,
+      location: LatLng(lat, lng),
+    );
+  }
 }
 
 class CabinRouteResult {
@@ -54,6 +75,7 @@ class CabinRouteResult {
   final double durationMinutes;
   final bool isOfficial;
   final bool isDirectFallback;
+  final bool isFromOfflineCache;
 
   const CabinRouteResult({
     required this.points,
@@ -62,29 +84,91 @@ class CabinRouteResult {
     required this.durationMinutes,
     required this.isOfficial,
     this.isDirectFallback = false,
+    this.isFromOfflineCache = false,
+  });
+
+  CabinRouteResult copyWith({
+    bool? isFromOfflineCache,
+    bool? isDirectFallback,
+  }) {
+    return CabinRouteResult(
+      points: points,
+      steps: steps,
+      totalDistanceKm: totalDistanceKm,
+      durationMinutes: durationMinutes,
+      isOfficial: isOfficial,
+      isDirectFallback: isDirectFallback ?? this.isDirectFallback,
+      isFromOfflineCache: isFromOfflineCache ?? this.isFromOfflineCache,
+    );
+  }
+}
+
+/// Estado de backoff exponencial y circuit-breaker por host HTTP (`PRF-027`).
+class _HostCircuitState {
+  final int consecutiveFailures;
+  final DateTime blockedUntil;
+
+  const _HostCircuitState({
+    required this.consecutiveFailures,
+    required this.blockedUntil,
   });
 }
 
-/// Servicio de ruteo para Navegador Cabina:
-/// 1) Caché en memoria (5 min TTL por coordenadas a 4 decimales ~11m).
+/// Servicio de ruteo para Navegador Cabina (`PRF-005`, `PRF-027`, resiliencia offline B08A):
+/// 1) Caché LRU en memoria (5 min TTL) + caché persistente en disco (`SharedPreferences`, 24 h TTL)
+///    para rutas activas y geocercas en túneles / zonas sin 4G.
 /// 2) Prioriza Rutas Oficiales homologadas en Firestore (`rutas_oficiales`).
-/// 3) Fallback gratuito con OSRM (timeout 6s) + polilínea directa sin congelar UI.
-/// 4) Registra incidencias en `incidencias_ruta`.
+/// 3) `http.Client` compartido con timeouts cortos (6 s), backoff exponencial (2s→60s)
+///    y cola serializada Nominatim (máx. 1 req cada 1,1 s).
+/// 4) Degradación elegante sin lanzar excepciones no controladas offline.
 class CabinRoutingService {
   static const Duration _cacheTtl = Duration(minutes: 5);
+  static const Duration _diskRouteCacheTtl = Duration(hours: 24);
+  static const Duration _osrmTimeout = Duration(seconds: 6);
+  static const Duration _nominatimTimeout = Duration(seconds: 6);
+  static const Duration _firestoreReadTimeout = Duration(seconds: 4);
+  static const Duration _offlineWriteTimeout = Duration(seconds: 3);
+  static const int _maxMemoryRouteCacheEntries = 30;
+  static const int _maxMemoryGeocodeCacheEntries = 100;
+  static const int _maxPersistedRoutePoints = 300;
+  static const int _maxPersistedRoutesPerCompany = 8;
+  static const int _maxPersistedGeofences = 150;
+  static const String _diskRouteIndexPrefix = 'cabin_route_idx_v1_';
+  static const String _diskRoutePrefix = 'cabin_route_v1_';
+  static const String _diskGeofencePrefix = 'cabin_geofences_v1_';
+
   static const Distance _haversine = Distance();
+  static final http.Client _sharedHttpClient = http.Client();
   static final Map<String, ({CabinRouteResult result, DateTime cachedAt})> _routeCache = {};
   static final Map<String, LatLng> _geocodeMemoryCache = {};
+  static final Map<String, _HostCircuitState> _hostCircuits = {};
+  static DateTime? _lastNominatimRequestAt;
+  static Future<void> _nominatimQueueTail = Future<void>.value();
   static bool _purgedV2Cache = false;
 
   final FirebaseFirestore _firestore;
   final String? Function() _currentUidResolver;
+  final http.Client _httpClient;
+  final DateTime Function() _clock;
+  final Duration _nominatimMinInterval;
+  final Duration _osrmRequestTimeout;
+  final Duration _nominatimRequestTimeout;
 
   CabinRoutingService({
     FirebaseFirestore? firestore,
     String? Function()? currentUidResolver,
+    http.Client? httpClient,
+    DateTime Function()? clock,
+    Duration nominatimMinInterval = const Duration(milliseconds: 1100),
+    Duration osrmTimeout = _osrmTimeout,
+    Duration nominatimTimeout = _nominatimTimeout,
   })  : _firestore = firestore ?? FirebaseFirestore.instance,
-        _currentUidResolver = currentUidResolver ?? _defaultCurrentUid;
+        _currentUidResolver = currentUidResolver ?? _defaultCurrentUid,
+        _httpClient = httpClient ?? _sharedHttpClient,
+        _clock = clock ?? DateTime.now,
+        _nominatimMinInterval = nominatimMinInterval,
+        _osrmRequestTimeout = osrmTimeout,
+        _nominatimRequestTimeout = nominatimTimeout;
 
   static String? _defaultCurrentUid() {
     try {
@@ -97,11 +181,209 @@ class CabinRoutingService {
   static void clearCacheForTesting() {
     _routeCache.clear();
     _geocodeMemoryCache.clear();
+    _hostCircuits.clear();
+    _lastNominatimRequestAt = null;
+    _nominatimQueueTail = Future<void>.value();
+  }
+
+  /// Calcula el tiempo de espera exponencial (`2s → 4s → 8s → 16s → 32s → máx 60s`) (`PRF-027`).
+  static Duration computeBackoffDelay(int consecutiveFailures) {
+    final safeFailures = consecutiveFailures < 1 ? 1 : consecutiveFailures;
+    final expSeconds = 2 * (1 << (safeFailures - 1).clamp(0, 6));
+    final clamped = expSeconds > 60 ? 60 : expSeconds;
+    return Duration(seconds: clamped);
+  }
+
+  /// Consulta si un host HTTP está temporalmente en cooldown por fallos recientes (`PRF-027`).
+  bool isHostInCooldown(String host) {
+    final state = _hostCircuits[host];
+    if (state == null) return false;
+    return _clock().isBefore(state.blockedUntil);
+  }
+
+  /// Devuelve el número de fallos consecutivos registrados para [host] (útil para diagnóstico/tests).
+  int hostFailureCount(String host) => _hostCircuits[host]?.consecutiveFailures ?? 0;
+
+  void _recordHostFailure(String host) {
+    final prev = _hostCircuits[host]?.consecutiveFailures ?? 0;
+    final next = prev + 1;
+    final delay = computeBackoffDelay(next);
+    _hostCircuits[host] = _HostCircuitState(
+      consecutiveFailures: next,
+      blockedUntil: _clock().add(delay),
+    );
+  }
+
+  void _recordHostSuccess(String host) {
+    _hostCircuits.remove(host);
+  }
+
+  /// Ejecuta solicitudes a Nominatim en una cola estrictamente secuencial respetando >= 1,1 s entre peticiones (`PRF-027`).
+  Future<T> _runWithNominatimRateLimit<T>(Future<T> Function() action) {
+    final completer = Completer<T>();
+    final prev = _nominatimQueueTail;
+    final current = prev.then((_) async {
+      final now = _clock();
+      if (_lastNominatimRequestAt != null) {
+        final elapsed = now.difference(_lastNominatimRequestAt!);
+        if (elapsed < _nominatimMinInterval) {
+          await Future<void>.delayed(_nominatimMinInterval - elapsed);
+        }
+      }
+      _lastNominatimRequestAt = _clock();
+      try {
+        final result = await action();
+        completer.complete(result);
+      } catch (e, st) {
+        completer.completeError(e, st);
+      }
+    });
+    _nominatimQueueTail = current.catchError((_) {});
+    return completer.future;
+  }
+
+  static void _putMemoryRoute(String key, CabinRouteResult result, DateTime now) {
+    _routeCache.remove(key);
+    _routeCache[key] = (result: result, cachedAt: now);
+    while (_routeCache.length > _maxMemoryRouteCacheEntries) {
+      _routeCache.remove(_routeCache.keys.first);
+    }
+  }
+
+  static void _putMemoryGeocode(String key, LatLng pos) {
+    _geocodeMemoryCache.remove(key);
+    _geocodeMemoryCache[key] = pos;
+    while (_geocodeMemoryCache.length > _maxMemoryGeocodeCacheEntries) {
+      _geocodeMemoryCache.remove(_geocodeMemoryCache.keys.first);
+    }
   }
 
   static String _coordCacheKey(LatLng origin, LatLng destination) {
     return '${origin.latitude.toStringAsFixed(4)},${origin.longitude.toStringAsFixed(4)}->'
         '${destination.latitude.toStringAsFixed(4)},${destination.longitude.toStringAsFixed(4)}';
+  }
+
+  static String _diskRouteStorageKey(String idEmpresa, String destinationName) {
+    final emp = idEmpresa.trim().isEmpty ? 'anon' : idEmpresa.trim();
+    final dest = _normalizeForMatch(destinationName).replaceAll(RegExp(r'[^A-Z0-9]+'), '_');
+    return '$_diskRoutePrefix${emp}_$dest';
+  }
+
+  static List<LatLng> _downsamplePoints(List<LatLng> pts, int maxPoints) {
+    if (pts.length <= maxPoints) return pts;
+    final sampled = <LatLng>[pts.first];
+    final step = (pts.length - 2) / (maxPoints - 2);
+    for (int i = 1; i < maxPoints - 1; i++) {
+      final idx = (i * step).round().clamp(1, pts.length - 2);
+      sampled.add(pts[idx]);
+    }
+    sampled.add(pts.last);
+    return sampled;
+  }
+
+  Future<void> _saveRouteToDiskCache({
+    required String idEmpresa,
+    required String destinationName,
+    required LatLng origin,
+    required LatLng destination,
+    required CabinRouteResult result,
+  }) async {
+    if (result.isDirectFallback || result.points.length < 2) return;
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final storageKey = _diskRouteStorageKey(idEmpresa, destinationName);
+      final compactPts = _downsamplePoints(result.points, _maxPersistedRoutePoints);
+      final payload = <String, dynamic>{
+        'savedAt': _clock().toIso8601String(),
+        'originLat': origin.latitude,
+        'originLng': origin.longitude,
+        'destLat': destination.latitude,
+        'destLng': destination.longitude,
+        'totalDistanceKm': result.totalDistanceKm,
+        'durationMinutes': result.durationMinutes,
+        'isOfficial': result.isOfficial,
+        'points': compactPts.map((p) => [p.latitude, p.longitude]).toList(),
+        'steps': result.steps.take(30).map((s) => s.toMap()).toList(),
+      };
+      await prefs.setString(storageKey, jsonEncode(payload));
+
+      // Mantener índice acotado LRU por empresa para no inflar SharedPreferences
+      final idxKey = '$_diskRouteIndexPrefix${idEmpresa.trim().isEmpty ? 'anon' : idEmpresa.trim()}';
+      final keys = List<String>.from(prefs.getStringList(idxKey) ?? const <String>[]);
+      keys.remove(storageKey);
+      keys.add(storageKey);
+      while (keys.length > _maxPersistedRoutesPerCompany) {
+        final evicted = keys.removeAt(0);
+        await prefs.remove(evicted);
+      }
+      await prefs.setStringList(idxKey, keys);
+    } catch (_) {}
+  }
+
+  Future<CabinRouteResult?> _readRouteFromDiskCache({
+    required String idEmpresa,
+    required String destinationName,
+    required LatLng destination,
+  }) async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final storageKey = _diskRouteStorageKey(idEmpresa, destinationName);
+      final raw = prefs.getString(storageKey);
+      if (raw == null || raw.isEmpty) return null;
+      final decoded = jsonDecode(raw);
+      if (decoded is! Map) return null;
+      final map = Map<String, dynamic>.from(decoded);
+      final savedAt = DateTime.tryParse((map['savedAt'] ?? '').toString());
+      if (savedAt == null || _clock().difference(savedAt) > _diskRouteCacheTtl) {
+        await prefs.remove(storageKey);
+        return null;
+      }
+
+      // Validar que el destino cacheado coincida razonablemente (< 5 km) con el destino actual
+      final cachedDestLat = (map['destLat'] as num?)?.toDouble();
+      final cachedDestLng = (map['destLng'] as num?)?.toDouble();
+      if (cachedDestLat != null && cachedDestLng != null) {
+        final destDriftM = _haversine.as(
+          LengthUnit.Meter,
+          destination,
+          LatLng(cachedDestLat, cachedDestLng),
+        );
+        if (destDriftM > 5000.0) return null;
+      }
+
+      final rawPts = map['points'];
+      if (rawPts is! List || rawPts.length < 2) return null;
+      final pts = <LatLng>[];
+      for (final item in rawPts) {
+        if (item is List && item.length >= 2 && item[0] is num && item[1] is num) {
+          pts.add(LatLng((item[0] as num).toDouble(), (item[1] as num).toDouble()));
+        }
+      }
+      if (pts.length < 2) return null;
+
+      final steps = <RouteManeuverStep>[];
+      final rawSteps = map['steps'];
+      if (rawSteps is List) {
+        for (final s in rawSteps) {
+          if (s is Map) {
+            final parsed = RouteManeuverStep.fromMap(Map<String, dynamic>.from(s));
+            if (parsed != null) steps.add(parsed);
+          }
+        }
+      }
+
+      return CabinRouteResult(
+        points: pts,
+        steps: steps,
+        totalDistanceKm: (map['totalDistanceKm'] as num?)?.toDouble() ?? 0.0,
+        durationMinutes: (map['durationMinutes'] as num?)?.toDouble() ?? 0.0,
+        isOfficial: map['isOfficial'] == true,
+        isDirectFallback: false,
+        isFromOfflineCache: true,
+      );
+    } catch (_) {
+      return null;
+    }
   }
 
   /// Construye un ID de documento determinista aislado por tenant (`SEC-006`):
@@ -146,8 +428,9 @@ class CabinRoutingService {
   }) async {
     final cleanEmpresa = idEmpresa.trim();
     final coordKey = '$cleanEmpresa|${_coordCacheKey(origin, destination)}';
+    final now = _clock();
     final cached = _routeCache[coordKey];
-    if (cached != null && DateTime.now().difference(cached.cachedAt) < _cacheTtl) {
+    if (cached != null && now.difference(cached.cachedAt) < _cacheTtl) {
       return cached.result;
     }
 
@@ -155,7 +438,11 @@ class CabinRoutingService {
     if (cleanEmpresa.isNotEmpty) {
       try {
         final key = buildRouteKey(cleanEmpresa, originName, destinationName);
-        final doc = await _firestore.collection('rutas_oficiales').doc(key).get();
+        final doc = await _firestore
+            .collection('rutas_oficiales')
+            .doc(key)
+            .get()
+            .timeout(_firestoreReadTimeout);
         if (doc.exists) {
           final data = doc.data() ?? {};
           final docEmpresa = (data['idEmpresa'] ?? '').toString().trim();
@@ -174,23 +461,48 @@ class CabinRoutingService {
                 durationMinutes: (data['durationMinutes'] as num?)?.toDouble() ?? 0,
                 isOfficial: true,
               );
-              _routeCache[coordKey] = (result: officialFallback, cachedAt: DateTime.now());
+              _putMemoryRoute(coordKey, officialFallback, _clock());
+              unawaited(_saveRouteToDiskCache(
+                idEmpresa: cleanEmpresa,
+                destinationName: destinationName,
+                origin: origin,
+                destination: destination,
+                result: officialFallback,
+              ));
               return officialFallback;
             }
           }
         }
       } catch (_) {
-        // Fallback a OSRM si falla lectura de Firestore
+        // Fallback a OSRM / caché disco si falla lectura de Firestore
       }
     }
 
     final osrmResult = await _fetchFromOsrm(origin, destination);
     if (osrmResult != null && osrmResult.points.length >= 2) {
-      _routeCache[coordKey] = (result: osrmResult, cachedAt: DateTime.now());
+      _putMemoryRoute(coordKey, osrmResult, _clock());
+      unawaited(_saveRouteToDiskCache(
+        idEmpresa: cleanEmpresa,
+        destinationName: destinationName,
+        origin: origin,
+        destination: destination,
+        result: osrmResult,
+      ));
       return osrmResult;
     }
 
-    // Fallback directo entre waypoints si OSRM tarda >6s o no hay señal
+    // Respaldo offline persistente (SharedPreferences): sirve la última ruta vial guardada en túneles / sin 4G
+    final diskCached = await _readRouteFromDiskCache(
+      idEmpresa: cleanEmpresa,
+      destinationName: destinationName,
+      destination: destination,
+    );
+    if (diskCached != null && diskCached.points.length >= 2) {
+      _putMemoryRoute(coordKey, diskCached, _clock());
+      return diskCached;
+    }
+
+    // Fallback directo entre waypoints si OSRM tarda >6s o no hay señal ni caché previa
     final directKm = _haversine.as(LengthUnit.Kilometer, origin, destination);
     final directMinutes = directKm > 0 ? (directKm / 55.0) * 60.0 : 1.0;
     return CabinRouteResult(
@@ -220,24 +532,43 @@ class CabinRoutingService {
     ];
 
     for (final endpoint in engines) {
-      final result = await _queryOsrmEndpoint(endpoint);
-      if (result != null && result.points.length >= 2) {
-        return result;
+      final host = Uri.parse(endpoint).host;
+      if (isHostInCooldown(host)) continue;
+
+      final outcome = await _queryOsrmEndpoint(endpoint);
+      if (outcome.route != null && outcome.route!.points.length >= 2) {
+        return outcome.route;
+      }
+      // Si falló por ausencia de red (SocketException / ClientException), abortar espejos redundantes
+      if (outcome.isOfflineNetworkError) {
+        break;
       }
     }
     return null;
   }
 
-  Future<CabinRouteResult?> _queryOsrmEndpoint(String endpointUrl) async {
+  Future<({CabinRouteResult? route, bool isOfflineNetworkError})> _queryOsrmEndpoint(
+    String endpointUrl,
+  ) async {
     final url = Uri.parse(endpointUrl);
+    final host = url.host;
     try {
-      final res = await http
+      final res = await _httpClient
           .get(url, headers: const {'User-Agent': 'BitacoraTMS/1.0 (contacto@bitacora.cl)'})
-          .timeout(const Duration(seconds: 8));
-      if (res.statusCode == 429 || res.statusCode != 200) return null;
+          .timeout(_osrmRequestTimeout);
+      if (res.statusCode == 429 || res.statusCode >= 500) {
+        _recordHostFailure(host);
+        return (route: null, isOfflineNetworkError: false);
+      }
+      if (res.statusCode != 200) {
+        return (route: null, isOfflineNetworkError: false);
+      }
+      _recordHostSuccess(host);
       final json = jsonDecode(res.body) as Map<String, dynamic>;
       final routes = json['routes'] as List?;
-      if (routes == null || routes.isEmpty) return null;
+      if (routes == null || routes.isEmpty) {
+        return (route: null, isOfflineNetworkError: false);
+      }
 
       final route = routes.first as Map<String, dynamic>;
       final coords = (route['geometry']?['coordinates'] as List?) ?? [];
@@ -245,7 +576,9 @@ class CabinRoutingService {
           .whereType<List>()
           .map((c) => LatLng((c[1] as num).toDouble(), (c[0] as num).toDouble()))
           .toList();
-      if (pts.length < 2) return null;
+      if (pts.length < 2) {
+        return (route: null, isOfflineNetworkError: false);
+      }
 
       final steps = <RouteManeuverStep>[];
       final legs = (route['legs'] as List?) ?? [];
@@ -266,15 +599,27 @@ class CabinRoutingService {
         }
       }
 
-      return CabinRouteResult(
-        points: pts,
-        steps: steps,
-        totalDistanceKm: ((route['distance'] as num?)?.toDouble() ?? 0) / 1000.0,
-        durationMinutes: ((route['duration'] as num?)?.toDouble() ?? 0) / 60.0,
-        isOfficial: false,
+      return (
+        route: CabinRouteResult(
+          points: pts,
+          steps: steps,
+          totalDistanceKm: ((route['distance'] as num?)?.toDouble() ?? 0) / 1000.0,
+          durationMinutes: ((route['duration'] as num?)?.toDouble() ?? 0) / 60.0,
+          isOfficial: false,
+        ),
+        isOfflineNetworkError: false,
       );
+    } on SocketException {
+      _recordHostFailure(host);
+      return (route: null, isOfflineNetworkError: true);
+    } on http.ClientException {
+      _recordHostFailure(host);
+      return (route: null, isOfflineNetworkError: true);
+    } on TimeoutException {
+      _recordHostFailure(host);
+      return (route: null, isOfflineNetworkError: false);
     } catch (_) {
-      return null;
+      return (route: null, isOfflineNetworkError: false);
     }
   }
 
@@ -400,7 +745,7 @@ class CabinRoutingService {
 
   Future<void> _saveGeocodeCache(String normalizedKey, LatLng pos) async {
     if (pos.latitude == 0 || pos.longitude == 0) return;
-    _geocodeMemoryCache[normalizedKey] = pos;
+    _putMemoryGeocode(normalizedKey, pos);
     try {
       final prefs = await SharedPreferences.getInstance();
       await _purgeLegacyV2Cache(prefs);
@@ -411,14 +756,74 @@ class CabinRoutingService {
     } catch (_) {}
   }
 
+  Future<void> _saveGeofencesDiskCache(String idEmpresa, List<GpsGeofence> geofences) async {
+    if (geofences.isEmpty) return;
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final key = '$_diskGeofencePrefix${idEmpresa.trim().isEmpty ? 'default' : idEmpresa.trim()}';
+      final compact = geofences.take(_maxPersistedGeofences).map((g) => {
+            'id': g.id,
+            'name': g.name,
+            'desc': g.description,
+            'type': g.type,
+            'r': g.radiusMeters,
+            'lat': g.center.latitude,
+            'lng': g.center.longitude,
+            'minLat': g.minLat,
+            'maxLat': g.maxLat,
+            'minLng': g.minLng,
+            'maxLng': g.maxLng,
+          }).toList();
+      await prefs.setString(key, jsonEncode(compact));
+    } catch (_) {}
+  }
+
+  Future<List<GpsGeofence>> _readGeofencesDiskCache(String idEmpresa) async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final key = '$_diskGeofencePrefix${idEmpresa.trim().isEmpty ? 'default' : idEmpresa.trim()}';
+      final raw = prefs.getString(key);
+      if (raw == null || raw.isEmpty) return const [];
+      final decoded = jsonDecode(raw);
+      if (decoded is! List) return const [];
+      final list = <GpsGeofence>[];
+      for (final item in decoded) {
+        if (item is! Map) continue;
+        final m = Map<String, dynamic>.from(item);
+        final lat = (m['lat'] as num?)?.toDouble();
+        final lng = (m['lng'] as num?)?.toDouble();
+        if (lat == null || lng == null) continue;
+        list.add(GpsGeofence(
+          id: (m['id'] as num?)?.toInt() ?? 0,
+          name: (m['name'] ?? '').toString(),
+          description: (m['desc'] ?? '').toString(),
+          type: (m['type'] as num?)?.toInt() ?? 3,
+          radiusMeters: (m['r'] as num?)?.toDouble() ?? 200.0,
+          center: LatLng(lat, lng),
+          minLat: (m['minLat'] as num?)?.toDouble() ?? (lat - 0.002),
+          maxLat: (m['maxLat'] as num?)?.toDouble() ?? (lat + 0.002),
+          minLng: (m['minLng'] as num?)?.toDouble() ?? (lng - 0.002),
+          maxLng: (m['maxLng'] as num?)?.toDouble() ?? (lng + 0.002),
+        ));
+      }
+      return list;
+    } catch (_) {
+      return const [];
+    }
+  }
+
   Future<List<GpsGeofence>> loadAvailableGeofences({String idEmpresa = ''}) async {
     try {
-      return await ModoGpsService()
+      final live = await ModoGpsService()
           .fetchGeofences(idEmpresa: idEmpresa.isEmpty ? null : idEmpresa)
           .timeout(const Duration(seconds: 5), onTimeout: () => <GpsGeofence>[]);
-    } catch (_) {
-      return <GpsGeofence>[];
-    }
+      if (live.isNotEmpty) {
+        unawaited(_saveGeofencesDiskCache(idEmpresa, live));
+        return live;
+      }
+    } catch (_) {}
+    // Fallback offline a geocercas cacheadas localmente en SharedPreferences
+    return _readGeofencesDiskCache(idEmpresa);
   }
 
   static GpsGeofence _buildCircularGeofence({
@@ -530,7 +935,7 @@ class CabinRoutingService {
       return null;
     }
 
-    // 1) Fuente 1: Lista en memoria (preloadedGeofences de ModoGPS API + CSV local)
+    // 1) Fuente 1: Lista en memoria (preloadedGeofences de ModoGPS API + CSV local + caché disco)
     if (preloadedGeofences.isNotEmpty) {
       for (final alias in queryAliases) {
         final aliasWords = alias.split(' ').where((w) => w.length >= 3).toList();
@@ -572,12 +977,16 @@ class CabinRoutingService {
       }
     }
 
-    // 2) Fuente 2: Puntos cargados por CSV en Firebase (infraestructura_vial y geocercas)
+    // 2) Fuente 2: Puntos cargados por CSV en Firebase (infraestructura_vial y geocercas) con timeout corto
     ResolvedStopGeofence? fbAllWordsHit;
     ResolvedStopGeofence? fbPartialHit;
     for (final collectionName in ['infraestructura_vial', 'geocercas']) {
       try {
-        final snap = await _firestore.collection(collectionName).limit(500).get();
+        final snap = await _firestore
+            .collection(collectionName)
+            .limit(500)
+            .get()
+            .timeout(_firestoreReadTimeout);
         for (final doc in snap.docs) {
           final d = doc.data();
           final candidate = (d['nombre'] ??
@@ -644,7 +1053,7 @@ class CabinRoutingService {
       );
     }
 
-    // 3) Fuente 3: Búsqueda en línea (ESTRICTO ÚLTIMO RECURSO) + caché cabin_geo_v3_
+    // 3) Fuente 3: Búsqueda en línea (ESTRICTO ÚLTIMO RECURSO) + caché cabin_geo_v3_ + rate-limit Nominatim 1 req/1,1 s
     final memCached = _geocodeMemoryCache[qMatch];
     if (memCached != null) {
       return ResolvedStopGeofence(
@@ -657,7 +1066,7 @@ class CabinRoutingService {
 
     final cached = await _readGeocodeCache(qMatch);
     if (cached != null) {
-      _geocodeMemoryCache[qMatch] = cached;
+      _putMemoryGeocode(qMatch, cached);
       return ResolvedStopGeofence(
         name: nombreLimpio,
         center: cached,
@@ -666,18 +1075,31 @@ class CabinRoutingService {
       );
     }
 
+    const nominatimHost = 'nominatim.openstreetmap.org';
+    if (isHostInCooldown(nominatimHost)) {
+      return null;
+    }
+
     final explicitComunas = _knownComunas.where((c) => qMatch.contains(c)).toSet();
 
     for (final searchText in ['$nombreLimpio, Chile', '$nombreLimpio, Biobio, Chile']) {
+      if (isHostInCooldown(nominatimHost)) break;
       final url = Uri.parse(
         'https://nominatim.openstreetmap.org/search?q=${Uri.encodeComponent(searchText)}'
         '&format=json&limit=5&countrycodes=cl&viewbox=-74.0,-35.8,-71.0,-38.5',
       );
       try {
-        final res = await http
-            .get(url, headers: {'User-Agent': 'BitacoraTMS/1.0 (contacto@bitacora.cl)'})
-            .timeout(const Duration(seconds: 6));
+        final res = await _runWithNominatimRateLimit(
+          () => _httpClient
+              .get(url, headers: const {'User-Agent': 'BitacoraTMS/1.0 (contacto@bitacora.cl)'})
+              .timeout(_nominatimRequestTimeout),
+        );
+        if (res.statusCode == 429 || res.statusCode >= 500) {
+          _recordHostFailure(nominatimHost);
+          break;
+        }
         if (res.statusCode != 200) continue;
+        _recordHostSuccess(nominatimHost);
         final list = jsonDecode(res.body) as List?;
         if (list == null || list.isEmpty) continue;
 
@@ -701,6 +1123,15 @@ class CabinRoutingService {
             );
           }
         }
+      } on SocketException {
+        _recordHostFailure(nominatimHost);
+        break;
+      } on http.ClientException {
+        _recordHostFailure(nominatimHost);
+        break;
+      } on TimeoutException {
+        _recordHostFailure(nominatimHost);
+        break;
       } catch (_) {}
     }
     return null;
@@ -720,7 +1151,8 @@ class CabinRoutingService {
           .collection('rutas_oficiales')
           .where('idEmpresa', isEqualTo: cleanEmpresa)
           .limit(30)
-          .get();
+          .get()
+          .timeout(_firestoreReadTimeout);
       for (final d in snap.docs) {
         final data = d.data();
         final origin = (data['originName'] ?? '').toString();
@@ -741,7 +1173,8 @@ class CabinRoutingService {
             .where('idChofer', isEqualTo: effectiveUid)
             .orderBy('startDate', descending: true)
             .limit(80)
-            .get();
+            .get()
+            .timeout(_firestoreReadTimeout);
         for (final doc in tripsSnap.docs) {
           final t = doc.data();
           final origin = (t['origin'] ?? '').toString().trim();
@@ -800,13 +1233,14 @@ class CabinRoutingService {
   /// Obtiene incidencias activas globales (anónimas, últimas 3 horas) para mostrarlas en el mapa.
   Future<List<RouteIncidentMarker>> fetchActiveIncidents() async {
     try {
-      final cutoff = Timestamp.fromDate(DateTime.now().subtract(const Duration(hours: 3)));
+      final cutoff = Timestamp.fromDate(_clock().subtract(const Duration(hours: 3)));
       final snap = await _firestore
           .collection('incidencias_ruta')
           .where('active', isEqualTo: true)
           .where('createdAt', isGreaterThanOrEqualTo: cutoff)
           .limit(50)
-          .get();
+          .get()
+          .timeout(_firestoreReadTimeout);
       return snap.docs.map((doc) {
         final d = doc.data();
         final lat = (d['lat'] as num?)?.toDouble();
@@ -824,7 +1258,7 @@ class CabinRoutingService {
   }
 
   /// Registra una incidencia vial en `incidencias_ruta` exigiendo `idEmpresa` e `idChofer` (`SEC-006`).
-  /// Aborta sin escribir si cualquiera de los dos es nulo o vacío.
+  /// Aborta sin escribir si cualquiera de los dos es nulo o vacío. Offline-first (timeout 3 s).
   Future<bool> reportIncident({
     required String tripId,
     required String type,
@@ -841,13 +1275,14 @@ class CabinRoutingService {
         final userDoc = await _firestore
             .collection('usuarios')
             .doc(resolvedChofer)
-            .get();
+            .get()
+            .timeout(_firestoreReadTimeout);
         resolvedEmpresa = (userDoc.data()?['idEmpresa'] ?? '').toString().trim();
       } catch (_) {}
     }
     if (resolvedEmpresa.isEmpty) return false;
 
-    await _firestore.collection('incidencias_ruta').add({
+    final writeFuture = _firestore.collection('incidencias_ruta').add({
       'idEmpresa': resolvedEmpresa,
       'idChofer': resolvedChofer,
       if (tripId.trim().isNotEmpty) 'tripId': tripId.trim(),
@@ -857,6 +1292,19 @@ class CabinRoutingService {
       'createdAt': FieldValue.serverTimestamp(),
       'active': true,
     });
+    final completer = Completer<void>();
+    final timer = Timer(_offlineWriteTimeout, () {
+      if (!completer.isCompleted) completer.complete();
+    });
+    writeFuture.then((_) {
+      timer.cancel();
+      if (!completer.isCompleted) completer.complete();
+    }).catchError((Object err) {
+      timer.cancel();
+      AppLogger.e('[CabinRouting] Error diferido al reportar incidencia', err);
+      if (!completer.isCompleted) completer.complete();
+    });
+    await completer.future;
     return true;
   }
 }
@@ -1064,4 +1512,3 @@ class CabinMissionSegments {
     ].join('|');
   }
 }
-

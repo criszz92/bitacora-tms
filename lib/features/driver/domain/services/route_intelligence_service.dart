@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:math' as math;
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:latlong2/latlong.dart';
@@ -24,36 +25,86 @@ class RouteIntelligenceReport {
 }
 
 /// Motor de análisis inteligente de rutas para transporte pesado:
-/// - Aprende velocidad real de camiones desde `viajes` históricos.
-/// - Consulta incidencias activas de la flota en `incidencias_ruta`.
+/// - Aprende velocidad real de camiones desde `viajes` históricos (acotado por `idChofer` para
+///   compatibilidad `isOwner()` reutilizando índice `viajes(idEmpresa ASC, idChofer ASC, startDate DESC)`).
+/// - Consulta incidencias activas de la flota en `incidencias_ruta` con timeout corto offline-safe.
 /// - Calcula ETA real de camión según franja horaria, día e incidencias.
 /// - Detecta desvíos reales midiendo distancia perpendicular por segmento.
 class RouteIntelligenceService {
   static const Distance _distance = Distance();
+  static const Duration _readTimeout = Duration(seconds: 3);
+  static const Duration _speedCacheTtl = Duration(minutes: 15);
+  static const int _maxSpeedCacheEntries = 30;
+  static final Map<String, ({double? avgSpeedKmh, int samples, DateTime cachedAt})> _speedCache = {};
+
   final FirebaseFirestore _firestore;
 
   RouteIntelligenceService({FirebaseFirestore? firestore})
       : _firestore = firestore ?? FirebaseFirestore.instance;
 
-  /// Consulta la velocidad media histórica (km/h) de la flota para un corredor.
+  static void clearCacheForTesting() {
+    _speedCache.clear();
+  }
+
+  /// Consulta la velocidad media histórica (km/h) para un corredor.
+  /// Cuando [idChofer] está presente (cabina APK), consulta únicamente viajes propios del conductor
+  /// reutilizando el índice compuesto ya desplegado `(idEmpresa ASC, idChofer ASC, startDate DESC)`
+  /// (0 índices nuevos y 100% compatible con `isOwner()` en `firestore.rules`).
   Future<({double? avgSpeedKmh, int samples})> fetchHistoricalSpeedKmh({
     required String idEmpresa,
     required String originName,
     required String destinationName,
+    String? idChofer,
   }) async {
-    if (idEmpresa.isEmpty) return (avgSpeedKmh: null, samples: 0);
-    try {
-      final snap = await _firestore
-          .collection('viajes')
-          .where('idEmpresa', isEqualTo: idEmpresa)
-          .where('destination', isEqualTo: destinationName.trim())
-          .limit(20)
-          .get();
+    final cleanEmpresa = idEmpresa.trim();
+    final cleanDest = destinationName.trim();
+    final cleanChofer = (idChofer ?? '').trim();
+    if (cleanEmpresa.isEmpty || cleanDest.isEmpty) {
+      return (avgSpeedKmh: null, samples: 0);
+    }
 
+    final cacheKey = '$cleanEmpresa|$cleanChofer|${cleanDest.toUpperCase()}';
+    final cached = _speedCache[cacheKey];
+    if (cached != null && DateTime.now().difference(cached.cachedAt) < _speedCacheTtl) {
+      return (avgSpeedKmh: cached.avgSpeedKmh, samples: cached.samples);
+    }
+
+    try {
+      final QuerySnapshot<Map<String, dynamic>> snap;
+      if (cleanChofer.isNotEmpty) {
+        // Índice existente: viajes (idEmpresa ASC, idChofer ASC, startDate DESC) — compatible con isOwner()
+        snap = await _firestore
+            .collection('viajes')
+            .where('idEmpresa', isEqualTo: cleanEmpresa)
+            .where('idChofer', isEqualTo: cleanChofer)
+            .orderBy('startDate', descending: true)
+            .limit(30)
+            .get()
+            .timeout(_readTimeout);
+      } else {
+        snap = await _firestore
+            .collection('viajes')
+            .where('idEmpresa', isEqualTo: cleanEmpresa)
+            .where('destination', isEqualTo: cleanDest)
+            .limit(20)
+            .get()
+            .timeout(_readTimeout);
+      }
+
+      final targetDestUpper = cleanDest.toUpperCase();
       double sumSpeed = 0;
       int count = 0;
       for (final doc in snap.docs) {
         final d = doc.data();
+        if (cleanChofer.isNotEmpty) {
+          final docDest = (d['destination'] ?? '').toString().trim().toUpperCase();
+          final docPunto = (d['puntoDescarga'] ?? '').toString().trim().toUpperCase();
+          final matchesDest = docDest == targetDestUpper ||
+              docPunto == targetDestUpper ||
+              (docDest.isNotEmpty &&
+                  (docDest.contains(targetDestUpper) || targetDestUpper.contains(docDest)));
+          if (!matchesDest) continue;
+        }
         final km = (d['totalKm'] as num?)?.toDouble() ?? 0;
         if (km <= 2 || d['startDate'] == null || d['endDate'] == null) continue;
         final start = TmsBackbone.parseDate(d['startDate']);
@@ -66,8 +117,19 @@ class RouteIntelligenceService {
           count++;
         }
       }
-      if (count == 0) return (avgSpeedKmh: null, samples: 0);
-      return (avgSpeedKmh: sumSpeed / count, samples: count);
+      final result = count == 0
+          ? (avgSpeedKmh: null, samples: 0)
+          : (avgSpeedKmh: sumSpeed / count, samples: count);
+      _speedCache.remove(cacheKey);
+      _speedCache[cacheKey] = (
+        avgSpeedKmh: result.avgSpeedKmh,
+        samples: result.samples,
+        cachedAt: DateTime.now(),
+      );
+      while (_speedCache.length > _maxSpeedCacheEntries) {
+        _speedCache.remove(_speedCache.keys.first);
+      }
+      return result;
     } catch (_) {
       return (avgSpeedKmh: null, samples: 0);
     }
@@ -83,7 +145,8 @@ class RouteIntelligenceService {
           .where('active', isEqualTo: true)
           .where('createdAt', isGreaterThanOrEqualTo: cutoff)
           .limit(30)
-          .get();
+          .get()
+          .timeout(_readTimeout);
 
       int nearby = 0;
       for (final doc in snap.docs) {
@@ -109,12 +172,14 @@ class RouteIntelligenceService {
     required double distanceKm,
     required List<LatLng> routePoints,
     DateTime? departureTime,
+    String? idChofer,
   }) async {
     final now = departureTime ?? DateTime.now();
     final histFuture = fetchHistoricalSpeedKmh(
       idEmpresa: idEmpresa,
       originName: originName,
       destinationName: destinationName,
+      idChofer: idChofer,
     );
     final incFuture = countActiveIncidentsNearRoute(routePoints);
 

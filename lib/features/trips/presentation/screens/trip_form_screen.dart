@@ -90,9 +90,13 @@ class _TripFormScreenState extends ConsumerState<TripFormScreen> {
     final user = ref.read(currentUserProfileProvider).value;
     final shift = ref.read(activeShiftProvider).value;
     if (user == null) return;
-    final occupied = await ref.read(tripRepositoryProvider).getOccupiedTractorPlates(
-      excludeDriverId: user.uid,
-    );
+    Map<String, String> occupied = const {};
+    try {
+      occupied = await ref
+          .read(tripRepositoryProvider)
+          .getOccupiedTractorPlates(excludeDriverId: user.uid)
+          .timeout(const Duration(seconds: 4), onTimeout: () => const <String, String>{});
+    } catch (_) {}
     if (!mounted) return;
     setState(() {
       _occupiedPlates = occupied;
@@ -252,19 +256,28 @@ class _TripFormScreenState extends ConsumerState<TripFormScreen> {
         paradasIntermedias: paradas.isNotEmpty ? paradas : null,
       );
 
-      await ref.read(tripRepositoryProvider).startTrip(newTrip);
+      final repo = ref.read(tripRepositoryProvider);
+      await repo.startTrip(newTrip);
 
-      // Limpiar borrador al éxito
+      // Limpiar borrador al éxito (cancela cualquier debounce pendiente)
       await ref.read(tripDraftProvider.notifier).clearDraft();
 
       if (mounted) {
-        final labelExito = isRetiro 
-            ? '✓ Retiro anticipado iniciado (Sin ganancias)' 
-            : (isMantenimiento ? '✓ Traslado a mantenimiento iniciado' : '✓ Viaje iniciado correctamente');
+        final queuedOffline = repo.lastWriteWasQueuedOffline;
+        final labelExito = queuedOffline
+            ? '✓ ${isRetiro ? 'Retiro' : (isMantenimiento ? 'Traslado' : 'Viaje')} guardado offline — se sincronizará al volver la señal'
+            : (isRetiro
+                ? '✓ Retiro anticipado iniciado (Sin ganancias)'
+                : (isMantenimiento ? '✓ Traslado a mantenimiento iniciado' : '✓ Viaje iniciado correctamente'));
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
-            content: Text(labelExito),
-            backgroundColor: const Color(0xFF2E7D32),
+            content: Text(
+              labelExito,
+              style: queuedOffline
+                  ? const TextStyle(color: Colors.black, fontWeight: FontWeight.bold)
+                  : null,
+            ),
+            backgroundColor: queuedOffline ? const Color(0xFFF59E0B) : const Color(0xFF2E7D32),
           ),
         );
         context.pop();

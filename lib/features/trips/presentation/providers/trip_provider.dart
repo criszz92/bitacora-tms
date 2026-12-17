@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../data/repositories/trip_repository.dart';
@@ -19,10 +20,34 @@ final tripRepositoryProvider = Provider<TripRepository>((ref) {
     ),
   );
   final userProfile = ref.read(currentUserProfileProvider).value;
-  if (scope.idEmpresa == null || userProfile == null) {
-    return TripRepository(currentUser: null);
+  final repo = (scope.idEmpresa == null || userProfile == null)
+      ? TripRepository(currentUser: null)
+      : TripRepository(currentUser: userProfile);
+  ref.onDispose(repo.dispose);
+  return repo;
+});
+
+/// Estado reactivo de sincronización offline / caché local de cabina (`PRF-025`, `B08A`).
+/// Se alimenta de los metadatos (`isFromCache` / `hasPendingWrites`) de los streams activos
+/// del chofer sin abrir listeners ni lecturas adicionales en Firestore.
+final cabinSyncStatusProvider = StreamProvider<CabinSyncSnapshot>((ref) {
+  final repo = ref.watch(tripRepositoryProvider);
+  final controller = StreamController<CabinSyncSnapshot>();
+
+  void emit() {
+    if (!controller.isClosed) {
+      controller.add(repo.syncStateNotifier.value);
+    }
   }
-  return TripRepository(currentUser: userProfile);
+
+  emit();
+  repo.syncStateNotifier.addListener(emit);
+  ref.onDispose(() {
+    repo.syncStateNotifier.removeListener(emit);
+    controller.close();
+  });
+
+  return controller.stream;
 });
 
 // Escucha en tiempo real si hay una jornada abierta (Inició el día)
@@ -95,9 +120,9 @@ final driverRouteTariffBaselineProvider =
 final currentVehicleProvider = Provider<AsyncValue<VehicleModel?>>((ref) {
   final shift = ref.watch(activeShiftProvider).value;
   final vehicles = ref.watch(vehiclesProvider).value ?? [];
-  
+
   if (shift == null) return const AsyncValue.data(null);
-  
+
   try {
     final vehicle = vehicles.firstWhere((v) => v.patente == shift.patenteCamion);
     return AsyncValue.data(vehicle);
@@ -122,9 +147,24 @@ class DriverRoadMasterBundle {
   });
 }
 
+Future<QuerySnapshot<Map<String, dynamic>>> _getWithOfflineCacheFallback(
+  Query<Map<String, dynamic>> query,
+) async {
+  try {
+    return await query.get().timeout(TripRepository.cacheFallbackReadTimeout);
+  } on TimeoutException {
+    return query.get(const GetOptions(source: Source.cache));
+  } on FirebaseException catch (e) {
+    if (e.code == 'unavailable' || e.code == 'deadline-exceeded') {
+      return query.get(const GetOptions(source: Source.cache));
+    }
+    rethrow;
+  }
+}
+
 /// Datos reales del conductor en el mes actual para calcular su Road Master Score.
-/// Acotado al mes actual con `.limit(150)` por consulta y sin `ref.watch(vehiclesProvider)`
-/// para no re-disparar lecturas ante cada actualización de odómetro.
+/// Acotado al mes actual con `.limit(150)` por consulta, sin `ref.watch(vehiclesProvider)`
+/// y con fallback automático a caché local si se consulta sin señal (`B08A`).
 final driverRoadMasterBundleProvider =
     FutureProvider.autoDispose<DriverRoadMasterBundle>((ref) async {
   final scope = ref.watch(
@@ -146,7 +186,9 @@ final driverRoadMasterBundleProvider =
       ref.read(vehiclesProvider).value ?? const <VehicleModel>[];
   if (vehicles.isEmpty) {
     try {
-      vehicles = await ref.read(vehiclesProvider.future);
+      vehicles = await ref
+          .read(vehiclesProvider.future)
+          .timeout(TripRepository.cacheFallbackReadTimeout);
     } catch (_) {
       vehicles = const <VehicleModel>[];
     }
@@ -159,46 +201,50 @@ final driverRoadMasterBundleProvider =
   final db = FirebaseFirestore.instance;
   final results = await Future.wait([
     // Índice exacto: viajes (idEmpresa ASC, idChofer ASC, startDate DESC)
-    db
-        .collection('viajes')
-        .where('idEmpresa', isEqualTo: scope.idEmpresa)
-        .where('idChofer', isEqualTo: scope.uid)
-        .where('startDate', isGreaterThanOrEqualTo: monthStart)
-        .where('startDate', isLessThan: monthEnd)
-        .orderBy('startDate', descending: true)
-        .limit(150)
-        .get(),
+    _getWithOfflineCacheFallback(
+      db
+          .collection('viajes')
+          .where('idEmpresa', isEqualTo: scope.idEmpresa)
+          .where('idChofer', isEqualTo: scope.uid)
+          .where('startDate', isGreaterThanOrEqualTo: monthStart)
+          .where('startDate', isLessThan: monthEnd)
+          .orderBy('startDate', descending: true)
+          .limit(150),
+    ),
     // Índice exacto: jornadas (idEmpresa ASC, idChofer ASC, startTime DESC)
     // Filtro status=='Cerrada' aplicado en memoria.
-    db
-        .collection('jornadas')
-        .where('idEmpresa', isEqualTo: scope.idEmpresa)
-        .where('idChofer', isEqualTo: scope.uid)
-        .where('startTime', isGreaterThanOrEqualTo: monthStart)
-        .where('startTime', isLessThan: monthEnd)
-        .orderBy('startTime', descending: true)
-        .limit(150)
-        .get(),
+    _getWithOfflineCacheFallback(
+      db
+          .collection('jornadas')
+          .where('idEmpresa', isEqualTo: scope.idEmpresa)
+          .where('idChofer', isEqualTo: scope.uid)
+          .where('startTime', isGreaterThanOrEqualTo: monthStart)
+          .where('startTime', isLessThan: monthEnd)
+          .orderBy('startTime', descending: true)
+          .limit(150),
+    ),
     // Índice exacto: gastos (idEmpresa ASC, idChofer ASC, date DESC)
-    db
-        .collection('gastos')
-        .where('idEmpresa', isEqualTo: scope.idEmpresa)
-        .where('idChofer', isEqualTo: scope.uid)
-        .where('date', isGreaterThanOrEqualTo: monthStart)
-        .where('date', isLessThan: monthEnd)
-        .orderBy('date', descending: true)
-        .limit(150)
-        .get(),
+    _getWithOfflineCacheFallback(
+      db
+          .collection('gastos')
+          .where('idEmpresa', isEqualTo: scope.idEmpresa)
+          .where('idChofer', isEqualTo: scope.uid)
+          .where('date', isGreaterThanOrEqualTo: monthStart)
+          .where('date', isLessThan: monthEnd)
+          .orderBy('date', descending: true)
+          .limit(150),
+    ),
     // Índice exacto: incidencias (idEmpresa ASC, idChofer ASC, fecha DESC)
-    db
-        .collection('incidencias')
-        .where('idEmpresa', isEqualTo: scope.idEmpresa)
-        .where('idChofer', isEqualTo: scope.uid)
-        .where('fecha', isGreaterThanOrEqualTo: monthStart)
-        .where('fecha', isLessThan: monthEnd)
-        .orderBy('fecha', descending: true)
-        .limit(150)
-        .get(),
+    _getWithOfflineCacheFallback(
+      db
+          .collection('incidencias')
+          .where('idEmpresa', isEqualTo: scope.idEmpresa)
+          .where('idChofer', isEqualTo: scope.uid)
+          .where('fecha', isGreaterThanOrEqualTo: monthStart)
+          .where('fecha', isLessThan: monthEnd)
+          .orderBy('fecha', descending: true)
+          .limit(150),
+    ),
   ]);
 
   final trips = results[0]

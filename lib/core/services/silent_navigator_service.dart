@@ -48,17 +48,55 @@ final pendingArrivalProvider = NotifierProvider<PendingArrivalNotifier, PendingA
 });
 
 /// Servicio de Navegación Silenciosa (Shadow Navigator)
+/// Optimizado con buffers acotados (`PRF-018`), throttle ante inmovilidad y escritura offline-first (`PRF-025`).
 class SilentNavigatorService {
-  final Ref _ref;
-  final FirebaseFirestore _firestore = FirebaseFirestore.instance;
+  static const int maxAltitudeSamplesPerLeg = 200;
+  static const int maxNotifiedLegsCache = 50;
+  static const Duration telemetryThrottleInterval = Duration(seconds: 5);
+  static const double telemetryMinDisplacementMeters = 25.0;
+  static const Duration offlineWriteTimeout = Duration(seconds: 3);
+  static const Distance _distance = Distance();
 
-  // Evita disparar múltiples notificaciones para el mismo tramo en una ventana de 30 minutos
+  final Ref _ref;
+  final FirebaseFirestore _firestore;
+
+  // Evita disparar múltiples notificaciones para el mismo tramo en una ventana de 25 minutos (acotado)
   final Map<String, DateTime> _notifiedLegs = {};
 
-  // Buffer de altitudes para cálculo de perfil topográfico en memoria
+  // Buffer acotado de altitudes para cálculo de perfil topográfico en memoria
   final Map<String, List<double>> _altitudesBuffer = {};
 
-  SilentNavigatorService(this._ref);
+  // Throttle de evaluación repetida cuando el camión está detenido
+  String? _lastEvaluatedKey;
+  LatLng? _lastEvaluatedPosition;
+  String? _lastEvaluatedGeofence;
+  DateTime? _lastEvaluatedAt;
+
+  SilentNavigatorService(this._ref, {FirebaseFirestore? firestore})
+      : _firestore = firestore ?? FirebaseFirestore.instance;
+
+  /// Libera buffers en memoria al cerrar sesión o destruir el provider.
+  void dispose() {
+    _notifiedLegs.clear();
+    _altitudesBuffer.clear();
+    _lastEvaluatedKey = null;
+    _lastEvaluatedPosition = null;
+    _lastEvaluatedGeofence = null;
+    _lastEvaluatedAt = null;
+  }
+
+  void _pruneCaches(DateTime now) {
+    if (_notifiedLegs.length > maxNotifiedLegsCache) {
+      _notifiedLegs.removeWhere((_, dt) => now.difference(dt).inHours >= 2);
+      while (_notifiedLegs.length > maxNotifiedLegsCache) {
+        _notifiedLegs.remove(_notifiedLegs.keys.first);
+      }
+    }
+    if (_altitudesBuffer.length > 6) {
+      final oldestKey = _altitudesBuffer.keys.first;
+      _altitudesBuffer.remove(oldestKey);
+    }
+  }
 
   /// Evalúa la posición satelital del camión contra el tramo activo del viaje
   void processTelemetry({
@@ -71,19 +109,42 @@ class SilentNavigatorService {
     if (tramo == null || tramo['estado'] != 'en_ruta') return;
 
     final tramoId = tramo['id']?.toString() ?? 'tramo_1';
+    final now = DateTime.now();
+    final evalKey = '${activeTrip.id}:$tramoId';
+    final currentGeocerca = unit.currentGeofence?.toUpperCase().trim();
+
+    // Throttle: si no cambió el tramo ni la geocerca y el camión no se movió >= 25 m en < 5 s, omitir trabajo
+    if (_lastEvaluatedKey == evalKey &&
+        _lastEvaluatedGeofence == currentGeocerca &&
+        _lastEvaluatedAt != null &&
+        _lastEvaluatedPosition != null &&
+        now.difference(_lastEvaluatedAt!) < telemetryThrottleInterval) {
+      final movedM = _distance.as(LengthUnit.Meter, _lastEvaluatedPosition!, unit.position);
+      if (movedM < telemetryMinDisplacementMeters) {
+        return;
+      }
+    }
+    _lastEvaluatedKey = evalKey;
+    _lastEvaluatedGeofence = currentGeocerca;
+    _lastEvaluatedPosition = unit.position;
+    _lastEvaluatedAt = now;
+    _pruneCaches(now);
+
     final targetDestino = tramo['destino']?.toString() ?? activeTrip.client;
     final targetGeocerca = tramo['geocercaDestino']?.toString() ??
         RouteMissionService.findGeofenceForClient(targetDestino) ??
         RouteMissionService.findGeofenceForDestination(targetDestino);
 
-    // 1. Acumular altitud para perfil topográfico
+    // 1. Acumular altitud en buffer acotado (máx. 200 muestras por tramo)
     if (unit.altitude != null && unit.altitude! > 0) {
-      _altitudesBuffer.putIfAbsent(tramoId, () => []);
-      _altitudesBuffer[tramoId]!.add(unit.altitude!);
+      final buf = _altitudesBuffer.putIfAbsent(tramoId, () => []);
+      buf.add(unit.altitude!);
+      if (buf.length > maxAltitudeSamplesPerLeg) {
+        buf.removeAt(0);
+      }
     }
 
     // 2. Comprobar si el camión ingresó a la geocerca de destino
-    final currentGeocerca = unit.currentGeofence?.toUpperCase().trim();
     bool isInTargetGeocerca = false;
 
     if (currentGeocerca != null && targetGeocerca != null) {
@@ -97,7 +158,7 @@ class SilentNavigatorService {
     if (!isInTargetGeocerca && targetGeocerca != null) {
       for (final dest in RouteMissionService.deliveryCatalog) {
         if (dest.geocercaModoGps.toUpperCase() == targetGeocerca.toUpperCase()) {
-          final distM = const Distance().as(
+          final distM = _distance.as(
             LengthUnit.Meter,
             unit.position,
             dest.ubicacion,
@@ -113,7 +174,6 @@ class SilentNavigatorService {
     if (!isInTargetGeocerca) return;
 
     // 3. Verificar si ya fue notificado recientemente para no spamear
-    final now = DateTime.now();
     final lastNotif = _notifiedLegs[tramoId];
     if (lastNotif != null && now.difference(lastNotif).inMinutes < 25) {
       return;
@@ -143,7 +203,8 @@ class SilentNavigatorService {
     AppLogger.d('[SilentNavigator] Llegada detectada a tramo activo.');
   }
 
-  /// Confirma la llegada al destino del tramo y avanza al siguiente tramo de la misión
+  /// Confirma la llegada al destino del tramo y avanza al siguiente tramo de la misión.
+  /// Usa patrón offline-first (timeout corto 3 s sin colgar la UI si no hay señal).
   Future<void> confirmLegArrival({
     required TripModel trip,
     required String tramoId,
@@ -202,12 +263,35 @@ class SilentNavigatorService {
       'tramoId': tramoId,
     });
 
-    // Actualizar en Firestore
-    await _firestore.collection('viajes').doc(trip.id).update({
+    // Actualizar en Firestore con patrón offline-first (sin bloquear en zonas sin señal)
+    final updateFuture = _firestore.collection('viajes').doc(trip.id).update({
       'tramos': updatedTramos,
       'hitoActual': canonicalHito,
       'hitos': hitos,
     });
+    final completer = Completer<void>();
+    final timer = Timer(offlineWriteTimeout, () {
+      if (!completer.isCompleted) {
+        completer.complete();
+      }
+    });
+    updateFuture.then((_) {
+      timer.cancel();
+      if (!completer.isCompleted) completer.complete();
+    }).catchError((Object err, StackTrace st) {
+      timer.cancel();
+      if (!completer.isCompleted) {
+        if (err is FirebaseException &&
+            (err.code == 'unavailable' || err.code == 'deadline-exceeded')) {
+          completer.complete();
+        } else {
+          completer.completeError(err, st);
+        }
+      } else {
+        AppLogger.e('[SilentNavigator] Error diferido al sincronizar llegada', err);
+      }
+    });
+    await completer.future;
 
     // Limpiar evento pendiente
     _ref.read(pendingArrivalProvider.notifier).clear();
@@ -215,14 +299,22 @@ class SilentNavigatorService {
   }
 }
 
-/// Provider que mantiene la instancia del navegador silencioso
+/// Provider que mantiene la instancia del navegador silencioso y libera buffers al destruirse.
 final silentNavigatorServiceProvider = Provider<SilentNavigatorService>((ref) {
-  return SilentNavigatorService(ref);
+  final service = SilentNavigatorService(ref);
+  ref.onDispose(service.dispose);
+  return service;
 });
 
-/// Listener reactivo que monitorea en background la telemetría del camión respecto al viaje activo
+/// Listener reactivo que monitorea en background la telemetría del camión respecto al viaje activo.
+/// Solo se suscribe a `singleVehicleGpsProvider` cuando hay viaje `'En Ruta'` y patente válida.
 final silentNavigatorObserverProvider = Provider.autoDispose.family<void, String>((ref, plate) {
-  final activeTrip = ref.watch(currentShiftTripsProvider).value?.where((t) => t.status == 'En Ruta').firstOrNull;
+  if (plate.trim().isEmpty) return;
+  final activeTrip = ref.watch(
+    currentShiftTripsProvider.select(
+      (async) => async.value?.where((t) => t.status == 'En Ruta').firstOrNull,
+    ),
+  );
   if (activeTrip == null) return;
 
   ref.listen<AsyncValue<GpsUnit?>>(
@@ -238,4 +330,3 @@ final silentNavigatorObserverProvider = Provider.autoDispose.family<void, String
     },
   );
 });
-

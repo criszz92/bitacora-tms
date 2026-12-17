@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
+import 'package:bitacora/features/trips/data/repositories/trip_repository.dart';
 import 'package:bitacora/features/trips/presentation/providers/trip_provider.dart';
 import 'package:bitacora/features/trips/domain/models/expense_model.dart';
 import 'package:bitacora/features/trips/domain/models/shift_model.dart';
@@ -279,6 +280,11 @@ class _ExpenseFormScreenState extends ConsumerState<ExpenseFormScreen> {
         }
       } else {
         await repo.addExpense(newExpense);
+      }
+
+      if (repo.lastWriteWasQueuedOffline) {
+        snackMsg = '$snackMsg · ${TripRepository.offlineSavedNotice}';
+        snackColor = const Color(0xFFF59E0B);
       }
 
       if (!mounted) return;

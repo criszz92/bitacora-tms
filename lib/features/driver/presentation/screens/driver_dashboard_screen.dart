@@ -10,7 +10,9 @@ import 'cabin_navigator_screen.dart';
 import '../../domain/services/cabin_routing_service.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
+import '../../../trips/data/repositories/trip_repository.dart';
 import '../../../trips/presentation/providers/trip_provider.dart';
+import '../../../admin/domain/models/company_config_model.dart';
 import '../../../trips/domain/models/trip_milestone.dart';
 import '../../../trips/domain/models/trip_model.dart';
 import '../../../trips/domain/models/shift_model.dart';
@@ -154,6 +156,49 @@ class _DriverDashboardScreenState extends ConsumerState<DriverDashboardScreen> {
     return byId.values.toList();
   }
 
+  Widget _buildOfflineSyncBanner(WidgetRef ref) {
+    final syncState = ref.watch(cabinSyncStatusProvider).value ?? const CabinSyncSnapshot();
+    if (!syncState.showIndicator) return const SizedBox.shrink();
+
+    final bool pending = syncState.hasPendingSync;
+    return Container(
+      width: double.infinity,
+      margin: const EdgeInsets.only(bottom: 12),
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
+      decoration: BoxDecoration(
+        color: const Color(0xFF141820),
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(
+          color: const Color(0xFFF59E0B).withValues(alpha: pending ? 0.72 : 0.45),
+          width: 1.0,
+        ),
+      ),
+      child: Row(
+        children: [
+          Icon(
+            pending ? Icons.cloud_upload_outlined : Icons.cloud_off_rounded,
+            color: const Color(0xFFF59E0B),
+            size: 16,
+          ),
+          const SizedBox(width: 9),
+          Expanded(
+            child: Text(
+              pending
+                  ? 'Sin señal · Tus hitos y gastos se sincronizarán automáticamente al recuperar cobertura'
+                  : 'Modo sin señal · Trabajando con datos en caché local',
+              style: const TextStyle(
+                color: Color(0xFFFDE68A),
+                fontSize: 11.5,
+                fontWeight: FontWeight.w600,
+                height: 1.3,
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
   Widget _buildCancelledAlertsBanner(List<TripModel> cancelledTrips) {
     if (cancelledTrips.isEmpty) return const SizedBox.shrink();
     return Column(
@@ -269,6 +314,16 @@ class _DriverDashboardScreenState extends ConsumerState<DriverDashboardScreen> {
 
   @override
   Widget build(BuildContext context) {
+    // PRF-003: sincronizar modo GPS satelital (desactiva subidas redundantes a viajes/{id}/puntos cuando usa ModoGPS)
+    ref.listen<AsyncValue<CompanyConfigModel?>>(driverCompanyConfigProvider, (previous, next) {
+      final config = next.value;
+      if (config == null) return;
+      final usaSatelital = config.extras['usaGpsSatelital'] is bool
+          ? config.extras['usaGpsSatelital'] as bool
+          : true;
+      unawaited(LocationService.setSatelliteGpsMode(usaSatelital));
+    });
+
     // Mantener la app viva en segundo plano (Foreground Service) mientras haya una jornada activa
     ref.listen<AsyncValue<ShiftModel?>>(activeShiftProvider, (previous, next) {
       if (next.isLoading) return;
@@ -469,6 +524,7 @@ class _DriverDashboardScreenState extends ConsumerState<DriverDashboardScreen> {
           child: Column(
             mainAxisAlignment: MainAxisAlignment.center,
             children: [
+              _buildOfflineSyncBanner(ref),
               if (cancelledAlerts.isNotEmpty) _buildCancelledAlertsBanner(cancelledAlerts),
               if (activeTrips.isNotEmpty) ...[
                 ...activeTrips.map((t) => Padding(
@@ -763,6 +819,19 @@ class _DriverDashboardScreenState extends ConsumerState<DriverDashboardScreen> {
                               const SnackBar(
                                 content: Text('✓ Servicio iniciado y activado en Viajes de la Jornada'),
                                 backgroundColor: Colors.green,
+                              ),
+                            );
+                          }
+                        } on OfflineTransactionRequiredException catch (e) {
+                          if (context.mounted) {
+                            ScaffoldMessenger.of(context).showSnackBar(
+                              SnackBar(
+                                content: Text(
+                                  e.message,
+                                  style: const TextStyle(color: Colors.black, fontWeight: FontWeight.w600),
+                                ),
+                                backgroundColor: const Color(0xFFF59E0B),
+                                duration: const Duration(seconds: 4),
                               ),
                             );
                           }
@@ -1289,6 +1358,7 @@ class _DriverDashboardScreenState extends ConsumerState<DriverDashboardScreen> {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
+          _buildOfflineSyncBanner(ref),
           _buildExpirationBanner(ref),
           _buildCancelledAlertsBanner(cancelledAlerts),
           Row(
@@ -1987,9 +2057,10 @@ class _DriverDashboardScreenState extends ConsumerState<DriverDashboardScreen> {
   Widget _buildTripCard(BuildContext context, WidgetRef ref, TripModel trip, String defaultPlate) {
     final isEnRuta = trip.status == 'En Ruta';
     final targetPlate = trip.vehicleId ?? defaultPlate;
-    final gpsUnitAsync = ref.watch(singleVehicleGpsProvider(targetPlate));
 
     if (isEnRuta) {
+      // PRF-003: suscribir telemetría Wialon únicamente en viajes 'En Ruta' (jamás en tarjetas completadas)
+      final gpsUnitAsync = ref.watch(singleVehicleGpsProvider(targetPlate));
       ref.watch(silentNavigatorObserverProvider(targetPlate));
       return _buildActiveTripCard(context, ref, trip, targetPlate, gpsUnitAsync);
     } else {
@@ -2722,7 +2793,7 @@ class _DriverDashboardScreenState extends ConsumerState<DriverDashboardScreen> {
                 final normalizedHito = currentMilestone.label;
                 final isInitialStage = currentMilestone == TripMilestone.asignado ||
                     currentMilestone == TripMilestone.enRutaOrigen;
-                final gpsUnitNow = ref.watch(singleVehicleGpsProvider(targetPlate)).value;
+                final gpsUnitNow = gpsUnitAsync.value;
                 final alreadyInsideLoadingPlant = isInitialStage &&
                     CabinMissionSegments.geofenceMatchesTarget(gpsUnitNow?.currentGeofence, trip.client);
                 final effectiveNextHito = alreadyInsideLoadingPlant
@@ -2771,15 +2842,34 @@ class _DriverDashboardScreenState extends ConsumerState<DriverDashboardScreen> {
                                 final dynamicNext = alreadyInsideLoadingPlant
                                     ? TripMilestone.enFaenaCarga.persistedValue
                                     : _getNextHito(liveTrip.hitoActual);
-                                await ref.read(tripRepositoryProvider).registrarHito(liveTrip.id, dynamicNext);
-                                if (context.mounted) {
-                                  ScaffoldMessenger.of(context).showSnackBar(
-                                    SnackBar(
-                                      content: Text('✓ Hito avanzado a: "$dynamicNext"'),
-                                      duration: const Duration(seconds: 2),
-                                      backgroundColor: const Color(0xFF1E3A8A),
-                                    ),
-                                  );
+                                try {
+                                  final repo = ref.read(tripRepositoryProvider);
+                                  await repo.registrarHito(liveTrip.id, dynamicNext);
+                                  if (context.mounted) {
+                                    final queuedOffline = repo.lastWriteWasQueuedOffline;
+                                    ScaffoldMessenger.of(context).showSnackBar(
+                                      SnackBar(
+                                        content: Text(
+                                          queuedOffline
+                                              ? 'Hito "$dynamicNext" guardado offline — se sincronizará al volver la señal'
+                                              : '✓ Hito avanzado a: "$dynamicNext"',
+                                          style: queuedOffline
+                                              ? const TextStyle(color: Colors.black, fontWeight: FontWeight.bold)
+                                              : null,
+                                        ),
+                                        duration: const Duration(seconds: 3),
+                                        backgroundColor: queuedOffline
+                                            ? const Color(0xFFF59E0B)
+                                            : const Color(0xFF1E3A8A),
+                                      ),
+                                    );
+                                  }
+                                } catch (e) {
+                                  if (context.mounted) {
+                                    ScaffoldMessenger.of(context).showSnackBar(
+                                      SnackBar(content: Text('No se pudo registrar el hito: $e'), backgroundColor: Colors.red),
+                                    );
+                                  }
                                 }
                               },
                               icon: Icon(
@@ -3221,7 +3311,21 @@ class _DriverDashboardScreenState extends ConsumerState<DriverDashboardScreen> {
                       trailing: isSelected ? const Icon(Icons.check_circle, color: Colors.greenAccent, size: 18) : null,
                       onTap: () async {
                         Navigator.pop(ctx);
-                        await ref.read(tripRepositoryProvider).registrarHito(trip.id, milestone.persistedValue);
+                        try {
+                          final repo = ref.read(tripRepositoryProvider);
+                          await repo.registrarHito(trip.id, milestone.persistedValue);
+                          if (context.mounted && repo.lastWriteWasQueuedOffline) {
+                            ScaffoldMessenger.of(context).showSnackBar(
+                              const SnackBar(
+                                content: Text(
+                                  TripRepository.offlineSavedNotice,
+                                  style: TextStyle(color: Colors.black, fontWeight: FontWeight.bold),
+                                ),
+                                backgroundColor: Color(0xFFF59E0B),
+                              ),
+                            );
+                          }
+                        } catch (_) {}
                       },
                     );
                   }),
@@ -3244,7 +3348,21 @@ class _DriverDashboardScreenState extends ConsumerState<DriverDashboardScreen> {
                       trailing: isSelected ? const Icon(Icons.check_circle, color: Colors.amber, size: 16) : null,
                       onTap: () async {
                         Navigator.pop(ctx);
-                        await ref.read(tripRepositoryProvider).registrarHito(trip.id, milestone.persistedValue);
+                        try {
+                          final repo = ref.read(tripRepositoryProvider);
+                          await repo.registrarHito(trip.id, milestone.persistedValue);
+                          if (context.mounted && repo.lastWriteWasQueuedOffline) {
+                            ScaffoldMessenger.of(context).showSnackBar(
+                              const SnackBar(
+                                content: Text(
+                                  TripRepository.offlineSavedNotice,
+                                  style: TextStyle(color: Colors.black, fontWeight: FontWeight.bold),
+                                ),
+                                backgroundColor: Color(0xFFF59E0B),
+                              ),
+                            );
+                          }
+                        } catch (_) {}
                       },
                     );
                   }),
@@ -3989,8 +4107,18 @@ class _DriverDashboardScreenState extends ConsumerState<DriverDashboardScreen> {
     }
 
     final repo = ref.read(tripRepositoryProvider);
-    final vehicles = ref.read(vehiclesProvider).value ?? await repo.watchVehicles().first;
-    final occupied = await repo.getOccupiedTractorPlates(excludeDriverId: user.uid);
+    List<VehicleModel> vehicles = ref.read(vehiclesProvider).value ?? const <VehicleModel>[];
+    if (vehicles.isEmpty) {
+      try {
+        vehicles = await repo.watchVehicles().first.timeout(const Duration(seconds: 4));
+      } catch (_) {}
+    }
+    Map<String, String> occupied = const {};
+    try {
+      occupied = await repo
+          .getOccupiedTractorPlates(excludeDriverId: user.uid)
+          .timeout(const Duration(seconds: 4), onTimeout: () => const <String, String>{});
+    } catch (_) {}
 
     // Regla estricta B05B: JAMÁS auto-seleccionar un camión por defecto; la selección del tracto es 100% manual.
     VehicleModel? selectedTractor;
@@ -4144,20 +4272,49 @@ class _DriverDashboardScreenState extends ConsumerState<DriverDashboardScreen> {
                                     startOdometer: odo,
                                     status: 'Activa',
                                   );
-                                  await repo.startShift(
-                                    shift,
-                                    driverName: user.nombre,
-                                    trailerPlate: selectedTrailer?.patente,
-                                  );
                                   if (tripToActivate != null) {
+                                    // B08A Paso 3: transacción atómica única (crea jornada + activa viaje Programado)
+                                    // Si el viaje ya fue Cancelado o activado desde Web, aborta sin dejar jornada huérfana ni vehículo ocupado.
                                     await repo.iniciarViajeProgramado(
                                       tripId: tripToActivate.id,
                                       idJornada: shift.id,
                                       vehicleId: selectedTractor!.patente,
                                       patenteRemolque: selectedTrailer?.patente ?? tripToActivate.patenteRemolque,
+                                      shiftToCreate: shift,
+                                      driverName: user.nombre,
+                                      trailerPlate: selectedTrailer?.patente,
                                     );
+                                  } else {
+                                    await repo.startShift(
+                                      shift,
+                                      driverName: user.nombre,
+                                      trailerPlate: selectedTrailer?.patente,
+                                    );
+                                    if (context.mounted && repo.lastWriteWasQueuedOffline) {
+                                      ScaffoldMessenger.of(context).showSnackBar(
+                                        const SnackBar(
+                                          content: Text(
+                                            'Jornada iniciada offline — se sincronizará al volver la señal',
+                                            style: TextStyle(color: Colors.black, fontWeight: FontWeight.bold),
+                                          ),
+                                          backgroundColor: Color(0xFFF59E0B),
+                                        ),
+                                      );
+                                    }
                                   }
                                   if (ctx.mounted) Navigator.pop(ctx);
+                                } on OfflineTransactionRequiredException catch (e) {
+                                  if (ctx.mounted) {
+                                    ScaffoldMessenger.of(ctx).showSnackBar(
+                                      SnackBar(
+                                        content: Text(
+                                          e.message,
+                                          style: const TextStyle(color: Colors.black, fontWeight: FontWeight.w600),
+                                        ),
+                                        backgroundColor: const Color(0xFFF59E0B),
+                                      ),
+                                    );
+                                  }
                                 } catch (e) {
                                   if (ctx.mounted) {
                                     ScaffoldMessenger.of(ctx).showSnackBar(
@@ -4192,7 +4349,7 @@ class _DriverDashboardScreenState extends ConsumerState<DriverDashboardScreen> {
           ),
         ),
       ),
-    );
+    ).whenComplete(odoCtrl.dispose);
   }
 
   Future<void> _showEndShiftDialog(

@@ -1,5 +1,7 @@
+import 'dart:async';
 import 'dart:math' as math;
 import 'package:cloud_firestore/cloud_firestore.dart';
+import 'package:flutter/foundation.dart' show ValueNotifier;
 import 'package:geolocator/geolocator.dart';
 import 'package:uuid/uuid.dart';
 import '../../../../core/utils/app_logger.dart';
@@ -58,17 +60,212 @@ class TollSaveResult {
   });
 }
 
+/// Excepción controlada cuando una operación transaccional estricta (ej. cierre o activación
+/// de despacho sujeto a anulación/relevo concurrente) requiere conectividad momentánea (`B08A`).
+class OfflineTransactionRequiredException implements Exception {
+  final String message;
+
+  const OfflineTransactionRequiredException([
+    this.message =
+        'Sin conexión a internet para validar esta operación de forma segura. Tus datos permanecen en el formulario; reintenta al recuperar señal.',
+  ]);
+
+  @override
+  String toString() => message;
+}
+
+/// Estado observable de sincronización offline/caché de los streams de cabina (`PRF-025`, `B08A`).
+class CabinSyncSnapshot {
+  final bool isFromCache;
+  final bool hasPendingWrites;
+  final bool lastWriteQueuedOffline;
+  final DateTime? updatedAt;
+
+  const CabinSyncSnapshot({
+    this.isFromCache = false,
+    this.hasPendingWrites = false,
+    this.lastWriteQueuedOffline = false,
+    this.updatedAt,
+  });
+
+  bool get hasPendingSync => hasPendingWrites || lastWriteQueuedOffline;
+  bool get showIndicator => hasPendingSync || isFromCache;
+
+  @override
+  bool operator ==(Object other) {
+    if (identical(this, other)) return true;
+    return other is CabinSyncSnapshot &&
+        other.isFromCache == isFromCache &&
+        other.hasPendingWrites == hasPendingWrites &&
+        other.lastWriteQueuedOffline == lastWriteQueuedOffline;
+  }
+
+  @override
+  int get hashCode => Object.hash(isFromCache, hasPendingWrites, lastWriteQueuedOffline);
+}
+
 class TripRepository {
+  /// Mensaje estándar para snackbar al encolar una escritura offline (`PRF-025`).
+  static const String offlineSavedNotice =
+      'Guardado offline — se sincronizará al volver la señal';
+
+  /// Tiempo máximo de espera antes de liberar la UI cuando Firestore encola en caché local (`PRF-025`).
+  static const Duration offlineWriteTimeout = Duration(seconds: 3);
+
+  /// Tiempo máximo de espera antes de caer a caché local en lecturas `.get()` del chofer.
+  static const Duration cacheFallbackReadTimeout = Duration(seconds: 4);
+
+  /// Tiempo máximo de espera para transacciones estrictas (`endTripWithGuide`, `iniciarViajeProgramado`).
+  static const Duration transactionNetworkTimeout = Duration(seconds: 6);
+
   final FirebaseFirestore _firestore;
   final UserModel? currentUser;
   final CierreMensualService _cierreService;
+  final Duration _offlineWriteTimeout;
+  final Duration _readTimeout;
+  final Duration _transactionTimeout;
+
+  final ValueNotifier<CabinSyncSnapshot> syncStateNotifier =
+      ValueNotifier<CabinSyncSnapshot>(const CabinSyncSnapshot());
+  bool _lastWriteWasQueuedOffline = false;
+  bool _disposed = false;
 
   TripRepository({
     FirebaseFirestore? firestore,
     this.currentUser,
     CierreMensualService? cierreService,
+    Duration offlineWriteTimeout = TripRepository.offlineWriteTimeout,
+    Duration readTimeout = TripRepository.cacheFallbackReadTimeout,
+    Duration transactionTimeout = TripRepository.transactionNetworkTimeout,
   })  : _firestore = firestore ?? FirebaseFirestore.instance,
-        _cierreService = cierreService ?? CierreMensualService(firestore: firestore);
+        _cierreService = cierreService ?? CierreMensualService(firestore: firestore),
+        _offlineWriteTimeout = offlineWriteTimeout,
+        _readTimeout = readTimeout,
+        _transactionTimeout = transactionTimeout;
+
+  /// Indica si la última escritura de cabina quedó encolada en caché local offline (`PRF-025`).
+  bool get lastWriteWasQueuedOffline => _lastWriteWasQueuedOffline;
+
+  void dispose() {
+    if (_disposed) return;
+    _disposed = true;
+    syncStateNotifier.dispose();
+  }
+
+  static bool _isOfflineNetworkError(Object error) {
+    if (error is TimeoutException) return true;
+    if (error is FirebaseException) {
+      return error.code == 'unavailable' || error.code == 'deadline-exceeded';
+    }
+    return false;
+  }
+
+  void _updateSyncState(CabinSyncSnapshot next) {
+    if (_disposed) return;
+    if (syncStateNotifier.value != next) {
+      syncStateNotifier.value = next;
+    }
+  }
+
+  void _recordSnapshotMetadata(SnapshotMetadata metadata) {
+    final prev = syncStateNotifier.value;
+    final bool clearedOfflineQueue = !metadata.isFromCache && !metadata.hasPendingWrites;
+    _updateSyncState(
+      CabinSyncSnapshot(
+        isFromCache: metadata.isFromCache,
+        hasPendingWrites: metadata.hasPendingWrites,
+        lastWriteQueuedOffline: clearedOfflineQueue ? false : prev.lastWriteQueuedOffline,
+        updatedAt: DateTime.now(),
+      ),
+    );
+  }
+
+  void _markWriteQueuedOffline() {
+    _lastWriteWasQueuedOffline = true;
+    final prev = syncStateNotifier.value;
+    _updateSyncState(
+      CabinSyncSnapshot(
+        isFromCache: prev.isFromCache,
+        hasPendingWrites: true,
+        lastWriteQueuedOffline: true,
+        updatedAt: DateTime.now(),
+      ),
+    );
+  }
+
+  /// Ejecuta una escritura Firestore con patrón offline-first (`PRF-025`):
+  /// si el ACK del servidor no llega dentro de [_offlineWriteTimeout] (o devuelve `unavailable`),
+  /// libera la UI dejando la operación encolada en la persistencia local de Firestore sin errores no controlados.
+  Future<bool> _awaitWriteOfflineSafe(
+    Future<void> writeFuture, {
+    bool updateLastFlag = true,
+  }) async {
+    final completer = Completer<bool>();
+    final timer = Timer(_offlineWriteTimeout, () {
+      if (!completer.isCompleted) {
+        if (updateLastFlag) _markWriteQueuedOffline();
+        completer.complete(true);
+      }
+    });
+
+    writeFuture.then((_) {
+      timer.cancel();
+      if (!completer.isCompleted) {
+        completer.complete(false);
+      }
+    }).catchError((Object err, StackTrace st) {
+      timer.cancel();
+      if (!completer.isCompleted) {
+        if (_isOfflineNetworkError(err)) {
+          if (updateLastFlag) _markWriteQueuedOffline();
+          completer.complete(true);
+        } else {
+          completer.completeError(err, st);
+        }
+      } else {
+        AppLogger.e('[OfflineSync] Error diferido al sincronizar escritura Firestore', err);
+      }
+    });
+
+    return completer.future;
+  }
+
+  /// Ejecuta una consulta `.get()` usando `Source.serverAndCache` por defecto y cae a `Source.cache`
+  /// ante timeout o desconexión temporal (`PRF-025`).
+  Future<QuerySnapshot<Map<String, dynamic>>> _getQueryWithCacheFallback(
+    Query<Map<String, dynamic>> query,
+  ) async {
+    try {
+      return await query.get().timeout(_readTimeout);
+    } catch (e) {
+      if (_isOfflineNetworkError(e)) {
+        try {
+          return await query.get(const GetOptions(source: Source.cache));
+        } catch (_) {
+          rethrow;
+        }
+      }
+      rethrow;
+    }
+  }
+
+  /// Ejecuta `docRef.get()` cayendo a `Source.cache` ante timeout o desconexión temporal.
+  Future<DocumentSnapshot<Map<String, dynamic>>> _getDocWithCacheFallback(
+    DocumentReference<Map<String, dynamic>> docRef,
+  ) async {
+    try {
+      return await docRef.get().timeout(_readTimeout);
+    } catch (e) {
+      if (_isOfflineNetworkError(e)) {
+        try {
+          return await docRef.get(const GetOptions(source: Source.cache));
+        } catch (_) {
+          rethrow;
+        }
+      }
+      rethrow;
+    }
+  }
 
   // Extraemos el candado de seguridad directamente del perfil conectado
   String get currentEmpresaId => currentUser?.idEmpresa ?? '';
@@ -84,8 +281,9 @@ class TripRepository {
         .where('idChofer', isEqualTo: currentChoferId)
         .where('status', isEqualTo: 'Activa')
         .limit(1)
-        .snapshots()
+        .snapshots(includeMetadataChanges: true)
         .map((snapshot) {
+      _recordSnapshotMetadata(snapshot.metadata);
       if (snapshot.docs.isEmpty) return null;
       final doc = snapshot.docs.first;
       return ShiftModel.fromMap(doc.data(), doc.id);
@@ -97,7 +295,10 @@ class TripRepository {
     String? driverName,
     String? trailerPlate,
   }) async {
-    await _firestore.collection('jornadas').doc(shift.id).set(shift.toMap());
+    _lastWriteWasQueuedOffline = false;
+    await _awaitWriteOfflineSafe(
+      _firestore.collection('jornadas').doc(shift.id).set(shift.toMap()),
+    );
 
     final effectiveDriverName = (driverName ?? currentUser?.nombre ?? '').trim();
     final safeDriverName =
@@ -107,7 +308,7 @@ class TripRepository {
     try {
       final tractorRef = await _resolveVehicleRef(shift.patenteCamion, shift.idEmpresa);
       if (tractorRef != null) {
-        final snap = await tractorRef.get();
+        final snap = await _getDocWithCacheFallback(tractorRef);
         final data = snap.data();
         final existingOdo = (data?['currentOdometer'] as num?)?.toDouble() ?? 0.0;
         final patch = <String, dynamic>{
@@ -118,7 +319,7 @@ class TripRepository {
         if (shift.startOdometer.toDouble() >= existingOdo) {
           patch['currentOdometer'] = shift.startOdometer.toDouble();
         }
-        await tractorRef.update(patch);
+        await _awaitWriteOfflineSafe(tractorRef.update(patch), updateLastFlag: false);
       }
     } catch (_) {}
 
@@ -128,11 +329,14 @@ class TripRepository {
       try {
         final trailerRef = await _resolveVehicleRef(cleanTrailer, shift.idEmpresa);
         if (trailerRef != null) {
-          await trailerRef.update({
-            'ocupadoPorUid': shift.idChofer,
-            'ocupadoPorNombre': safeDriverName,
-            'jornadaActivaId': shift.id,
-          });
+          await _awaitWriteOfflineSafe(
+            trailerRef.update({
+              'ocupadoPorUid': shift.idChofer,
+              'ocupadoPorNombre': safeDriverName,
+              'jornadaActivaId': shift.id,
+            }),
+            updateLastFlag: false,
+          );
         }
       } catch (_) {}
     }
@@ -147,8 +351,9 @@ class TripRepository {
     String? unregisteredReason,
     double? odometerVariationPercent,
   }) async {
+    _lastWriteWasQueuedOffline = false;
     final shiftRef = _firestore.collection('jornadas').doc(shiftId);
-    final shiftSnap = await shiftRef.get();
+    final shiftSnap = await _getDocWithCacheFallback(shiftRef);
     if (!shiftSnap.exists || shiftSnap.data() == null) {
       throw StateError('La jornada $shiftId no existe.');
     }
@@ -171,13 +376,14 @@ class TripRepository {
 
     // CNT-036: Bloquear cierre de jornada si existen viajes 'En Ruta' abiertos para este conductor
     if (shiftEmpresa.isNotEmpty && shiftChofer.isNotEmpty) {
-      final openTripsSnap = await _firestore
-          .collection('viajes')
-          .where('idEmpresa', isEqualTo: shiftEmpresa)
-          .where('idChofer', isEqualTo: shiftChofer)
-          .where('status', isEqualTo: 'En Ruta')
-          .limit(20)
-          .get();
+      final openTripsSnap = await _getQueryWithCacheFallback(
+        _firestore
+            .collection('viajes')
+            .where('idEmpresa', isEqualTo: shiftEmpresa)
+            .where('idChofer', isEqualTo: shiftChofer)
+            .where('status', isEqualTo: 'En Ruta')
+            .limit(20),
+      );
       if (openTripsSnap.docs.isNotEmpty) {
         throw StateError(
           'No puedes cerrar la jornada mientras tengas ${openTripsSnap.docs.length} viaje(s) En Ruta abierto(s). Finaliza primero tus viajes activos.',
@@ -220,7 +426,7 @@ class TripRepository {
     }
     if (safeVariation != null) updateData['odometerVariationPercent'] = safeVariation;
 
-    await shiftRef.update(updateData);
+    await _awaitWriteOfflineSafe(shiftRef.update(updateData));
 
     // Actualizar odómetro monotónico y liberar ocupación de tracto y semirremolque vinculados a esta jornada
     await _releaseShiftVehicleOccupancy(
@@ -260,10 +466,11 @@ class TripRepository {
   }) async {
     if (idEmpresa.isEmpty) return;
     try {
-      final vehSnap = await _firestore
-          .collection('vehiculos')
-          .where('idEmpresa', isEqualTo: idEmpresa)
-          .get();
+      final vehSnap = await _getQueryWithCacheFallback(
+        _firestore
+            .collection('vehiculos')
+            .where('idEmpresa', isEqualTo: idEmpresa),
+      );
       final normTractor = TmsBackbone.normalizePlate(tractorPlate);
 
       for (final doc in vehSnap.docs) {
@@ -291,7 +498,7 @@ class TripRepository {
           patch['jornadaActivaId'] = null;
         }
         if (patch.isNotEmpty) {
-          await doc.reference.update(patch);
+          await _awaitWriteOfflineSafe(doc.reference.update(patch), updateLastFlag: false);
         }
       }
     } catch (_) {}
@@ -311,8 +518,9 @@ class TripRepository {
         .where('idEmpresa', isEqualTo: currentEmpresaId)
         .where('idChofer', isEqualTo: currentChoferId)
         .where('status', isEqualTo: 'En Ruta')
-        .snapshots()
+        .snapshots(includeMetadataChanges: true)
         .map((snapshot) {
+      _recordSnapshotMetadata(snapshot.metadata);
       return snapshot.docs.map((doc) => TripModel.fromMap(doc.data(), doc.id)).toList();
     });
   }
@@ -343,36 +551,181 @@ class TripRepository {
     });
   }
 
-  /// Vincula un viaje programado desde Despacho Central a la jornada activa y lo pasa a 'En Ruta'.
+  /// Vincula un viaje `'Programado'` desde Despacho Central a la jornada activa y lo pasa a `'En Ruta'`
+  /// dentro de una transacción Firestore estricta (`tx.get` antes de cualquier `tx.set`/`tx.update`) (`B08A`).
+  ///
+  /// - Valida existencia, pertenencia a `idEmpresa` y `status == 'Programado'`.
+  ///   Si el viaje ya fue `'Cancelado'` o activado desde Web (`'En Ruta'`), aborta con [StateError]
+  ///   sin sobreescribir el documento ni crear jornadas huérfanas ni ocupar vehículos.
+  /// - Si se entrega [shiftToCreate], crea la jornada y marca ocupación de tracto/rampla
+  ///   atómicamente dentro de la misma transacción.
   Future<void> iniciarViajeProgramado({
     required String tripId,
     required String idJornada,
     String? vehicleId,
     String? patenteRemolque,
+    ShiftModel? shiftToCreate,
+    String? driverName,
+    String? trailerPlate,
   }) async {
+    _lastWriteWasQueuedOffline = false;
+    final tripRef = _firestore.collection('viajes').doc(tripId);
+    final effectiveJornadaId =
+        (shiftToCreate != null && shiftToCreate.id.trim().isNotEmpty)
+            ? shiftToCreate.id.trim()
+            : idJornada;
+    final shiftRef =
+        shiftToCreate != null ? _firestore.collection('jornadas').doc(shiftToCreate.id) : null;
+
+    DocumentReference<Map<String, dynamic>>? tractorRef;
+    DocumentReference<Map<String, dynamic>>? trailerRef;
+    if (shiftToCreate != null) {
+      try {
+        tractorRef = await _resolveVehicleRef(shiftToCreate.patenteCamion, shiftToCreate.idEmpresa);
+      } catch (_) {}
+      final cleanTrailer = (trailerPlate ?? '').trim();
+      if (cleanTrailer.isNotEmpty) {
+        try {
+          final resolvedTrailer = await _resolveVehicleRef(cleanTrailer, shiftToCreate.idEmpresa);
+          if (resolvedTrailer != null && resolvedTrailer.path != tractorRef?.path) {
+            trailerRef = resolvedTrailer;
+          }
+        } catch (_) {}
+      }
+    }
+
     final now = DateTime.now();
+    final startIso = TripModel.serializeStartDate(now);
     final canonicalHito = TripMilestone.enRutaOrigen.persistedValue;
-    final updates = <String, dynamic>{
-      'idJornada': idJornada,
-      'status': 'En Ruta',
-      'hitoActual': canonicalHito,
-      'startDate': TripModel.serializeStartDate(now),
-      'startedAtServer': FieldValue.serverTimestamp(),
-      'hitos': FieldValue.arrayUnion([
-        {
-          'nombre': canonicalHito,
-          'timestamp': now.toIso8601String(),
-          'origen': 'cabina_activacion_despacho',
+    final effectiveDriverName = (driverName ?? currentUser?.nombre ?? '').trim();
+    final safeDriverName =
+        effectiveDriverName.isNotEmpty ? effectiveDriverName : 'Otro conductor';
+
+    try {
+      await _firestore.runTransaction<void>((tx) async {
+        // ── FASE 1: TODAS las lecturas (tx.get) ANTES de cualquier escritura ──
+        final tripSnap = await tx.get(tripRef);
+        final shiftSnap = shiftRef != null ? await tx.get(shiftRef) : null;
+        final tractorSnap = tractorRef != null ? await tx.get(tractorRef) : null;
+        final trailerSnap = trailerRef != null ? await tx.get(trailerRef) : null;
+
+        // ── FASE 2: Validaciones estrictas antes de escribir ──
+        if (!tripSnap.exists || tripSnap.data() == null) {
+          throw StateError('El viaje programado no existe o fue eliminado.');
         }
-      ]),
-    };
-    if (vehicleId != null && vehicleId.trim().isNotEmpty) {
-      updates['vehicleId'] = vehicleId.trim().toUpperCase();
+        final data = tripSnap.data()!;
+        final tripEmpresa = (data['idEmpresa'] ?? '').toString().trim();
+        if (currentEmpresaId.isNotEmpty && tripEmpresa != currentEmpresaId) {
+          throw StateError('El viaje no pertenece a la empresa activa.');
+        }
+        final currentStatus = (data['status'] ?? '').toString();
+        if (currentStatus != 'Programado') {
+          throw StateError(
+            'El viaje ya no está Programado (estado actual: "$currentStatus"). No puede iniciarse nuevamente.',
+          );
+        }
+        final tripChofer = (data['idChofer'] ?? '').toString().trim();
+        if (currentChoferId.isNotEmpty &&
+            tripChofer.isNotEmpty &&
+            tripChofer != currentChoferId) {
+          throw StateError(
+            'Este servicio ya fue reasignado a otro conductor y no puede iniciarse desde tu cuenta.',
+          );
+        }
+
+        // Construir participantesUids deduplicado incluyendo idChofer
+        final participants = <String>[];
+        final seenParticipants = <String>{};
+        final rawParticipants = data['participantesUids'];
+        if (rawParticipants is List) {
+          for (final p in rawParticipants) {
+            final clean = p?.toString().trim() ?? '';
+            if (clean.isNotEmpty && seenParticipants.add(clean)) {
+              participants.add(clean);
+            }
+          }
+        }
+        final effectiveChoferUid =
+            tripChofer.isNotEmpty ? tripChofer : currentChoferId.trim();
+        if (effectiveChoferUid.isNotEmpty && seenParticipants.add(effectiveChoferUid)) {
+          participants.add(effectiveChoferUid);
+        }
+
+        final updates = <String, dynamic>{
+          'idJornada': effectiveJornadaId,
+          'status': 'En Ruta',
+          'hitoActual': canonicalHito,
+          'startDate': startIso,
+          'startedAtServer': FieldValue.serverTimestamp(),
+          'participantesUids': participants,
+          'hitos': FieldValue.arrayUnion([
+            {
+              'nombre': canonicalHito,
+              'timestamp': startIso,
+              'origen': 'cabina_activacion_despacho',
+            }
+          ]),
+          'updatedAt': FieldValue.serverTimestamp(),
+        };
+
+        // Sincronizar tramos[0] -> 'en_ruta' si el despacho tiene tramos configurados
+        final rawTramos = data['tramos'];
+        if (rawTramos is List && rawTramos.isNotEmpty) {
+          final tramosList = rawTramos
+              .whereType<Map>()
+              .map((m) => Map<String, dynamic>.from(m))
+              .toList();
+          if (tramosList.isNotEmpty) {
+            updates['tramos'] = syncTramosForMilestone(
+              tramosList,
+              TripMilestone.enRutaOrigen,
+              startIso,
+            );
+          }
+        }
+
+        if (vehicleId != null && vehicleId.trim().isNotEmpty) {
+          updates['vehicleId'] = vehicleId.trim().toUpperCase();
+        }
+        if (patenteRemolque != null && patenteRemolque.trim().isNotEmpty) {
+          updates['patenteRemolque'] = patenteRemolque.trim().toUpperCase();
+        }
+
+        // ── FASE 3: TODAS las escrituras DESPUÉS de todas las lecturas ──
+        if (shiftToCreate != null && shiftRef != null && !(shiftSnap?.exists ?? false)) {
+          tx.set(shiftRef, shiftToCreate.toMap());
+          if (tractorRef != null && (tractorSnap?.exists ?? false)) {
+            final tractorData = tractorSnap!.data();
+            final existingOdo = (tractorData?['currentOdometer'] as num?)?.toDouble() ?? 0.0;
+            final tractorPatch = <String, dynamic>{
+              'ocupadoPorUid': shiftToCreate.idChofer,
+              'ocupadoPorNombre': safeDriverName,
+              'jornadaActivaId': shiftToCreate.id,
+            };
+            if (shiftToCreate.startOdometer.toDouble() >= existingOdo) {
+              tractorPatch['currentOdometer'] = shiftToCreate.startOdometer.toDouble();
+            }
+            tx.update(tractorRef, tractorPatch);
+          }
+          if (trailerRef != null && (trailerSnap?.exists ?? false)) {
+            tx.update(trailerRef, {
+              'ocupadoPorUid': shiftToCreate.idChofer,
+              'ocupadoPorNombre': safeDriverName,
+              'jornadaActivaId': shiftToCreate.id,
+            });
+          }
+        }
+
+        tx.update(tripRef, updates);
+      }).timeout(_transactionTimeout);
+    } catch (e) {
+      if (_isOfflineNetworkError(e)) {
+        throw const OfflineTransactionRequiredException(
+          'Sin conexión a internet para activar el servicio programado de forma segura (se requiere verificar que no haya sido anulado o iniciado desde Web). Reintenta al recuperar señal.',
+        );
+      }
+      rethrow;
     }
-    if (patenteRemolque != null && patenteRemolque.trim().isNotEmpty) {
-      updates['patenteRemolque'] = patenteRemolque.trim().toUpperCase();
-    }
-    await _firestore.collection('viajes').doc(tripId).update(updates);
   }
 
   /// Inicia un viaje `'Programado'` directamente desde el panel Web (`Programado` → `En Ruta`),
@@ -698,11 +1051,12 @@ class TripRepository {
   /// Obtiene los destinos más frecuentes visitados por el chofer
   Future<List<String>> getFrequentDestinations({int limit = 5}) async {
     try {
-      final snap = await _firestore
-          .collection('viajes')
-          .where('idEmpresa', isEqualTo: currentEmpresaId)
-          .where('idChofer', isEqualTo: currentChoferId)
-          .get(const GetOptions(source: Source.serverAndCache));
+      final snap = await _getQueryWithCacheFallback(
+        _firestore
+            .collection('viajes')
+            .where('idEmpresa', isEqualTo: currentEmpresaId)
+            .where('idChofer', isEqualTo: currentChoferId),
+      );
 
       final countMap = <String, int>{};
       for (final doc in snap.docs) {
@@ -793,7 +1147,10 @@ class TripRepository {
       updates['tramos'] = newTramos;
     }
 
-    await _firestore.collection('viajes').doc(tripId).update(updates);
+    _lastWriteWasQueuedOffline = false;
+    await _awaitWriteOfflineSafe(
+      _firestore.collection('viajes').doc(tripId).update(updates),
+    );
 
     await _logAction(
       accion: 'AGREGAR_PARADA_INTERMEDIA',
@@ -805,6 +1162,7 @@ class TripRepository {
 
   /// Obtiene los viajes operativos realizados del chofer en el rango calendario EXACTO
   /// `[start 00:00:00.000, end 23:59:59.999]` (sin desfase `±1 día` e inmune a DST — `CNT-015`, `CNT-018`).
+  /// Sin `Source.server` forzado (`PRF-025` / hallazgo B07B #2): responde fluidamente desde caché offline.
   Future<List<TripModel>> getTripsByDateRange(DateTime start, DateTime end) async {
     final startDay = DateTime(start.year, start.month, start.day);
     final endDay = DateTime(end.year, end.month, end.day);
@@ -814,11 +1172,12 @@ class TripRepository {
     final rangeStart = DateTime(startDay.year, startDay.month, startDay.day, 0, 0, 0, 0);
     final rangeEndExclusive = DateTime(endDay.year, endDay.month, endDay.day + 1, 0, 0, 0, 0);
 
-    final snapshot = await _firestore
-        .collection('viajes')
-        .where('idEmpresa', isEqualTo: currentEmpresaId)
-        .where('idChofer', isEqualTo: currentChoferId)
-        .get(const GetOptions(source: Source.server));
+    final snapshot = await _getQueryWithCacheFallback(
+      _firestore
+          .collection('viajes')
+          .where('idEmpresa', isEqualTo: currentEmpresaId)
+          .where('idChofer', isEqualTo: currentChoferId),
+    );
 
     final trips = snapshot.docs.map((doc) => TripModel.fromMap(doc.data(), doc.id)).toList();
 
@@ -836,7 +1195,9 @@ class TripRepository {
         : currentEmpresaId;
     if (targetId.isEmpty) return null;
     try {
-      final doc = await _firestore.collection('empresas').doc(targetId).get();
+      final doc = await _getDocWithCacheFallback(
+        _firestore.collection('empresas').doc(targetId),
+      );
       if (!doc.exists || doc.data() == null) return null;
       return CompanyModel.fromMap(doc.data()!, doc.id);
     } catch (_) {
@@ -854,6 +1215,7 @@ class TripRepository {
         .limit(50)
         .snapshots()
         .map((snapshot) {
+      _recordSnapshotMetadata(snapshot.metadata);
       return snapshot.docs.map((doc) => ExpenseModel.fromMap(doc.data(), doc.id)).toList();
     });
   }
@@ -883,14 +1245,15 @@ class TripRepository {
     final targetDestino = destinoCombustible.trim().toUpperCase();
     final normTargetPlate = TmsBackbone.normalizePlate(vehiclePlate);
 
-    final snapshot = await _firestore
-        .collection('gastos')
-        .where('idEmpresa', isEqualTo: effectiveEmpresa)
-        .where('idChofer', isEqualTo: effectiveDriverUid)
-        .where('date', isGreaterThan: sinceIso)
-        .orderBy('date', descending: true)
-        .limit(limit)
-        .get();
+    final snapshot = await _getQueryWithCacheFallback(
+      _firestore
+          .collection('gastos')
+          .where('idEmpresa', isEqualTo: effectiveEmpresa)
+          .where('idChofer', isEqualTo: effectiveDriverUid)
+          .where('date', isGreaterThan: sinceIso)
+          .orderBy('date', descending: true)
+          .limit(limit),
+    );
 
     return snapshot.docs
         .map((doc) => ExpenseModel.fromMap(doc.data(), doc.id))
@@ -1037,18 +1400,12 @@ class TripRepository {
     bool vehUpdated = false;
     String? warningMsg;
 
-    await _firestore.runTransaction<void>((tx) async {
-      // TODAS las lecturas (tx.get) ANTES de cualquier escritura
-      final existingExpSnap = await tx.get(expenseRef);
-      final vehSnap = vehicleRef != null ? await tx.get(vehicleRef) : null;
-
-      if (existingExpSnap.exists) {
-        throw StateError('Esta carga de combustible ya fue registrada ($effectiveExpenseId).');
-      }
-
-      final liveVeh = (vehSnap != null && vehSnap.exists && vehSnap.data() != null)
-          ? VehicleModel.fromMap(vehSnap.data()!, vehSnap.id)
-          : targetVehicle;
+    Map<String, dynamic> buildFuelMutation(VehicleModel liveVeh) {
+      calcRendimiento = null;
+      calcDelta = null;
+      appliedPartials = 0.0;
+      calcCompDiffPct = null;
+      warningMsg = null;
 
       final vehiclePatch = <String, dynamic>{};
 
@@ -1202,45 +1559,81 @@ class TripRepository {
         creadoPorAdminUid: isAdminOverride ? effectiveAdminUid : expense.creadoPorAdminUid,
       );
 
-      // TODAS las escrituras DESPUÉS de todas las lecturas
-      tx.set(expenseRef, persistedExpense.toMap());
+      return vehiclePatch;
+    }
 
-      if (vehicleRef != null && (vehSnap?.exists ?? false) && vehiclePatch.isNotEmpty) {
-        tx.update(vehicleRef, vehiclePatch);
-        vehUpdated = true;
-      }
+    _lastWriteWasQueuedOffline = false;
+    try {
+      await _firestore.runTransaction<void>((tx) async {
+        // TODAS las lecturas (tx.get) ANTES de cualquier escritura
+        final existingExpSnap = await tx.get(expenseRef);
+        final vehSnap = vehicleRef != null ? await tx.get(vehicleRef) : null;
 
-      if (isAdminOverride) {
-        final log = AuditLogModel(
-          id: auditId,
-          idUsuario: effectiveAdminUid.isNotEmpty ? effectiveAdminUid : 'admin',
-          nombreUsuario: (adminNombre != null && adminNombre.trim().isNotEmpty)
-              ? adminNombre.trim()
-              : (currentUser?.nombre ?? 'Administrador'),
-          idEmpresa: effectiveEmpresa,
-          accion: 'REGISTRO_COMBUSTIBLE_WEB',
-          coleccion: 'gastos',
-          documentoId: effectiveExpenseId,
-          detalles: {
-            'vehicleId': liveVeh.id,
-            'patente': liveVeh.patente,
-            'idChofer': persistedExpense.idChofer,
-            'destinoCombustible': persistedExpense.destinoCombustible,
-            'regimenCombustible': persistedExpense.regimenCombustible,
-            'tipoDocumento': persistedExpense.tipoDocumento,
-            'litros': litros,
-            'amount': persistedExpense.amount,
-            'isFullTank': persistedExpense.isFullTank,
-            'rendimientoTramo': ?calcRendimiento,
-            'tripId': ?persistedExpense.tripId,
-          },
-          fecha: DateTime.now(),
-        );
-        final auditPayload = log.toMap();
-        auditPayload['fecha'] = FieldValue.serverTimestamp();
-        tx.set(auditRef, auditPayload);
+        if (existingExpSnap.exists) {
+          throw StateError('Esta carga de combustible ya fue registrada ($effectiveExpenseId).');
+        }
+
+        final liveVeh = (vehSnap != null && vehSnap.exists && vehSnap.data() != null)
+            ? VehicleModel.fromMap(vehSnap.data()!, vehSnap.id)
+            : targetVehicle;
+
+        final vehiclePatch = buildFuelMutation(liveVeh);
+
+        // TODAS las escrituras DESPUÉS de todas las lecturas
+        tx.set(expenseRef, persistedExpense.toMap());
+
+        if (vehicleRef != null && (vehSnap?.exists ?? false) && vehiclePatch.isNotEmpty) {
+          tx.update(vehicleRef, vehiclePatch);
+          vehUpdated = true;
+        }
+
+        if (isAdminOverride) {
+          final log = AuditLogModel(
+            id: auditId,
+            idUsuario: effectiveAdminUid.isNotEmpty ? effectiveAdminUid : 'admin',
+            nombreUsuario: (adminNombre != null && adminNombre.trim().isNotEmpty)
+                ? adminNombre.trim()
+                : (currentUser?.nombre ?? 'Administrador'),
+            idEmpresa: effectiveEmpresa,
+            accion: 'REGISTRO_COMBUSTIBLE_WEB',
+            coleccion: 'gastos',
+            documentoId: effectiveExpenseId,
+            detalles: {
+              'vehicleId': liveVeh.id,
+              'patente': liveVeh.patente,
+              'idChofer': persistedExpense.idChofer,
+              'destinoCombustible': persistedExpense.destinoCombustible,
+              'regimenCombustible': persistedExpense.regimenCombustible,
+              'tipoDocumento': persistedExpense.tipoDocumento,
+              'litros': litros,
+              'amount': persistedExpense.amount,
+              'isFullTank': persistedExpense.isFullTank,
+              'rendimientoTramo': ?calcRendimiento,
+              'tripId': ?persistedExpense.tripId,
+            },
+            fecha: DateTime.now(),
+          );
+          final auditPayload = log.toMap();
+          auditPayload['fecha'] = FieldValue.serverTimestamp();
+          tx.set(auditRef, auditPayload);
+        }
+      }).timeout(_transactionTimeout);
+    } catch (e) {
+      if (!isAdminOverride && _isOfflineNetworkError(e)) {
+        // Respaldo offline-first en cabina (`PRF-025`): WriteBatch atómico en caché local sin perder la carga
+        final vehiclePatch = buildFuelMutation(targetVehicle);
+        final batch = _firestore.batch();
+        batch.set(expenseRef, persistedExpense.toMap());
+        if (vehicleRef != null && vehiclePatch.isNotEmpty) {
+          batch.update(vehicleRef, vehiclePatch);
+          vehUpdated = true;
+        }
+        await _awaitWriteOfflineSafe(batch.commit());
+        _markWriteQueuedOffline();
+      } else {
+        rethrow;
       }
-    });
+    }
 
     await _queueHistoricalRecalcIfNeeded(
       persistedExpense.idEmpresa,
@@ -1270,14 +1663,15 @@ class TripRepository {
   }) async {
     if (idEmpresa.isEmpty || idChofer.isEmpty) return const [];
     final lowerIso = since.subtract(const Duration(days: 1)).toIso8601String();
-    final snap = await _firestore
-        .collection('gastos')
-        .where('idEmpresa', isEqualTo: idEmpresa)
-        .where('idChofer', isEqualTo: idChofer)
-        .where('date', isGreaterThanOrEqualTo: lowerIso)
-        .orderBy('date', descending: true)
-        .limit(limit)
-        .get();
+    final snap = await _getQueryWithCacheFallback(
+      _firestore
+          .collection('gastos')
+          .where('idEmpresa', isEqualTo: idEmpresa)
+          .where('idChofer', isEqualTo: idChofer)
+          .where('date', isGreaterThanOrEqualTo: lowerIso)
+          .orderBy('date', descending: true)
+          .limit(limit),
+    );
 
     return snap.docs
         .map((d) => ExpenseModel.fromMap(d.data(), d.id))
@@ -1574,8 +1968,9 @@ class TripRepository {
     );
   }
 
-  // Guarda un gasto directamente en Firestore
+  // Guarda un gasto directamente en Firestore con patrón offline-first (`PRF-025`)
   Future<void> addExpense(ExpenseModel expense) async {
+    _lastWriteWasQueuedOffline = false;
     // CNT-003: defensa en profundidad para que todo peaje persista exento + COMPROBANTE_PEAJE
     final normalizedExpense = expense.type.trim().toLowerCase() == 'peaje'
         ? expense.copyWith(
@@ -1583,10 +1978,12 @@ class TripRepository {
             tipoDocumento: ExpenseModel.docComprobantePeaje,
           )
         : expense;
-    await _firestore
-        .collection('gastos')
-        .doc(normalizedExpense.id)
-        .set(normalizedExpense.toMap());
+    await _awaitWriteOfflineSafe(
+      _firestore
+          .collection('gastos')
+          .doc(normalizedExpense.id)
+          .set(normalizedExpense.toMap()),
+    );
     await _queueHistoricalRecalcIfNeeded(
       normalizedExpense.idEmpresa,
       normalizedExpense.date,
@@ -1600,7 +1997,7 @@ class TripRepository {
     final cleanUid = driverUid.trim();
     if (cleanUid.isEmpty) return;
     if (status == 'Borrador' || status == 'Cancelado') return;
-    final snap = await _firestore.collection('usuarios').doc(cleanUid).get();
+    final snap = await _getDocWithCacheFallback(_firestore.collection('usuarios').doc(cleanUid));
     if (!snap.exists || snap.data() == null) return;
     final data = snap.data()!;
     final activo = data['activo'] is bool ? data['activo'] as bool : true;
@@ -1613,10 +2010,15 @@ class TripRepository {
     }
   }
 
-  // Inicia un nuevo viaje con hito canónico de TripMilestone (nunca 'Inicio')
+  // Inicia un nuevo viaje con hito canónico de TripMilestone (nunca 'Inicio') y soporte offline-first (`PRF-025`)
   Future<void> startTrip(TripModel trip) async {
+    _lastWriteWasQueuedOffline = false;
     ContainerValidator.assertValidIfPresent(trip.containerNumber);
-    await _assertDriverLaborallyActive(trip.idChofer, status: trip.status);
+    try {
+      await _assertDriverLaborallyActive(trip.idChofer, status: trip.status);
+    } catch (e) {
+      if (!_isOfflineNetworkError(e)) rethrow;
+    }
 
     final initialMilestone = (trip.hitoActual == null || trip.hitoActual!.trim().isEmpty)
         ? switch (trip.status) {
@@ -1640,7 +2042,9 @@ class TripRepository {
     );
     final payload = sanitizedTrip.toMap();
     payload['startedAtServer'] = FieldValue.serverTimestamp();
-    await _firestore.collection('viajes').doc(sanitizedTrip.id).set(payload);
+    await _awaitWriteOfflineSafe(
+      _firestore.collection('viajes').doc(sanitizedTrip.id).set(payload),
+    );
     await _queueHistoricalRecalcIfNeeded(sanitizedTrip.idEmpresa, sanitizedTrip.startDate);
   }
 
@@ -1714,7 +2118,12 @@ class TripRepository {
 
   Future<void> _queueHistoricalRecalcIfNeeded(String idEmpresa, DateTime recordDate) async {
     if (idEmpresa.isEmpty) return;
-    await _cierreService.queueRecalculation(idEmpresa, recordDate);
+    try {
+      await _awaitWriteOfflineSafe(
+        _cierreService.queueRecalculation(idEmpresa, recordDate),
+        updateLastFlag: false,
+      );
+    } catch (_) {}
   }
 
   Future<DocumentReference<Map<String, dynamic>>?> _resolveVehicleRef(
@@ -1724,23 +2133,25 @@ class TripRepository {
     if (vehicleKey == null || vehicleKey.isEmpty) return null;
 
     final directRef = _firestore.collection('vehiculos').doc(vehicleKey);
-    final directSnap = await directRef.get();
+    final directSnap = await _getDocWithCacheFallback(directRef);
     if (directSnap.exists) return directRef;
 
     if (empresaId.isEmpty) return null;
-    final byPlate = await _firestore
-        .collection('vehiculos')
-        .where('idEmpresa', isEqualTo: empresaId)
-        .where('patente', isEqualTo: vehicleKey)
-        .limit(1)
-        .get();
+    final byPlate = await _getQueryWithCacheFallback(
+      _firestore
+          .collection('vehiculos')
+          .where('idEmpresa', isEqualTo: empresaId)
+          .where('patente', isEqualTo: vehicleKey)
+          .limit(1),
+    );
     if (byPlate.docs.isNotEmpty) return byPlate.docs.first.reference;
 
     final normalizedKey = vehicleKey.replaceAll(RegExp(r'[^a-zA-Z0-9]'), '').toUpperCase();
-    final allEmpresa = await _firestore
-        .collection('vehiculos')
-        .where('idEmpresa', isEqualTo: empresaId)
-        .get();
+    final allEmpresa = await _getQueryWithCacheFallback(
+      _firestore
+          .collection('vehiculos')
+          .where('idEmpresa', isEqualTo: empresaId),
+    );
     for (final doc in allEmpresa.docs) {
       final plate = (doc.data()['patente'] as String? ?? '')
           .replaceAll(RegExp(r'[^a-zA-Z0-9]'), '')
@@ -1826,7 +2237,7 @@ class TripRepository {
 
     final hasKmInput = (totalKm != null && totalKm > 0) || (kmTramoB != null && kmTramoB > 0);
     if (hasKmInput) {
-      final preSnap = await tripRef.get();
+      final preSnap = await _getDocWithCacheFallback(tripRef);
       final preData = preSnap.data();
 
       String? targetVehicleKey = vehicleId;
@@ -1845,7 +2256,8 @@ class TripRepository {
     String? recalcEmpresaId;
     DateTime? recalcStartDate;
 
-    await _firestore.runTransaction<void>((tx) async {
+    try {
+      await _firestore.runTransaction<void>((tx) async {
       // TODAS las lecturas (tx.get) antes de cualquier escritura (tx.update / tx.set)
       final tripSnap = await tx.get(tripRef);
       final vehicleSnap = vehicleRef != null ? await tx.get(vehicleRef) : null;
@@ -2059,7 +2471,15 @@ class TripRepository {
 
       recalcEmpresaId = tripEmpresa.isNotEmpty ? tripEmpresa : currentEmpresaId;
       recalcStartDate = startDt;
-    });
+    }).timeout(_transactionTimeout);
+    } catch (e) {
+      if (_isOfflineNetworkError(e)) {
+        throw const OfflineTransactionRequiredException(
+          'Sin conexión a internet para validar y cerrar el viaje de forma segura (se verifica que no haya sido anulado ni relevado). Tus datos permanecen en el formulario; reintenta al recuperar señal.',
+        );
+      }
+      rethrow;
+    }
 
     try {
       if (recalcEmpresaId != null && recalcStartDate != null) {
@@ -2694,6 +3114,7 @@ class TripRepository {
 
   // Registra un cambio de hito operativo canónico (TripMilestone), sincroniza tramos[].estado
   // y contabiliza los KM reales del Tramo 1 al avanzar a "En Ruta a Destino".
+  // Offline-first (`PRF-025`): nunca bloquea la cabina en zonas sin cobertura 4G.
   Future<void> registrarHito(
     String tripId,
     String nombreHito, {
@@ -2702,6 +3123,7 @@ class TripRepository {
     double? currentLat,
     double? currentLng,
   }) async {
+    _lastWriteWasQueuedOffline = false;
     final milestone = TripMilestone.fromRaw(nombreHito);
     final canonicalHito = milestone.persistedValue;
     final nowIso = DateTime.now().toIso8601String();
@@ -2722,7 +3144,9 @@ class TripRepository {
     };
 
     try {
-      final docSnap = await _firestore.collection('viajes').doc(tripId).get();
+      final docSnap = await _getDocWithCacheFallback(
+        _firestore.collection('viajes').doc(tripId),
+      );
       final data = docSnap.data();
       if (data != null) {
         final rawTramos = data['tramos'];
@@ -2769,15 +3193,20 @@ class TripRepository {
       }
     }
 
-    await _firestore.collection('viajes').doc(tripId).update(updates);
+    await _awaitWriteOfflineSafe(
+      _firestore.collection('viajes').doc(tripId).update(updates),
+    );
   }
 
   /// Confirma en Firestore que el conductor recibió las modificaciones realizadas desde Despacho Central.
   Future<void> confirmarCambioDespacho(String tripId) async {
-    await _firestore.collection('viajes').doc(tripId).update({
-      'requiereConfirmacionCambio': false,
-      'cambioConfirmadoAt': FieldValue.serverTimestamp(),
-    });
+    _lastWriteWasQueuedOffline = false;
+    await _awaitWriteOfflineSafe(
+      _firestore.collection('viajes').doc(tripId).update({
+        'requiereConfirmacionCambio': false,
+        'cambioConfirmadoAt': FieldValue.serverTimestamp(),
+      }),
+    );
   }
 
   /// Guarda el contenedor ISO 6346 y la guía de despacho capturados en cabina para flujos de exportación.
@@ -2786,13 +3215,16 @@ class TripRepository {
     required String containerNumber,
     required String guideNumber,
   }) async {
+    _lastWriteWasQueuedOffline = false;
     final cleanContainer = SecurityUtils.sanitizeText(containerNumber).toUpperCase();
     ContainerValidator.assertValidIfPresent(cleanContainer);
     final cleanGuide = SecurityUtils.sanitizeText(guideNumber);
-    await _firestore.collection('viajes').doc(tripId).update({
-      'containerNumber': cleanContainer,
-      'guideNumber': cleanGuide,
-    });
+    await _awaitWriteOfflineSafe(
+      _firestore.collection('viajes').doc(tripId).update({
+        'containerNumber': cleanContainer,
+        'guideNumber': cleanGuide,
+      }),
+    );
   }
 
   /// Consulta segura de patentes ocupadas (tractocamiones y semirremolques) por otros conductores.
@@ -2806,10 +3238,11 @@ class TripRepository {
 
     final occupied = <String, String>{};
     try {
-      final vehSnap = await _firestore
-          .collection('vehiculos')
-          .where('idEmpresa', isEqualTo: currentEmpresaId)
-          .get();
+      final vehSnap = await _getQueryWithCacheFallback(
+        _firestore
+            .collection('vehiculos')
+            .where('idEmpresa', isEqualTo: currentEmpresaId),
+      );
       for (final doc in vehSnap.docs) {
         final d = doc.data();
         final occUid = (d['ocupadoPorUid'] ?? '').toString().trim();
@@ -2891,7 +3324,10 @@ class TripRepository {
   /// Actualiza datos operativos/combustible de un vehículo desde cabina sin depender de AdminRepository.
   Future<void> updateVehicle(VehicleModel vehicle) async {
     if (vehicle.id.isEmpty || currentEmpresaId.isEmpty) return;
-    await _firestore.collection('vehiculos').doc(vehicle.id).update(vehicle.toMap());
+    _lastWriteWasQueuedOffline = false;
+    await _awaitWriteOfflineSafe(
+      _firestore.collection('vehiculos').doc(vehicle.id).update(vehicle.toMap()),
+    );
   }
 
   /// Escucha la configuración operacional de la empresa del usuario actual.
@@ -2909,19 +3345,25 @@ class TripRepository {
   // ================= VIÁTICOS =================
 
   /// Guarda una rendición de viáticos en Firestore con estado 'pendiente'.
-  /// Exige `fechaFin >= fechaInicio` (`CNT-018`).
+  /// Exige `fechaFin >= fechaInicio` (`CNT-018`). Offline-first (`PRF-025`).
   Future<void> saveViatico(ViaticoModel viatico) async {
+    _lastWriteWasQueuedOffline = false;
     final startDay = DateTime(viatico.fechaInicio.year, viatico.fechaInicio.month, viatico.fechaInicio.day);
     final endDay = DateTime(viatico.fechaFin.year, viatico.fechaFin.month, viatico.fechaFin.day);
     if (endDay.isBefore(startDay)) {
       throw ArgumentError('La fecha de término de la rendición no puede ser anterior a la fecha de inicio.');
     }
-    await _firestore.collection('viaticos').doc(viatico.id).set(viatico.toMap());
+    await _awaitWriteOfflineSafe(
+      _firestore.collection('viaticos').doc(viatico.id).set(viatico.toMap()),
+    );
   }
 
-  /// Elimina una rendición de viáticos pendiente de Firestore.
+  /// Elimina una rendición de viáticos pendiente de Firestore. Offline-first (`PRF-025`).
   Future<void> deleteViatico(String viaticoId) async {
-    await _firestore.collection('viaticos').doc(viaticoId).delete();
+    _lastWriteWasQueuedOffline = false;
+    await _awaitWriteOfflineSafe(
+      _firestore.collection('viaticos').doc(viaticoId).delete(),
+    );
   }
 
 
@@ -2941,10 +3383,13 @@ class TripRepository {
   // ================= INCIDENCIAS =================
 
   Future<void> reportIncidencia(IncidenciaModel incidencia) async {
+    _lastWriteWasQueuedOffline = false;
     final sanitized = incidencia.copyWith(
       descripcion: SecurityUtils.sanitizeText(incidencia.descripcion),
     );
-    await _firestore.collection('incidencias').doc(sanitized.id).set(sanitized.toMap());
+    await _awaitWriteOfflineSafe(
+      _firestore.collection('incidencias').doc(sanitized.id).set(sanitized.toMap()),
+    );
 
     await _logAction(
       accion: 'REPORTE_INCIDENCIA',
@@ -2977,7 +3422,10 @@ class TripRepository {
 
       final payload = log.toMap();
       payload['fecha'] = FieldValue.serverTimestamp();
-      await _firestore.collection('auditoria').doc(log.id).set(payload);
+      await _awaitWriteOfflineSafe(
+        _firestore.collection('auditoria').doc(log.id).set(payload),
+        updateLastFlag: false,
+      );
     } catch (e) {
       // Fallo silencioso de auditoría para no bloquear la operación principal
       AppLogger.e('Error al guardar log de auditoría', e);
