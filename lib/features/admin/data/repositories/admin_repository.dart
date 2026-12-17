@@ -1,10 +1,12 @@
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:uuid/uuid.dart';
 import '../../../../core/models/audit_log_model.dart';
+import '../../../../core/utils/chilean_holidays.dart';
 import '../../../../core/utils/rut_validator.dart';
 import '../../../../core/utils/security_utils.dart';
 import '../../../../core/utils/tms_backbone.dart';
 import '../../domain/services/cierre_mensual_service.dart';
+import '../../../trips/data/repositories/trip_repository.dart';
 import '../../../trips/domain/services/container_validator.dart';
 import '../../../trips/domain/models/trip_milestone.dart';
 import '../../../trips/domain/models/trip_model.dart';
@@ -19,6 +21,25 @@ import '../../domain/models/company_config_model.dart';
 import '../../domain/models/incidencia_model.dart';
 import '../../domain/models/recurring_expense_model.dart';
 import '../../domain/models/cotizacion_model.dart';
+
+/// Resultado unificado del registro de gastos/diésel 100% Web (`ARQ-009` / `B07B`).
+class WebExpenseSaveResult {
+  final bool saved;
+  final ExpenseModel? expense;
+  final FuelFillRecordResult? fuelResult;
+  final TollSaveResult? tollResult;
+  final String message;
+  final bool isWarning;
+
+  const WebExpenseSaveResult({
+    required this.saved,
+    this.expense,
+    this.fuelResult,
+    this.tollResult,
+    required this.message,
+    this.isWarning = false,
+  });
+}
 
 /// Repositorio exclusivo del Admin.
 /// A diferencia del TripRepository (scoped al chofer actual),
@@ -35,11 +56,7 @@ class AdminRepository {
 
   Future<void> _queueHistoricalRecalcIfNeeded(String idEmpresa, DateTime recordDate) async {
     if (idEmpresa.isEmpty) return;
-    final now = DateTime.now();
-    final startOfCurrentMonth = DateTime(now.year, now.month, 1);
-    if (recordDate.isBefore(startOfCurrentMonth)) {
-      await _cierreService.queueRecalculation(idEmpresa, recordDate);
-    }
+    await _cierreService.queueRecalculation(idEmpresa, recordDate);
   }
 
   /// Encola recálculo desde la fecha más antigua entre [previousDate] y [newDate]
@@ -1066,28 +1083,286 @@ class AdminRepository {
     return snap.docs.map((d) => ExpenseModel.fromMap(d.data(), d.id)).toList();
   }
 
-  Future<void> saveExpense(ExpenseModel expense) async {
-    final normalizedExpense = expense.type.trim().toLowerCase() == 'peaje'
-        ? expense.copyWith(
-            isExento: true,
-            tipoDocumento: ExpenseModel.docComprobantePeaje,
-          )
-        : expense;
+  Future<void> saveExpense(
+    ExpenseModel expense, {
+    String? adminUid,
+    String? adminNombre,
+  }) async {
+    final typeLower = expense.type.trim().toLowerCase();
+    final ExpenseModel normalizedExpense;
+    if (typeLower == 'peaje') {
+      normalizedExpense = expense.copyWith(
+        isExento: true,
+        tipoDocumento: ExpenseModel.docComprobantePeaje,
+      );
+    } else if (ExpenseModel.isSueldoCategory(expense.type)) {
+      final safeDoc = (expense.tipoDocumento != null &&
+              ExpenseModel.tiposDocumentoValidos.contains(expense.tipoDocumento) &&
+              expense.tipoDocumento != ExpenseModel.docFacturaAfecta)
+          ? expense.tipoDocumento!
+          : ExpenseModel.docSinDoc;
+      normalizedExpense = expense.copyWith(
+        isExento: true,
+        tipoDocumento: safeDoc,
+      );
+    } else if (expense.tipoDocumento != null &&
+        ExpenseModel.tiposDocumentoValidos.contains(expense.tipoDocumento)) {
+      normalizedExpense = expense.copyWith(
+        isExento: ExpenseModel.isExentoForTipoDocumento(expense.tipoDocumento),
+      );
+    } else {
+      normalizedExpense = expense;
+    }
+
     DateTime? previousDate;
+    String persistedId;
     if (normalizedExpense.id.isEmpty) {
-      await _db.collection('gastos').add(normalizedExpense.toMap());
+      final ref = await _db.collection('gastos').add(normalizedExpense.toMap());
+      persistedId = ref.id;
     } else {
       final docRef = _db.collection('gastos').doc(normalizedExpense.id);
+      persistedId = normalizedExpense.id;
       try {
         final existingSnap = await docRef.get();
         previousDate = TmsBackbone.parseNullableDate(existingSnap.data()?['date']);
       } catch (_) {}
       await docRef.update(normalizedExpense.toMap());
     }
+
+    if (adminUid != null && adminUid.trim().isNotEmpty && normalizedExpense.idEmpresa.isNotEmpty) {
+      final auditId = const Uuid().v4();
+      await _db.collection('auditoria').doc(auditId).set(
+            _buildAuditPayload(
+              id: auditId,
+              idEmpresa: normalizedExpense.idEmpresa,
+              adminUid: adminUid.trim(),
+              adminNombre: adminNombre,
+              accion: normalizedExpense.id.isEmpty ? 'REGISTRO_GASTO_WEB' : 'EDICION_GASTO_WEB',
+              coleccion: 'gastos',
+              documentoId: persistedId,
+              detalles: {
+                'type': normalizedExpense.type,
+                'amount': normalizedExpense.amount,
+                'tipoDocumento': normalizedExpense.effectiveTipoDocumento,
+                'isExento': normalizedExpense.isExento,
+                'idChofer': normalizedExpense.idChofer,
+                if (normalizedExpense.vehicleId != null) 'vehicleId': normalizedExpense.vehicleId,
+                if (normalizedExpense.tripId != null) 'tripId': normalizedExpense.tripId,
+              },
+            ),
+          );
+    }
+
     await _queueHistoricalRecalcForDateSpan(
       normalizedExpense.idEmpresa,
       previousDate,
       normalizedExpense.date,
+    );
+  }
+
+  /// Registra un gasto 100% desde el panel Web (`ARQ-009` / `B07B`), preservando `CNT-003`, `CNT-005`,
+  /// `CNT-008`, `CNT-033..036`:
+  /// - **Combustible**: delega en `TripRepository.recordFuelExpense(..., isAdminOverride: true)` para calibrar
+  ///   y actualizar atómicamente el Estanque Digital (tracto `km/L` o auxiliar/Genset `L/h`) sin mezclar estanques.
+  /// - **Peaje**: garantiza `isExento: true` + `COMPROBANTE_PEAJE` y deduplicación por `peajeFingerprint`
+  ///   cuando hay viaje/jornada vinculada.
+  /// - **Otros gastos**: aplica validaciones tributarias, persiste atómicamente con `auditoria`
+  ///   (`FieldValue.serverTimestamp()`) y dispara `queueRecalculation` para el mes de la fecha del gasto.
+  Future<WebExpenseSaveResult> createWebExpense({
+    required ExpenseModel expense,
+    required String adminUid,
+    String? adminNombre,
+    VehicleModel? targetVehicle,
+    DateTime? tripStartDate,
+    TripRepository? tripRepository,
+  }) async {
+    final cleanEmpresa = expense.idEmpresa.trim();
+    if (cleanEmpresa.isEmpty) {
+      throw ArgumentError('idEmpresa es obligatorio para registrar un gasto desde Web.');
+    }
+    final cleanAdmin = adminUid.trim();
+    if (cleanAdmin.isEmpty) {
+      throw ArgumentError('adminUid es obligatorio para registrar un gasto desde Web.');
+    }
+    if (!expense.amount.isFinite || expense.amount <= 0) {
+      throw ArgumentError('El monto del gasto debe ser mayor a \$0.');
+    }
+
+    final cleanType = expense.type.trim();
+    if (cleanType.isEmpty) {
+      throw ArgumentError('La categoría del gasto es obligatoria.');
+    }
+    final typeLower = cleanType.toLowerCase();
+    final cleanDesc = SecurityUtils.sanitizeText(expense.description.trim());
+    final cleanId = expense.id.trim().isNotEmpty
+        ? expense.id.trim()
+        : 'EXP-WEB-${DateTime.now().millisecondsSinceEpoch}-${const Uuid().v4().substring(0, 6)}';
+    final effectiveJornada =
+        expense.idJornada.trim().isNotEmpty ? expense.idJornada.trim() : 'WEB_ADMIN';
+    final effectiveStatus =
+        expense.status.trim().isNotEmpty ? expense.status.trim() : 'Pagado';
+
+    final preparedBase = expense.copyWith(
+      id: cleanId,
+      idEmpresa: cleanEmpresa,
+      idChofer: expense.idChofer.trim(),
+      idJornada: effectiveJornada,
+      type: cleanType,
+      description: cleanDesc,
+      status: effectiveStatus,
+      creadoDesdeWeb: true,
+      creadoPorAdminUid: cleanAdmin,
+    );
+
+    final effectiveTripRepo = tripRepository ??
+        TripRepository(
+          firestore: _db,
+          cierreService: _cierreService,
+        );
+
+    // 1. Combustible: delegación directa a TripRepository.recordFuelExpense (Estanque Digital atómico)
+    if (typeLower == 'combustible') {
+      final litros = preparedBase.litros;
+      if (litros == null || !litros.isFinite || litros <= 0) {
+        throw ArgumentError('Los litros cargados deben ser mayores a 0.');
+      }
+      if (litros > 2000) {
+        throw ArgumentError('Los litros cargados no pueden superar 2.000 L por registro.');
+      }
+
+      VehicleModel? resolvedVehicle = targetVehicle;
+      if (resolvedVehicle == null &&
+          preparedBase.vehicleId != null &&
+          preparedBase.vehicleId!.trim().isNotEmpty) {
+        final vehRef = await _resolveVehicleRef(preparedBase.vehicleId, cleanEmpresa);
+        if (vehRef != null) {
+          final vehSnap = await vehRef.get();
+          if (vehSnap.exists && vehSnap.data() != null) {
+            resolvedVehicle = VehicleModel.fromMap(vehSnap.data()!, vehSnap.id);
+          }
+        }
+      }
+
+      if (resolvedVehicle != null) {
+        final fuelRes = await effectiveTripRepo.recordFuelExpense(
+          expense: preparedBase,
+          targetVehicle: resolvedVehicle,
+          isAdminOverride: true,
+          adminUid: cleanAdmin,
+          adminNombre: adminNombre,
+        );
+        final isAux = fuelRes.expense.destinoCombustible?.trim().toUpperCase() == 'AUXILIAR';
+        String msg = isAux
+            ? 'Carga auxiliar/Genset registrada exitosamente.'
+            : 'Carga de diésel registrada exitosamente.';
+        bool warn = false;
+        if (fuelRes.rendimientoTramo != null) {
+          if (isAux) {
+            msg =
+                '¡Full Tank Auxiliar! Consumo real: ${fuelRes.rendimientoTramo!.toStringAsFixed(2)} L/h';
+          } else {
+            final l100 = (100.0 / fuelRes.rendimientoTramo!).toStringAsFixed(1);
+            msg =
+                '¡Full Tank! Rendimiento real: ${fuelRes.rendimientoTramo!.toStringAsFixed(2)} km/L ($l100 L/100km)';
+            if (fuelRes.litrosIntermediosAplicados > 0) {
+              msg += ' (+${fuelRes.litrosIntermediosAplicados.toStringAsFixed(0)} L parciales)';
+            }
+          }
+        } else if (fuelRes.warningMessage != null) {
+          msg = fuelRes.warningMessage!;
+          warn = true;
+        }
+        return WebExpenseSaveResult(
+          saved: true,
+          expense: fuelRes.expense,
+          fuelResult: fuelRes,
+          message: msg,
+          isWarning: warn,
+        );
+      }
+      // Si se registra combustible general sin unidad asociada, cae al guardado transaccional estándar
+    }
+
+    // 2. Peaje: exento obligatorio + COMPROBANTE_PEAJE + deduplicación si hay viaje/jornada
+    if (typeLower == 'peaje') {
+      final tollRes = await effectiveTripRepo.addTollExpenseIfNotDuplicate(
+        expense: preparedBase,
+        tripStartDate: tripStartDate,
+        isAdminOverride: true,
+        adminUid: cleanAdmin,
+        adminNombre: adminNombre,
+      );
+      return WebExpenseSaveResult(
+        saved: tollRes.saved,
+        expense: tollRes.expense,
+        tollResult: tollRes,
+        message: tollRes.message,
+        isWarning: !tollRes.saved,
+      );
+    }
+
+    // 3. Otros gastos generales/operativos (Mantención, Seguro, Arriendo, Sueldo, Activos, Otros)
+    final String effectiveTipoDoc;
+    if (ExpenseModel.isSueldoCategory(cleanType)) {
+      effectiveTipoDoc = (preparedBase.tipoDocumento != null &&
+              ExpenseModel.tiposDocumentoValidos.contains(preparedBase.tipoDocumento) &&
+              preparedBase.tipoDocumento != ExpenseModel.docFacturaAfecta)
+          ? preparedBase.tipoDocumento!
+          : ExpenseModel.docSinDoc;
+    } else if (preparedBase.tipoDocumento != null &&
+        ExpenseModel.tiposDocumentoValidos.contains(preparedBase.tipoDocumento)) {
+      effectiveTipoDoc = preparedBase.tipoDocumento!;
+    } else {
+      effectiveTipoDoc = ExpenseModel.defaultTipoDocumentoForCategory(cleanType);
+    }
+    final effectiveIsExento = ExpenseModel.isExentoForTipoDocumento(effectiveTipoDoc);
+
+    final finalExpense = preparedBase.copyWith(
+      tipoDocumento: effectiveTipoDoc,
+      isExento: effectiveIsExento,
+    );
+
+    final docRef = _db.collection('gastos').doc(finalExpense.id);
+    final auditId = const Uuid().v4();
+    final auditRef = _db.collection('auditoria').doc(auditId);
+
+    await _db.runTransaction<void>((tx) async {
+      // TODAS las lecturas (tx.get) ANTES de cualquier escritura
+      final existingSnap = await tx.get(docRef);
+      if (existingSnap.exists) {
+        throw StateError('Este gasto ya fue registrado (${finalExpense.id}).');
+      }
+
+      tx.set(docRef, finalExpense.toMap());
+      tx.set(
+        auditRef,
+        _buildAuditPayload(
+          id: auditId,
+          idEmpresa: cleanEmpresa,
+          adminUid: cleanAdmin,
+          adminNombre: adminNombre,
+          accion: 'REGISTRO_GASTO_WEB',
+          coleccion: 'gastos',
+          documentoId: finalExpense.id,
+          detalles: {
+            'type': finalExpense.type,
+            'amount': finalExpense.amount,
+            'tipoDocumento': finalExpense.tipoDocumento,
+            'isExento': finalExpense.isExento,
+            'idChofer': finalExpense.idChofer,
+            if (finalExpense.vehicleId != null) 'vehicleId': finalExpense.vehicleId,
+            if (finalExpense.tripId != null) 'tripId': finalExpense.tripId,
+          },
+        ),
+      );
+    });
+
+    await _queueHistoricalRecalcIfNeeded(cleanEmpresa, finalExpense.date);
+
+    return WebExpenseSaveResult(
+      saved: true,
+      expense: finalExpense,
+      message: 'Gasto registrado exitosamente.',
     );
   }
 
@@ -1278,13 +1553,21 @@ class AdminRepository {
 
   /// Obtiene los viajes operativos realizados de un chofer en el rango calendario EXACTO
   /// `[start 00:00:00.000, end 23:59:59.999]` (sin desfase `±1 día` e inmune a DST — `CNT-015`, `CNT-018`).
-  /// Usa el índice compuesto `viajes (idEmpresa ASC, idChofer ASC, startDate DESC)`.
+  /// Incluye viajes en los que participó como relevo (`participantesUids`), deduplicados por `trip.id`,
+  /// reutilizando únicamente los índices desplegados:
+  /// - `viajes (idEmpresa ASC, idChofer ASC, startDate DESC)`
+  /// - `viajes (idEmpresa ASC, participantesUids CONTAINS, startDate DESC)`
   Future<List<TripModel>> getTripsForViatico(
     String idEmpresa,
     String idChofer,
     DateTime start,
     DateTime end,
   ) async {
+    final cleanEmpresa = idEmpresa.trim();
+    final cleanChofer = idChofer.trim();
+    if (cleanEmpresa.isEmpty || cleanChofer.isEmpty) {
+      return const [];
+    }
     final startDay = DateTime(start.year, start.month, start.day);
     final endDay = DateTime(end.year, end.month, end.day);
     if (endDay.isBefore(startDay)) {
@@ -1292,23 +1575,298 @@ class AdminRepository {
     }
     final rangeStart = DateTime(startDay.year, startDay.month, startDay.day, 0, 0, 0, 0);
     final rangeEndExclusive = DateTime(endDay.year, endDay.month, endDay.day + 1, 0, 0, 0, 0);
+    final startIso = rangeStart.toIso8601String();
+    final endIso = rangeEndExclusive.toIso8601String();
 
-    final snapshot = await _db
-        .collection('viajes')
-        .where('idEmpresa', isEqualTo: idEmpresa)
-        .where('idChofer', isEqualTo: idChofer)
-        .where('startDate', isGreaterThanOrEqualTo: rangeStart.toIso8601String())
-        .where('startDate', isLessThan: rangeEndExclusive.toIso8601String())
-        .orderBy('startDate', descending: true)
-        .get();
+    final results = await Future.wait([
+      _db
+          .collection('viajes')
+          .where('idEmpresa', isEqualTo: cleanEmpresa)
+          .where('idChofer', isEqualTo: cleanChofer)
+          .where('startDate', isGreaterThanOrEqualTo: startIso)
+          .where('startDate', isLessThan: endIso)
+          .orderBy('startDate', descending: true)
+          .get(),
+      _db
+          .collection('viajes')
+          .where('idEmpresa', isEqualTo: cleanEmpresa)
+          .where('participantesUids', arrayContains: cleanChofer)
+          .where('startDate', isGreaterThanOrEqualTo: startIso)
+          .where('startDate', isLessThan: endIso)
+          .orderBy('startDate', descending: true)
+          .get(),
+    ]);
 
-    final trips = snapshot.docs.map((doc) => TripModel.fromMap(doc.data(), doc.id)).toList();
+    final byId = <String, TripModel>{};
+    for (final snapshot in results) {
+      for (final doc in snapshot.docs) {
+        byId[doc.id] = TripModel.fromMap(doc.data(), doc.id);
+      }
+    }
 
-    return trips.where((t) {
+    final matched = byId.values.where((t) {
       return t.isRealizadoOperativo &&
           !t.startDate.isBefore(rangeStart) &&
           t.startDate.isBefore(rangeEndExclusive);
-    }).toList();
+    }).toList()
+      ..sort((a, b) => b.startDate.compareTo(a.startDate));
+    return matched;
+  }
+
+  /// Verifica si el rango calendario `[startDate, endDate]` (iteración `DateTime(y, m, d + 1)`, inmune a DST)
+  /// o alguno de los [candidateTripIds] se traslapa con un comprobante `'pagado'` o `'pendiente'` existente
+  /// del mismo conductor (`CNT-015`, `CNT-018`, `ARQ-008`).
+  static ViaticoModel? findOverlappingViatico({
+    required DateTime startDate,
+    required DateTime endDate,
+    required List<ViaticoModel> existingDriverViaticos,
+    Iterable<String> candidateTripIds = const [],
+  }) {
+    final candidateDays = ChileanHolidays.getCalendarDaysInclusive(startDate, endDate)
+        .map(ChileanHolidays.dateKey)
+        .toSet();
+    if (candidateDays.isEmpty) return null;
+    final candTrips = candidateTripIds
+        .map((e) => e.trim())
+        .where((e) => e.isNotEmpty)
+        .toSet();
+
+    for (final existing in existingDriverViaticos) {
+      if (!existing.isPagado && !existing.isPendiente) continue;
+      final existingDays = ChileanHolidays.getCalendarDaysInclusive(
+        existing.fechaInicio,
+        existing.fechaFin,
+      ).map(ChileanHolidays.dateKey);
+      if (existingDays.any(candidateDays.contains)) {
+        return existing;
+      }
+      if (candTrips.isNotEmpty && existing.tripIds != null && existing.tripIds!.isNotEmpty) {
+        if (existing.tripIds!.any((tid) => candTrips.contains(tid.trim()))) {
+          return existing;
+        }
+      }
+    }
+    return null;
+  }
+
+  /// Crea una rendición de viáticos 100% desde el panel Web (`ARQ-008` / `B07B`), soportando
+  /// tanto choferes pasivos (`SOLO WEB`) como choferes con APK (`APP MÓVIL`):
+  /// - Valida `idEmpresa`, conductor de la empresa y `endDate >= startDate`.
+  /// - Consulta viajes realizados (`isRealizadoOperativo`) en el rango exacto `[start 00:00, end 23:59:59.999]`.
+  /// - Calcula el monto sugerido vía `TmsBackbone.calculateTripsViaticos` (permite ajuste manual justificado > $0).
+  /// - Bloquea traslape de días o viajes contra comprobantes `'pagado'`/`'pendiente'` existentes del mismo chofer.
+  /// - Si `marcarPagado == true`, congela inmediatamente `montoTotal > 0`, `diasPagados`, `tripIds` y
+  ///   `fechaPago` (`Timestamp`), registrando auditoría atómica y `queueRecalculation` si aplica.
+  Future<ViaticoModel> createViatico({
+    required String idEmpresa,
+    required String idChofer,
+    required DateTime startDate,
+    required DateTime endDate,
+    required String adminUid,
+    String? adminNombre,
+    bool marcarPagado = false,
+    DateTime? fechaPago,
+    double? montoManualOverride,
+    String? motivoAjuste,
+    CompanyConfigModel? configOverride,
+    String? customDocId,
+  }) async {
+    final cleanEmpresa = idEmpresa.trim();
+    if (cleanEmpresa.isEmpty) {
+      throw ArgumentError('idEmpresa es obligatorio para registrar un viático.');
+    }
+    final cleanChofer = idChofer.trim();
+    if (cleanChofer.isEmpty) {
+      throw ArgumentError('Debe seleccionar un conductor válido.');
+    }
+    final cleanAdmin = adminUid.trim();
+    if (cleanAdmin.isEmpty) {
+      throw ArgumentError('adminUid es obligatorio para registrar un viático desde Web.');
+    }
+
+    final startDay = DateTime(startDate.year, startDate.month, startDate.day);
+    final endDay = DateTime(endDate.year, endDate.month, endDate.day);
+    if (endDay.isBefore(startDay)) {
+      throw ArgumentError('La fecha de término no puede ser anterior a la fecha de inicio.');
+    }
+
+    if (montoManualOverride != null &&
+        (!montoManualOverride.isFinite || montoManualOverride <= 0)) {
+      throw ArgumentError('El monto del viático debe ser mayor a \$0.');
+    }
+
+    // 1. Validar conductor y cargar configuración de empresa
+    final driverRef = _db.collection('usuarios').doc(cleanChofer);
+    final preDriverSnap = await driverRef.get();
+    if (!preDriverSnap.exists || preDriverSnap.data() == null) {
+      throw StateError('El conductor seleccionado ($cleanChofer) no existe.');
+    }
+    final driver = UserModel.fromMap(preDriverSnap.data()!, preDriverSnap.id);
+    if (driver.idEmpresa.trim() != cleanEmpresa) {
+      throw StateError('El conductor seleccionado no pertenece a la empresa activa.');
+    }
+    if (driver.rol != 'CHOFER') {
+      throw StateError('Solo se pueden emitir viáticos para cuentas con rol CHOFER.');
+    }
+
+    CompanyConfigModel effectiveConfig;
+    if (configOverride != null) {
+      effectiveConfig = configOverride;
+    } else {
+      final cfgSnap = await _db.collection('configuraciones_empresa').doc(cleanEmpresa).get();
+      effectiveConfig = (cfgSnap.exists && cfgSnap.data() != null)
+          ? CompanyConfigModel.fromMap(cfgSnap.data()!, cfgSnap.id)
+          : CompanyConfigModel(idEmpresa: cleanEmpresa);
+    }
+
+    // 2. Obtener viajes realizados en el rango exacto (sin ±1 día) y calcular viático único
+    final realizedTrips = await getTripsForViatico(cleanEmpresa, cleanChofer, startDay, endDay);
+    final calc = TmsBackbone.calculateTripsViaticos(
+      trips: realizedTrips,
+      driver: driver,
+      config: effectiveConfig,
+    );
+    final suggestedTotal = calc.total.round().toDouble();
+    final tripIds = realizedTrips.map((t) => t.id).toSet().toList()..sort();
+    final diasConViajes = realizedTrips
+        .map((t) => ChileanHolidays.dateKey(t.startDate))
+        .toSet()
+        .length;
+
+    final effectiveTotal = montoManualOverride != null
+        ? montoManualOverride.round().toDouble()
+        : suggestedTotal;
+    if (!effectiveTotal.isFinite || effectiveTotal <= 0) {
+      throw ArgumentError(
+        'El monto del viático debe ser mayor a \$0 (no se encontraron viajes operativos realizados con viático en el rango).',
+      );
+    }
+
+    final isManualOverride =
+        montoManualOverride != null && (effectiveTotal - suggestedTotal).abs() >= 1.0;
+    final cleanMotivo = motivoAjuste != null ? SecurityUtils.sanitizeText(motivoAjuste.trim()) : '';
+    if (isManualOverride && cleanMotivo.length < 5) {
+      throw ArgumentError(
+        'Al ajustar manualmente el monto del viático debes ingresar un motivo justificado (mínimo 5 caracteres).',
+      );
+    }
+
+    // 3. Bloquear traslape de fechas o viajes ya cubiertos (usa índice viaticos: idEmpresa, idChofer, creadoEn DESC)
+    final existingViaticosSnap = await _db
+        .collection('viaticos')
+        .where('idEmpresa', isEqualTo: cleanEmpresa)
+        .where('idChofer', isEqualTo: cleanChofer)
+        .orderBy('creadoEn', descending: true)
+        .limit(200)
+        .get();
+    final existingViaticos = existingViaticosSnap.docs
+        .map((d) => ViaticoModel.fromMap(d.data(), d.id))
+        .toList();
+
+    final overlap = findOverlappingViatico(
+      startDate: startDay,
+      endDate: endDay,
+      existingDriverViaticos: existingViaticos,
+      candidateTripIds: tripIds,
+    );
+    if (overlap != null) {
+      String fmt(DateTime d) =>
+          '${d.day.toString().padLeft(2, '0')}/${d.month.toString().padLeft(2, '0')}/${d.year}';
+      throw StateError(
+        'El rango o los viajes seleccionados se traslapan con un comprobante ${overlap.estado} '
+        'existente (${fmt(overlap.fechaInicio)} al ${fmt(overlap.fechaFin)}).',
+      );
+    }
+
+    // 4. Persistencia atómica estricta (todas las lecturas tx.get ANTES de cualquier tx.set)
+    final docId = (customDocId != null && customDocId.trim().isNotEmpty)
+        ? customDocId.trim()
+        : 'VIAT-WEB-${DateTime.now().millisecondsSinceEpoch}-${const Uuid().v4().substring(0, 6)}';
+    final viaticoRef = _db.collection('viaticos').doc(docId);
+    final auditId = const Uuid().v4();
+    final auditRef = _db.collection('auditoria').doc(auditId);
+
+    final now = DateTime.now();
+    final effectiveDias = diasConViajes > 0
+        ? diasConViajes
+        : ChileanHolidays.calendarDaysCountInclusive(startDay, endDay);
+    final effectiveEstado = marcarPagado ? 'pagado' : 'pendiente';
+    final effectiveFechaPago = marcarPagado ? (fechaPago ?? now) : null;
+
+    final createdModel = ViaticoModel(
+      id: docId,
+      idChofer: cleanChofer,
+      idEmpresa: cleanEmpresa,
+      fechaInicio: startDay,
+      fechaFin: endDay,
+      estado: effectiveEstado,
+      creadoEn: now,
+      montoTotal: effectiveTotal,
+      fechaPago: effectiveFechaPago,
+      diasPagados: effectiveDias,
+      tripIds: tripIds,
+      creadoDesdeWeb: true,
+      creadoPorAdminUid: cleanAdmin,
+    );
+
+    await _db.runTransaction<void>((tx) async {
+      // TODAS las lecturas (tx.get) ANTES de cualquier escritura
+      final driverSnap = await tx.get(driverRef);
+      final existingSnap = await tx.get(viaticoRef);
+
+      if (!driverSnap.exists || driverSnap.data() == null) {
+        throw StateError('El conductor seleccionado ($cleanChofer) ya no existe.');
+      }
+      if ((driverSnap.data()!['idEmpresa'] ?? '').toString().trim() != cleanEmpresa) {
+        throw StateError('El conductor seleccionado no pertenece a la empresa activa.');
+      }
+      if (existingSnap.exists) {
+        throw StateError('Esta rendición de viático ya fue registrada ($docId).');
+      }
+
+      final payload = createdModel.toMap();
+      if (marcarPagado) {
+        // Congelar fechaPago como Timestamp nativo (`CNT-015`, hallazgo B07A)
+        payload['fechaPago'] = fechaPago != null
+            ? Timestamp.fromDate(fechaPago)
+            : FieldValue.serverTimestamp();
+      }
+
+      // TODAS las escrituras DESPUÉS de todas las lecturas
+      tx.set(viaticoRef, payload);
+      tx.set(
+        auditRef,
+        _buildAuditPayload(
+          id: auditId,
+          idEmpresa: cleanEmpresa,
+          adminUid: cleanAdmin,
+          adminNombre: adminNombre,
+          accion: marcarPagado ? 'CREACION_Y_PAGO_VIATICO_WEB' : 'CREACION_VIATICO_WEB',
+          coleccion: 'viaticos',
+          documentoId: docId,
+          detalles: {
+            'idChofer': cleanChofer,
+            'modoOperacionChofer': driver.modoOperacion,
+            'fechaInicio': ChileanHolidays.dateKey(startDay),
+            'fechaFin': ChileanHolidays.dateKey(endDay),
+            'estado': effectiveEstado,
+            'montoSugerido': suggestedTotal,
+            'montoTotal': effectiveTotal,
+            'diasPagados': effectiveDias,
+            'tripsCount': tripIds.length,
+            if (isManualOverride) 'motivoAjuste': cleanMotivo,
+          },
+        ),
+      );
+    });
+
+    await _queueHistoricalRecalcForDateSpan(
+      cleanEmpresa,
+      startDay,
+      effectiveFechaPago ?? endDay,
+    );
+
+    return createdModel;
   }
 
   // ─── LIQUIDACIONES (Facturación y Pagos) ───────────────────────────────────

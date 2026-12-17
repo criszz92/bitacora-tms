@@ -13,10 +13,12 @@ class ViaticoModel {
   final double? montoTotal;
   final DateTime? fechaPago;
 
-  /// Campos aditivos de congelamiento inmutable al pagar (`CNT-015`).
-  /// Total máx. de claves en Firestore: 10 / 15 (margen 5 en `firestore.rules`).
+  /// Campos aditivos de congelamiento inmutable al pagar (`CNT-015`) y trazabilidad Web (`ARQ-008` / `B07B`).
+  /// Total máx. de claves en Firestore: 10 (APK) / 12 (Web) sobre tope 20 (margen 8 en `firestore.rules`).
   final int? diasPagados;
   final List<String>? tripIds;
+  final bool creadoDesdeWeb;
+  final String? creadoPorAdminUid;
 
   ViaticoModel({
     required this.id,
@@ -30,7 +32,11 @@ class ViaticoModel {
     this.fechaPago,
     this.diasPagados,
     this.tripIds,
-  });
+    this.creadoDesdeWeb = false,
+    String? creadoPorAdminUid,
+  }) : creadoPorAdminUid = (creadoPorAdminUid != null && creadoPorAdminUid.trim().isNotEmpty)
+            ? creadoPorAdminUid.trim()
+            : null;
 
   bool get isPendiente => estado == 'pendiente';
   bool get isPagado => estado == 'pagado';
@@ -63,11 +69,15 @@ class ViaticoModel {
       if (fechaPago != null) 'fechaPago': fechaPago!.toIso8601String(),
       if (diasPagados != null) 'diasPagados': diasPagados,
       if (tripIds != null) 'tripIds': tripIds,
+      if (creadoDesdeWeb) 'creadoDesdeWeb': true,
+      if (creadoPorAdminUid != null && creadoPorAdminUid!.trim().isNotEmpty)
+        'creadoPorAdminUid': creadoPorAdminUid!.trim(),
     };
   }
 
   factory ViaticoModel.fromMap(Map<String, dynamic> map, String documentId) {
     final rawTripIds = map['tripIds'];
+    final rawAdminUid = map['creadoPorAdminUid'] as String?;
     return ViaticoModel(
       id: documentId,
       idChofer: map['idChofer'] ?? '',
@@ -80,6 +90,41 @@ class ViaticoModel {
       fechaPago: TmsBackbone.parseNullableDate(map['fechaPago']),
       diasPagados: (map['diasPagados'] as num?)?.toInt(),
       tripIds: rawTripIds is List ? rawTripIds.map((e) => e.toString()).toList() : null,
+      creadoDesdeWeb: map['creadoDesdeWeb'] == true,
+      creadoPorAdminUid:
+          (rawAdminUid != null && rawAdminUid.trim().isNotEmpty) ? rawAdminUid.trim() : null,
+    );
+  }
+
+  ViaticoModel copyWith({
+    String? id,
+    String? idChofer,
+    String? idEmpresa,
+    DateTime? fechaInicio,
+    DateTime? fechaFin,
+    String? estado,
+    DateTime? creadoEn,
+    double? montoTotal,
+    DateTime? fechaPago,
+    int? diasPagados,
+    List<String>? tripIds,
+    bool? creadoDesdeWeb,
+    String? creadoPorAdminUid,
+  }) {
+    return ViaticoModel(
+      id: id ?? this.id,
+      idChofer: idChofer ?? this.idChofer,
+      idEmpresa: idEmpresa ?? this.idEmpresa,
+      fechaInicio: fechaInicio ?? this.fechaInicio,
+      fechaFin: fechaFin ?? this.fechaFin,
+      estado: estado ?? this.estado,
+      creadoEn: creadoEn ?? this.creadoEn,
+      montoTotal: montoTotal ?? this.montoTotal,
+      fechaPago: fechaPago ?? this.fechaPago,
+      diasPagados: diasPagados ?? this.diasPagados,
+      tripIds: tripIds ?? this.tripIds,
+      creadoDesdeWeb: creadoDesdeWeb ?? this.creadoDesdeWeb,
+      creadoPorAdminUid: creadoPorAdminUid ?? this.creadoPorAdminUid,
     );
   }
 }

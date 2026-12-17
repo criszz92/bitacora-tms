@@ -866,13 +866,17 @@ class TripRepository {
   Future<List<ExpenseModel>> getPartialFuelExpensesSince({
     required String vehicleId,
     String? driverUid,
+    String? idEmpresaOverride,
     String? vehiclePlate,
     DateTime? sinceDate,
     String destinoCombustible = 'CAMION',
     int limit = 30,
   }) async {
+    final effectiveEmpresa = (idEmpresaOverride != null && idEmpresaOverride.trim().isNotEmpty)
+        ? idEmpresaOverride.trim()
+        : currentEmpresaId;
     final effectiveDriverUid = (driverUid ?? currentChoferId).trim();
-    if (currentEmpresaId.isEmpty || effectiveDriverUid.isEmpty) return const [];
+    if (effectiveEmpresa.isEmpty || effectiveDriverUid.isEmpty) return const [];
     final effectiveSince =
         sinceDate ?? DateTime.now().subtract(const Duration(days: 60));
     final sinceIso = effectiveSince.toIso8601String();
@@ -881,7 +885,7 @@ class TripRepository {
 
     final snapshot = await _firestore
         .collection('gastos')
-        .where('idEmpresa', isEqualTo: currentEmpresaId)
+        .where('idEmpresa', isEqualTo: effectiveEmpresa)
         .where('idChofer', isEqualTo: effectiveDriverUid)
         .where('date', isGreaterThan: sinceIso)
         .orderBy('date', descending: true)
@@ -920,6 +924,9 @@ class TripRepository {
   Future<FuelFillRecordResult> recordFuelExpense({
     required ExpenseModel expense,
     required VehicleModel targetVehicle,
+    bool isAdminOverride = false,
+    String? adminUid,
+    String? adminNombre,
   }) async {
     if (!expense.amount.isFinite || expense.amount <= 0) {
       throw ArgumentError('El monto del gasto debe ser mayor a 0.');
@@ -932,7 +939,15 @@ class TripRepository {
       throw ArgumentError('Los litros cargados ($litros L) superan el tope máximo permitido (2.000 L).');
     }
 
-    final isAux = (expense.destinoCombustible ?? 'CAMION').trim().toUpperCase() == 'AUXILIAR';
+    final rawDestino = (expense.destinoCombustible ?? '').trim().toUpperCase();
+    final isAux = rawDestino == 'AUXILIAR' ||
+        (rawDestino.isEmpty && targetVehicle.isSemirremolque);
+    if (targetVehicle.isSemirremolque && !isAux) {
+      throw ArgumentError(
+        'Un semirremolque (${targetVehicle.patente}) solo admite cargas de combustible en Estanque Auxiliar / Genset.',
+      );
+    }
+
     final tankCapRaw = isAux
         ? (targetVehicle.capacidadEstanqueAuxiliar ?? 200.0)
         : targetVehicle.capacidadEstanqueLitros;
@@ -946,7 +961,34 @@ class TripRepository {
     }
 
     final effectiveEmpresa =
-        expense.idEmpresa.isNotEmpty ? expense.idEmpresa : currentEmpresaId;
+        expense.idEmpresa.trim().isNotEmpty ? expense.idEmpresa.trim() : currentEmpresaId;
+    if (effectiveEmpresa.isEmpty) {
+      throw ArgumentError('idEmpresa es obligatorio para registrar una carga de combustible.');
+    }
+
+    final effectiveAdminUid = (adminUid != null && adminUid.trim().isNotEmpty)
+        ? adminUid.trim()
+        : (expense.creadoPorAdminUid ?? currentChoferId);
+
+    final effectiveTipoDoc = (expense.tipoDocumento != null &&
+            ExpenseModel.tiposDocumentoValidos.contains(expense.tipoDocumento))
+        ? expense.tipoDocumento!
+        : (expense.isExento ? ExpenseModel.docFacturaExenta : ExpenseModel.docFacturaAfecta);
+    final effectiveIsExento = ExpenseModel.isExentoForTipoDocumento(effectiveTipoDoc);
+
+    final String effectiveRegimen;
+    if (isAux) {
+      effectiveRegimen = ExpenseModel.regimenAuxiliarGenset;
+    } else if (expense.regimenCombustible != null &&
+        ExpenseModel.regimenesCombustibleValidos.contains(expense.regimenCombustible) &&
+        expense.regimenCombustible != ExpenseModel.regimenAuxiliarGenset) {
+      effectiveRegimen = expense.regimenCombustible!;
+    } else {
+      effectiveRegimen = ExpenseModel.isLightVehicleForIepd(targetVehicle)
+          ? ExpenseModel.regimenVehiculoLiviano
+          : ExpenseModel.regimenCamion;
+    }
+
     final vehicleRef = await _resolveVehicleRef(
       targetVehicle.id.isNotEmpty ? targetVehicle.id : targetVehicle.patente,
       effectiveEmpresa,
@@ -959,10 +1001,13 @@ class TripRepository {
         final sinceDate = isAux
             ? targetVehicle.ultimoLlenadoFechaAuxiliar
             : targetVehicle.ultimoLlenadoFecha;
-        if (sinceDate != null) {
+        final lookupDriverUid =
+            expense.idChofer.trim().isNotEmpty ? expense.idChofer.trim() : (isAdminOverride ? '' : currentChoferId);
+        if (sinceDate != null && lookupDriverUid.isNotEmpty) {
           final ownPartials = await getPartialFuelExpensesSince(
             vehicleId: targetVehicle.id,
-            driverUid: expense.idChofer.isNotEmpty ? expense.idChofer : currentChoferId,
+            idEmpresaOverride: effectiveEmpresa,
+            driverUid: lookupDriverUid,
             vehiclePlate: targetVehicle.patente,
             sinceDate: sinceDate,
             destinoCombustible: isAux ? 'AUXILIAR' : 'CAMION',
@@ -977,7 +1022,12 @@ class TripRepository {
       } catch (_) {}
     }
 
-    final expenseRef = _firestore.collection('gastos').doc(expense.id);
+    final effectiveExpenseId = expense.id.trim().isNotEmpty
+        ? expense.id.trim()
+        : 'EXP-${DateTime.now().millisecondsSinceEpoch}-${const Uuid().v4().substring(0, 6)}';
+    final expenseRef = _firestore.collection('gastos').doc(effectiveExpenseId);
+    final auditId = const Uuid().v4();
+    final auditRef = _firestore.collection('auditoria').doc(auditId);
 
     late ExpenseModel persistedExpense;
     double? calcRendimiento;
@@ -988,8 +1038,14 @@ class TripRepository {
     String? warningMsg;
 
     await _firestore.runTransaction<void>((tx) async {
-      // TODAS las lecturas antes de cualquier escritura
+      // TODAS las lecturas (tx.get) ANTES de cualquier escritura
+      final existingExpSnap = await tx.get(expenseRef);
       final vehSnap = vehicleRef != null ? await tx.get(vehicleRef) : null;
+
+      if (existingExpSnap.exists) {
+        throw StateError('Esta carga de combustible ya fue registrada ($effectiveExpenseId).');
+      }
+
       final liveVeh = (vehSnap != null && vehSnap.exists && vehSnap.data() != null)
           ? VehicleModel.fromMap(vehSnap.data()!, vehSnap.id)
           : targetVehicle;
@@ -1128,18 +1184,61 @@ class TripRepository {
       }
 
       persistedExpense = expense.copyWith(
+        id: effectiveExpenseId,
+        idEmpresa: effectiveEmpresa,
+        type: 'Combustible',
+        vehicleId: (expense.vehicleId != null && expense.vehicleId!.trim().isNotEmpty)
+            ? expense.vehicleId!.trim()
+            : liveVeh.id,
         destinoCombustible: isAux ? 'AUXILIAR' : 'CAMION',
+        tipoDocumento: effectiveTipoDoc,
+        isExento: effectiveIsExento,
+        regimenCombustible: effectiveRegimen,
         kmRecorridosTramo: calcDelta ?? expense.kmRecorridosTramo,
         rendimientoTramo: calcRendimiento ?? expense.rendimientoTramo,
         litrosCargasIntermedias: appliedPartials > 0 ? appliedPartials : expense.litrosCargasIntermedias,
         variacionComputadorPct: calcCompDiffPct ?? expense.variacionComputadorPct,
+        creadoDesdeWeb: isAdminOverride ? true : expense.creadoDesdeWeb,
+        creadoPorAdminUid: isAdminOverride ? effectiveAdminUid : expense.creadoPorAdminUid,
       );
 
+      // TODAS las escrituras DESPUÉS de todas las lecturas
       tx.set(expenseRef, persistedExpense.toMap());
 
       if (vehicleRef != null && (vehSnap?.exists ?? false) && vehiclePatch.isNotEmpty) {
         tx.update(vehicleRef, vehiclePatch);
         vehUpdated = true;
+      }
+
+      if (isAdminOverride) {
+        final log = AuditLogModel(
+          id: auditId,
+          idUsuario: effectiveAdminUid.isNotEmpty ? effectiveAdminUid : 'admin',
+          nombreUsuario: (adminNombre != null && adminNombre.trim().isNotEmpty)
+              ? adminNombre.trim()
+              : (currentUser?.nombre ?? 'Administrador'),
+          idEmpresa: effectiveEmpresa,
+          accion: 'REGISTRO_COMBUSTIBLE_WEB',
+          coleccion: 'gastos',
+          documentoId: effectiveExpenseId,
+          detalles: {
+            'vehicleId': liveVeh.id,
+            'patente': liveVeh.patente,
+            'idChofer': persistedExpense.idChofer,
+            'destinoCombustible': persistedExpense.destinoCombustible,
+            'regimenCombustible': persistedExpense.regimenCombustible,
+            'tipoDocumento': persistedExpense.tipoDocumento,
+            'litros': litros,
+            'amount': persistedExpense.amount,
+            'isFullTank': persistedExpense.isFullTank,
+            'rendimientoTramo': ?calcRendimiento,
+            'tripId': ?persistedExpense.tripId,
+          },
+          fecha: DateTime.now(),
+        );
+        final auditPayload = log.toMap();
+        auditPayload['fecha'] = FieldValue.serverTimestamp();
+        tx.set(auditRef, auditPayload);
       }
     });
 
@@ -1282,22 +1381,89 @@ class TripRepository {
     return null;
   }
 
+  /// Consulta peajes de la empresa en la ventana de un viaje (solo para flujo Admin Web),
+  /// reutilizando el índice compuesto ya desplegado `gastos (idEmpresa ASC, date ASC)` (0 índices nuevos).
+  Future<List<ExpenseModel>> _getCompanyTollsForTripWindow({
+    required String idEmpresa,
+    required DateTime anchorDate,
+    DateTime? secondaryDate,
+    String? tripId,
+    String? idJornada,
+    int limit = 200,
+  }) async {
+    if (idEmpresa.isEmpty) return const [];
+    final earliest = (secondaryDate != null && secondaryDate.isBefore(anchorDate))
+        ? secondaryDate
+        : anchorDate;
+    final latest = (secondaryDate != null && secondaryDate.isAfter(anchorDate))
+        ? secondaryDate
+        : anchorDate;
+    final lowerIso = earliest.subtract(const Duration(days: 2)).toIso8601String();
+    final upperIso = latest.add(const Duration(days: 3)).toIso8601String();
+
+    final snap = await _firestore
+        .collection('gastos')
+        .where('idEmpresa', isEqualTo: idEmpresa)
+        .where('date', isGreaterThanOrEqualTo: lowerIso)
+        .where('date', isLessThanOrEqualTo: upperIso)
+        .limit(limit)
+        .get();
+
+    final cleanTripId = tripId?.trim() ?? '';
+    final cleanJornada = idJornada?.trim() ?? '';
+
+    return snap.docs
+        .map((d) => ExpenseModel.fromMap(d.data(), d.id))
+        .where((e) {
+          if (e.type.trim().toLowerCase() != 'peaje') return false;
+          if (cleanTripId.isNotEmpty) {
+            if (e.tripId == cleanTripId) return true;
+            if ((e.tripId == null || e.tripId!.trim().isEmpty) &&
+                cleanJornada.isNotEmpty &&
+                e.idJornada == cleanJornada &&
+                !e.date.isBefore(earliest.subtract(const Duration(minutes: 15)))) {
+              return true;
+            }
+            return false;
+          }
+          if (cleanJornada.isNotEmpty) {
+            return e.idJornada == cleanJornada;
+          }
+          return true;
+        })
+        .toList();
+  }
+
   /// Guarda un gasto de peaje verificando previamente que no exista un duplicado en el viaje/jornada (`CNT-036`),
   /// preservando estrictamente `isExento: true`, `tipoDocumento: 'COMPROBANTE_PEAJE'` y `amount > 0`.
+  /// En modo Admin Web (`isAdminOverride: true`) verifica duplicados a nivel empresa en la ventana del viaje,
+  /// registra `creadoDesdeWeb: true` + `creadoPorAdminUid` + `auditoria` atómica con `FieldValue.serverTimestamp()`.
   Future<TollSaveResult> addTollExpenseIfNotDuplicate({
     required ExpenseModel expense,
     String? sentido,
     bool isGpsPass = false,
     DateTime? tripStartDate,
+    bool isAdminOverride = false,
+    String? adminUid,
+    String? adminNombre,
   }) async {
     if (!expense.amount.isFinite || expense.amount <= 0) {
       throw ArgumentError('El monto del peaje debe ser mayor a 0.');
     }
 
     final effectiveEmpresa =
-        expense.idEmpresa.isNotEmpty ? expense.idEmpresa : currentEmpresaId;
+        expense.idEmpresa.trim().isNotEmpty ? expense.idEmpresa.trim() : currentEmpresaId;
+    if (effectiveEmpresa.isEmpty) {
+      throw ArgumentError('idEmpresa es obligatorio para registrar un peaje.');
+    }
     final effectiveChofer =
-        expense.idChofer.isNotEmpty ? expense.idChofer : currentChoferId;
+        expense.idChofer.trim().isNotEmpty ? expense.idChofer.trim() : (isAdminOverride ? '' : currentChoferId);
+    final effectiveAdminUid = (adminUid != null && adminUid.trim().isNotEmpty)
+        ? adminUid.trim()
+        : (expense.creadoPorAdminUid ?? currentChoferId);
+    final effectiveId = expense.id.trim().isNotEmpty
+        ? expense.id.trim()
+        : 'EXP-PEAJE-${DateTime.now().millisecondsSinceEpoch}-${const Uuid().v4().substring(0, 6)}';
 
     final fingerprint = (expense.peajeFingerprint != null && expense.peajeFingerprint!.trim().isNotEmpty)
         ? expense.peajeFingerprint!.trim()
@@ -1312,19 +1478,32 @@ class TripRepository {
           );
 
     final normalizedToll = expense.copyWith(
+      id: effectiveId,
+      idEmpresa: effectiveEmpresa,
+      idChofer: effectiveChofer,
       type: 'Peaje',
       isExento: true,
       tipoDocumento: ExpenseModel.docComprobantePeaje,
       peajeFingerprint: fingerprint,
+      creadoDesdeWeb: isAdminOverride ? true : expense.creadoDesdeWeb,
+      creadoPorAdminUid: isAdminOverride ? effectiveAdminUid : expense.creadoPorAdminUid,
     );
 
-    final existingTolls = await getDriverTollsForTrip(
-      idEmpresa: effectiveEmpresa,
-      idChofer: effectiveChofer,
-      since: tripStartDate ?? expense.date,
-      tripId: normalizedToll.tripId,
-      idJornada: normalizedToll.idJornada,
-    );
+    final existingTolls = isAdminOverride
+        ? await _getCompanyTollsForTripWindow(
+            idEmpresa: effectiveEmpresa,
+            anchorDate: tripStartDate ?? normalizedToll.date,
+            secondaryDate: normalizedToll.date,
+            tripId: normalizedToll.tripId,
+            idJornada: normalizedToll.idJornada,
+          )
+        : await getDriverTollsForTrip(
+            idEmpresa: effectiveEmpresa,
+            idChofer: effectiveChofer,
+            since: tripStartDate ?? normalizedToll.date,
+            tripId: normalizedToll.tripId,
+            idJornada: normalizedToll.idJornada,
+          );
 
     final duplicate = findDuplicateToll(
       candidate: normalizedToll,
@@ -1341,7 +1520,53 @@ class TripRepository {
       );
     }
 
-    await addExpense(normalizedToll);
+    if (!isAdminOverride) {
+      await addExpense(normalizedToll);
+    } else {
+      final tollRef = _firestore.collection('gastos').doc(normalizedToll.id);
+      final auditId = const Uuid().v4();
+      final auditRef = _firestore.collection('auditoria').doc(auditId);
+
+      await _firestore.runTransaction<void>((tx) async {
+        // TODAS las lecturas (tx.get) ANTES de cualquier escritura
+        final existingSnap = await tx.get(tollRef);
+        if (existingSnap.exists) {
+          throw StateError('Este gasto de peaje ya fue registrado (${normalizedToll.id}).');
+        }
+
+        tx.set(tollRef, normalizedToll.toMap());
+        final log = AuditLogModel(
+          id: auditId,
+          idUsuario: effectiveAdminUid.isNotEmpty ? effectiveAdminUid : 'admin',
+          nombreUsuario: (adminNombre != null && adminNombre.trim().isNotEmpty)
+              ? adminNombre.trim()
+              : (currentUser?.nombre ?? 'Administrador'),
+          idEmpresa: effectiveEmpresa,
+          accion: 'REGISTRO_PEAJE_WEB',
+          coleccion: 'gastos',
+          documentoId: normalizedToll.id,
+          detalles: {
+            'amount': normalizedToll.amount,
+            'idChofer': normalizedToll.idChofer,
+            'vehicleId': normalizedToll.vehicleId,
+            'tripId': normalizedToll.tripId,
+            'peajeFingerprint': normalizedToll.peajeFingerprint,
+            'tipoDocumento': ExpenseModel.docComprobantePeaje,
+            'isExento': true,
+          },
+          fecha: DateTime.now(),
+        );
+        final auditPayload = log.toMap();
+        auditPayload['fecha'] = FieldValue.serverTimestamp();
+        tx.set(auditRef, auditPayload);
+      });
+
+      await _queueHistoricalRecalcIfNeeded(
+        normalizedToll.idEmpresa,
+        normalizedToll.date,
+      );
+    }
+
     return TollSaveResult(
       saved: true,
       expense: normalizedToll,
@@ -1489,11 +1714,7 @@ class TripRepository {
 
   Future<void> _queueHistoricalRecalcIfNeeded(String idEmpresa, DateTime recordDate) async {
     if (idEmpresa.isEmpty) return;
-    final now = DateTime.now();
-    final startOfCurrentMonth = DateTime(now.year, now.month, 1);
-    if (recordDate.isBefore(startOfCurrentMonth)) {
-      await _cierreService.queueRecalculation(idEmpresa, recordDate);
-    }
+    await _cierreService.queueRecalculation(idEmpresa, recordDate);
   }
 
   Future<DocumentReference<Map<String, dynamic>>?> _resolveVehicleRef(
