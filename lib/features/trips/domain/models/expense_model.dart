@@ -73,6 +73,8 @@ class ExpenseModel {
   final String? regimenCombustible; // 'CAMION_PBV_GE_3860' | 'AUXILIAR_GENSET' | 'VEHICULO_LIVIANO_LT_3860'
   final double? iepdFactura;        // IEPD exacto impreso en factura electrónica (prioridad sobre estimación UTM)
   final String? peajeFingerprint;   // Clave determinística normalizada para deduplicación de peajes (`CNT-036`)
+  final bool creadoDesdeWeb;        // True si fue registrado desde el panel Web Admin (`ARQ-009` / `B07B`)
+  final String? creadoPorAdminUid;  // UID del administrador que creó el gasto desde Web
 
   ExpenseModel({
     required this.id,
@@ -102,7 +104,11 @@ class ExpenseModel {
     this.regimenCombustible,
     this.iepdFactura,
     this.peajeFingerprint,
-  });
+    this.creadoDesdeWeb = false,
+    String? creadoPorAdminUid,
+  }) : creadoPorAdminUid = (creadoPorAdminUid != null && creadoPorAdminUid.trim().isNotEmpty)
+            ? creadoPorAdminUid.trim()
+            : null;
 
   /// Normaliza el nombre o descripción de una plaza de peaje para deduplicación robusta (`CNT-036`).
   /// Remueve acentos, puntuación y palabras genéricas (`peaje`, `plaza`, `troncal`, `lateral`, `tag`).
@@ -302,6 +308,9 @@ class ExpenseModel {
       if (iepdFactura != null) 'iepdFactura': iepdFactura,
       if (peajeFingerprint != null && peajeFingerprint!.trim().isNotEmpty)
         'peajeFingerprint': peajeFingerprint!.trim(),
+      if (creadoDesdeWeb) 'creadoDesdeWeb': true,
+      if (creadoPorAdminUid != null && creadoPorAdminUid!.trim().isNotEmpty)
+        'creadoPorAdminUid': creadoPorAdminUid!.trim(),
     };
   }
 
@@ -357,6 +366,10 @@ class ExpenseModel {
       peajeFingerprint: (map['peajeFingerprint'] as String?)?.trim().isNotEmpty == true
           ? (map['peajeFingerprint'] as String).trim()
           : null,
+      creadoDesdeWeb: map['creadoDesdeWeb'] == true,
+      creadoPorAdminUid: (map['creadoPorAdminUid'] as String?)?.trim().isNotEmpty == true
+          ? (map['creadoPorAdminUid'] as String).trim()
+          : null,
     );
   }
 
@@ -392,6 +405,8 @@ class ExpenseModel {
     bool clearIepdFactura = false,
     String? peajeFingerprint,
     bool clearPeajeFingerprint = false,
+    bool? creadoDesdeWeb,
+    String? creadoPorAdminUid,
     bool clearVehicleId = false,
     bool clearTripId = false,
   }) {
@@ -425,6 +440,8 @@ class ExpenseModel {
           : (regimenCombustible ?? this.regimenCombustible),
       iepdFactura: clearIepdFactura ? null : (iepdFactura ?? this.iepdFactura),
       peajeFingerprint: clearPeajeFingerprint ? null : (peajeFingerprint ?? this.peajeFingerprint),
+      creadoDesdeWeb: creadoDesdeWeb ?? this.creadoDesdeWeb,
+      creadoPorAdminUid: creadoPorAdminUid ?? this.creadoPorAdminUid,
     );
   }
 }

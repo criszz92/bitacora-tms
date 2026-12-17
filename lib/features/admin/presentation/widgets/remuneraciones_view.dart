@@ -5,6 +5,8 @@ import '../providers/admin_provider.dart';
 import '../../domain/models/company_config_model.dart';
 import '../../../auth/domain/models/company_model.dart';
 import '../../../auth/domain/models/user_model.dart';
+import '../../../trips/domain/models/trip_model.dart';
+import '../../../trips/domain/models/viatico_model.dart';
 import '../../../../core/utils/chilean_financial_calculator.dart';
 import '../../../../core/utils/number_utils.dart';
 import '../../../../core/utils/pdf_generator.dart';
@@ -14,6 +16,50 @@ import 'admin_responsive_header.dart';
 
 class RemuneracionesView extends ConsumerStatefulWidget {
   const RemuneracionesView({super.key});
+
+  /// Calcula para Pre-Liquidación (`CNT-015` / `B07B`) los viáticos efectivamente pagados en [currentMonth]
+  /// (incluyendo comprobantes creados y pagados 100% Web) y el saldo informativo pendiente por cobrar,
+  /// descontando todos los viajes/días ya cubiertos por comprobantes `'pagado'`.
+  static ({
+    double totalViaticosPagados,
+    double saldoViaticosPendiente,
+    List<TripModel> uncoveredTrips,
+  }) computeDriverViaticosForMonth({
+    required UserModel driver,
+    required DateTime currentMonth,
+    required List<TripModel> monthlyTrips,
+    required List<ViaticoModel> allViaticos,
+    required CompanyConfigModel config,
+  }) {
+    final allPaidViaticosDriver = allViaticos
+        .where((v) => v.idChofer == driver.uid && v.isPagado)
+        .toList();
+    final paidInMonth = allPaidViaticosDriver.where((v) {
+      final dateToCompare = v.fechaPago ?? v.creadoEn;
+      return dateToCompare.month == currentMonth.month &&
+          dateToCompare.year == currentMonth.year;
+    }).toList();
+    final totalViaticosPagados =
+        paidInMonth.fold<double>(0.0, (sum, v) => sum + (v.montoTotal ?? 0.0));
+
+    final uncoveredTrips = monthlyTrips.where((t) {
+      if (!t.isRealizadoOperativo) return false;
+      if (t.idChofer != driver.uid) return false;
+      return !allPaidViaticosDriver.any((v) => v.coversTrip(t.id, t.startDate));
+    }).toList();
+
+    final saldoViaticosPendiente = TmsBackbone.calculateTripsViaticos(
+      trips: uncoveredTrips,
+      driver: driver,
+      config: config,
+    ).total;
+
+    return (
+      totalViaticosPagados: totalViaticosPagados,
+      saldoViaticosPendiente: saldoViaticosPendiente,
+      uncoveredTrips: uncoveredTrips,
+    );
+  }
 
   @override
   ConsumerState<RemuneracionesView> createState() => _RemuneracionesViewState();
@@ -103,36 +149,21 @@ class _RemuneracionesViewState extends ConsumerState<RemuneracionesView> {
                   itemBuilder: (ctx, i) {
                     final driver = drivers[i];
 
-                    // CNT-015: viáticos efectivamente PAGADOS dentro del mes (base caja, monto congelado)
-                    final allPaidViaticosDriver = viaticos
-                        .where((v) => v.idChofer == driver.uid && v.isPagado)
-                        .toList();
-                    final paidInMonth = allPaidViaticosDriver.where((v) {
-                      final dateToCompare = v.fechaPago ?? v.creadoEn;
-                      return dateToCompare.month == currentMonth.month &&
-                          dateToCompare.year == currentMonth.year;
-                    }).toList();
-                    final totalViaticosPagados =
-                        paidInMonth.fold<double>(0.0, (sum, v) => sum + (v.montoTotal ?? 0.0));
-
-                    // Saldo informativo de viáticos pendientes por cobrar en próximo ciclo (NO suma ni resta al líquido)
-                    final uncoveredTrips = trips.where((t) {
-                      if (!t.isRealizadoOperativo) return false;
-                      if (t.idChofer != driver.uid) return false;
-                      return !allPaidViaticosDriver.any((v) => v.coversTrip(t.id, t.startDate));
-                    }).toList();
-                    final saldoViaticosPendiente = TmsBackbone.calculateTripsViaticos(
-                      trips: uncoveredTrips,
+                    // CNT-015 / B07B: viáticos pagados (APK o 100% Web) y saldo pendiente descontando cubiertos
+                    final viaticoSummary = RemuneracionesView.computeDriverViaticosForMonth(
                       driver: driver,
+                      currentMonth: currentMonth,
+                      monthlyTrips: trips,
+                      allViaticos: viaticos,
                       config: config,
-                    ).total;
+                    );
 
                     final payslip = ChileanFinancialCalculator.calculateDriverPayslip(
                       driver: driver,
                       config: config,
                       monthlyTrips: trips,
-                      viaticosYaPagados: totalViaticosPagados,
-                      viaticosPendientes: saldoViaticosPendiente,
+                      viaticosYaPagados: viaticoSummary.totalViaticosPagados,
+                      viaticosPendientes: viaticoSummary.saldoViaticosPendiente,
                       periodDate: currentMonth,
                     );
 
@@ -244,6 +275,22 @@ class _RemuneracionesViewState extends ConsumerState<RemuneracionesView> {
                       spacing: 6,
                       runSpacing: 4,
                       children: [
+                        if (driver.isChoferPasivo)
+                          Container(
+                            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                            decoration: BoxDecoration(
+                              color: const Color(0xFF8B5CF6).withValues(alpha: 0.16),
+                              borderRadius: BorderRadius.circular(4),
+                            ),
+                            child: const Text(
+                              'SOLO WEB',
+                              style: TextStyle(
+                                color: Color(0xFF8B5CF6),
+                                fontSize: 10,
+                                fontWeight: FontWeight.bold,
+                              ),
+                            ),
+                          ),
                         if (driver.empresaAsumeLeyes == true)
                           Container(
                             padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),

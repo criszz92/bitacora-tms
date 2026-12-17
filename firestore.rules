@@ -505,12 +505,20 @@ service cloud.firestore {
           request.resource.data.litros == null ||
           (request.resource.data.litros is number && request.resource.data.litros > 0 && request.resource.data.litros <= 2000)
         ) &&
-        (isCompanyAdmin() || request.resource.data.get('idChofer', '') == request.auth.uid) &&
+        (
+          isCompanyAdmin() ||
+          (
+            request.resource.data.get('idChofer', '') == request.auth.uid &&
+            (!('creadoDesdeWeb' in request.resource.data) || request.resource.data.creadoDesdeWeb == false) &&
+            (!('creadoPorAdminUid' in request.resource.data) || request.resource.data.creadoPorAdminUid == null)
+          )
+        ) &&
         validString(request.resource.data, 'type', 100) &&
         validOptionalString(request.resource.data, 'description', 500) &&
         validOptionalString(request.resource.data, 'status', 40) &&
         validOptionalString(request.resource.data, 'vehicleId', 80) &&
-        validOptionalString(request.resource.data, 'peajeFingerprint', 160);
+        validOptionalString(request.resource.data, 'peajeFingerprint', 160) &&
+        validOptionalString(request.resource.data, 'creadoPorAdminUid', 128);
 
       allow update: if isCompanyAdmin() &&
         isEmpresaImmutable() &&
@@ -525,7 +533,8 @@ service cloud.firestore {
           (request.resource.data.litros is number && request.resource.data.litros > 0 && request.resource.data.litros <= 2000)
         ) &&
         validOptionalString(request.resource.data, 'description', 500) &&
-        validOptionalString(request.resource.data, 'peajeFingerprint', 160);
+        validOptionalString(request.resource.data, 'peajeFingerprint', 160) &&
+        validOptionalString(request.resource.data, 'creadoPorAdminUid', 128);
 
       allow delete: if isCompanyAdmin() && isSameEmpresa();
     }
@@ -557,19 +566,23 @@ service cloud.firestore {
 
       allow create: if isActiveUser() &&
         isCreatingForSameEmpresa() &&
-        request.resource.data.keys().size() <= 15 &&
-        validString(request.resource.data, 'estado', 30) && (
+        request.resource.data.keys().size() <= 20 &&
+        validString(request.resource.data, 'estado', 30) &&
+        validOptionalString(request.resource.data, 'creadoPorAdminUid', 128) && (
           isCompanyAdmin() ||
           (
             request.resource.data.get('idChofer', '') == request.auth.uid &&
-            request.resource.data.get('estado', '') == 'pendiente'
+            request.resource.data.get('estado', '') == 'pendiente' &&
+            (!('creadoDesdeWeb' in request.resource.data) || request.resource.data.creadoDesdeWeb == false) &&
+            (!('creadoPorAdminUid' in request.resource.data) || request.resource.data.creadoPorAdminUid == null)
           )
         );
 
       allow update: if isCompanyAdmin() &&
         isEmpresaImmutable() &&
-        request.resource.data.keys().size() <= 15 &&
-        validOptionalString(request.resource.data, 'estado', 30);
+        request.resource.data.keys().size() <= 20 &&
+        validOptionalString(request.resource.data, 'estado', 30) &&
+        validOptionalString(request.resource.data, 'creadoPorAdminUid', 128);
 
       allow delete: if (isCompanyAdmin() && isSameEmpresa()) || (
         isActiveUser() &&

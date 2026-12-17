@@ -11,6 +11,7 @@ import '../../../../core/utils/app_logger.dart';
 import '../../../../core/utils/number_utils.dart';
 import 'package:bitacora/core/theme/app_theme.dart';
 import 'admin_responsive_header.dart';
+import 'web_create_viatico_dialog.dart';
 
 /// Vista del Admin para gestionar rendiciones de viáticos.
 /// Muestra las pendientes primero, permite marcarlas como pagadas.
@@ -21,27 +22,62 @@ class ViaticosAdminView extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final viaticosAsync = ref.watch(adminViaticosProvider);
+    final choferes = ref.watch(choferesProvider).value ?? const <UserModel>[];
 
     return Padding(
-      padding: EdgeInsets.all(40),
+      padding: EdgeInsets.all(MediaQuery.sizeOf(context).width < 1100 ? 20 : 40),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Text('Bandeja de Viáticos',
-              style: TextStyle(fontSize: 28, fontWeight: FontWeight.bold, color: context.palette.textPrimary)),
-          const SizedBox(height: 6),
-          const Text(
-            'Gestiona las rendiciones enviadas por tus conductores. Haz clic en una rendición para ver el detalle de los viajes realizados.',
-            style: TextStyle(color: Colors.grey, fontSize: 14),
+          AdminResponsiveHeader(
+            title: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  'Bandeja de Viáticos',
+                  style: TextStyle(
+                    fontSize: 28,
+                    fontWeight: FontWeight.bold,
+                    color: context.palette.textPrimary,
+                  ),
+                ),
+                const SizedBox(height: 6),
+                const Text(
+                  'Gestiona las rendiciones enviadas por tus conductores o registra viáticos 100% Web para choferes SOLO WEB / APP MÓVIL.',
+                  style: TextStyle(color: Colors.grey, fontSize: 14),
+                ),
+              ],
+            ),
+            actions: [
+              ElevatedButton.icon(
+                style: ElevatedButton.styleFrom(
+                  backgroundColor: const Color(0xFF8B5CF6),
+                  foregroundColor: Colors.white,
+                  padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 14),
+                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                ),
+                onPressed: () => _openCreateWebViatico(
+                  context,
+                  ref,
+                  choferes: choferes,
+                  existingViaticos: viaticosAsync.value ?? const [],
+                ),
+                icon: const Icon(Icons.add_rounded, size: 18),
+                label: const Text(
+                  'Nuevo Viático (Web)',
+                  style: TextStyle(fontWeight: FontWeight.bold),
+                ),
+              ),
+            ],
           ),
-          const SizedBox(height: 32),
+          const SizedBox(height: 28),
           Expanded(
             child: viaticosAsync.when(
               loading: () => const Center(child: CircularProgressIndicator(color: Color(0xFFFFFFFF))),
               error: (e, s) => Center(child: Text('Error: $e', style: const TextStyle(color: Colors.red))),
               data: (viaticos) => viaticos.isEmpty
-                  ? _buildEmpty()
-                  : _buildList(context, ref, viaticos),
+                  ? _buildEmpty(context, ref, choferes: choferes)
+                  : _buildList(context, ref, viaticos, choferes),
             ),
           ),
         ],
@@ -49,7 +85,40 @@ class ViaticosAdminView extends ConsumerWidget {
     );
   }
 
-  Widget _buildList(BuildContext context, WidgetRef ref, List<ViaticoModel> viaticos) {
+  Future<void> _openCreateWebViatico(
+    BuildContext context,
+    WidgetRef ref, {
+    required List<UserModel> choferes,
+    required List<ViaticoModel> existingViaticos,
+  }) async {
+    final config = ref.read(companyConfigProvider).value;
+    final created = await WebCreateViaticoDialog.show(
+      context: context,
+      drivers: choferes,
+      existingViaticos: existingViaticos,
+      config: config,
+    );
+    if (created != null && context.mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            created.isPagado
+                ? '✓ Viático Web registrado y pagado (${NumberUtils.formatClp(created.montoTotal)}).'
+                : '✓ Viático Web registrado como pendiente (${NumberUtils.formatClp(created.montoTotal)}).',
+          ),
+          backgroundColor: const Color(0xFF059669),
+          behavior: SnackBarBehavior.floating,
+        ),
+      );
+    }
+  }
+
+  Widget _buildList(
+    BuildContext context,
+    WidgetRef ref,
+    List<ViaticoModel> viaticos,
+    List<UserModel> choferes,
+  ) {
     final pendientes = viaticos.where((v) => v.isPendiente).toList();
     final pagados = viaticos.where((v) => v.isPagado).toList();
 
@@ -57,12 +126,12 @@ class ViaticosAdminView extends ConsumerWidget {
       children: [
         if (pendientes.isNotEmpty) ...[
           _sectionHeader('PENDIENTES DE PAGO', pendientes.length, const Color(0xFF9E9E9E)),
-          ...pendientes.map((v) => _buildViaticoCard(context, ref, v)),
+          ...pendientes.map((v) => _buildViaticoCard(context, ref, v, choferes)),
           const SizedBox(height: 24),
         ],
         if (pagados.isNotEmpty) ...[
           _sectionHeader('PAGADOS', pagados.length, context.palette.textSecondary),
-          ...pagados.map((v) => _buildViaticoCard(context, ref, v)),
+          ...pagados.map((v) => _buildViaticoCard(context, ref, v, choferes)),
         ],
       ],
     );
@@ -93,14 +162,19 @@ class ViaticosAdminView extends ConsumerWidget {
     );
   }
 
-  Widget _buildViaticoCard(BuildContext context, WidgetRef ref, ViaticoModel v) {
+  Widget _buildViaticoCard(
+    BuildContext context,
+    WidgetRef ref,
+    ViaticoModel v,
+    List<UserModel> choferes,
+  ) {
     final isPendiente = v.isPendiente;
     final color = isPendiente ? const Color(0xFF9E9E9E) : const Color(0xFFFFFFFF);
-    
-    final choferes = ref.read(choferesProvider).value ?? [];
+
     final shortId = v.idChofer.length >= 8 ? v.idChofer.substring(0, 8) : v.idChofer;
-    final choferName = choferes.firstWhere((c) => c.uid == v.idChofer, 
-        orElse: () => UserModel(uid: '', email: '', nombre: 'ID: $shortId', rol: '', idEmpresa: '')).nombre;
+    final chofer = choferes.where((c) => c.uid == v.idChofer).firstOrNull;
+    final choferName = chofer?.nombre ?? 'ID: $shortId';
+    final isPassive = chofer?.isChoferPasivo ?? false;
 
     return InkWell(
       onTap: () => _showViaticoDetails(context, ref, v, choferName),
@@ -131,17 +205,70 @@ class ViaticosAdminView extends ConsumerWidget {
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  Text(
-                    '${_fmtDate(v.fechaInicio)}  →  ${_fmtDate(v.fechaFin)}',
-                    style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 15),
+                  Wrap(
+                    spacing: 8,
+                    runSpacing: 4,
+                    crossAxisAlignment: WrapCrossAlignment.center,
+                    children: [
+                      Text(
+                        '${_fmtDate(v.fechaInicio)}  →  ${_fmtDate(v.fechaFin)}',
+                        style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 15),
+                      ),
+                      if (v.creadoDesdeWeb)
+                        Container(
+                          padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                          decoration: BoxDecoration(
+                            color: Colors.blueAccent.withValues(alpha: 0.15),
+                            borderRadius: BorderRadius.circular(6),
+                            border: Border.all(color: Colors.blueAccent.withValues(alpha: 0.45)),
+                          ),
+                          child: const Text(
+                            'WEB',
+                            style: TextStyle(
+                              color: Colors.blueAccent,
+                              fontSize: 9.5,
+                              fontWeight: FontWeight.bold,
+                            ),
+                          ),
+                        ),
+                    ],
                   ),
                   const SizedBox(height: 4),
                   Text(
-                    '${ChileanHolidays.calendarDaysCountInclusive(v.fechaInicio, v.fechaFin)} día(s) · Enviado el ${_fmtDate(v.creadoEn)}${v.montoTotal != null && v.montoTotal! > 0 ? ' · ${NumberUtils.formatClp(v.montoTotal)}' : ''}',
+                    '${ChileanHolidays.calendarDaysCountInclusive(v.fechaInicio, v.fechaFin)} día(s) · ${v.creadoDesdeWeb ? 'Registrado' : 'Enviado'} el ${_fmtDate(v.creadoEn)}${v.montoTotal != null && v.montoTotal! > 0 ? ' · ${NumberUtils.formatClp(v.montoTotal)}' : ''}',
                     style: const TextStyle(color: Colors.grey, fontSize: 12),
                   ),
-                  Text('Conductor: $choferName',
-                      style: const TextStyle(color: Colors.grey, fontSize: 11)),
+                  const SizedBox(height: 3),
+                  Wrap(
+                    spacing: 6,
+                    runSpacing: 4,
+                    crossAxisAlignment: WrapCrossAlignment.center,
+                    children: [
+                      Text(
+                        'Conductor: $choferName',
+                        style: const TextStyle(color: Colors.grey, fontSize: 11),
+                      ),
+                      if (isPassive)
+                        Container(
+                          padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1.5),
+                          decoration: BoxDecoration(
+                            color: const Color(0xFF8B5CF6).withValues(alpha: 0.16),
+                            borderRadius: BorderRadius.circular(5),
+                            border: Border.all(
+                              color: const Color(0xFF8B5CF6).withValues(alpha: 0.45),
+                            ),
+                          ),
+                          child: const Text(
+                            'SOLO WEB',
+                            style: TextStyle(
+                              color: Color(0xFF8B5CF6),
+                              fontSize: 9.5,
+                              fontWeight: FontWeight.bold,
+                            ),
+                          ),
+                        ),
+                    ],
+                  ),
                 ],
               ),
             ),
@@ -416,13 +543,18 @@ class ViaticosAdminView extends ConsumerWidget {
           driver: chofer,
           config: config,
         );
-        montoTotal = calc.total;
         final realized = trips.where((t) => t.isRealizadoOperativo).toList();
         tripIds = realized.map((t) => t.id).toSet().toList();
-        diasPagados = realized
-            .map((t) => '${t.startDate.year}-${t.startDate.month}-${t.startDate.day}')
-            .toSet()
-            .length;
+        diasPagados = realized.isNotEmpty
+            ? realized
+                .map((t) => '${t.startDate.year}-${t.startDate.month}-${t.startDate.day}')
+                .toSet()
+                .length
+            : (v.diasPagados ?? ChileanHolidays.calendarDaysCountInclusive(v.fechaInicio, v.fechaFin));
+        // Si fue creado desde Web con monto ajustado manualmente, respetar el monto aprobado si calc == 0 o si difiere
+        montoTotal = (v.creadoDesdeWeb && v.montoTotal != null && v.montoTotal! > 0)
+            ? v.montoTotal!
+            : calc.total;
       } catch (e) {
         AppLogger.e('Error calculando viático', e);
         if (context.mounted) {
@@ -476,7 +608,11 @@ class ViaticosAdminView extends ConsumerWidget {
     }
   }
 
-  Widget _buildEmpty() {
+  Widget _buildEmpty(
+    BuildContext context,
+    WidgetRef ref, {
+    required List<UserModel> choferes,
+  }) {
     return Center(
       child: Column(
         mainAxisSize: MainAxisSize.min,
@@ -486,8 +622,27 @@ class ViaticosAdminView extends ConsumerWidget {
           const Text('No hay rendiciones registradas.',
               style: TextStyle(color: Colors.grey, fontSize: 16)),
           const SizedBox(height: 8),
-          const Text('Las rendiciones aparecerán aquí cuando los conductores las envíen.',
-              style: TextStyle(color: Colors.grey, fontSize: 13)),
+          const Text(
+            'Las rendiciones aparecerán aquí cuando los conductores las envíen o cuando las registres desde Web.',
+            style: TextStyle(color: Colors.grey, fontSize: 13),
+          ),
+          const SizedBox(height: 18),
+          ElevatedButton.icon(
+            style: ElevatedButton.styleFrom(
+              backgroundColor: const Color(0xFF8B5CF6),
+              foregroundColor: Colors.white,
+              padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 12),
+              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+            ),
+            onPressed: () => _openCreateWebViatico(
+              context,
+              ref,
+              choferes: choferes,
+              existingViaticos: const [],
+            ),
+            icon: const Icon(Icons.add_rounded, size: 18),
+            label: const Text('Nuevo Viático (Web)', style: TextStyle(fontWeight: FontWeight.bold)),
+          ),
         ],
       ),
     );

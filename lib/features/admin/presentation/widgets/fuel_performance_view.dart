@@ -8,6 +8,7 @@ import 'package:bitacora/core/utils/number_utils.dart';
 import 'package:bitacora/core/utils/tms_backbone.dart';
 import 'package:bitacora/core/theme/app_theme.dart';
 import 'admin_responsive_header.dart';
+import 'web_expense_form_dialog.dart';
 
 class FuelPerformanceView extends ConsumerStatefulWidget {
   const FuelPerformanceView({super.key});
@@ -18,6 +19,24 @@ class FuelPerformanceView extends ConsumerStatefulWidget {
 
 class _FuelPerformanceViewState extends ConsumerState<FuelPerformanceView> {
   String? _selectedVehicleId; // null = Flota Completa
+
+  Future<void> _openFuelLoadDialog(
+    List<VehicleModel> allVehicles, {
+    String? vehicleId,
+    String? destinoCombustible,
+  }) async {
+    final drivers = ref.read(choferesProvider).value ?? const [];
+    final trips = ref.read(monthlyTripsProvider).value ?? const [];
+    await WebExpenseFormDialog.show(
+      context: context,
+      vehicles: allVehicles,
+      drivers: drivers,
+      trips: trips,
+      initialType: 'Combustible',
+      initialVehicleId: vehicleId,
+      initialDestinoCombustible: destinoCombustible,
+    );
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -70,6 +89,24 @@ class _FuelPerformanceViewState extends ConsumerState<FuelPerformanceView> {
                 ],
               ),
               actions: [
+                ElevatedButton.icon(
+                  onPressed: () => _openFuelLoadDialog(
+                    allVehicles,
+                    vehicleId: _selectedVehicleId,
+                  ),
+                  icon: const Icon(Icons.local_gas_station_rounded, size: 17),
+                  label: const Text(
+                    'Registrar Carga Diésel',
+                    style: TextStyle(fontWeight: FontWeight.w700),
+                  ),
+                  style: ElevatedButton.styleFrom(
+                    backgroundColor: context.palette.successText,
+                    foregroundColor: Colors.black,
+                    elevation: 0,
+                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                    padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
+                  ),
+                ),
                 // Selector Unidad vs Flota
                 Container(
                   padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 4),
@@ -114,8 +151,9 @@ class _FuelPerformanceViewState extends ConsumerState<FuelPerformanceView> {
             // CONTENIDO PRINCIPAL
             Expanded(
               child: (_selectedVehicleId == null || !vehicles.any((v) => v.id == _selectedVehicleId))
-                  ? _buildFleetSummaryView(vehicles, auxUnits, allExpenses, dieselPrice)
+                  ? _buildFleetSummaryView(allVehicles, vehicles, auxUnits, allExpenses, dieselPrice)
                   : _buildSingleVehicleView(
+                      allVehicles,
                       vehicles.firstWhere((v) => v.id == _selectedVehicleId, orElse: () => vehicles.first),
                       allExpenses,
                       dieselPrice,
@@ -129,6 +167,7 @@ class _FuelPerformanceViewState extends ConsumerState<FuelPerformanceView> {
 
   /// VISTA 1: TODA LA FLOTA CONSOLIDADA
   Widget _buildFleetSummaryView(
+    List<VehicleModel> allVehicles,
     List<VehicleModel> vehicles,
     List<VehicleModel> auxUnits,
     List<ExpenseModel> allExpenses,
@@ -329,15 +368,37 @@ class _FuelPerformanceViewState extends ConsumerState<FuelPerformanceView> {
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   Row(
+                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
                     children: [
-                      Icon(Icons.ac_unit, color: context.palette.infoText, size: 20),
-                      const SizedBox(width: 8),
-                      Text(
-                        'Equipos Auxiliares (Genset / Frío)',
-                        style: TextStyle(
-                          fontSize: 18,
-                          fontWeight: FontWeight.bold,
-                          color: context.palette.textPrimary,
+                      Row(
+                        children: [
+                          Icon(Icons.ac_unit, color: context.palette.infoText, size: 20),
+                          const SizedBox(width: 8),
+                          Text(
+                            'Equipos Auxiliares (Genset / Frío)',
+                            style: TextStyle(
+                              fontSize: 18,
+                              fontWeight: FontWeight.bold,
+                              color: context.palette.textPrimary,
+                            ),
+                          ),
+                        ],
+                      ),
+                      OutlinedButton.icon(
+                        onPressed: () => _openFuelLoadDialog(
+                          allVehicles,
+                          vehicleId: auxUnits.first.id,
+                          destinoCombustible: 'AUXILIAR',
+                        ),
+                        icon: Icon(Icons.local_gas_station_rounded, size: 15, color: context.palette.infoText),
+                        label: Text(
+                          'Cargar Diésel Auxiliar',
+                          style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: context.palette.infoText),
+                        ),
+                        style: OutlinedButton.styleFrom(
+                          side: BorderSide(color: context.palette.infoText.withValues(alpha: 0.45)),
+                          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+                          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
                         ),
                       ),
                     ],
@@ -473,6 +534,25 @@ class _FuelPerformanceViewState extends ConsumerState<FuelPerformanceView> {
                                 ],
                               ),
                             ),
+                            const SizedBox(width: 12),
+                            Tooltip(
+                              message: 'Registrar carga diésel para ${u.patente} (Auxiliar)',
+                              child: OutlinedButton.icon(
+                                onPressed: () => _openFuelLoadDialog(
+                                  allVehicles,
+                                  vehicleId: u.id,
+                                  destinoCombustible: 'AUXILIAR',
+                                ),
+                                icon: Icon(Icons.add_circle_outline, size: 14, color: context.palette.infoText),
+                                label: Text('Cargar', style: TextStyle(fontSize: 11, color: context.palette.infoText)),
+                                style: OutlinedButton.styleFrom(
+                                  side: BorderSide(color: context.palette.infoText.withValues(alpha: 0.4)),
+                                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                                  minimumSize: Size.zero,
+                                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+                                ),
+                              ),
+                            ),
                           ],
                         ),
                       );
@@ -489,6 +569,7 @@ class _FuelPerformanceViewState extends ConsumerState<FuelPerformanceView> {
 
   /// VISTA 2: DETALLE QUIRÚRGICO DE UN CAMIÓN ESPECÍFICO
   Widget _buildSingleVehicleView(
+    List<VehicleModel> allVehicles,
     VehicleModel vehicle,
     List<ExpenseModel> allExpenses,
     double dieselPrice,
@@ -521,10 +602,14 @@ class _FuelPerformanceViewState extends ConsumerState<FuelPerformanceView> {
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      Row(
-                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                      Wrap(
+                        alignment: WrapAlignment.spaceBetween,
+                        crossAxisAlignment: WrapCrossAlignment.center,
+                        spacing: 12,
+                        runSpacing: 10,
                         children: [
                           Row(
+                            mainAxisSize: MainAxisSize.min,
                             children: [
                               Icon(Icons.local_shipping, color: context.palette.textPrimary, size: 24),
                               const SizedBox(width: 10),
@@ -534,7 +619,10 @@ class _FuelPerformanceViewState extends ConsumerState<FuelPerformanceView> {
                               ),
                             ],
                           ),
-                          Row(
+                          Wrap(
+                            spacing: 8,
+                            runSpacing: 8,
+                            crossAxisAlignment: WrapCrossAlignment.center,
                             children: [
                               Container(
                                 padding: EdgeInsets.symmetric(horizontal: 10, vertical: 4),
@@ -551,7 +639,21 @@ class _FuelPerformanceViewState extends ConsumerState<FuelPerformanceView> {
                                   ),
                                 ),
                               ),
-                              SizedBox(width: 8),
+                              ElevatedButton.icon(
+                                style: ElevatedButton.styleFrom(
+                                  backgroundColor: context.palette.successText,
+                                  foregroundColor: Colors.black,
+                                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+                                ),
+                                icon: const Icon(Icons.local_gas_station_rounded, size: 14),
+                                label: const Text('Cargar Diésel', style: TextStyle(fontSize: 11, fontWeight: FontWeight.bold)),
+                                onPressed: () => _openFuelLoadDialog(
+                                  allVehicles,
+                                  vehicleId: vehicle.id,
+                                  destinoCombustible: 'CAMION',
+                                ),
+                              ),
                               ElevatedButton.icon(
                                 style: ElevatedButton.styleFrom(
                                   backgroundColor: context.palette.borderSubtle,
@@ -654,6 +756,21 @@ class _FuelPerformanceViewState extends ConsumerState<FuelPerformanceView> {
                               child: Text(
                                 vehicle.identificadorAuxiliar ?? 'Thermo King / Reefer',
                                 style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold, color: context.palette.textPrimary),
+                              ),
+                            ),
+                            OutlinedButton.icon(
+                              onPressed: () => _openFuelLoadDialog(
+                                allVehicles,
+                                vehicleId: vehicle.id,
+                                destinoCombustible: 'AUXILIAR',
+                              ),
+                              icon: Icon(Icons.local_gas_station_rounded, size: 14, color: context.palette.infoText),
+                              label: Text('Cargar Aux', style: TextStyle(fontSize: 11, color: context.palette.infoText)),
+                              style: OutlinedButton.styleFrom(
+                                side: BorderSide(color: context.palette.infoText.withValues(alpha: 0.45)),
+                                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                                minimumSize: Size.zero,
+                                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
                               ),
                             ),
                           ],
@@ -845,7 +962,7 @@ class _FuelPerformanceViewState extends ConsumerState<FuelPerformanceView> {
                             : '-- L/100km',
                         subtitle: tank.onboardComputerL100km != null
                             ? 'Lectura ingresada directamente del computador de viaje del camión.'
-                            : 'El chofer puede ingresar este dato al cargar combustible.',
+                            : 'Se puede ingresar desde Web o APK al registrar combustible.',
                         icon: Icons.speed,
                         accentColor: context.palette.infoText,
                         extraBadge: tank.computerDifferencePct != null
