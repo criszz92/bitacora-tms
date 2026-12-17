@@ -18,6 +18,12 @@ class DispatchDraftState {
   final List<String> intermediateStops;
   final String containerNumber;
   final String guideNumber;
+  final String osNumber;
+  final String billingType; // 'OS' | 'OT' | 'Directo'
+  final String pesoTipo; // 'neto' | 'vgm'
+  final String? tipoContenedor;
+  final bool incluyeGenset;
+  final bool documentosPendientes;
   final String tarifaFlete;
   final String pesoCargaTon;
   final String? fechaProgramadaIso;
@@ -42,6 +48,12 @@ class DispatchDraftState {
     this.intermediateStops = const [],
     this.containerNumber = '',
     this.guideNumber = '',
+    this.osNumber = '',
+    this.billingType = 'OS',
+    this.pesoTipo = 'neto',
+    this.tipoContenedor,
+    this.incluyeGenset = false,
+    this.documentosPendientes = false,
     this.tarifaFlete = '',
     this.pesoCargaTon = '',
     this.fechaProgramadaIso,
@@ -68,6 +80,12 @@ class DispatchDraftState {
         intermediateStops.any((s) => s.trim().isNotEmpty) ||
         containerNumber.trim().isNotEmpty ||
         guideNumber.trim().isNotEmpty ||
+        osNumber.trim().isNotEmpty ||
+        billingType != 'OS' ||
+        pesoTipo != 'neto' ||
+        (tipoContenedor != null && tipoContenedor!.trim().isNotEmpty) ||
+        incluyeGenset ||
+        documentosPendientes ||
         tarifaFlete.trim().isNotEmpty ||
         pesoCargaTon.trim().isNotEmpty ||
         hasCustomDate ||
@@ -90,6 +108,12 @@ class DispatchDraftState {
     List<String>? intermediateStops,
     String? containerNumber,
     String? guideNumber,
+    String? osNumber,
+    String? billingType,
+    String? pesoTipo,
+    Object? tipoContenedor = _draftUnset,
+    bool? incluyeGenset,
+    bool? documentosPendientes,
     String? tarifaFlete,
     String? pesoCargaTon,
     Object? fechaProgramadaIso = _draftUnset,
@@ -118,6 +142,14 @@ class DispatchDraftState {
       intermediateStops: intermediateStops ?? this.intermediateStops,
       containerNumber: containerNumber ?? this.containerNumber,
       guideNumber: guideNumber ?? this.guideNumber,
+      osNumber: osNumber ?? this.osNumber,
+      billingType: billingType ?? this.billingType,
+      pesoTipo: pesoTipo ?? this.pesoTipo,
+      tipoContenedor: identical(tipoContenedor, _draftUnset)
+          ? this.tipoContenedor
+          : tipoContenedor as String?,
+      incluyeGenset: incluyeGenset ?? this.incluyeGenset,
+      documentosPendientes: documentosPendientes ?? this.documentosPendientes,
       tarifaFlete: tarifaFlete ?? this.tarifaFlete,
       pesoCargaTon: pesoCargaTon ?? this.pesoCargaTon,
       fechaProgramadaIso: identical(fechaProgramadaIso, _draftUnset)
@@ -148,7 +180,7 @@ class DispatchDraftState {
 
   Map<String, dynamic> toJson() {
     return {
-      'v': 1,
+      'v': 2,
       'tipoOperacion': tipoOperacion,
       'selectedClientId': selectedClientId,
       'selectedTariffId': selectedTariffId,
@@ -158,6 +190,12 @@ class DispatchDraftState {
       'intermediateStops': intermediateStops,
       'containerNumber': containerNumber,
       'guideNumber': guideNumber,
+      'osNumber': osNumber,
+      'billingType': billingType,
+      'pesoTipo': pesoTipo,
+      'tipoContenedor': tipoContenedor,
+      'incluyeGenset': incluyeGenset,
+      'documentosPendientes': documentosPendientes,
       'tarifaFlete': tarifaFlete,
       'pesoCargaTon': pesoCargaTon,
       'fechaProgramadaIso': fechaProgramadaIso,
@@ -192,6 +230,13 @@ class DispatchDraftState {
         ? rawStops.map((e) => (e ?? '').toString()).toList()
         : const <String>[];
 
+    final rawBilling = (map['billingType'] ?? 'OS').toString().trim();
+    const validBillings = {'OS', 'OT', 'Directo'};
+    final billing = validBillings.contains(rawBilling) ? rawBilling : 'OS';
+
+    final rawPesoTipo = (map['pesoTipo'] ?? 'neto').toString().trim().toLowerCase();
+    final pesoTipoVal = rawPesoTipo == 'vgm' ? 'vgm' : 'neto';
+
     return DispatchDraftState(
       tipoOperacion: tipo,
       selectedClientId: nullableString(map['selectedClientId']),
@@ -202,6 +247,12 @@ class DispatchDraftState {
       intermediateStops: stops,
       containerNumber: (map['containerNumber'] ?? '').toString(),
       guideNumber: (map['guideNumber'] ?? '').toString(),
+      osNumber: (map['osNumber'] ?? '').toString(),
+      billingType: billing,
+      pesoTipo: pesoTipoVal,
+      tipoContenedor: nullableString(map['tipoContenedor']),
+      incluyeGenset: map['incluyeGenset'] == true,
+      documentosPendientes: map['documentosPendientes'] == true,
       tarifaFlete: (map['tarifaFlete'] ?? '').toString(),
       pesoCargaTon: (map['pesoCargaTon'] ?? '').toString(),
       fechaProgramadaIso: nullableString(map['fechaProgramadaIso']),

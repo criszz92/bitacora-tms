@@ -135,6 +135,7 @@ class _CabinNavigatorScreenState extends ConsumerState<CabinNavigatorScreen>
   DateTime? _clientExitCandidateAt;
   DateTime? _destEntryCandidateAt;
   bool _isAdvancingMilestone = false;
+  bool _isConfirmingLiveChange = false;
   bool _handledTripRevocation = false;
 
   String _maneuverText = 'Calculando ruta...';
@@ -572,6 +573,8 @@ class _CabinNavigatorScreenState extends ConsumerState<CabinNavigatorScreen>
 
   Future<void> _triggerAutoMilestoneAdvance() async {
     if (_isAdvancingMilestone || !mounted) return;
+    final liveTrip = ref.read(activeTripProvider(widget.tripId)) ?? _streamTrip;
+    if (liveTrip?.requiereConfirmacionCambio == true) return;
     _isAdvancingMilestone = true;
     try {
       await widget.onAdvanceMilestone?.call();
@@ -1326,8 +1329,52 @@ class _CabinNavigatorScreenState extends ConsumerState<CabinNavigatorScreen>
     );
   }
 
+  Future<void> _confirmLiveDispatchChange(TripModel trip) async {
+    if (_isConfirmingLiveChange) return;
+    setState(() => _isConfirmingLiveChange = true);
+    try {
+      final repo = ref.read(tripRepositoryProvider);
+      await repo.confirmarCambioDespacho(trip.id);
+      if (!mounted) return;
+      final queued = repo.lastWriteWasQueuedOffline;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            queued
+                ? 'Confirmación guardada offline — se sincronizará al volver la señal'
+                : '✓ Cambio de Despacho Central confirmado',
+            style: queued ? const TextStyle(color: Colors.black, fontWeight: FontWeight.bold) : null,
+          ),
+          backgroundColor: queued ? const Color(0xFFF59E0B) : Colors.green,
+          duration: const Duration(seconds: 3),
+        ),
+      );
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Error al confirmar cambio: $e'), backgroundColor: Colors.red),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _isConfirmingLiveChange = false);
+    }
+  }
+
   Future<void> _jumpDirectlyToT2() async {
     if (_isAdvancingMilestone) return;
+    final liveTrip = ref.read(activeTripProvider(widget.tripId)) ?? _streamTrip;
+    if (liveTrip?.requiereConfirmacionCambio == true) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text(
+            'Confirma primero el cambio de Despacho Central antes de avanzar el hito.',
+            style: TextStyle(color: Colors.black, fontWeight: FontWeight.bold),
+          ),
+          backgroundColor: Color(0xFFF59E0B),
+        ),
+      );
+      return;
+    }
     setState(() => _isAdvancingMilestone = true);
     try {
       final t2Hito = TripMilestone.enRutaDestino.persistedValue;
@@ -1507,7 +1554,20 @@ class _CabinNavigatorScreenState extends ConsumerState<CabinNavigatorScreen>
   }
 
   Future<void> _advanceWaypoint() async {
-    final currentHito = ref.read(activeTripProvider(widget.tripId))?.hitoActual ??
+    final liveTrip = ref.read(activeTripProvider(widget.tripId)) ?? _streamTrip;
+    if (liveTrip?.requiereConfirmacionCambio == true) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text(
+            'Confirma primero el cambio de Despacho Central antes de avanzar el hito.',
+            style: TextStyle(color: Colors.black, fontWeight: FontWeight.bold),
+          ),
+          backgroundColor: Color(0xFFF59E0B),
+        ),
+      );
+      return;
+    }
+    final currentHito = liveTrip?.hitoActual ??
         _lastSyncedHito ??
         widget.initialStatusLabel;
     final inT2 = TripMilestone.fromRaw(currentHito).isInTramoT2;
@@ -1930,86 +1990,173 @@ class _CabinNavigatorScreenState extends ConsumerState<CabinNavigatorScreen>
                       );
                     },
                   ),
-                  const SizedBox(height: 6),
-                  // Misión Segmentada T1: Vacío -> T2: Cargado (o directo 2 nodos)
-                  Container(
-                    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
-                    decoration: BoxDecoration(
-                      color: const Color(0xFF141B26).withValues(alpha: 0.90),
-                      borderRadius: BorderRadius.circular(12),
-                      border: Border.all(color: Colors.white12),
-                    ),
-                    child: hasClientStop
-                        ? Row(
+                  if (liveTrip != null && liveTrip.requiereConfirmacionCambio) ...[
+                    const SizedBox(height: 6),
+                    Container(
+                      width: double.infinity,
+                      padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 9),
+                      decoration: BoxDecoration(
+                        color: const Color(0xFF3B1D06).withValues(alpha: 0.96),
+                        borderRadius: BorderRadius.circular(12),
+                        border: Border.all(color: const Color(0xFFF59E0B), width: 1.4),
+                      ),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          const Row(
                             children: [
+                              Icon(Icons.notifications_active_rounded, color: Color(0xFFF59E0B), size: 16),
+                              SizedBox(width: 6),
                               Expanded(
-                                child: Container(
-                                  padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 5),
-                                  decoration: BoxDecoration(
-                                    color: !isT2Active ? const Color(0xFF2D1F0D) : const Color(0xFF132A2E),
-                                    borderRadius: BorderRadius.circular(8),
-                                    border: Border.all(
-                                      color: !isT2Active
-                                          ? const Color(0xFFFF9800)
-                                          : const Color(0xFF2DD4BF).withValues(alpha: 0.5),
-                                    ),
-                                  ),
-                                  child: Text(
-                                    'T1: Vacío ($activeClientLabel)',
-                                    style: TextStyle(
-                                      color: !isT2Active ? const Color(0xFFFFB74D) : const Color(0xFF5EEAD4),
-                                      fontSize: 11,
-                                      fontWeight: FontWeight.w600,
-                                    ),
-                                    overflow: TextOverflow.ellipsis,
-                                  ),
-                                ),
-                              ),
-                              const Padding(
-                                padding: EdgeInsets.symmetric(horizontal: 6),
-                                child: Icon(Icons.chevron_right, color: Colors.white38, size: 16),
-                              ),
-                              Expanded(
-                                child: Container(
-                                  padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 5),
-                                  decoration: BoxDecoration(
-                                    color: isT2Active ? const Color(0xFF2D1F0D) : const Color(0xFF1E2430),
-                                    borderRadius: BorderRadius.circular(8),
-                                    border: Border.all(
-                                      color: isT2Active ? const Color(0xFFFF9800) : Colors.white12,
-                                    ),
-                                  ),
-                                  child: Text(
-                                    'T2: Cargado ($liveDestText)',
-                                    style: TextStyle(
-                                      color: isT2Active ? const Color(0xFFFFB74D) : Colors.white70,
-                                      fontSize: 11,
-                                      fontWeight: isT2Active ? FontWeight.bold : FontWeight.w500,
-                                    ),
-                                    overflow: TextOverflow.ellipsis,
+                                child: Text(
+                                  'Cambio de Despacho pendiente de confirmación',
+                                  style: TextStyle(
+                                    color: Colors.white,
+                                    fontSize: 12,
+                                    fontWeight: FontWeight.w800,
                                   ),
                                 ),
                               ),
                             ],
-                          )
-                        : Container(
-                            width: double.infinity,
-                            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 5),
-                            decoration: BoxDecoration(
-                              color: const Color(0xFF2D1F0D),
-                              borderRadius: BorderRadius.circular(8),
-                              border: Border.all(color: const Color(0xFFFF9800)),
+                          ),
+                          const SizedBox(height: 4),
+                          Text(
+                            (liveTrip.ultimoCambioResumen ?? '').trim().isNotEmpty
+                                ? liveTrip.ultimoCambioResumen!.trim()
+                                : 'Despacho Central modificó este servicio. Confirma antes de avanzar hitos.',
+                            style: const TextStyle(
+                              color: Color(0xFFFDE68A),
+                              fontSize: 11.5,
+                              fontWeight: FontWeight.w600,
+                              height: 1.3,
                             ),
-                            child: Text(
-                              'Ruta Directa: $liveDestText',
-                              style: const TextStyle(
-                                color: Color(0xFFFFB74D),
-                                fontSize: 11,
-                                fontWeight: FontWeight.bold,
+                            maxLines: 3,
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                          const SizedBox(height: 7),
+                          SizedBox(
+                            width: double.infinity,
+                            child: ElevatedButton.icon(
+                              onPressed: _isConfirmingLiveChange
+                                  ? null
+                                  : () => _confirmLiveDispatchChange(liveTrip),
+                              style: ElevatedButton.styleFrom(
+                                backgroundColor: const Color(0xFFF59E0B),
+                                foregroundColor: Colors.black,
+                                padding: const EdgeInsets.symmetric(vertical: 7),
+                                minimumSize: const Size(double.infinity, 34),
+                                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
                               ),
-                              overflow: TextOverflow.ellipsis,
+                              icon: _isConfirmingLiveChange
+                                  ? const SizedBox(
+                                      width: 14,
+                                      height: 14,
+                                      child: CircularProgressIndicator(strokeWidth: 2, color: Colors.black),
+                                    )
+                                  : const Icon(Icons.check_circle_outline, size: 16),
+                              label: Text(
+                                _isConfirmingLiveChange
+                                    ? 'Confirmando...'
+                                    : 'Confirmar Cambio Recibido',
+                                style: const TextStyle(fontWeight: FontWeight.w800, fontSize: 12),
+                              ),
                             ),
                           ),
+                        ],
+                      ),
+                    ),
+                  ],
+                  const SizedBox(height: 6),
+                  // Misión Segmentada adaptada a tipoOperacion (ARQ-011)
+                  Builder(
+                    builder: (context) {
+                      final opType = TripModel.normalizeTipoOperacion(liveTrip?.tipoOperacion);
+                      final t1Prefix = opType == TripModel.opImportacion
+                          ? 'T1: Retiro Cargado'
+                          : (opType == TripModel.opCargaGeneral ? 'T1: Carga' : 'T1: Vacío');
+                      final t2Prefix = opType == TripModel.opImportacion
+                          ? 'T2: Devolución Vacío'
+                          : (opType == TripModel.opCargaGeneral ? 'T2: Entrega' : 'T2: Cargado');
+                      return Container(
+                        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                        decoration: BoxDecoration(
+                          color: const Color(0xFF141B26).withValues(alpha: 0.90),
+                          borderRadius: BorderRadius.circular(12),
+                          border: Border.all(color: Colors.white12),
+                        ),
+                        child: hasClientStop
+                            ? Row(
+                                children: [
+                                  Expanded(
+                                    child: Container(
+                                      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 5),
+                                      decoration: BoxDecoration(
+                                        color: !isT2Active ? const Color(0xFF2D1F0D) : const Color(0xFF132A2E),
+                                        borderRadius: BorderRadius.circular(8),
+                                        border: Border.all(
+                                          color: !isT2Active
+                                              ? const Color(0xFFFF9800)
+                                              : const Color(0xFF2DD4BF).withValues(alpha: 0.5),
+                                        ),
+                                      ),
+                                      child: Text(
+                                        '$t1Prefix ($activeClientLabel)',
+                                        style: TextStyle(
+                                          color: !isT2Active ? const Color(0xFFFFB74D) : const Color(0xFF5EEAD4),
+                                          fontSize: 11,
+                                          fontWeight: FontWeight.w600,
+                                        ),
+                                        overflow: TextOverflow.ellipsis,
+                                      ),
+                                    ),
+                                  ),
+                                  const Padding(
+                                    padding: EdgeInsets.symmetric(horizontal: 6),
+                                    child: Icon(Icons.chevron_right, color: Colors.white38, size: 16),
+                                  ),
+                                  Expanded(
+                                    child: Container(
+                                      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 5),
+                                      decoration: BoxDecoration(
+                                        color: isT2Active ? const Color(0xFF2D1F0D) : const Color(0xFF1E2430),
+                                        borderRadius: BorderRadius.circular(8),
+                                        border: Border.all(
+                                          color: isT2Active ? const Color(0xFFFF9800) : Colors.white12,
+                                        ),
+                                      ),
+                                      child: Text(
+                                        '$t2Prefix ($liveDestText)',
+                                        style: TextStyle(
+                                          color: isT2Active ? const Color(0xFFFFB74D) : Colors.white70,
+                                          fontSize: 11,
+                                          fontWeight: isT2Active ? FontWeight.bold : FontWeight.w500,
+                                        ),
+                                        overflow: TextOverflow.ellipsis,
+                                      ),
+                                    ),
+                                  ),
+                                ],
+                              )
+                            : Container(
+                                width: double.infinity,
+                                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 5),
+                                decoration: BoxDecoration(
+                                  color: const Color(0xFF2D1F0D),
+                                  borderRadius: BorderRadius.circular(8),
+                                  border: Border.all(color: const Color(0xFFFF9800)),
+                                ),
+                                child: Text(
+                                  'Ruta Directa: $liveDestText',
+                                  style: const TextStyle(
+                                    color: Color(0xFFFFB74D),
+                                    fontSize: 11,
+                                    fontWeight: FontWeight.bold,
+                                  ),
+                                  overflow: TextOverflow.ellipsis,
+                                ),
+                              ),
+                      );
+                    },
                   ),
                   if (isNearT1Plant && liveDestText.isNotEmpty) ...[
                     const SizedBox(height: 6),
@@ -2246,16 +2393,27 @@ class _CabinNavigatorScreenState extends ConsumerState<CabinNavigatorScreen>
                           child: ElevatedButton.icon(
                             onPressed: _advanceWaypoint,
                             style: ElevatedButton.styleFrom(
-                              backgroundColor: const Color(0xFF2563EB),
-                              foregroundColor: Colors.white,
+                              backgroundColor: liveTrip?.requiereConfirmacionCambio == true
+                                  ? Colors.white12
+                                  : const Color(0xFF2563EB),
+                              foregroundColor: liveTrip?.requiereConfirmacionCambio == true
+                                  ? Colors.white60
+                                  : Colors.white,
                               padding: const EdgeInsets.symmetric(vertical: 12),
                               shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
                             ),
-                            icon: const Icon(Icons.fast_forward, size: 18),
+                            icon: Icon(
+                              liveTrip?.requiereConfirmacionCambio == true
+                                  ? Icons.lock_outline
+                                  : Icons.fast_forward,
+                              size: 18,
+                            ),
                             label: Text(
-                              hasMoreClientStops
-                                  ? 'SIGUIENTE PARADA (${_activeStopIndex + 1}/${_clientStops.length})'
-                                  : 'AVANZAR HITO',
+                              liveTrip?.requiereConfirmacionCambio == true
+                                  ? 'CONFIRMA CAMBIO PRIMERO'
+                                  : (hasMoreClientStops
+                                      ? 'SIGUIENTE PARADA (${_activeStopIndex + 1}/${_clientStops.length})'
+                                      : 'AVANZAR HITO'),
                               style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 12),
                             ),
                           ),

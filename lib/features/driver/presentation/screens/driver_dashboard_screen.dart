@@ -108,10 +108,12 @@ class DriverDashboardScreen extends ConsumerStatefulWidget {
 }
 
 class _DriverDashboardScreenState extends ConsumerState<DriverDashboardScreen> {
-  static final Set<String> _notifiedChangeTripIds = <String>{};
-  static bool _scheduledTripsInitialized = false;
-  static Set<String> _knownScheduledTripIds = <String>{};
-  static Set<String> _notifiedScheduledChangeIds = <String>{};
+  // ARQ-013: Estado por instancia (sin `static`) para evitar fugas entre conductores en teléfonos compartidos
+  final Set<String> _notifiedChangeTripIds = <String>{};
+  bool _scheduledTripsInitialized = false;
+  Set<String> _knownScheduledTripIds = <String>{};
+  Set<String> _notifiedScheduledChangeIds = <String>{};
+  final Set<String> _confirmingChangeTripIds = <String>{};
 
   String? _keepAliveShiftId;
   String? _keepAlivePlate;
@@ -337,10 +339,24 @@ class _DriverDashboardScreenState extends ConsumerState<DriverDashboardScreen> {
       }
     });
 
-    // Detectar si un viaje activo desapareció (posible anulación en ruta ARQ-001)
+    // Detectar si un viaje activo desapareció (posible anulación en ruta ARQ-001) y alertar cambios en vivo (ARQ-012)
     ref.listen<AsyncValue<List<TripModel>>>(activeTripsProvider, (previous, next) {
       final prevList = previous?.value;
       final currList = next.value;
+      if (currList != null) {
+        bool shouldAlertChange = false;
+        for (final t in currList) {
+          if (t.requiereConfirmacionCambio && _notifiedChangeTripIds.add(t.id)) {
+            shouldAlertChange = true;
+          } else if (!t.requiereConfirmacionCambio) {
+            _notifiedChangeTripIds.remove(t.id);
+          }
+        }
+        if (shouldAlertChange) {
+          SystemSound.play(SystemSoundType.alert);
+          HapticFeedback.heavyImpact();
+        }
+      }
       if (prevList == null || currList == null) return;
       final currIds = currList.map((t) => t.id).toSet();
       for (final t in prevList) {
@@ -381,7 +397,10 @@ class _DriverDashboardScreenState extends ConsumerState<DriverDashboardScreen> {
           if (trip.client.trim().isNotEmpty) trip.client.trim(),
           if (trip.destination.trim().isNotEmpty) trip.destination.trim(),
         ];
-        final body = '${routeParts.join(' → ')} · $hourStr';
+        final detailLine = (trip.ultimoCambioResumen ?? '').trim();
+        final body = detailLine.isNotEmpty
+            ? '$detailLine · ${routeParts.join(' → ')} ($hourStr)'
+            : '${routeParts.join(' → ')} · $hourStr';
         PushNotificationService.showCustomNotification(
           id: trip.id.hashCode,
           title: trip.requiereConfirmacionCambio
@@ -587,7 +606,7 @@ class _DriverDashboardScreenState extends ConsumerState<DriverDashboardScreen> {
                   ),
                   const SizedBox(height: 12),
                   const Text(
-                    'Para registrar viajes o viáticos, debes iniciar tu día de trabajo indicando el camión y el kilometraje.',
+                    'Para registrar viajes o gastos en ruta, debes iniciar tu día de trabajo indicando el camión y el kilometraje. (Puedes rendir viáticos desde el menú lateral.)',
                     textAlign: TextAlign.center,
                     style: TextStyle(
                       color: AppColors.textSecondary,
@@ -657,6 +676,147 @@ class _DriverDashboardScreenState extends ConsumerState<DriverDashboardScreen> {
       default:
         return 'Carga General';
     }
+  }
+
+  /// Banner prominente con el detalle exacto (`ultimoCambioResumen`) y botón bloqueado anti doble-tap
+  /// para confirmar modificaciones en vivo tanto en tarjetas `'Programado'` como `'En Ruta'` (`ARQ-012`).
+  Widget _buildPendingChangeBanner(BuildContext context, TripModel trip) {
+    final isConfirming = _confirmingChangeTripIds.contains(trip.id);
+    final summary = (trip.ultimoCambioResumen ?? '').trim();
+    return Container(
+      margin: const EdgeInsets.only(bottom: 10),
+      padding: const EdgeInsets.all(12),
+      decoration: BoxDecoration(
+        color: const Color(0xFF3B1D06).withValues(alpha: 0.94),
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: AppColors.primary, width: 1.5),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          const Row(
+            children: [
+              Icon(Icons.notifications_active_rounded, color: AppColors.primary, size: 18),
+              SizedBox(width: 8),
+              Expanded(
+                child: Text(
+                  'Despacho Central actualizó este servicio',
+                  style: TextStyle(
+                    color: Colors.white,
+                    fontWeight: FontWeight.w800,
+                    fontSize: 13,
+                  ),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 6),
+          if (summary.isNotEmpty)
+            Container(
+              width: double.infinity,
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
+              decoration: BoxDecoration(
+                color: Colors.black.withValues(alpha: 0.35),
+                borderRadius: BorderRadius.circular(8),
+                border: Border.all(color: AppColors.primary.withValues(alpha: 0.45)),
+              ),
+              child: Text(
+                summary,
+                style: const TextStyle(
+                  color: Color(0xFFFDE68A),
+                  fontSize: 12,
+                  fontWeight: FontWeight.w700,
+                  height: 1.35,
+                ),
+              ),
+            )
+          else
+            const Text(
+              'Se modificaron datos del viaje (horario, ruta, unidad o relevo). Revisa el detalle y confirma recepción.',
+              style: TextStyle(color: Colors.white70, fontSize: 11.5, height: 1.35),
+            ),
+          const SizedBox(height: 10),
+          SizedBox(
+            width: double.infinity,
+            child: ElevatedButton.icon(
+              style: ElevatedButton.styleFrom(
+                backgroundColor: AppColors.primary,
+                foregroundColor: Colors.black,
+                disabledBackgroundColor: AppColors.primary.withValues(alpha: 0.45),
+                padding: const EdgeInsets.symmetric(vertical: 10),
+                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+              ),
+              onPressed: isConfirming
+                  ? null
+                  : () async {
+                      setState(() => _confirmingChangeTripIds.add(trip.id));
+                      try {
+                        final repo = ref.read(tripRepositoryProvider);
+                        await repo.confirmarCambioDespacho(trip.id);
+                        _notifiedChangeTripIds.remove(trip.id);
+                        if (context.mounted) {
+                          final queued = repo.lastWriteWasQueuedOffline;
+                          ScaffoldMessenger.of(context).showSnackBar(
+                            SnackBar(
+                              content: Text(
+                                queued
+                                    ? 'Confirmación guardada offline — se sincronizará al volver la señal'
+                                    : '✓ Cambio de Despacho Central confirmado',
+                                style: queued
+                                    ? const TextStyle(color: Colors.black, fontWeight: FontWeight.bold)
+                                    : null,
+                              ),
+                              backgroundColor: queued ? const Color(0xFFF59E0B) : Colors.green,
+                            ),
+                          );
+                        }
+                      } catch (e) {
+                        if (context.mounted) {
+                          ScaffoldMessenger.of(context).showSnackBar(
+                            SnackBar(
+                              content: Text('Error al confirmar cambio: $e'),
+                              backgroundColor: Colors.red,
+                            ),
+                          );
+                        }
+                      } finally {
+                        if (mounted) {
+                          setState(() => _confirmingChangeTripIds.remove(trip.id));
+                        }
+                      }
+                    },
+              icon: isConfirming
+                  ? const SizedBox(
+                      width: 16,
+                      height: 16,
+                      child: CircularProgressIndicator(strokeWidth: 2, color: Colors.black),
+                    )
+                  : const Icon(Icons.check_circle_outline, size: 18),
+              label: Text(
+                isConfirming ? 'Confirmando...' : 'Confirmar Cambio Recibido',
+                style: const TextStyle(fontWeight: FontWeight.w800, fontSize: 12.5),
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  void _showPendingChangeBlockedSnack(BuildContext context, TripModel trip) {
+    final summary = (trip.ultimoCambioResumen ?? '').trim();
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(
+          summary.isNotEmpty
+              ? 'Confirma primero el cambio de Despacho Central antes de continuar: $summary'
+              : 'Confirma primero el cambio de Despacho Central antes de continuar.',
+          style: const TextStyle(color: Colors.black, fontWeight: FontWeight.w700),
+        ),
+        backgroundColor: const Color(0xFFF59E0B),
+        duration: const Duration(seconds: 4),
+      ),
+    );
   }
 
   Widget _buildScheduledTripsQueueSection({
@@ -787,12 +947,18 @@ class _DriverDashboardScreenState extends ConsumerState<DriverDashboardScreen> {
                   ],
                 ),
                 const SizedBox(height: 12),
+                // ARQ-012: Banner obligatorio de confirmación de cambios en servicios 'Programado'
+                if (trip.requiereConfirmacionCambio) _buildPendingChangeBanner(context, trip),
                 SizedBox(
                   width: double.infinity,
                   child: ElevatedButton.icon(
                     style: ElevatedButton.styleFrom(
-                      backgroundColor: AppColors.primary,
-                      foregroundColor: const Color(0xFF090A0D),
+                      backgroundColor: trip.requiereConfirmacionCambio
+                          ? Colors.white12
+                          : AppColors.primary,
+                      foregroundColor: trip.requiereConfirmacionCambio
+                          ? Colors.white54
+                          : const Color(0xFF090A0D),
                       minimumSize: const Size(double.infinity, 48),
                       padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
                       shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
@@ -803,7 +969,9 @@ class _DriverDashboardScreenState extends ConsumerState<DriverDashboardScreen> {
                         height: 1.15,
                       ),
                     ),
-                    onPressed: () async {
+                    onPressed: trip.requiereConfirmacionCambio
+                        ? () => _showPendingChangeBlockedSnack(context, trip)
+                        : () async {
                       if (isClosed) {
                         await _showSmartStartShiftSheet(context, ref, tripToActivate: trip);
                       } else {
@@ -845,11 +1013,15 @@ class _DriverDashboardScreenState extends ConsumerState<DriverDashboardScreen> {
                       }
                     },
                     icon: Icon(
-                      isClosed ? Icons.play_circle_fill_rounded : Icons.play_arrow_rounded,
+                      trip.requiereConfirmacionCambio
+                          ? Icons.lock_outline_rounded
+                          : (isClosed ? Icons.play_circle_fill_rounded : Icons.play_arrow_rounded),
                       size: 18,
                     ),
                     label: Text(
-                      isClosed ? 'Iniciar Jornada y Tomar Servicio' : 'Comenzar Viaje',
+                      trip.requiereConfirmacionCambio
+                          ? 'Confirma el cambio antes de iniciar'
+                          : (isClosed ? 'Iniciar Jornada y Tomar Servicio' : 'Comenzar Viaje'),
                       textAlign: TextAlign.center,
                       style: const TextStyle(
                         fontWeight: FontWeight.w900,
@@ -931,7 +1103,7 @@ class _DriverDashboardScreenState extends ConsumerState<DriverDashboardScreen> {
     final activeShift = ref.watch(activeShiftProvider).value;
     final activeTrips = ref.watch(activeTripsProvider).value ?? const <TripModel>[];
     final vehicles = ref.watch(vehiclesProvider).value ?? const <VehicleModel>[];
-    final isAdmin = user?.rol == 'ADMIN';
+    final isAdmin = user?.rol == 'ADMIN' || user?.isSuperAdmin == true;
 
     String displayName = 'Conductor';
     String initial = 'C';
@@ -954,7 +1126,9 @@ class _DriverDashboardScreenState extends ConsumerState<DriverDashboardScreen> {
       final matched = vehicles
           .where((v) => SmartUnitSelectorLogic.normalizePlate(v.patente) == normActive)
           .firstOrNull;
-      final brandModel = matched != null ? '${matched.marca} ${matched.modelo}'.trim() : '';
+      final brandModel = matched != null
+          ? '${matched.marca ?? ''} ${matched.modelo ?? ''}'.trim()
+          : '';
       unitSubtitle = brandModel.isNotEmpty
           ? '$brandModel · ${activePlate.toUpperCase()}'
           : activePlate.toUpperCase();
@@ -1906,7 +2080,17 @@ class _DriverDashboardScreenState extends ConsumerState<DriverDashboardScreen> {
   // ================= MANTENIMIENTO DIALOGS =================
   void _showVehicleMaintenanceDialog(BuildContext context, WidgetRef ref) async {
     final activeShift = ref.read(activeShiftProvider).value;
-    if (activeShift == null) return;
+    if (activeShift == null) {
+      if (context.mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('Inicia tu jornada laboral para consultar la salud y mantenciones de tu camión.'),
+            backgroundColor: Color(0xFFD97706),
+          ),
+        );
+      }
+      return;
+    }
 
     // Fetch vehicles from repository instead of relying on an uninitialized provider
     final vehicles = ref.read(vehiclesProvider).value ??
@@ -2220,84 +2404,8 @@ class _DriverDashboardScreenState extends ConsumerState<DriverDashboardScreen> {
               const SizedBox(height: 10),
             ],
 
-            // ── CONFIRMACIÓN ACTIVA DE CAMBIOS DESDE DESPACHO CENTRAL ──
-            if (trip.requiereConfirmacionCambio) ...[
-              Builder(
-                builder: (ctx) {
-                  if (!_notifiedChangeTripIds.contains(trip.id)) {
-                    _notifiedChangeTripIds.add(trip.id);
-                    WidgetsBinding.instance.addPostFrameCallback((_) {
-                      SystemSound.play(SystemSoundType.alert);
-                      HapticFeedback.heavyImpact();
-                    });
-                  }
-                  return Container(
-                    margin: const EdgeInsets.only(bottom: 10),
-                    padding: const EdgeInsets.all(12),
-                    decoration: BoxDecoration(
-                      color: const Color(0xFF3B1D06).withValues(alpha: 0.92),
-                      borderRadius: BorderRadius.circular(12),
-                      border: Border.all(color: AppColors.primary, width: 1.5),
-                    ),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        const Row(
-                          children: [
-                            Icon(Icons.notifications_active_rounded, color: AppColors.primary, size: 18),
-                            SizedBox(width: 8),
-                            Expanded(
-                              child: Text(
-                                'Despacho Central actualizó este servicio',
-                                style: TextStyle(
-                                  color: Colors.white,
-                                  fontWeight: FontWeight.w800,
-                                  fontSize: 13,
-                                ),
-                              ),
-                            ),
-                          ],
-                        ),
-                        const SizedBox(height: 4),
-                        const Text(
-                          'Se modificaron datos del viaje (horario, paradas, unidad o relevo). Revisa la ruta y confirma recepción.',
-                          style: TextStyle(color: Colors.white70, fontSize: 11.5, height: 1.35),
-                        ),
-                        const SizedBox(height: 10),
-                        SizedBox(
-                          width: double.infinity,
-                          child: ElevatedButton.icon(
-                            style: ElevatedButton.styleFrom(
-                              backgroundColor: AppColors.primary,
-                              foregroundColor: Colors.black,
-                              padding: const EdgeInsets.symmetric(vertical: 10),
-                              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
-                            ),
-                            onPressed: () async {
-                              await ref.read(tripRepositoryProvider).confirmarCambioDespacho(trip.id);
-                              _notifiedChangeTripIds.remove(trip.id);
-                              if (context.mounted) {
-                                ScaffoldMessenger.of(context).showSnackBar(
-                                  const SnackBar(
-                                    content: Text('✓ Cambio de Despacho Central confirmado'),
-                                    backgroundColor: Colors.green,
-                                  ),
-                                );
-                              }
-                            },
-                            icon: const Icon(Icons.check_circle_outline, size: 18),
-                            label: const Text(
-                              'Confirmar Cambio Recibido',
-                              style: TextStyle(fontWeight: FontWeight.w800, fontSize: 12.5),
-                            ),
-                          ),
-                        ),
-                      ],
-                    ),
-                  );
-                },
-              ),
-            ],
+            // ── CONFIRMACIÓN ACTIVA DE CAMBIOS DESDE DESPACHO CENTRAL (`ARQ-012`) ──
+            if (trip.requiereConfirmacionCambio) _buildPendingChangeBanner(context, trip),
 
             // ── BANNER FLUJO EXPORTACIÓN (CONTENEDOR ISO 6346 + GUÍA) ──
             if (trip.tipoOperacion == 'exportacion' &&
@@ -2839,6 +2947,10 @@ class _DriverDashboardScreenState extends ConsumerState<DriverDashboardScreen> {
                               ),
                               onPressed: () async {
                                 final liveTrip = ref.read(activeTripProvider(trip.id)) ?? trip;
+                                if (liveTrip.requiereConfirmacionCambio) {
+                                  _showPendingChangeBlockedSnack(context, liveTrip);
+                                  return;
+                                }
                                 final dynamicNext = alreadyInsideLoadingPlant
                                     ? TripMilestone.enFaenaCarga.persistedValue
                                     : _getNextHito(liveTrip.hitoActual);
@@ -2897,7 +3009,13 @@ class _DriverDashboardScreenState extends ConsumerState<DriverDashboardScreen> {
                             ),
                             icon: const Icon(Icons.more_horiz, size: 18, color: Colors.white70),
                             tooltip: 'Ver lista completa de hitos',
-                            onPressed: () => _showChangeHitoModal(context, ref, trip),
+                            onPressed: () {
+                              if (trip.requiereConfirmacionCambio) {
+                                _showPendingChangeBlockedSnack(context, trip);
+                                return;
+                              }
+                              _showChangeHitoModal(context, ref, trip);
+                            },
                           ),
                         ],
                       ),
@@ -2958,7 +3076,13 @@ class _DriverDashboardScreenState extends ConsumerState<DriverDashboardScreen> {
                               shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
                               elevation: 0,
                             ),
-                            onPressed: () => _showEndTripDialog(context, ref, trip, targetPlate),
+                            onPressed: () {
+                              if (trip.requiereConfirmacionCambio) {
+                                _showPendingChangeBlockedSnack(context, trip);
+                                return;
+                              }
+                              _showEndTripDialog(context, ref, trip, targetPlate);
+                            },
                             icon: Icon(
                               Icons.check_circle,
                               color: isAtDestination ? Colors.black : Colors.white70,
@@ -2987,6 +3111,10 @@ class _DriverDashboardScreenState extends ConsumerState<DriverDashboardScreen> {
                         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
                       ),
                       onPressed: () {
+                        if (trip.requiereConfirmacionCambio) {
+                          _showPendingChangeBlockedSnack(context, trip);
+                          return;
+                        }
                         Navigator.push(
                           context,
                           MaterialPageRoute(
@@ -4174,6 +4302,50 @@ class _DriverDashboardScreenState extends ConsumerState<DriverDashboardScreen> {
                         'Confirma el tractocamión real asignado hoy y tu odómetro inicial.',
                         style: TextStyle(color: Colors.white60, fontSize: 12.5),
                       ),
+                      if (tripToActivate != null) ...[
+                        const SizedBox(height: 10),
+                        Container(
+                          width: double.infinity,
+                          padding: const EdgeInsets.all(10),
+                          decoration: BoxDecoration(
+                            color: AppColors.primary.withValues(alpha: 0.12),
+                            borderRadius: BorderRadius.circular(10),
+                            border: Border.all(color: AppColors.primary.withValues(alpha: 0.45)),
+                          ),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                'SERVICIO A ACTIVAR · ${_formatTipoOperacionLabel(tripToActivate.tipoOperacion).toUpperCase()}',
+                                style: const TextStyle(
+                                  color: AppColors.primary,
+                                  fontSize: 10,
+                                  fontWeight: FontWeight.w800,
+                                  letterSpacing: 0.5,
+                                ),
+                              ),
+                              const SizedBox(height: 3),
+                              Text(
+                                tripToActivate.displayRoute3Steps,
+                                style: const TextStyle(
+                                  color: Colors.white,
+                                  fontSize: 12.5,
+                                  fontWeight: FontWeight.w700,
+                                ),
+                              ),
+                              if ((tripToActivate.vehicleId ?? '').trim().isNotEmpty)
+                                Padding(
+                                  padding: const EdgeInsets.only(top: 2),
+                                  child: Text(
+                                    'Unidad sugerida por despacho: ${tripToActivate.vehicleId!.trim().toUpperCase()}'
+                                    '${(tripToActivate.patenteRemolque ?? '').trim().isNotEmpty ? ' · Rampla ${tripToActivate.patenteRemolque!.trim().toUpperCase()}' : ''}',
+                                    style: const TextStyle(color: Colors.white70, fontSize: 11),
+                                  ),
+                                ),
+                            ],
+                          ),
+                        ),
+                      ],
                     ],
                   ),
                 ),

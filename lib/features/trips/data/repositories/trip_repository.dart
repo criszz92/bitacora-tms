@@ -632,6 +632,14 @@ class TripRepository {
             'Este servicio ya fue reasignado a otro conductor y no puede iniciarse desde tu cuenta.',
           );
         }
+        if (data['requiereConfirmacionCambio'] == true) {
+          final resumen = (data['ultimoCambioResumen'] ?? '').toString().trim();
+          throw StateError(
+            resumen.isNotEmpty
+                ? 'Debes confirmar primero el cambio de Despacho Central antes de iniciar ($resumen).'
+                : 'Debes confirmar primero el cambio de Despacho Central antes de iniciar este servicio.',
+          );
+        }
 
         // Construir participantesUids deduplicado incluyendo idChofer
         final participants = <String>[];
@@ -1099,6 +1107,7 @@ class TripRepository {
         client: currentTrip.client,
         puntoDescarga: finalDest,
         paradasIntermedias: existingStops,
+        tipoOperacion: currentTrip.tipoOperacion,
       );
 
       // Si ya existían tramos, preservar el estado completado de los que ya pasaron
@@ -2694,8 +2703,30 @@ class TripRepository {
     );
   }
 
+  /// Formatea fecha corta `dd/MM HH:mm` sin depender de inicialización de locale.
+  static String _fmtShortDateTime(DateTime dt) {
+    final local = dt.isUtc ? dt.toLocal() : dt;
+    final d = local.day.toString().padLeft(2, '0');
+    final m = local.month.toString().padLeft(2, '0');
+    final hh = local.hour.toString().padLeft(2, '0');
+    final mm = local.minute.toString().padLeft(2, '0');
+    return '$d/$m $hh:$mm';
+  }
+
+  static String _labelTipoOperacion(String raw) {
+    switch (TripModel.normalizeTipoOperacion(raw)) {
+      case TripModel.opExportacion:
+        return 'Exportación';
+      case TripModel.opCargaGeneral:
+        return 'Carga General';
+      default:
+        return 'Importación';
+    }
+  }
+
   /// Edición en vivo completa de un servicio despachado o activo desde Despacho Central.
-  /// Marca `requiereConfirmacionCambio: true` siempre que el servicio esté asignado a un conductor.
+  /// Genera `ultimoCambioResumen` legible (`ARQ-012`) y marca `requiereConfirmacionCambio: true`
+  /// cuando existen cambios operativos críticos sobre un servicio `'Programado'` o `'En Ruta'` con conductor asignado.
   Future<void> editarDespachoEnVivo({
     required String tripId,
     String? tipoOperacion,
@@ -2717,14 +2748,12 @@ class TripRepository {
     String? guideNumber,
     String? osNumber,
     String? billingType,
+    String? comments,
     String? comisionTipoAplicado,
     double? comisionPorcentajeAplicado,
     double? comisionMontoCalculado,
     bool marcarConfirmacionCambio = true,
   }) async {
-    if (containerNumber != null && containerNumber.trim().isNotEmpty) {
-      ContainerValidator.assertValidIfPresent(containerNumber);
-    }
     final docSnap = await _firestore.collection('viajes').doc(tripId).get();
     final existingTrip = (docSnap.exists && docSnap.data() != null)
         ? TripModel.fromMap(docSnap.data()!, docSnap.id)
@@ -2734,43 +2763,111 @@ class TripRepository {
         'Viaje bloqueado por liquidación/facturación (${existingTrip.status}). No puede editarse.',
       );
     }
+
+    final effectiveTipoOp = TripModel.normalizeTipoOperacion(
+      (tipoOperacion != null && tipoOperacion.trim().isNotEmpty)
+          ? tipoOperacion.trim()
+          : (existingTrip?.tipoOperacion ?? TripModel.opImportacion),
+    );
+    final bool isContainerOp = effectiveTipoOp != TripModel.opCargaGeneral;
+
+    if (isContainerOp && containerNumber != null && containerNumber.trim().isNotEmpty) {
+      ContainerValidator.assertValidIfPresent(containerNumber);
+    }
     if (idChofer != null && idChofer.trim().isNotEmpty) {
       await _assertDriverLaborallyActive(idChofer.trim(), status: existingTrip?.status);
     }
 
     final updates = <String, dynamic>{};
+    final changeParts = <String>[];
+
     if (tipoOperacion != null && tipoOperacion.trim().isNotEmpty) {
-      updates['tipoOperacion'] = tipoOperacion.trim();
-      updates['cargoType'] = tipoOperacion.trim() == 'carga_general' ? 'suelta' : 'completo';
+      updates['tipoOperacion'] = effectiveTipoOp;
+      updates['cargoType'] = isContainerOp ? 'completo' : 'suelta';
+      if (!isContainerOp) {
+        updates['containerNumber'] = null;
+        updates['tipoContenedor'] = null;
+        updates['incluyeGenset'] = false;
+        updates['pesoTipo'] = 'neto';
+      }
+      if (existingTrip == null ||
+          TripModel.normalizeTipoOperacion(existingTrip.tipoOperacion) != effectiveTipoOp) {
+        final prevLabel = existingTrip != null ? _labelTipoOperacion(existingTrip.tipoOperacion) : null;
+        final nextLabel = _labelTipoOperacion(effectiveTipoOp);
+        changeParts.add(prevLabel != null ? 'Operación: $prevLabel → $nextLabel' : 'Operación: $nextLabel');
+      }
     }
     if (fechaProgramada != null) {
       updates['fechaProgramada'] = TripModel.serializeStartDate(fechaProgramada);
       updates['startDate'] = TripModel.serializeStartDate(fechaProgramada);
+      final prevDate = existingTrip?.fechaProgramada ?? existingTrip?.startDate;
+      if (prevDate == null || _fmtShortDateTime(prevDate) != _fmtShortDateTime(fechaProgramada)) {
+        changeParts.add(
+          prevDate != null
+              ? 'Horario: ${_fmtShortDateTime(prevDate)} → ${_fmtShortDateTime(fechaProgramada)}'
+              : 'Horario: ${_fmtShortDateTime(fechaProgramada)}',
+        );
+      }
     }
     if (origin != null && origin.trim().isNotEmpty) {
-      updates['origin'] = SecurityUtils.sanitizeText(origin.trim());
+      final cleanOrigin = SecurityUtils.sanitizeText(origin.trim());
+      updates['origin'] = cleanOrigin;
+      final prevOrigin = (existingTrip?.origin ?? '').trim();
+      if (existingTrip == null || prevOrigin.toLowerCase() != cleanOrigin.toLowerCase()) {
+        changeParts.add(
+          prevOrigin.isNotEmpty ? 'Origen: $prevOrigin → $cleanOrigin' : 'Origen: $cleanOrigin',
+        );
+      }
     }
     if (client != null && client.trim().isNotEmpty) {
-      updates['client'] = SecurityUtils.sanitizeText(client.trim());
+      final cleanClient = SecurityUtils.sanitizeText(client.trim());
+      updates['client'] = cleanClient;
+      final prevClient = (existingTrip?.client ?? '').trim();
+      if (existingTrip == null || prevClient.toLowerCase() != cleanClient.toLowerCase()) {
+        changeParts.add(
+          prevClient.isNotEmpty ? 'Cliente: $prevClient → $cleanClient' : 'Cliente: $cleanClient',
+        );
+      }
     }
     if (destination != null && destination.trim().isNotEmpty) {
       final cleanDest = SecurityUtils.sanitizeText(destination.trim());
       updates['destination'] = cleanDest;
       updates['puntoDescarga'] = cleanDest;
+      final prevDest = (existingTrip?.puntoDescarga ?? existingTrip?.destination ?? '').trim();
+      if (existingTrip == null || prevDest.toLowerCase() != cleanDest.toLowerCase()) {
+        changeParts.add(
+          prevDest.isNotEmpty
+              ? 'Destino actualizado: $prevDest → $cleanDest'
+              : 'Destino actualizado: $cleanDest',
+        );
+      }
     }
     if (paradasIntermedias != null) {
-      updates['paradasIntermedias'] = paradasIntermedias
+      final cleanParadas = paradasIntermedias
           .map((s) => SecurityUtils.sanitizeText(s.trim()))
           .where((s) => s.isNotEmpty)
           .toList();
+      updates['paradasIntermedias'] = cleanParadas;
+      final prevParadas = (existingTrip?.paradasIntermedias ?? const <String>[])
+          .map((s) => s.trim())
+          .where((s) => s.isNotEmpty)
+          .toList();
+      if (prevParadas.join('|').toLowerCase() != cleanParadas.join('|').toLowerCase()) {
+        changeParts.add(
+          cleanParadas.isEmpty
+              ? 'Paradas intermedias eliminadas'
+              : 'Paradas: ${cleanParadas.join(', ')}',
+        );
+      }
     }
 
-    // Sincronizar la lista persistida `tramos` cuando cambia la ruta/destino desde Web
+    // Sincronizar la lista persistida `tramos` cuando cambia la ruta/destino o tipoOperacion desde Web
     final routeFieldsChanged = updates.containsKey('origin') ||
         updates.containsKey('client') ||
         updates.containsKey('destination') ||
         updates.containsKey('puntoDescarga') ||
-        updates.containsKey('paradasIntermedias');
+        updates.containsKey('paradasIntermedias') ||
+        updates.containsKey('tipoOperacion');
     if (routeFieldsChanged) {
       if (existingTrip != null) {
         final mergedOrigin = (updates['origin'] as String?) ?? existingTrip.origin;
@@ -2787,6 +2884,7 @@ class TripRepository {
           client: mergedClient,
           puntoDescarga: mergedDest,
           paradasIntermedias: mergedParadas,
+          tipoOperacion: effectiveTipoOp,
         );
 
         final oldTramos = existingTrip.tramos;
@@ -2822,16 +2920,35 @@ class TripRepository {
           (existingTrip.status == 'Programado' || existingTrip.status == 'Borrador')) {
         updates['participantesUids'] = cleanChofer.isEmpty ? <String>[] : <String>[cleanChofer];
       }
+      final prevChofer = (existingTrip?.idChofer ?? '').trim();
+      if (cleanChofer.isNotEmpty && prevChofer != cleanChofer) {
+        final drvLabel = (driverName != null && driverName.trim().isNotEmpty)
+            ? SecurityUtils.sanitizeText(driverName.trim())
+            : cleanChofer;
+        changeParts.add('Conductor: $drvLabel');
+      }
     }
     if (driverName != null && driverName.trim().isNotEmpty) {
       updates['driverName'] = SecurityUtils.sanitizeText(driverName.trim());
     }
     if (vehicleId != null && vehicleId.trim().isNotEmpty) {
-      updates['vehicleId'] = vehicleId.trim().toUpperCase();
+      final cleanVeh = vehicleId.trim().toUpperCase();
+      updates['vehicleId'] = cleanVeh;
+      final prevVeh = (existingTrip?.vehicleId ?? '').trim().toUpperCase();
+      if (existingTrip == null || prevVeh != cleanVeh) {
+        changeParts.add(prevVeh.isNotEmpty ? 'Tracto: $prevVeh → $cleanVeh' : 'Tracto: $cleanVeh');
+      }
     }
     if (patenteRemolque != null) {
-      updates['patenteRemolque'] =
-          patenteRemolque.trim().isEmpty ? null : patenteRemolque.trim().toUpperCase();
+      final cleanRem = patenteRemolque.trim().isEmpty ? null : patenteRemolque.trim().toUpperCase();
+      updates['patenteRemolque'] = cleanRem;
+      final prevRem = (existingTrip?.patenteRemolque ?? '').trim().toUpperCase();
+      final nextRemStr = cleanRem ?? '';
+      if (existingTrip == null ? nextRemStr.isNotEmpty : prevRem != nextRemStr) {
+        changeParts.add(
+          'Rampla: ${prevRem.isEmpty ? "Sin asignar" : prevRem} → ${nextRemStr.isEmpty ? "Sin asignar" : nextRemStr}',
+        );
+      }
     }
     if (tarifaFlete != null) {
       updates['tarifaFlete'] = tarifaFlete;
@@ -2841,29 +2958,61 @@ class TripRepository {
       updates['pesoCargaTon'] = pesoCargaTon > 0 ? pesoCargaTon : null;
     }
     if (pesoTipo != null && pesoTipo.trim().isNotEmpty) {
-      updates['pesoTipo'] = pesoTipo.trim().toLowerCase() == 'vgm' ? 'vgm' : 'neto';
+      updates['pesoTipo'] =
+          (isContainerOp && pesoTipo.trim().toLowerCase() == 'vgm') ? 'vgm' : 'neto';
     }
     if (tipoContenedor != null) {
-      updates['tipoContenedor'] = tipoContenedor.trim().isEmpty ? null : tipoContenedor.trim();
+      updates['tipoContenedor'] =
+          (!isContainerOp || tipoContenedor.trim().isEmpty) ? null : tipoContenedor.trim();
     }
     if (incluyeGenset != null) {
-      updates['incluyeGenset'] = incluyeGenset;
+      updates['incluyeGenset'] = isContainerOp ? incluyeGenset : false;
     }
     if (containerNumber != null) {
-      final cleanCont = SecurityUtils.sanitizeText(containerNumber.trim()).toUpperCase();
-      ContainerValidator.assertValidIfPresent(cleanCont);
-      updates['containerNumber'] = cleanCont.isEmpty ? null : cleanCont;
+      if (!isContainerOp) {
+        updates['containerNumber'] = null;
+      } else {
+        final cleanCont = SecurityUtils.sanitizeText(containerNumber.trim()).toUpperCase();
+        ContainerValidator.assertValidIfPresent(cleanCont);
+        final formattedCont = cleanCont.isEmpty ? null : ContainerValidator.clean(cleanCont);
+        updates['containerNumber'] = formattedCont;
+        final prevCont = (existingTrip?.containerNumber ?? '').trim().toUpperCase();
+        final nextCont = formattedCont ?? '';
+        if (existingTrip == null ? nextCont.isNotEmpty : prevCont != nextCont) {
+          changeParts.add(
+            nextCont.isEmpty ? 'Contenedor eliminado' : 'Contenedor: $nextCont',
+          );
+        }
+      }
     }
     if (guideNumber != null) {
       final cleanGuide = SecurityUtils.sanitizeText(guideNumber.trim());
       updates['guideNumber'] = cleanGuide.isEmpty ? null : cleanGuide;
+      final prevGuide = (existingTrip?.guideNumber ?? '').trim();
+      if (existingTrip == null ? cleanGuide.isNotEmpty : prevGuide != cleanGuide) {
+        changeParts.add(cleanGuide.isEmpty ? 'Guía eliminada' : 'Guía: $cleanGuide');
+      }
     }
     if (osNumber != null) {
       final cleanOs = SecurityUtils.sanitizeText(osNumber.trim());
       updates['osNumber'] = cleanOs.isEmpty ? null : cleanOs;
+      final prevOs = (existingTrip?.osNumber ?? '').trim();
+      if (existingTrip == null ? cleanOs.isNotEmpty : prevOs != cleanOs) {
+        changeParts.add(cleanOs.isEmpty ? 'OS eliminada' : 'OS: $cleanOs');
+      }
     }
     if (billingType != null && TripModel.billingTypesValidos.contains(billingType)) {
       updates['billingType'] = billingType;
+    }
+    if (comments != null) {
+      final cleanComments = SecurityUtils.sanitizeText(comments.trim());
+      updates['comments'] = cleanComments;
+      final prevComments = (existingTrip?.comments ?? '').trim();
+      if (existingTrip == null ? cleanComments.isNotEmpty : prevComments != cleanComments) {
+        changeParts.add(
+          cleanComments.isEmpty ? 'Instrucciones eliminadas' : 'Instrucciones: $cleanComments',
+        );
+      }
     }
     if (comisionTipoAplicado != null) {
       updates['comisionTipoAplicado'] = comisionTipoAplicado;
@@ -2875,13 +3024,28 @@ class TripRepository {
       updates['comisionMontoCalculado'] = comisionMontoCalculado;
     }
 
-    final hasAssignedDriver = (idChofer ?? '').trim().isNotEmpty;
-    if (marcarConfirmacionCambio && (idChofer == null || hasAssignedDriver)) {
+    final effectiveDriverId = idChofer != null
+        ? idChofer.trim()
+        : (existingTrip?.idChofer ?? '').trim();
+    final effectiveStatus = existingTrip?.status ?? 'Programado';
+    final bool isActiveOrScheduled =
+        effectiveStatus == 'Programado' || effectiveStatus == 'En Ruta';
+
+    if (effectiveDriverId.isEmpty) {
+      // ARQ-005: al desasignar chofer no dejar confirmación colgada
+      updates['requiereConfirmacionCambio'] = false;
+      updates['ultimoCambioResumen'] = null;
+    } else if (marcarConfirmacionCambio && isActiveOrScheduled && changeParts.isNotEmpty) {
+      final rawSummary = SecurityUtils.sanitizeText(changeParts.join(' · '));
+      final boundedSummary =
+          rawSummary.length > 480 ? '${rawSummary.substring(0, 477)}...' : rawSummary;
+      updates['ultimoCambioResumen'] = boundedSummary;
       updates['requiereConfirmacionCambio'] = true;
       updates['cambioConfirmadoAt'] = null;
     }
     if (updates.isEmpty) return;
 
+    updates['updatedAt'] = FieldValue.serverTimestamp();
     await _firestore.collection('viajes').doc(tripId).update(updates);
     await _logAction(
       accion: 'EDICION_DESPACHO_VIVO',

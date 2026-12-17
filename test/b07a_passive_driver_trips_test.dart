@@ -721,7 +721,7 @@ void main() {
       final usrBlock = rules.substring(usrStart, usrEnd);
 
       expect(usrBlock, contains('request.resource.data.keys().size() <= 40'));
-      expect(usrBlock, contains('request.resource.data.keys().size() <= 45'));
+      expect(usrBlock, contains('request.resource.data.keys().size() <= 50'));
       expect(usrBlock, contains("validOptionalString(request.resource.data, 'modoOperacion', 30)"));
       expect(usrBlock, contains("validOptionalString(request.resource.data, 'authUid', 128)"));
       expect(usrBlock, contains("!('isSuperAdmin' in request.resource.data)"));
@@ -762,7 +762,7 @@ void main() {
       final maxUserCreateKeys = fullPassiveUser.toMap().length + 2; // + createdAt + creadoPorAdminUid
       final maxUserUpdateKeys = fullPassiveUser.toMap().length + 10; // + runtime fcm/meta keys
       expect(40 - maxUserCreateKeys, greaterThanOrEqualTo(5));
-      expect(45 - maxUserUpdateKeys, greaterThanOrEqualTo(5));
+      expect(50 - maxUserUpdateKeys, greaterThanOrEqualTo(5));
 
       // 2) Bloque viajes
       final trpStart = rules.indexOf('match /viajes/{docId}');

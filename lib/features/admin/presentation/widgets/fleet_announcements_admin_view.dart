@@ -3,6 +3,8 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:intl/intl.dart';
 import '../../../../core/theme/app_theme.dart';
 import 'admin_responsive_header.dart';
+import '../providers/admin_provider.dart';
+import '../../../auth/domain/models/user_model.dart';
 import '../../../auth/presentation/providers/auth_provider.dart';
 import '../../../chat/data/repositories/fleet_chat_repository.dart';
 import '../../../chat/domain/models/fleet_message_model.dart';
@@ -74,6 +76,7 @@ class _FleetAnnouncementsAdminViewState extends ConsumerState<FleetAnnouncements
     final messagesAsync = ref.watch(
       fleetMessagesStreamProvider((companyId: companyId, channelType: 'announcements')),
     );
+    final drivers = ref.watch(choferesProvider).value ?? const <UserModel>[];
 
     return Scaffold(
       backgroundColor: Colors.transparent,
@@ -223,7 +226,17 @@ class _FleetAnnouncementsAdminViewState extends ConsumerState<FleetAnnouncements
                     itemCount: messages.length,
                     itemBuilder: (context, index) {
                       final msg = messages[index];
-                      final readCount = msg.readBy.length;
+                      // PRF-004: conteo basado en usuarios/{uid}.chatLastReadAt (+ retrocompatibilidad legacy readBy)
+                      final readByTimestampUids = drivers
+                          .where((d) =>
+                              d.uid != msg.senderId &&
+                              d.chatLastReadAt != null &&
+                              !d.chatLastReadAt!.isBefore(msg.createdAt))
+                          .map((d) => d.uid)
+                          .toSet();
+                      final legacyReadUids =
+                          msg.readBy.where((id) => id != msg.senderId).toSet();
+                      final readCount = {...readByTimestampUids, ...legacyReadUids}.length;
 
                       return Container(
                         margin: EdgeInsets.only(bottom: 12),

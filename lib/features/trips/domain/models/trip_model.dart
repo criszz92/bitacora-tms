@@ -51,6 +51,7 @@ class TripModel {
   final String? patenteRemolque;
   final bool requiereConfirmacionCambio;
   final DateTime? cambioConfirmadoAt;
+  final String? ultimoCambioResumen; // Resumen legible de última edición en vivo (`ARQ-012`)
   final List<Map<String, dynamic>>? tramosRelevo;
   final List<String> participantesUids;
   final DateTime? relevoInicioAt;
@@ -74,6 +75,23 @@ class TripModel {
     billingTypeOt,
     billingTypeDirecto,
   ];
+
+  static const String opImportacion = 'importacion';
+  static const String opExportacion = 'exportacion';
+  static const String opCargaGeneral = 'carga_general';
+  static const List<String> tiposOperacionValidos = [
+    opImportacion,
+    opExportacion,
+    opCargaGeneral,
+  ];
+
+  /// Normaliza `tipoOperacion` a uno de los 3 valores canónicos (`ARQ-011`).
+  static String normalizeTipoOperacion(dynamic raw) {
+    final norm = (raw ?? '').toString().trim().toLowerCase();
+    if (norm == opExportacion) return opExportacion;
+    if (norm == opCargaGeneral) return opCargaGeneral;
+    return opImportacion;
+  }
 
   /// Normaliza texto opcional haciendo `.trim()` y devolviendo `null` si queda vacío.
   static String? normalizeOptionalString(dynamic raw) {
@@ -222,6 +240,7 @@ class TripModel {
     this.patenteRemolque,
     this.requiereConfirmacionCambio = false,
     this.cambioConfirmadoAt,
+    String? ultimoCambioResumen,
     this.tramosRelevo,
     this.participantesUids = const [],
     this.relevoInicioAt,
@@ -236,7 +255,8 @@ class TripModel {
     String? osNumber,
     this.cerradoDesdeWeb = false,
     String? cerradoPorAdminUid,
-  })  : osNumber = normalizeOptionalString(osNumber),
+  })  : ultimoCambioResumen = normalizeOptionalString(ultimoCambioResumen),
+        osNumber = normalizeOptionalString(osNumber),
         cerradoPorAdminUid = normalizeOptionalString(cerradoPorAdminUid);
 
   Map<String, dynamic> toMap() {
@@ -287,6 +307,7 @@ class TripModel {
       if (patenteRemolque != null) 'patenteRemolque': patenteRemolque,
       'requiereConfirmacionCambio': requiereConfirmacionCambio,
       if (cambioConfirmadoAt != null) 'cambioConfirmadoAt': cambioConfirmadoAt!.toIso8601String(),
+      if (ultimoCambioResumen != null) 'ultimoCambioResumen': ultimoCambioResumen,
       if (tramosRelevo != null) 'tramosRelevo': tramosRelevo,
       'participantesUids': participantesUids,
       if (relevoInicioAt != null) 'relevoInicioAt': serializeStartDate(relevoInicioAt!),
@@ -369,6 +390,7 @@ class TripModel {
       patenteRemolque: map['patenteRemolque'] as String?,
       requiereConfirmacionCambio: map['requiereConfirmacionCambio'] as bool? ?? false,
       cambioConfirmadoAt: TmsBackbone.parseNullableDate(map['cambioConfirmadoAt']),
+      ultimoCambioResumen: normalizeOptionalString(map['ultimoCambioResumen']),
       tramosRelevo: map['tramosRelevo'] != null
           ? List<Map<String, dynamic>>.from(
               (map['tramosRelevo'] as List).whereType<Map>().map((m) => Map<String, dynamic>.from(m)),
@@ -438,6 +460,8 @@ class TripModel {
     String? patenteRemolque,
     bool? requiereConfirmacionCambio,
     DateTime? cambioConfirmadoAt,
+    String? ultimoCambioResumen,
+    bool clearUltimoCambioResumen = false,
     List<Map<String, dynamic>>? tramosRelevo,
     List<String>? participantesUids,
     DateTime? relevoInicioAt,
@@ -504,6 +528,11 @@ class TripModel {
       patenteRemolque: patenteRemolque ?? this.patenteRemolque,
       requiereConfirmacionCambio: requiereConfirmacionCambio ?? this.requiereConfirmacionCambio,
       cambioConfirmadoAt: cambioConfirmadoAt ?? this.cambioConfirmadoAt,
+      ultimoCambioResumen: clearUltimoCambioResumen
+          ? null
+          : (ultimoCambioResumen != null
+              ? normalizeOptionalString(ultimoCambioResumen)
+              : this.ultimoCambioResumen),
       tramosRelevo: tramosRelevo ?? this.tramosRelevo,
       participantesUids: participantesUids ?? this.participantesUids,
       relevoInicioAt: relevoInicioAt ?? this.relevoInicioAt,

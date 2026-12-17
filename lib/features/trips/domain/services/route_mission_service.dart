@@ -244,79 +244,241 @@ class RouteMissionService {
     return null;
   }
 
-  /// Construye los tramos iniciales de la misión predictiva
+  /// Construye los tramos iniciales de la misión predictiva diferenciando por `tipoOperacion` (`ARQ-011`):
+  /// - `'exportacion'` (y default retrocompatible si llega `null`):
+  ///   Tramo 1 = `posicionamiento_vacio` (base/retiro vacío → planta cliente) → Tramo Final = `cargado` (planta → puerto/destino).
+  /// - `'importacion'`:
+  ///   Tramo 1 = `cargado` (retiro contenedor cargado en puerto/depósito → planta cliente) → Tramo Final = `devolucion_vacio`
+  ///   (planta cliente → depósito vacío, solo cuando existe punto de devolución distinto).
+  /// - `'carga_general'`:
+  ///   Tramo(s) directos `cargado` sin fabricar tramos ficticios de retiro o devolución de contenedor vacío.
   static List<Map<String, dynamic>> buildMissionLegs({
     required String origin,
     required String client,
     required String puntoDescarga,
     List<String>? paradasIntermedias,
+    String? tipoOperacion,
   }) {
     final legs = <Map<String, dynamic>>[];
     final nowStr = DateTime.now().toIso8601String();
+    final cleanOrigin = origin.trim();
+    final cleanClient = client.trim();
+    final cleanDescarga = puntoDescarga.trim();
+    final cleanParadas = (paradasIntermedias ?? const <String>[])
+        .map((s) => s.trim())
+        .where((s) => s.isNotEmpty)
+        .toList();
 
+    // Default retrocompatible para viajes/llamadas históricas sin `tipoOperacion`: 'exportacion'
+    final rawOp = (tipoOperacion ?? '').trim().toLowerCase();
+    final String normalizedOp = switch (rawOp) {
+      'importacion' => 'importacion',
+      'carga_general' => 'carga_general',
+      'exportacion' => 'exportacion',
+      _ => 'exportacion',
+    };
+
+    Map<String, dynamic> makeLeg({
+      required int index,
+      required String tipo,
+      required String nombre,
+      required String legOrigin,
+      required String legDest,
+      required String? geocercaDestino,
+      required bool active,
+    }) {
+      return {
+        'id': 'tramo_$index',
+        'tipo': tipo,
+        'nombre': nombre,
+        'origen': legOrigin,
+        'destino': legDest,
+        'geocercaDestino': geocercaDestino,
+        'estado': active ? 'en_ruta' : 'pendiente',
+        'horaInicio': active ? nowStr : null,
+        'horaFin': null,
+        'kmGps': null,
+        'desnivelPositivoM': 0.0,
+        'desnivelNegativoM': 0.0,
+        'corredorDetectado': null,
+      };
+    }
+
+    if (normalizedOp == 'carga_general') {
+      // Carga General: solo tramos directos de carga (`cargado`), jamás posicionamiento/devolución de contenedor vacío.
+      final bool hasDistinctClientAndDest = cleanClient.isNotEmpty &&
+          cleanDescarga.isNotEmpty &&
+          cleanClient.toLowerCase() != cleanDescarga.toLowerCase();
+
+      int legIndex = 1;
+      if (hasDistinctClientAndDest) {
+        legs.add(makeLeg(
+          index: legIndex++,
+          tipo: 'cargado',
+          nombre: 'Tramo 1: Traslado de Carga General',
+          legOrigin: cleanOrigin,
+          legDest: cleanClient,
+          geocercaDestino: findGeofenceForClient(cleanClient) ?? findGeofenceForDestination(cleanClient),
+          active: true,
+        ));
+        String prevStop = cleanClient;
+        for (final stop in cleanParadas) {
+          legs.add(makeLeg(
+            index: legIndex,
+            tipo: 'parada_intermedia',
+            nombre: 'Tramo $legIndex: Parada Intermedia ($stop)',
+            legOrigin: prevStop,
+            legDest: stop,
+            geocercaDestino: findGeofenceForClient(stop) ?? findGeofenceForDestination(stop),
+            active: false,
+          ));
+          prevStop = stop;
+          legIndex++;
+        }
+        legs.add(makeLeg(
+          index: legIndex,
+          tipo: 'cargado',
+          nombre: 'Tramo $legIndex: Entrega Carga General',
+          legOrigin: prevStop,
+          legDest: cleanDescarga,
+          geocercaDestino: findGeofenceForDestination(cleanDescarga) ?? findGeofenceForClient(cleanDescarga),
+          active: false,
+        ));
+      } else {
+        final finalTarget = cleanDescarga.isNotEmpty ? cleanDescarga : cleanClient;
+        String prevStop = cleanOrigin;
+        if (cleanParadas.isNotEmpty) {
+          for (int i = 0; i < cleanParadas.length; i++) {
+            final stop = cleanParadas[i];
+            legs.add(makeLeg(
+              index: legIndex,
+              tipo: i == 0 ? 'cargado' : 'parada_intermedia',
+              nombre: i == 0
+                  ? 'Tramo $legIndex: Traslado Carga General ($stop)'
+                  : 'Tramo $legIndex: Parada Intermedia ($stop)',
+              legOrigin: prevStop,
+              legDest: stop,
+              geocercaDestino: findGeofenceForClient(stop) ?? findGeofenceForDestination(stop),
+              active: i == 0,
+            ));
+            prevStop = stop;
+            legIndex++;
+          }
+          if (finalTarget.isNotEmpty) {
+            legs.add(makeLeg(
+              index: legIndex,
+              tipo: 'cargado',
+              nombre: 'Tramo $legIndex: Entrega Carga General',
+              legOrigin: prevStop,
+              legDest: finalTarget,
+              geocercaDestino: findGeofenceForDestination(finalTarget) ?? findGeofenceForClient(finalTarget),
+              active: false,
+            ));
+          }
+        } else {
+          legs.add(makeLeg(
+            index: 1,
+            tipo: 'cargado',
+            nombre: 'Tramo 1: Traslado Directo (Carga General)',
+            legOrigin: cleanOrigin,
+            legDest: finalTarget,
+            geocercaDestino: findGeofenceForDestination(finalTarget) ?? findGeofenceForClient(finalTarget),
+            active: true,
+          ));
+        }
+      }
+      return legs;
+    }
+
+    if (normalizedOp == 'importacion') {
+      // Importación: Tramo 1 = Retiro contenedor cargado (Puerto/Depósito -> Planta Cliente)
+      final firstTarget = cleanClient.isNotEmpty ? cleanClient : cleanDescarga;
+      legs.add(makeLeg(
+        index: 1,
+        tipo: 'cargado',
+        nombre: 'Tramo 1: Retiro Cargado a Planta (Importación)',
+        legOrigin: cleanOrigin,
+        legDest: firstTarget,
+        geocercaDestino: findGeofenceForClient(firstTarget) ?? findGeofenceForDestination(firstTarget),
+        active: true,
+      ));
+
+      int legIndex = 2;
+      String prevStop = firstTarget;
+      for (final stop in cleanParadas) {
+        legs.add(makeLeg(
+          index: legIndex,
+          tipo: 'parada_intermedia',
+          nombre: 'Tramo $legIndex: Parada Intermedia ($stop)',
+          legOrigin: prevStop,
+          legDest: stop,
+          geocercaDestino: findGeofenceForClient(stop) ?? findGeofenceForDestination(stop),
+          active: false,
+        ));
+        prevStop = stop;
+        legIndex++;
+      }
+
+      // Tramo Final: Devolución de contenedor vacío solo cuando hay punto de devolución/descarga distinto
+      if (cleanDescarga.isNotEmpty &&
+          cleanDescarga.toLowerCase() != prevStop.toLowerCase()) {
+        legs.add(makeLeg(
+          index: legIndex,
+          tipo: 'devolucion_vacio',
+          nombre: 'Tramo $legIndex: Devolución Contenedor Vacío',
+          legOrigin: prevStop,
+          legDest: cleanDescarga,
+          geocercaDestino: findGeofenceForDestination(cleanDescarga) ?? findGeofenceForClient(cleanDescarga),
+          active: false,
+        ));
+      }
+      return legs;
+    }
+
+    // Exportación (y default retrocompatible):
     // Tramo 1: Posicionamiento en Vacío (Desde Origen / Base hacia la Planta/Cliente)
-    legs.add({
-      'id': 'tramo_1',
-      'tipo': 'posicionamiento_vacio',
-      'nombre': 'Tramo 1: Posicionamiento a Planta (Vacío)',
-      'origen': origin,
-      'destino': client,
-      'geocercaDestino': findGeofenceForClient(client),
-      'estado': 'en_ruta', // Arranca de inmediato al iniciar viaje
-      'horaInicio': nowStr,
-      'horaFin': null,
-      'kmGps': null,
-      'desnivelPositivoM': 0.0,
-      'desnivelNegativoM': 0.0,
-      'corredorDetectado': null,
-    });
+    legs.add(makeLeg(
+      index: 1,
+      tipo: 'posicionamiento_vacio',
+      nombre: 'Tramo 1: Posicionamiento a Planta (Vacío)',
+      legOrigin: origin,
+      legDest: client,
+      geocercaDestino: findGeofenceForClient(client),
+      active: true,
+    ));
 
     int legIndex = 2;
 
-    // Tramos Intermedios (Si el chofer agregó multi-paradas)
-    if (paradasIntermedias != null && paradasIntermedias.isNotEmpty) {
+    // Tramos Intermedios (Si se agregaron multi-paradas)
+    if (cleanParadas.isNotEmpty) {
       String prevStop = client;
-      for (final stop in paradasIntermedias) {
-        legs.add({
-          'id': 'tramo_$legIndex',
-          'tipo': 'parada_intermedia',
-          'nombre': 'Tramo $legIndex: Parada Intermedia ($stop)',
-          'origen': prevStop,
-          'destino': stop,
-          'geocercaDestino': findGeofenceForClient(stop) ?? findGeofenceForDestination(stop),
-          'estado': 'pendiente',
-          'horaInicio': null,
-          'horaFin': null,
-          'kmGps': null,
-          'desnivelPositivoM': 0.0,
-          'desnivelNegativoM': 0.0,
-          'corredorDetectado': null,
-        });
+      for (final stop in cleanParadas) {
+        legs.add(makeLeg(
+          index: legIndex,
+          tipo: 'parada_intermedia',
+          nombre: 'Tramo $legIndex: Parada Intermedia ($stop)',
+          legOrigin: prevStop,
+          legDest: stop,
+          geocercaDestino: findGeofenceForClient(stop) ?? findGeofenceForDestination(stop),
+          active: false,
+        ));
         prevStop = stop;
         legIndex++;
       }
     }
 
     // Tramo Final: Con Carga hacia Puerto o Depósito
-    final prevOrigin = paradasIntermedias != null && paradasIntermedias.isNotEmpty
-        ? paradasIntermedias.last
-        : client;
+    final prevOrigin = cleanParadas.isNotEmpty ? cleanParadas.last : client;
 
-    legs.add({
-      'id': 'tramo_$legIndex',
-      'tipo': 'cargado',
-      'nombre': 'Tramo $legIndex: Traslado a Destino (Cargado)',
-      'origen': prevOrigin,
-      'destino': puntoDescarga,
-      'geocercaDestino': findGeofenceForDestination(puntoDescarga),
-      'estado': 'pendiente',
-      'horaInicio': null,
-      'horaFin': null,
-      'kmGps': null,
-      'desnivelPositivoM': 0.0,
-      'desnivelNegativoM': 0.0,
-      'corredorDetectado': null,
-    });
+    legs.add(makeLeg(
+      index: legIndex,
+      tipo: 'cargado',
+      nombre: 'Tramo $legIndex: Traslado a Destino (Cargado)',
+      legOrigin: prevOrigin,
+      legDest: puntoDescarga,
+      geocercaDestino: findGeofenceForDestination(puntoDescarga),
+      active: false,
+    ));
 
     return legs;
   }

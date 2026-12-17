@@ -56,6 +56,10 @@ class UserModel {
   /// UID de Firebase Auth vinculado (si existe). `null` para choferes pasivos creados desde Web sin cuenta Auth.
   final String? authUid;
 
+  /// Último timestamp leído por el usuario en el Canal de Flota (`PRF-004`).
+  /// Reemplaza el array `readBy` por mensaje para eliminar tormentas de escritura O(N²).
+  final DateTime? chatLastReadAt;
+
   /// Normaliza `modoOperacion` manteniendo retrocompatibilidad con cuentas legacy sin el campo
   /// y con aliases (`'app_movil'` / `'usaAppMovil: false'`).
   static String normalizeModoOperacion(dynamic raw, {bool? usaAppMovil}) {
@@ -118,6 +122,7 @@ class UserModel {
     this.isSuperAdminFlag = false,
     String modoOperacion = modoActivoApk,
     String? authUid,
+    this.chatLastReadAt,
   })  : modoOperacion = normalizeModoOperacion(modoOperacion),
         authUid = (authUid != null && authUid.trim().isNotEmpty) ? authUid.trim() : null;
 
@@ -170,6 +175,7 @@ class UserModel {
         usaAppMovil: map['usaAppMovil'] is bool ? map['usaAppMovil'] as bool : null,
       ),
       authUid: map['authUid'] is String ? map['authUid'] as String : null,
+      chatLastReadAt: parseDate(map['chatLastReadAt']),
     );
   }
 
@@ -207,6 +213,7 @@ class UserModel {
       'activo': activo,
       'modoOperacion': modoOperacion,
       if (authUid != null && authUid!.isNotEmpty) 'authUid': authUid,
+      if (chatLastReadAt != null) 'chatLastReadAt': Timestamp.fromDate(chatLastReadAt!),
     };
   }
 
@@ -246,6 +253,8 @@ class UserModel {
     String? modoOperacion,
     String? authUid,
     bool clearAuthUid = false,
+    DateTime? chatLastReadAt,
+    bool clearChatLastReadAt = false,
   }) {
     final nextTipoComision = tipoComision ?? this.tipoComision;
     return UserModel(
@@ -283,6 +292,7 @@ class UserModel {
       isSuperAdminFlag: isSuperAdminFlag ?? this.isSuperAdminFlag,
       modoOperacion: modoOperacion ?? this.modoOperacion,
       authUid: clearAuthUid ? null : (authUid ?? this.authUid),
+      chatLastReadAt: clearChatLastReadAt ? null : (chatLastReadAt ?? this.chatLastReadAt),
     );
   }
 
@@ -320,7 +330,8 @@ class UserModel {
         other.activo == activo &&
         other.isSuperAdminFlag == isSuperAdminFlag &&
         other.modoOperacion == modoOperacion &&
-        other.authUid == authUid;
+        other.authUid == authUid &&
+        other.chatLastReadAt == chatLastReadAt;
   }
 
   @override
@@ -360,5 +371,6 @@ class UserModel {
         isSuperAdminFlag,
         modoOperacion,
         authUid,
+        chatLastReadAt,
       ]);
 }

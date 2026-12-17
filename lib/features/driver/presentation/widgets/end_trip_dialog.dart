@@ -131,11 +131,23 @@ class EndTripDialogState extends ConsumerState<EndTripDialog> {
     return sum;
   }
 
+  bool get _isCargaGeneralTrip =>
+      widget.trip.tipoOperacion == TripModel.opCargaGeneral ||
+      widget.trip.isMantenimiento;
+
+  bool get _isExportacionOperativa =>
+      widget.trip.tipoOperacion == TripModel.opExportacion &&
+      widget.trip.isOperativo;
+
+  bool get _requiresGuideOnClose => widget.trip.isOperativo;
+
   @override
   void initState() {
     super.initState();
     _guideCtrl = TextEditingController(text: widget.trip.guideNumber ?? '');
-    _containerCtrl = TextEditingController(text: widget.trip.containerNumber ?? '');
+    _containerCtrl = TextEditingController(
+      text: _isCargaGeneralTrip ? '' : (widget.trip.containerNumber ?? ''),
+    );
     _kmCtrl = TextEditingController(
       text: (!_isRelayedTrip && widget.trip.totalKm != null && widget.trip.totalKm! > 0)
           ? widget.trip.totalKm!.toStringAsFixed(1)
@@ -1125,15 +1137,20 @@ class EndTripDialogState extends ConsumerState<EndTripDialog> {
               _buildTollsSection(),
 
               const SizedBox(height: 16),
-              // Si el viaje no tiene contenedor (o es retiro anticipado), permitir ingresarlo aquí
-              if (widget.trip.containerNumber == null || widget.trip.containerNumber!.isEmpty || widget.trip.tipoMovimiento == 'retiro_anticipado') ...[
+              // ARQ-011: Ocultar totalmente Contenedor en Carga General; exigirlo en Exportación
+              if (!_isCargaGeneralTrip &&
+                  (widget.trip.containerNumber == null ||
+                      widget.trip.containerNumber!.trim().isEmpty ||
+                      widget.trip.tipoMovimiento == 'retiro_anticipado')) ...[
                 TextFormField(
                   controller: _containerCtrl,
                   textCapitalization: TextCapitalization.characters,
                   autovalidateMode: AutovalidateMode.onUserInteraction,
                   style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold),
                   decoration: InputDecoration(
-                    labelText: 'Nº Contenedor Asignado (opcional)',
+                    labelText: _isExportacionOperativa
+                        ? 'Nº Contenedor ISO 6346 *'
+                        : 'Nº Contenedor Asignado (opcional)',
                     labelStyle: const TextStyle(color: Colors.cyanAccent, fontSize: 13),
                     hintText: 'Ej: MSMU3836691',
                     hintStyle: const TextStyle(color: Colors.white30),
@@ -1142,7 +1159,9 @@ class EndTripDialogState extends ConsumerState<EndTripDialog> {
                     fillColor: Colors.black26,
                     border: OutlineInputBorder(borderRadius: BorderRadius.circular(10), borderSide: BorderSide.none),
                   ),
-                  validator: (val) => ContainerValidator.validate(val),
+                  validator: (val) => _isExportacionOperativa
+                      ? ContainerValidator.validateRequired(val)
+                      : ContainerValidator.validate(val),
                 ),
                 const SizedBox(height: 14),
               ],
@@ -1151,7 +1170,9 @@ class EndTripDialogState extends ConsumerState<EndTripDialog> {
                 keyboardType: TextInputType.text,
                 style: const TextStyle(color: Colors.white),
                 decoration: InputDecoration(
-                  labelText: 'Nº Guía de Despacho (opcional)',
+                  labelText: _requiresGuideOnClose
+                      ? (_isCargaGeneralTrip ? 'Nº Guía / Documento *' : 'Nº Guía de Despacho *')
+                      : 'Nº Guía de Despacho (opcional)',
                   labelStyle: const TextStyle(color: Colors.grey, fontSize: 13),
                   hintText: 'Ej: 12345',
                   hintStyle: const TextStyle(color: Colors.white30),
@@ -1159,6 +1180,12 @@ class EndTripDialogState extends ConsumerState<EndTripDialog> {
                   fillColor: Colors.black26,
                   border: OutlineInputBorder(borderRadius: BorderRadius.circular(10), borderSide: BorderSide.none),
                 ),
+                validator: (val) {
+                  if (_requiresGuideOnClose && (val == null || val.trim().isEmpty)) {
+                    return 'Ingresa el N° de guía de despacho para cerrar el viaje';
+                  }
+                  return null;
+                },
               ),
               const SizedBox(height: 14),
               TextFormField(
@@ -1239,7 +1266,9 @@ class EndTripDialogState extends ConsumerState<EndTripDialog> {
                       _guideCtrl.text.trim(),
                       totalKm: isRelay ? (kmTramoA + parsedKm) : parsedKm,
                       kmTramoB: isRelay ? parsedKm : null,
-                      containerNumber: _containerCtrl.text.trim().isNotEmpty ? _containerCtrl.text.trim().toUpperCase() : null,
+                      containerNumber: (!_isCargaGeneralTrip && _containerCtrl.text.trim().isNotEmpty)
+                          ? ContainerValidator.clean(_containerCtrl.text)
+                          : null,
                       vehicleId: widget.trip.vehicleId ?? widget.targetPlate,
                     );
 
