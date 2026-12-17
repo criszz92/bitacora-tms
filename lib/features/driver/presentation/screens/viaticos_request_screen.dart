@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import '../../../trips/data/repositories/trip_repository.dart';
 import '../../../trips/domain/models/viatico_model.dart';
 import '../../../trips/domain/services/pdf_service.dart';
 import '../../../trips/presentation/providers/trip_provider.dart';
@@ -108,16 +109,20 @@ class _ViaticosRequestScreenState extends ConsumerState<ViaticosRequestScreen> {
         diasPagados: diasRendidos,
         tripIds: tripIds,
       );
-      await ref.read(tripRepositoryProvider).saveViatico(viatico);
+      final repo = ref.read(tripRepositoryProvider);
+      await repo.saveViatico(viatico);
 
       if (mounted) {
+        final queuedOffline = repo.lastWriteWasQueuedOffline;
         ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(
+          SnackBar(
             content: Text(
-              '✓ PDF generado y rendición registrada como pendiente de pago.',
-              style: TextStyle(fontWeight: FontWeight.bold, color: Colors.black),
+              queuedOffline
+                  ? '✓ PDF generado y rendición guardada offline — se sincronizará al volver la señal.'
+                  : '✓ PDF generado y rendición registrada como pendiente de pago.',
+              style: const TextStyle(fontWeight: FontWeight.bold, color: Colors.black),
             ),
-            backgroundColor: Color(0xFFFFFFFF),
+            backgroundColor: queuedOffline ? const Color(0xFFF59E0B) : const Color(0xFFFFFFFF),
             behavior: SnackBarBehavior.floating,
           ),
         );
@@ -139,6 +144,7 @@ class _ViaticosRequestScreenState extends ConsumerState<ViaticosRequestScreen> {
   @override
   Widget build(BuildContext context) {
     final viaticosAsync = ref.watch(viaticosProvider);
+    final syncState = ref.watch(cabinSyncStatusProvider).value ?? const CabinSyncSnapshot();
 
     return Scaffold(
       backgroundColor: AppColors.background,
@@ -158,6 +164,43 @@ class _ViaticosRequestScreenState extends ConsumerState<ViaticosRequestScreen> {
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
+                  if (syncState.showIndicator) ...[
+                    Container(
+                      margin: const EdgeInsets.only(bottom: 14),
+                      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
+                      decoration: BoxDecoration(
+                        color: const Color(0xFF141820),
+                        borderRadius: BorderRadius.circular(12),
+                        border: Border.all(
+                          color: const Color(0xFFF59E0B).withValues(alpha: 0.65),
+                        ),
+                      ),
+                      child: Row(
+                        children: [
+                          Icon(
+                            syncState.hasPendingSync
+                                ? Icons.cloud_upload_outlined
+                                : Icons.cloud_off_rounded,
+                            color: const Color(0xFFF59E0B),
+                            size: 16,
+                          ),
+                          const SizedBox(width: 9),
+                          Expanded(
+                            child: Text(
+                              syncState.hasPendingSync
+                                  ? 'Sin señal · Rendiciones pendientes se sincronizarán automáticamente al volver la cobertura'
+                                  : 'Modo sin señal · Consultando viajes y viáticos guardados en caché local',
+                              style: const TextStyle(
+                                color: Color(0xFFFDE68A),
+                                fontSize: 11.5,
+                                fontWeight: FontWeight.w600,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ],
                   const Text(
                     'Selecciona los días trabajados. El sistema cruzará automáticamente con tus viajes completados en esas fechas.',
                     style: TextStyle(color: Colors.grey, fontSize: 14, height: 1.5),
@@ -226,8 +269,18 @@ class _ViaticosRequestScreenState extends ConsumerState<ViaticosRequestScreen> {
                     loading: () => const Center(
                       child: CircularProgressIndicator(color: Color(0xFFF59E0B)),
                     ),
-                    error: (e, s) => Text('Error: $e',
-                        style: const TextStyle(color: Colors.red)),
+                    error: (e, s) => Container(
+                      padding: const EdgeInsets.all(12),
+                      decoration: BoxDecoration(
+                        color: const Color(0xFF141820),
+                        borderRadius: BorderRadius.circular(10),
+                        border: Border.all(color: const Color(0xFFF59E0B).withValues(alpha: 0.5)),
+                      ),
+                      child: const Text(
+                        'No se pudo actualizar el historial en este momento. Puedes continuar usando tus viajes cacheados.',
+                        style: TextStyle(color: Color(0xFFFDE68A), fontSize: 12),
+                      ),
+                    ),
                     data: (viaticos) => viaticos.isEmpty
                         ? const SizedBox.shrink()
                         : _buildHistorial(viaticos),

@@ -458,17 +458,25 @@ service cloud.firestore {
               'liquidacionId',
               'aprobadoPor',
               'aprobadoEn',
-              'participantesUids',
               'canceladoPor',
               'canceladoAt',
               'motivoCancelacion'
-            ])
+            ]) &&
+            (
+              !request.resource.data.diff(resource.data).affectedKeys().hasAny(['participantesUids']) ||
+              (
+                resource.data.get('participantesUids', []).size() == 0 &&
+                request.resource.data.participantesUids is list &&
+                request.resource.data.participantesUids.size() == 1 &&
+                request.resource.data.participantesUids[0] == request.auth.uid
+              )
+            )
           )
         );
 
       allow delete: if isCompanyAdmin() && isSameEmpresa();
 
-      // Subcolección de traza GPS del viaje (funcional hasta B08A)
+      // Subcolección de traza GPS del viaje (apagada con usaGpsSatelital=true; lotes empaquetados <=25 pts en B08A)
       match /puntos/{puntoId} {
         allow read: if isActiveUser() &&
           exists(/databases/$(database)/documents/viajes/$(docId)) &&
@@ -477,6 +485,8 @@ service cloud.firestore {
 
         allow create: if isActiveUser() &&
           request.resource.data.keys().size() <= 15 &&
+          (!('idEmpresa' in request.resource.data) || request.resource.data.idEmpresa == getUserEmpresa()) &&
+          validOptionalList(request.resource.data, 'points', 50) &&
           exists(/databases/$(database)/documents/viajes/$(docId)) &&
           get(/databases/$(database)/documents/viajes/$(docId)).data.get('idEmpresa', '') == getUserEmpresa() &&
           (isCompanyAdmin() || get(/databases/$(database)/documents/viajes/$(docId)).data.get('idChofer', '') == request.auth.uid);

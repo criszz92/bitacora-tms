@@ -1,7 +1,10 @@
+import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:intl/intl.dart';
 import 'package:latlong2/latlong.dart' hide Path;
+import '../../../../core/services/location_service.dart';
+import '../../../../core/utils/app_logger.dart';
 import '../../../../core/utils/number_utils.dart';
 import '../../../../core/utils/road_infrastructure_detector.dart';
 import '../../../../core/utils/tms_backbone.dart';
@@ -84,6 +87,7 @@ class EndTripDialogState extends ConsumerState<EndTripDialog> {
   double? _gpsKm;
   double? _suggestedTheoreticalKm;
   bool _isFinalizing = false;
+  String? _offlineRetryMessage;
 
   List<DetectedTollPass> _detectedTolls = [];
   List<PuntoInfraestructuraModel> _allAvailablePeajes = [];
@@ -174,13 +178,15 @@ class EndTripDialogState extends ConsumerState<EndTripDialog> {
       final endTime = widget.trip.endDate ?? DateTime.now();
       final startTime = _effectiveIntervalStart;
 
-      // 1. Cargar catálogo universal de peajes
+      // 1. Cargar catálogo universal de peajes (con timeout corto offline-safe)
       try {
         final infraRepo = ref.read(infraestructuraRepositoryProvider);
-        final puntos = await infraRepo.getPuntos(soloActivos: true);
+        final puntos = await infraRepo
+            .getPuntos(soloActivos: true)
+            .timeout(const Duration(seconds: 4));
         _allAvailablePeajes = puntos.where((p) => p.tipo == TipoPuntoInfraestructura.peaje).toList();
       } catch (e) {
-        debugPrint('[Peajes] Error cargando catálogo de peajes: $e');
+        AppLogger.e('[Peajes] Error cargando catálogo de peajes', e);
       }
 
       // 2. Cargar peajes existentes del propio chofer para este viaje usando el índice compuesto
@@ -191,27 +197,32 @@ class EndTripDialogState extends ConsumerState<EndTripDialog> {
             widget.trip.idEmpresa.isNotEmpty ? widget.trip.idEmpresa : (activeShift?.idEmpresa ?? '');
         final targetChofer = widget.trip.idChofer;
         if (targetEmpresa.isNotEmpty && targetChofer.isNotEmpty) {
-          existingTolls = await ref.read(tripRepositoryProvider).getDriverTollsForTrip(
+          existingTolls = await ref
+              .read(tripRepositoryProvider)
+              .getDriverTollsForTrip(
                 idEmpresa: targetEmpresa,
                 idChofer: targetChofer,
                 since: widget.trip.startDate,
                 tripId: widget.trip.id,
                 idJornada: widget.trip.idJornada,
-              );
+              )
+              .timeout(const Duration(seconds: 4));
         }
       } catch (e) {
-        debugPrint('[Peajes] Error consultando gastos existentes: $e');
+        AppLogger.e('[Peajes] Error consultando gastos existentes', e);
       }
       _existingTripTolls = existingTolls;
       final matchedVehicle = _resolveCurrentVehicle();
 
-      // 3. Consultar intervalo GPS
-      final hTrip = await modoGps.fetchTripInterval(
-        plate: widget.targetPlate,
-        startTime: startTime,
-        endTime: endTime,
-        idEmpresa: activeShift?.idEmpresa,
-      );
+      // 3. Consultar intervalo GPS con timeout estricto de 6 s (`PRF-025`) y fallback automático a tabla/manual
+      final hTrip = await modoGps
+          .fetchTripInterval(
+            plate: widget.targetPlate,
+            startTime: startTime,
+            endTime: endTime,
+            idEmpresa: activeShift?.idEmpresa,
+          )
+          .timeout(const Duration(seconds: 6), onTimeout: () => null);
 
       if (hTrip != null && hTrip.totalDistanceKm > 0) {
         _gpsKm = hTrip.totalDistanceKm;
@@ -411,7 +422,7 @@ class EndTripDialogState extends ConsumerState<EndTripDialog> {
         _detectedTolls = reconciled;
       }
     } catch (e) {
-      debugPrint('[FinalizarViaje] Error en telemetría o peajes: $e');
+      AppLogger.e('[FinalizarViaje] Error en telemetría o peajes', e);
       final distSvc = ref.read(distanceServiceProvider);
       final theoretical = distSvc.lookupKm(widget.trip.client, widget.trip.destination);
       if (theoretical != null && _kmCtrl.text.isEmpty) {
@@ -914,6 +925,37 @@ class EndTripDialogState extends ConsumerState<EndTripDialog> {
               ),
               const SizedBox(height: 12),
 
+              if (_offlineRetryMessage != null) ...[
+                Container(
+                  width: double.infinity,
+                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                  decoration: BoxDecoration(
+                    color: const Color(0xFF141820),
+                    borderRadius: BorderRadius.circular(8),
+                    border: Border.all(color: const Color(0xFFF59E0B).withValues(alpha: 0.75)),
+                  ),
+                  child: Row(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      const Icon(Icons.cloud_off_rounded, size: 16, color: Color(0xFFF59E0B)),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: Text(
+                          _offlineRetryMessage!,
+                          style: const TextStyle(
+                            color: Color(0xFFFDE68A),
+                            fontSize: 11.5,
+                            fontWeight: FontWeight.w600,
+                            height: 1.3,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                const SizedBox(height: 10),
+              ],
+
               if (widget.trip.isBloqueadoPorLiquidacion ||
                   widget.trip.status == 'Cancelado') ...[
                 Container(
@@ -1176,16 +1218,23 @@ class EndTripDialogState extends ConsumerState<EndTripDialog> {
                   final messenger = ScaffoldMessenger.of(context);
                   final nav = Navigator.of(context);
 
-                  setState(() => _isFinalizing = true);
+                  setState(() {
+                    _isFinalizing = true;
+                    _offlineRetryMessage = null;
+                  });
 
                   final parsedKm = NumberUtils.parseClDecimal(_kmCtrl.text) ?? 0.0;
                   final activeShift = ref.read(activeShiftProvider).value;
+                  final repo = ref.read(tripRepositoryProvider);
 
                   try {
+                    // Flush no bloqueante de puntos GPS pendientes en background antes de cerrar
+                    unawaited(LocationService.flushPendingPoints());
+
                     // 1. Finalizar viaje y registrar odómetro / guía
                     final isRelay = _isRelayedTrip;
                     final kmTramoA = isRelay ? _kmTramoA : 0.0;
-                    await ref.read(tripRepositoryProvider).endTripWithGuide(
+                    await repo.endTripWithGuide(
                       widget.trip.id,
                       _guideCtrl.text.trim(),
                       totalKm: isRelay ? (kmTramoA + parsedKm) : parsedKm,
@@ -1198,6 +1247,7 @@ class EndTripDialogState extends ConsumerState<EndTripDialog> {
                     int savedTollsCount = 0;
                     int skippedDuplicatesCount = 0;
                     double totalTollsAmount = 0.0;
+                    bool anyTollQueuedOffline = false;
 
                     for (final toll in _detectedTolls) {
                       if (!toll.isSelected || toll.isAlreadySaved) continue;
@@ -1235,12 +1285,15 @@ class EndTripDialogState extends ConsumerState<EndTripDialog> {
                         peajeFingerprint: fingerprint,
                       );
 
-                      final tollResult = await ref.read(tripRepositoryProvider).addTollExpenseIfNotDuplicate(
+                      final tollResult = await repo.addTollExpenseIfNotDuplicate(
                             expense: expense,
                             sentido: toll.peaje.sentido,
                             isGpsPass: toll.isFromGps,
                             tripStartDate: widget.trip.startDate,
                           );
+                      if (repo.lastWriteWasQueuedOffline) {
+                        anyTollQueuedOffline = true;
+                      }
                       if (tollResult.saved) {
                         savedTollsCount++;
                         totalTollsAmount += tollAmount;
@@ -1258,14 +1311,23 @@ class EndTripDialogState extends ConsumerState<EndTripDialog> {
                     final dupMsg = skippedDuplicatesCount > 0
                         ? ' • $skippedDuplicatesCount peaje(s) ya registrado(s) omitido(s)'
                         : '';
+                    final offlineMsg = anyTollQueuedOffline ? ' • Peajes encolados offline' : '';
 
                     messenger.showSnackBar(
                       SnackBar(
-                        content: Text('✓ Viaje cerrado: ${parsedKm.toStringAsFixed(1)} KM$tollsMsg$dupMsg'),
+                        content: Text('✓ Viaje cerrado: ${parsedKm.toStringAsFixed(1)} KM$tollsMsg$dupMsg$offlineMsg'),
                         backgroundColor: Colors.green,
                         duration: const Duration(seconds: 4),
                       ),
                     );
+                  } on OfflineTransactionRequiredException catch (e) {
+                    // Preservar 100% de los datos ingresados en el formulario sin cerrar ni perder información
+                    if (mounted) {
+                      setState(() {
+                        _isFinalizing = false;
+                        _offlineRetryMessage = e.message;
+                      });
+                    }
                   } catch (e) {
                     if (mounted) {
                       setState(() => _isFinalizing = false);

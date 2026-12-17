@@ -10,6 +10,7 @@ import 'package:url_launcher/url_launcher.dart';
 import '../../../../core/services/location_service.dart';
 import '../../../../core/utils/road_infrastructure_detector.dart';
 import '../../../auth/presentation/providers/auth_provider.dart';
+import '../../../trips/data/repositories/trip_repository.dart';
 import '../../../trips/domain/models/trip_milestone.dart';
 import '../../../trips/domain/models/trip_model.dart';
 import '../../../trips/presentation/providers/trip_provider.dart';
@@ -72,9 +73,11 @@ class CabinNavigatorScreen extends ConsumerStatefulWidget {
 }
 
 class _CabinNavigatorScreenState extends ConsumerState<CabinNavigatorScreen>
-    with TickerProviderStateMixin {
+    with TickerProviderStateMixin, WidgetsBindingObserver {
   static const String _darkStyleUrl = 'https://tiles.openfreemap.org/styles/dark';
   static final Map<String, DateTime> _lastOffRouteRecalcByVehicle = {};
+  static const Duration _puckCameraThrottle = Duration(milliseconds: 65);
+  static const Duration _offRouteEvalThrottle = Duration(seconds: 3);
 
   MapLibreMapController? _mapController;
   final TextEditingController _altSearchController = TextEditingController();
@@ -84,6 +87,12 @@ class _CabinNavigatorScreenState extends ConsumerState<CabinNavigatorScreen>
 
   StreamSubscription<({double latitude, double longitude, double heading, double speed})>? _posSub;
   Timer? _directFallbackTimer;
+  bool _isAppPaused = false;
+  DateTime? _lastPuckCameraUpdateAt;
+  DateTime? _lastOffRouteEvalAt;
+  bool _isRedrawingLayers = false;
+  bool _pendingRedraw = false;
+  bool _isRouteFromOfflineCache = false;
 
   ll.LatLng _rawTruckPosition = const ll.LatLng(-36.82699, -73.04977);
   ll.LatLng _displayTruckPosition = const ll.LatLng(-36.82699, -73.04977);
@@ -96,10 +105,11 @@ class _CabinNavigatorScreenState extends ConsumerState<CabinNavigatorScreen>
   double _animStartHeading = 0.0;
   double _animEndHeading = 0.0;
 
-  double _truckAccuracy = 10.0;
+  final double _truckAccuracy = 10.0;
   bool _hasInitialGpsFix = false;
   bool _followTruck = true;
-  bool _is3DMode = true;
+  // PRF-005: modo 2D liviano por defecto (tilt: 0) para ahorrar ~60% en tiles 4G y GPU; alternable a 3D.
+  bool _is3DMode = false;
   bool _isMuted = false;
   bool _isLoadingRoute = false;
   bool _isGeocodingStops = false;
@@ -150,6 +160,7 @@ class _CabinNavigatorScreenState extends ConsumerState<CabinNavigatorScreen>
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     _puckAnimController = AnimationController(
       vsync: this,
       duration: const Duration(milliseconds: 650),
@@ -368,11 +379,43 @@ class _CabinNavigatorScreenState extends ConsumerState<CabinNavigatorScreen>
   }
 
   @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    super.didChangeAppLifecycleState(state);
+    if (_handledTripRevocation) return;
+    if (state == AppLifecycleState.paused ||
+        state == AppLifecycleState.inactive ||
+        state == AppLifecycleState.hidden ||
+        state == AppLifecycleState.detached) {
+      if (!_isAppPaused) {
+        _isAppPaused = true;
+        _puckAnimController.stop();
+        _posSub?.pause();
+        _directFallbackTimer?.cancel();
+        _directFallbackTimer = null;
+        LocationService.setCabinForeground(false);
+      }
+    } else if (state == AppLifecycleState.resumed) {
+      if (_isAppPaused) {
+        _isAppPaused = false;
+        LocationService.setCabinForeground(true);
+        if (_posSub != null) {
+          _posSub!.resume();
+        } else {
+          unawaited(_startGpsStream());
+        }
+      }
+    }
+  }
+
+  @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     _puckAnimController.removeListener(_onPuckAnimTick);
     _puckAnimController.dispose();
     _posSub?.cancel();
+    _posSub = null;
     _directFallbackTimer?.cancel();
+    _directFallbackTimer = null;
     LocationService.setCabinForeground(false);
     _altSearchController.dispose();
     _voiceService.stop();
@@ -427,7 +470,15 @@ class _CabinNavigatorScreenState extends ConsumerState<CabinNavigatorScreen>
   }
 
   void _onPuckAnimTick() {
-    if (!mounted) return;
+    if (!mounted || _isAppPaused) return;
+    final now = DateTime.now();
+    if (_puckAnimController.value < 1.0 &&
+        _lastPuckCameraUpdateAt != null &&
+        now.difference(_lastPuckCameraUpdateAt!) < _puckCameraThrottle) {
+      return;
+    }
+    _lastPuckCameraUpdateAt = now;
+
     final t = Curves.easeOutCubic.transform(_puckAnimController.value);
     final lat = _animStartPos.latitude + (_animEndPos.latitude - _animStartPos.latitude) * t;
     final lng = _animStartPos.longitude + (_animEndPos.longitude - _animStartPos.longitude) * t;
@@ -483,11 +534,7 @@ class _CabinNavigatorScreenState extends ConsumerState<CabinNavigatorScreen>
   }
 
   void _onPositionUpdate(ll.LatLng newPos, double heading, double speed) {
-    Geolocator.getLastKnownPosition().then((p) {
-      if (p != null && p.accuracy > 0 && mounted) {
-        _truckAccuracy = p.accuracy;
-      }
-    }).catchError((_) {});
+    if (_isAppPaused) return;
 
     final displacement = _isValidCoord(_rawTruckPosition)
         ? Geolocator.distanceBetween(
@@ -499,7 +546,13 @@ class _CabinNavigatorScreenState extends ConsumerState<CabinNavigatorScreen>
         : 999.0;
 
     _rawTruckPosition = newPos;
-    _evaluateOffRouteDeviation(newPos);
+    final now = DateTime.now();
+    if (speed >= 1.5 &&
+        (_lastOffRouteEvalAt == null ||
+            now.difference(_lastOffRouteEvalAt!) >= _offRouteEvalThrottle)) {
+      _lastOffRouteEvalAt = now;
+      _evaluateOffRouteDeviation(newPos);
+    }
     _evaluateAutoMilestoneTransition(newPos);
 
     if (speed < 1.2 && displacement < 3.0) {
@@ -725,74 +778,86 @@ class _CabinNavigatorScreenState extends ConsumerState<CabinNavigatorScreen>
 
   Future<void> _redrawMapLayers() async {
     final ctrl = _mapController;
-    if (ctrl == null || !_styleLoaded) return;
+    if (ctrl == null || !_styleLoaded || _isAppPaused) return;
+    if (_isRedrawingLayers) {
+      _pendingRedraw = true;
+      return;
+    }
+    _isRedrawingLayers = true;
+    try {
+      await ctrl.clearLines();
+      await ctrl.clearCircles();
 
-    await ctrl.clearLines();
-    await ctrl.clearCircles();
+      // Tramos futuros por red vial real (Cian, strokeWidth: 4.5)
+      for (final segPts in _futureRouteSegments) {
+        if (segPts.length >= 2) {
+          final pts = segPts.map(_toMl).toList();
+          await ctrl.addLine(LineOptions(
+            geometry: pts,
+            lineColor: '#00E5FF',
+            lineWidth: 4.5,
+            lineOpacity: 0.70,
+          ));
+        }
+      }
 
-    // Tramos futuros por red vial real (Cian, strokeWidth: 4.5)
-    for (final segPts in _futureRouteSegments) {
-      if (segPts.length >= 2) {
-        final pts = segPts.map(_toMl).toList();
+      // Conector corto entre posición actual y el inicio de la ruta naranja (< 100 m)
+      if (_activeRoutePoints.isNotEmpty && _isValidCoord(_truckPosition)) {
+        final firstPt = _activeRoutePoints.first;
+        final gapMeters = Geolocator.distanceBetween(
+          _truckPosition.latitude,
+          _truckPosition.longitude,
+          firstPt.latitude,
+          firstPt.longitude,
+        );
+        if (gapMeters > 1.0 && gapMeters < 100.0) {
+          await ctrl.addLine(LineOptions(
+            geometry: [_toMl(_truckPosition), _toMl(firstPt)],
+            lineColor: '#FFB74D',
+            lineWidth: 3.5,
+            lineOpacity: 0.75,
+          ));
+        }
+      }
+
+      // T1 / Activo: Tramo Activo (Naranja brillante, strokeWidth: 6)
+      if (_activeRoutePoints.length >= 2) {
+        final pts = _activeRoutePoints.map(_toMl).toList();
         await ctrl.addLine(LineOptions(
           geometry: pts,
-          lineColor: '#00E5FF',
-          lineWidth: 4.5,
-          lineOpacity: 0.70,
+          lineColor: '#FF9800',
+          lineWidth: 6.0,
+          lineOpacity: 1.0,
         ));
       }
-    }
 
-    // Conector corto entre posición actual y el inicio de la ruta naranja (< 100 m)
-    if (_activeRoutePoints.isNotEmpty && _isValidCoord(_truckPosition)) {
-      final firstPt = _activeRoutePoints.first;
-      final gapMeters = Geolocator.distanceBetween(
-        _truckPosition.latitude,
-        _truckPosition.longitude,
-        firstPt.latitude,
-        firstPt.longitude,
-      );
-      if (gapMeters > 1.0 && gapMeters < 100.0) {
-        await ctrl.addLine(LineOptions(
-          geometry: [_toMl(_truckPosition), _toMl(firstPt)],
-          lineColor: '#FFB74D',
-          lineWidth: 3.5,
-          lineOpacity: 0.75,
+      // Marcadores de hitos
+      for (int i = 0; i < _waypoints.length; i++) {
+        await ctrl.addCircle(CircleOptions(
+          geometry: _toMl(_waypoints[i].position),
+          circleRadius: 8,
+          circleColor: i == _currentWaypointIndex ? '#FF9800' : '#EF4444',
+          circleStrokeColor: '#FFFFFF',
+          circleStrokeWidth: 2,
         ));
       }
-    }
 
-    // T1 / Activo: Tramo Activo (Naranja brillante, strokeWidth: 6)
-    if (_activeRoutePoints.length >= 2) {
-      final pts = _activeRoutePoints.map(_toMl).toList();
-      await ctrl.addLine(LineOptions(
-        geometry: pts,
-        lineColor: '#FF9800',
-        lineWidth: 6.0,
-        lineOpacity: 1.0,
-      ));
-    }
-
-    // Marcadores de hitos
-    for (int i = 0; i < _waypoints.length; i++) {
-      await ctrl.addCircle(CircleOptions(
-        geometry: _toMl(_waypoints[i].position),
-        circleRadius: 8,
-        circleColor: i == _currentWaypointIndex ? '#FF9800' : '#EF4444',
-        circleStrokeColor: '#FFFFFF',
-        circleStrokeWidth: 2,
-      ));
-    }
-
-    // Marcadores de incidencias globales
-    for (final inc in _activeIncidents) {
-      await ctrl.addCircle(CircleOptions(
-        geometry: _toMl(inc.position),
-        circleRadius: 9,
-        circleColor: '#F97316',
-        circleStrokeColor: '#FEF08A',
-        circleStrokeWidth: 2.5,
-      ));
+      // Marcadores de incidencias globales
+      for (final inc in _activeIncidents) {
+        await ctrl.addCircle(CircleOptions(
+          geometry: _toMl(inc.position),
+          circleRadius: 9,
+          circleColor: '#F97316',
+          circleStrokeColor: '#FEF08A',
+          circleStrokeWidth: 2.5,
+        ));
+      }
+    } finally {
+      _isRedrawingLayers = false;
+      if (_pendingRedraw && mounted && !_isAppPaused) {
+        _pendingRedraw = false;
+        unawaited(_redrawMapLayers());
+      }
     }
   }
 
@@ -1029,12 +1094,14 @@ class _CabinNavigatorScreenState extends ConsumerState<CabinNavigatorScreen>
 
     if (route != null && route.points.isNotEmpty) {
       _updateDirectFallbackTracking(route.isDirectFallback);
+      final currentDriverUid = ref.read(currentUserProfileProvider).value?.uid;
       final intel = await _intelligenceService.evaluateRouteAsync(
         idEmpresa: _effectiveEmpresaId,
         originName: originLabel,
         destinationName: currentTargetWp.name,
         distanceKm: route.totalDistanceKm,
         routePoints: route.points,
+        idChofer: currentDriverUid,
       );
       if (!mounted || reqId != _routeRequestId) return;
       final firstStep = route.steps.isNotEmpty
@@ -1047,6 +1114,7 @@ class _CabinNavigatorScreenState extends ConsumerState<CabinNavigatorScreen>
         _futureRouteSegments = initialFutureSegments;
         _futureRoutePoints = initialFutureFlat;
         _isOfficialRoute = route.isOfficial;
+        _isRouteFromOfflineCache = route.isFromOfflineCache;
         _maneuverText = firstStep;
         _routeSummaryText =
             '${route.totalDistanceKm.toStringAsFixed(1)} km · ~${_formatDuration(intel.estimatedTruckMinutes.round())} · ${intel.summaryReason}';
@@ -1263,10 +1331,11 @@ class _CabinNavigatorScreenState extends ConsumerState<CabinNavigatorScreen>
     setState(() => _isAdvancingMilestone = true);
     try {
       final t2Hito = TripMilestone.enRutaDestino.persistedValue;
-      await ref.read(tripRepositoryProvider).registrarHito(
-            widget.tripId,
-            t2Hito,
-          );
+      final repo = ref.read(tripRepositoryProvider);
+      await repo.registrarHito(
+        widget.tripId,
+        t2Hito,
+      );
       if (!mounted) return;
       setState(() {
         _lastSyncedHito = t2Hito;
@@ -1274,7 +1343,21 @@ class _CabinNavigatorScreenState extends ConsumerState<CabinNavigatorScreen>
         _clientEntryCandidateAt = null;
         _clientExitCandidateAt = null;
       });
+      if (repo.lastWriteWasQueuedOffline) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text(
+              'Hito T2 guardado offline — se sincronizará al volver la señal',
+              style: TextStyle(color: Colors.black, fontWeight: FontWeight.bold),
+            ),
+            backgroundColor: Color(0xFFF59E0B),
+            duration: Duration(seconds: 3),
+          ),
+        );
+      }
       await _autoBuildTripRoute(hitoOverride: t2Hito);
+    } catch (_) {
+      // No bloquear la navegación ante error temporal
     } finally {
       if (mounted) {
         setState(() => _isAdvancingMilestone = false);
@@ -1795,6 +1878,58 @@ class _CabinNavigatorScreenState extends ConsumerState<CabinNavigatorScreen>
                       ),
                     ),
                   ],
+                  Builder(
+                    builder: (context) {
+                      final syncState =
+                          ref.watch(cabinSyncStatusProvider).value ?? const CabinSyncSnapshot();
+                      if (!syncState.showIndicator && !_isRouteFromOfflineCache) {
+                        return const SizedBox.shrink();
+                      }
+                      final String bannerText = syncState.hasPendingSync
+                          ? 'Modo sin señal · Hitos pendientes de sincronizar al recuperar cobertura'
+                          : (_isRouteFromOfflineCache
+                              ? 'Sin señal 4G · Usando ruta vial guardada en caché local'
+                              : 'Modo sin señal · Operando con caché local');
+                      return Padding(
+                        padding: const EdgeInsets.only(top: 6),
+                        child: Container(
+                          width: double.infinity,
+                          padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 6),
+                          decoration: BoxDecoration(
+                            color: const Color(0xFF141820).withValues(alpha: 0.94),
+                            borderRadius: BorderRadius.circular(10),
+                            border: Border.all(
+                              color: const Color(0xFFF59E0B).withValues(alpha: 0.65),
+                            ),
+                          ),
+                          child: Row(
+                            children: [
+                              Icon(
+                                syncState.hasPendingSync
+                                    ? Icons.cloud_upload_outlined
+                                    : Icons.cloud_off_rounded,
+                                color: const Color(0xFFF59E0B),
+                                size: 14,
+                              ),
+                              const SizedBox(width: 7),
+                              Expanded(
+                                child: Text(
+                                  bannerText,
+                                  style: const TextStyle(
+                                    color: Color(0xFFFDE68A),
+                                    fontSize: 11,
+                                    fontWeight: FontWeight.w600,
+                                  ),
+                                  maxLines: 2,
+                                  overflow: TextOverflow.ellipsis,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      );
+                    },
+                  ),
                   const SizedBox(height: 6),
                   // Misión Segmentada T1: Vacío -> T2: Cargado (o directo 2 nodos)
                   Container(
