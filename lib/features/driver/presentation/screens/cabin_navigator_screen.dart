@@ -293,11 +293,12 @@ class _CabinNavigatorScreenState extends ConsumerState<CabinNavigatorScreen>
     if (_handledTripRevocation || !mounted) return;
     _handledTripRevocation = true;
 
-    _posSub?.cancel();
+    await _posSub?.cancel();
     _directFallbackTimer?.cancel();
-    _voiceService.stop();
-    LocationService.setCabinForeground(false);
+    await _voiceService.stop();
+    unawaited(LocationService.setCabinForeground(false));
     _setScreenWakelock(false);
+    if (!mounted) return;
 
     final cleanMotivo = (motivo ?? '').trim();
     final title = cancelled ? 'Servicio Anulado' : 'Servicio Reasignado / Relevado';
@@ -441,7 +442,7 @@ class _CabinNavigatorScreenState extends ConsumerState<CabinNavigatorScreen>
 
   Future<void> _initLocationAndRoute() async {
     await _startGpsStream();
-    _loadActiveIncidents();
+    unawaited(_loadActiveIncidents());
     if (_hasInitialGpsFix && _activeRoutePoints.isEmpty) {
       await _autoBuildTripRoute();
     }
@@ -451,7 +452,7 @@ class _CabinNavigatorScreenState extends ConsumerState<CabinNavigatorScreen>
     final incidents = await _routingService.fetchActiveIncidents();
     if (!mounted) return;
     setState(() => _activeIncidents = incidents);
-    _redrawMapLayers();
+    unawaited(_redrawMapLayers());
   }
 
   Future<void> _startGpsStream() async {
@@ -467,7 +468,7 @@ class _CabinNavigatorScreenState extends ConsumerState<CabinNavigatorScreen>
         });
         if (_followTruck) _moveCameraToTruck();
       }
-      _posSub?.cancel();
+      await _posSub?.cancel();
       _posSub = LocationService.watchUnifiedPositions().listen((pos) {
         if (!mounted) return;
         final newPos = ll.LatLng(pos.latitude, pos.longitude);
@@ -1249,7 +1250,7 @@ class _CabinNavigatorScreenState extends ConsumerState<CabinNavigatorScreen>
   void _showSavedRoutesSheet() async {
     final routes = await _routingService.listOfficialRoutes(idEmpresa: _effectiveEmpresaId);
     if (!mounted) return;
-    showModalBottomSheet(
+    await showModalBottomSheet(
       context: context,
       backgroundColor: const Color(0xFF161A22),
       shape: const RoundedRectangleBorder(

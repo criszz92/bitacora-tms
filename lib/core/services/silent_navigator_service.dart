@@ -275,22 +275,24 @@ class SilentNavigatorService {
         completer.complete();
       }
     });
-    updateFuture.then((_) {
-      timer.cancel();
-      if (!completer.isCompleted) completer.complete();
-    }).catchError((Object err, StackTrace st) {
-      timer.cancel();
-      if (!completer.isCompleted) {
-        if (err is FirebaseException &&
-            (err.code == 'unavailable' || err.code == 'deadline-exceeded')) {
-          completer.complete();
+    unawaited(
+      updateFuture.then((_) {
+        timer.cancel();
+        if (!completer.isCompleted) completer.complete();
+      }).catchError((Object err, StackTrace st) {
+        timer.cancel();
+        if (!completer.isCompleted) {
+          if (err is FirebaseException &&
+              (err.code == 'unavailable' || err.code == 'deadline-exceeded')) {
+            completer.complete();
+          } else {
+            completer.completeError(err, st);
+          }
         } else {
-          completer.completeError(err, st);
+          AppLogger.e('[SilentNavigator] Error diferido al sincronizar llegada', err);
         }
-      } else {
-        AppLogger.e('[SilentNavigator] Error diferido al sincronizar llegada', err);
-      }
-    });
+      }),
+    );
     await completer.future;
 
     // Limpiar evento pendiente

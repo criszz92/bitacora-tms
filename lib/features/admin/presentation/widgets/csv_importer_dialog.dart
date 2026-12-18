@@ -6,6 +6,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../data/repositories/infraestructura_repository.dart';
 import '../../domain/models/infraestructura_vial_model.dart';
 import '../../domain/services/modogps_service.dart';
+import '../providers/admin_provider.dart';
 import '../../../auth/presentation/providers/auth_provider.dart';
 import 'package:bitacora/core/theme/app_theme.dart';
 import 'package:bitacora/core/utils/number_utils.dart';
@@ -634,16 +635,17 @@ class _CsvImporterDialogState extends ConsumerState<CsvImporterDialog> with Sing
   }
 
   Future<void> _savePeajesToFirestore() async {
-    if (_parsedPeajes.isEmpty) return;
+    if (_isProcessingPeajes || _parsedPeajes.isEmpty) return;
     setState(() => _isProcessingPeajes = true);
 
     try {
-      final repo = ref.read(infraestructuraRepositoryProvider);
+      final adminRepo = ref.read(adminRepositoryProvider);
       final user = ref.read(currentUserProfileProvider).value;
       final creadoPor = user?.nombre ?? 'Administrador TMS';
+      final now = DateTime.now();
 
-      for (final p in _parsedPeajes) {
-        final punto = PuntoInfraestructuraModel(
+      final puntos = _parsedPeajes.map((p) {
+        return PuntoInfraestructuraModel(
           id: '',
           nombre: p['nombre'],
           tipo: TipoPuntoInfraestructura.peaje,
@@ -658,18 +660,21 @@ class _CsvImporterDialogState extends ConsumerState<CsvImporterDialog> with Sing
           admiteTag: true,
           concesionaria: p['ruta'] != null && p['ruta'].toString().isNotEmpty ? 'Autopista ${p['ruta']}' : 'Concesión Vial',
           creadoPor: creadoPor,
-          createdAt: DateTime.now(),
+          createdAt: now,
           origenDato: 'csv_masivo',
           activo: true,
         );
-        await repo.guardarPunto(punto);
-      }
+      }).toList();
+
+      final result = await adminRepo.guardarPuntosBatch(puntos);
       ref.invalidate(puntosInfraestructuraProvider);
 
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
-            content: Text('✅ ${_parsedPeajes.length} peajes agregados exitosamente a la base de datos.'),
+            content: Text(
+              '✅ ${result.written} peajes agregados exitosamente (${result.batches} lote${result.batches == 1 ? '' : 's'} WriteBatch).',
+            ),
             backgroundColor: Colors.green,
           ),
         );
@@ -732,11 +737,36 @@ class _CsvImporterDialogState extends ConsumerState<CsvImporterDialog> with Sing
         return;
       }
 
-      // Obtener geocercas existentes para no duplicar
-      final modoGps = ref.read(modoGpsServiceProvider);
-      final existingGeofences = await modoGps.fetchGeofences();
-      if (!mounted) return;
-      final existingSet = existingGeofences.map((g) => g.name.trim().toUpperCase()).toSet();
+      // Obtener puntos existentes en infraestructura_vial y (si está habilitado) geocercas ModoGPS para no duplicar (`PRF-013`, `ARQ-018`)
+      final existingSet = <String>{};
+      try {
+        final infraRepo = ref.read(infraestructuraRepositoryProvider);
+        final existingPuntos = await infraRepo.getPuntos(soloActivos: false);
+        if (!mounted) return;
+        for (final ep in existingPuntos) {
+          final normalized = ep.nombre.trim().toUpperCase();
+          if (normalized.isNotEmpty) existingSet.add(normalized);
+        }
+      } catch (_) {}
+
+      final companyConfig = ref.read(companyConfigProvider).value;
+      final idEmpresa = (ref.read(currentUserProfileProvider).value?.idEmpresa ?? '').trim();
+      final shouldQueryModoGps = (companyConfig?.modogpsHabilitado ?? false) && idEmpresa.isNotEmpty;
+      if (shouldQueryModoGps) {
+        try {
+          final modoGps = ref.read(modoGpsServiceProvider);
+          final existingGeofences = await modoGps
+              .fetchGeofences(idEmpresa: idEmpresa)
+              .timeout(const Duration(seconds: 5), onTimeout: () => <GpsGeofence>[]);
+          if (!mounted) return;
+          for (final g in existingGeofences) {
+            final normalized = g.name.trim().toUpperCase();
+            if (normalized.isNotEmpty) existingSet.add(normalized);
+          }
+        } catch (_) {
+          // Degradación limpia: si Empresa B no usa ModoGPS o no hay token, continúa sin fallar
+        }
+      }
 
       final parsed = <Map<String, dynamic>>[];
       int duplicates = 0;
@@ -779,17 +809,18 @@ class _CsvImporterDialogState extends ConsumerState<CsvImporterDialog> with Sing
   }
 
   Future<void> _saveClientesToFirestore() async {
-    if (_parsedClientes.isEmpty) return;
+    if (_isProcessingClientes || _parsedClientes.isEmpty) return;
     setState(() => _isProcessingClientes = true);
 
     try {
-      // Guardar clientes como geocercas en la infraestructura universal
-      final repo = ref.read(infraestructuraRepositoryProvider);
+      // Guardar clientes como geocercas en lotes WriteBatch <= 450 ops (`PRF-013`)
+      final adminRepo = ref.read(adminRepositoryProvider);
       final user = ref.read(currentUserProfileProvider).value;
       final creadoPor = user?.nombre ?? 'Administrador TMS';
+      final now = DateTime.now();
 
-      for (final c in _parsedClientes) {
-        final punto = PuntoInfraestructuraModel(
+      final puntos = _parsedClientes.map((c) {
+        return PuntoInfraestructuraModel(
           id: '',
           nombre: c['cliente'],
           tipo: TipoPuntoInfraestructura.descanso, // O planta / geocerca de cliente
@@ -798,17 +829,20 @@ class _CsvImporterDialogState extends ConsumerState<CsvImporterDialog> with Sing
           lng: c['lng'],
           radioMetros: c['confianza'] == 'alta' ? 250.0 : 350.0,
           creadoPor: creadoPor,
-          createdAt: DateTime.now(),
+          createdAt: now,
           origenDato: 'csv_clientes',
         );
-        await repo.guardarPunto(punto);
-      }
+      }).toList();
+
+      final result = await adminRepo.guardarPuntosBatch(puntos);
       ref.invalidate(puntosInfraestructuraProvider);
 
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
-            content: Text('✅ ${_parsedClientes.length} clientes agregados a las geocercas exitosamente.'),
+            content: Text(
+              '✅ ${result.written} clientes agregados a las geocercas exitosamente (${result.batches} lote${result.batches == 1 ? '' : 's'} WriteBatch).',
+            ),
             backgroundColor: Colors.green,
           ),
         );

@@ -5,6 +5,7 @@ import 'package:flutter/foundation.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:uuid/uuid.dart';
 import '../../../../core/models/audit_log_model.dart';
+import '../../../../core/utils/app_logger.dart';
 import '../../../../core/utils/chilean_financial_calculator.dart';
 import '../../../../core/utils/security_utils.dart';
 import '../../../../core/utils/tms_backbone.dart';
@@ -1023,7 +1024,7 @@ class CierreMensualService {
     try {
       return await future;
     } finally {
-      _activeTasks.remove(idEmpresa);
+      unawaited(_activeTasks.remove(idEmpresa));
     }
   }
 
@@ -1108,7 +1109,7 @@ class CierreMensualService {
       onFinished?.call(true, null);
       return updatedCount;
     } catch (e) {
-      debugPrint('Error en CierreMensualService: $e');
+      AppLogger.e('Error en CierreMensualService', e);
       final isLockBusy = e is CierreLockBusyException ||
           (e is StateError && e.message.contains('Lock de cierres mensuales ocupado'));
       _statusController.add(CierreRecalcStatus(

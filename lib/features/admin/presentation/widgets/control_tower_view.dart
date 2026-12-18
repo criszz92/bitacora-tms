@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:math' as math;
 import '../providers/admin_provider.dart';
 import '../../../../core/utils/tms_backbone.dart';
@@ -291,7 +292,7 @@ class _ControlTowerViewState extends ConsumerState<ControlTowerView> with Single
           // Si el GPS físico no reporta elevación (todos pos.z = 0), consultar modelo digital de elevación gratuito SRTM
           final allAltitudesZero = trip.points.every((p) => p.altitude == null || p.altitude! <= 0);
           if (allAltitudesZero) {
-            _fetchDemProfileForTrip(trip);
+            unawaited(_fetchDemProfileForTrip(trip));
           }
         } else {
           ScaffoldMessenger.of(context).showSnackBar(

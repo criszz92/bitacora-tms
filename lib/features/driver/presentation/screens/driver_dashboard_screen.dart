@@ -1,5 +1,4 @@
 import 'dart:async';
-import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import '../widgets/end_trip_dialog.dart';
@@ -132,9 +131,8 @@ class _DriverDashboardScreenState extends ConsumerState<DriverDashboardScreen> {
     }
     _checkedDisappearedTripIds.add(tripId);
     try {
-      final snap = await FirebaseFirestore.instance.collection('viajes').doc(tripId).get();
-      if (!mounted || !snap.exists || snap.data() == null) return;
-      final trip = TripModel.fromMap(snap.data()!, snap.id);
+      final trip = await ref.read(tripRepositoryProvider).getTripById(tripId);
+      if (!mounted || trip == null) return;
       if (trip.status == 'Cancelado' && !_dismissedCancelledTripIds.contains(trip.id)) {
         setState(() {
           _detectedCancelledTrips[trip.id] = trip;
@@ -2143,7 +2141,7 @@ class _DriverDashboardScreenState extends ConsumerState<DriverDashboardScreen> {
     
     final v = vehicle; // Safe non-nullable reference for the closure
 
-    showDialog(
+    await showDialog(
       context: context,
       builder: (context) => AlertDialog(
         backgroundColor: const Color(0xFF1A1A1A),

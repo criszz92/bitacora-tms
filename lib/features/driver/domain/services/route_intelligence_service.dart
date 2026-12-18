@@ -144,6 +144,7 @@ class RouteIntelligenceService {
           .collection('incidencias_ruta')
           .where('active', isEqualTo: true)
           .where('createdAt', isGreaterThanOrEqualTo: cutoff)
+          .orderBy('createdAt', descending: true)
           .limit(30)
           .get()
           .timeout(_readTimeout);

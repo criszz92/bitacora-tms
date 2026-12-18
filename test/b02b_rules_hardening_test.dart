@@ -226,17 +226,19 @@ void main() {
       expect(validCallback.token, equals('abcdef123456'));
     });
 
-    test('ModoGpsService.saveToken guarda solo en config_empresas y nunca escribe en secrets/modogps', () async {
+    test('ModoGpsService.saveToken guarda solo en configuraciones_empresa y nunca escribe en secrets/modogps', () async {
       final db = FakeFirebaseFirestore();
       final service = ModoGpsService(firestore: db);
 
       await service.saveToken('deadbeef1234567890', idEmpresa: 'emp_a');
 
-      final companyCfg = await db.collection('config_empresas').doc('emp_a').get();
+      final companyCfg = await db.collection('configuraciones_empresa').doc('emp_a').get();
+      final legacyCfg = await db.collection('config_empresas').doc('emp_a').get();
       final globalSecret = await db.collection('secrets').doc('modogps').get();
 
       expect(companyCfg.exists, isTrue);
       expect(companyCfg.data()?['modogps_token'], equals('deadbeef1234567890'));
+      expect(legacyCfg.exists, isFalse);
       expect(globalSecret.exists, isFalse);
     });
   });

@@ -418,6 +418,9 @@ class ModoGpsService {
         active = false;
         timer?.cancel();
         timer = null;
+        if (!controller.isClosed) {
+          unawaited(controller.close());
+        }
       },
     );
 
@@ -452,8 +455,8 @@ class ModoGpsService {
     return trimmed;
   }
 
-  /// Guarda el token exclusivamente en `config_empresas/{idEmpresa}` (`SEC-018`).
-  /// Nunca escribe en el documento global `secrets/modogps`.
+  /// Guarda el token exclusivamente en `configuraciones_empresa/{idEmpresa}` (`SEC-018`, `ARQ-016`).
+  /// Nunca escribe en el documento global `secrets/modogps` ni en la colección legacy `config_empresas`.
   Future<void> saveToken(String rawInput, {String? idEmpresa}) async {
     final cleanToken = extractToken(rawInput);
     if (cleanToken.isEmpty) {
@@ -465,9 +468,9 @@ class ModoGpsService {
       throw Exception('No se pudo identificar la empresa para guardar el token de ModoGPS.');
     }
 
-    await _firestore.collection('config_empresas').doc(normalizedEmpresa).set({
+    await _firestore.collection('configuraciones_empresa').doc(normalizedEmpresa).set({
       'modogps_token': cleanToken,
-      'modogps_updated_at': DateTime.now().toIso8601String(),
+      'modogps_updated_at': _now().toIso8601String(),
     }, SetOptions(merge: true));
 
     // Resetear sesión y cachés para forzar re-autenticación inmediata
@@ -482,12 +485,26 @@ class ModoGpsService {
       return _cachedToken;
     }
 
-    // 1. Intentar desde la configuración de la empresa
+    // 1. Intentar desde la colección unificada `configuraciones_empresa/{idEmpresa}` (`ARQ-016`)
     if (normalizedEmpresa.isNotEmpty) {
       try {
-        final doc = await _firestore.collection('config_empresas').doc(normalizedEmpresa).get();
+        final doc = await _firestore.collection('configuraciones_empresa').doc(normalizedEmpresa).get();
         if (doc.exists && doc.data() != null) {
           final token = doc.data()!['modogps_token'] as String?;
+          if (token != null && token.trim().isNotEmpty) {
+            _cachedToken = token.trim();
+            _cachedTokenEmpresa = normalizedEmpresa;
+            return _cachedToken;
+          }
+        }
+      } catch (_) {}
+
+      // 1b. Fallback legacy de lectura retrocompatible en `config_empresas/{idEmpresa}`
+      //     sin borrar ni mutar tokens previos en producción (`ARQ-016`).
+      try {
+        final legacyDoc = await _firestore.collection('config_empresas').doc(normalizedEmpresa).get();
+        if (legacyDoc.exists && legacyDoc.data() != null) {
+          final token = legacyDoc.data()!['modogps_token'] as String?;
           if (token != null && token.trim().isNotEmpty) {
             _cachedToken = token.trim();
             _cachedTokenEmpresa = normalizedEmpresa;
@@ -546,6 +563,9 @@ class ModoGpsService {
 
   @visibleForTesting
   Future<String> resolveHostForTesting() => _getHost();
+
+  @visibleForTesting
+  Future<String?> resolveTokenForTesting({String? idEmpresa}) => _getToken(idEmpresa: idEmpresa);
 
   Future<String?> _ensureSession({String? idEmpresa}) async {
     if (_cachedEid != null && _lastLoginTime != null) {

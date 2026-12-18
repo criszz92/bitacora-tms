@@ -315,7 +315,7 @@ class ViaticosAdminView extends ConsumerWidget {
         .getTripsForViatico(v.idEmpresa, v.idChofer, v.fechaInicio, v.fechaFin);
     Future<List<TripModel>> tripsFuture = loadTrips();
 
-    showDialog(
+    await showDialog(
       context: context,
       builder: (ctx) => StatefulBuilder(
         builder: (ctx, setDialogState) => AlertDialog(

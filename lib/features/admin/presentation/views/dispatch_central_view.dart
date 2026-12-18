@@ -2,7 +2,6 @@ import 'dart:async';
 import 'dart:collection';
 import 'dart:convert';
 import 'dart:math' as math;
-import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_map/flutter_map.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -753,43 +752,17 @@ class _DispatchCentralViewState extends ConsumerState<DispatchCentralView> {
       //    las sugerencias y coordenadas provienen exclusivamente de clientes, tarifario,
       //    rutas oficiales y telemetría del tenant (`idEmpresa`).
 
-      // 2) Rutas Oficiales de la empresa en Firestore (try/catch independiente)
+      // 2-3) Rutas Oficiales de la empresa e Infraestructura Vial vía AdminRepository (`ARQ-015`)
       try {
-        final snap = await FirebaseFirestore.instance
-            .collection('rutas_oficiales')
-            .where('idEmpresa', isEqualTo: idEmpresa)
-            .limit(60)
-            .get();
-        officialRoutes = snap.docs.map((d) => d.data()).toList();
+        final sources = await ref.read(adminRepositoryProvider).getDispatchRouteSources(idEmpresa);
+        officialRoutes = sources.officialRoutes;
         for (final r in officialRoutes) {
           for (final field in const ['originName', 'clientName', 'destinationName']) {
             final key = DispatchKmCascadeCalculator.normalizePlace((r[field] ?? '').toString());
             if (key.isNotEmpty) displayNames.add(key);
           }
         }
-      } catch (_) {}
-
-      // 3) Infraestructura Vial en Firestore (try/catch independiente)
-      try {
-        final infraSnap = await FirebaseFirestore.instance.collection('infraestructura_vial').limit(200).get();
-        for (final doc in infraSnap.docs) {
-          final d = doc.data();
-          final name = (d['nombre'] ?? d['name'] ?? '').toString();
-          final lat = (d['lat'] as num?)?.toDouble() ?? (d['latitude'] as num?)?.toDouble();
-          final lng = (d['lng'] as num?)?.toDouble() ?? (d['longitude'] as num?)?.toDouble();
-          final key = DispatchKmCascadeCalculator.normalizePlace(name);
-          if (key.isNotEmpty && lat != null && lng != null) {
-            coords[key] = (lat: lat, lng: lng);
-            displayNames.add(key);
-          }
-        }
-      } catch (_) {}
-
-      // 4) Colección geocercas en Firestore (try/catch aislado para no abortar si no hay regla)
-      try {
-        final geosSnap = await FirebaseFirestore.instance.collection('geocercas').limit(200).get();
-        for (final doc in geosSnap.docs) {
-          final d = doc.data();
+        for (final d in sources.infraestructuraPoints) {
           final name = (d['nombre'] ?? d['name'] ?? '').toString();
           final lat = (d['lat'] as num?)?.toDouble() ?? (d['latitude'] as num?)?.toDouble();
           final lng = (d['lng'] as num?)?.toDouble() ?? (d['longitude'] as num?)?.toDouble();

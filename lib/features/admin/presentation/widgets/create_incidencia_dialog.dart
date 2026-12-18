@@ -1,5 +1,3 @@
-import 'package:cloud_firestore/cloud_firestore.dart';
-
 import 'package:flutter/material.dart';
 import 'admin_responsive_header.dart';
 
@@ -9,7 +7,7 @@ import 'package:intl/intl.dart';
 
 import '../../domain/models/incidencia_model.dart';
 
-import '../../../trips/domain/models/expense_model.dart';
+import '../providers/admin_provider.dart';
 
 import '../../../trips/domain/models/vehicle_model.dart';
 
@@ -41,6 +39,7 @@ void showCreateIncidenciaDialog(BuildContext context, WidgetRef ref, List<Vehicl
   String? selectedVehicleId = vehicles.first.id;
   DateTime fechaIngreso = DateTime.now();
   DateTime? fechaSalida;
+  bool isSaving = false;
 
 
 
@@ -567,126 +566,77 @@ void showCreateIncidenciaDialog(BuildContext context, WidgetRef ref, List<Vehicl
 
                         ),
 
-                        onPressed: () async {
+                        onPressed: isSaving
+                            ? null
+                            : () async {
+                                final user = ref.read(currentUserProfileProvider).value;
+                                final idEmpresa = (user?.idEmpresa ?? '').trim();
+                                if (idEmpresa.isEmpty) {
+                                  if (context.mounted) {
+                                    ScaffoldMessenger.of(context).showSnackBar(
+                                      const SnackBar(
+                                        content: Text(
+                                          'No se pudo identificar tu empresa. Recarga la sesión e intenta nuevamente.',
+                                        ),
+                                        backgroundColor: Colors.redAccent,
+                                      ),
+                                    );
+                                  }
+                                  return;
+                                }
 
-                          final user = ref.read(currentUserProfileProvider).value;
-                          final idEmpresa = (user?.idEmpresa ?? '').trim();
-                          if (idEmpresa.isEmpty) {
-                            if (context.mounted) {
-                              ScaffoldMessenger.of(context).showSnackBar(
-                                const SnackBar(
-                                  content: Text('No se pudo identificar tu empresa. Recarga la sesión e intenta nuevamente.'),
-                                  backgroundColor: Colors.redAccent,
-                                ),
-                              );
-                            }
-                            return;
-                          }
+                                setDialogState(() => isSaving = true);
+                                try {
+                                  final cleanCost = costoCtrl.text.replaceAll('.', '').replaceAll(',', '.').trim();
+                                  final costo = cleanCost.isNotEmpty ? double.tryParse(cleanCost) : null;
 
-                          final cleanCost = costoCtrl.text.replaceAll('.', '').replaceAll(',', '.').trim();
+                                  final incidencia = IncidenciaModel(
+                                    id: '',
+                                    idEmpresa: idEmpresa,
+                                    vehicleId: veh.id,
+                                    vehiclePatente: veh.patente,
+                                    idChofer: user?.uid ?? 'ADMIN',
+                                    choferNombre: user?.nombre ?? 'Administrador',
+                                    tipo: tipo,
+                                    descripcion: descCtrl.text.isEmpty ? 'Mantención en taller' : descCtrl.text,
+                                    fecha: fechaIngreso,
+                                    fechaIngresoTaller: fechaIngreso,
+                                    fechaResolucion: fechaSalida,
+                                    estado: estado,
+                                    costoReparacion: costo,
+                                    tallerProveedor: tallerCtrl.text.isNotEmpty ? tallerCtrl.text : null,
+                                    numeroFactura: facturaCtrl.text.isNotEmpty ? facturaCtrl.text : null,
+                                  );
 
-                          final costo = cleanCost.isNotEmpty ? double.tryParse(cleanCost) : null;
+                                  await ref.read(adminRepositoryProvider).createIncidenciaWithOptionalExpense(
+                                        incidencia: incidencia,
+                                      );
 
-
-
-                          final docRef = FirebaseFirestore.instance.collection('incidencias').doc();
-
-                          final incidencia = IncidenciaModel(
-
-                            id: docRef.id,
-
-                            idEmpresa: idEmpresa,
-
-                            vehicleId: veh.id,
-
-                            vehiclePatente: veh.patente,
-
-                            idChofer: user?.uid ?? 'ADMIN',
-
-                            choferNombre: user?.nombre ?? 'Administrador',
-
-                            tipo: tipo,
-
-                            descripcion: descCtrl.text.isEmpty ? 'Mantención en taller' : descCtrl.text,
-
-                            fecha: fechaIngreso,
-
-                            fechaIngresoTaller: fechaIngreso,
-
-                            fechaResolucion: fechaSalida,
-
-                            estado: estado,
-
-                            costoReparacion: costo,
-
-                            tallerProveedor: tallerCtrl.text.isNotEmpty ? tallerCtrl.text : null,
-
-                            numeroFactura: facturaCtrl.text.isNotEmpty ? facturaCtrl.text : null,
-
-                          );
-
-
-
-                          // Si tiene costo y está solucionado, guardamos incidencia y gasto atómicamente en un WriteBatch
-
-                          if (costo != null && costo > 0 && estado == 'Solucionado') {
-
-                            final gastoRef = FirebaseFirestore.instance.collection('gastos').doc();
-
-                            final expense = ExpenseModel(
-
-                              id: gastoRef.id,
-
-                              idEmpresa: incidencia.idEmpresa,
-
-                              idChofer: incidencia.idChofer,
-
-                              idJornada: 'ReporteAdmin',
-
-                              amount: costo,
-
-                              type: 'Mantención',
-
-                              date: fechaSalida ?? DateTime.now(),
-
-                              description: '[Taller: ${tallerCtrl.text.isNotEmpty ? tallerCtrl.text : "General"}] ${incidencia.descripcion}',
-
-                              status: 'Pagado',
-
-                              vehicleId: veh.id,
-
-                              isExento: false,
-
-                            );
-
-                            final batch = FirebaseFirestore.instance.batch();
-
-                            batch.set(docRef, incidencia.toMap());
-
-                            batch.set(gastoRef, expense.toMap());
-
-                            await batch.commit();
-
-                          } else {
-
-                            await docRef.set(incidencia.toMap());
-
-                          }
-
-
-
-                          if (ctx.mounted) {
-                            Navigator.pop(ctx);
-                          }
-                          if (context.mounted) {
-                            ScaffoldMessenger.of(context).showSnackBar(
-                              const SnackBar(
-                                content: Text('Incidencia y mantención guardada exitosamente'),
-                                backgroundColor: Colors.green,
-                              ),
-                            );
-                          }
-                        },
+                                  if (ctx.mounted) {
+                                    Navigator.pop(ctx);
+                                  }
+                                  if (context.mounted) {
+                                    ScaffoldMessenger.of(context).showSnackBar(
+                                      const SnackBar(
+                                        content: Text('Incidencia y mantención guardada exitosamente'),
+                                        backgroundColor: Colors.green,
+                                      ),
+                                    );
+                                  }
+                                } catch (e) {
+                                  if (ctx.mounted) {
+                                    setDialogState(() => isSaving = false);
+                                  }
+                                  if (context.mounted) {
+                                    ScaffoldMessenger.of(context).showSnackBar(
+                                      SnackBar(
+                                        content: Text('Error al guardar incidencia: $e'),
+                                        backgroundColor: Colors.redAccent,
+                                      ),
+                                    );
+                                  }
+                                }
+                              },
                         child: const Text('Guardar Registro', style: TextStyle(fontWeight: FontWeight.bold)),
                       ),
                     ],
