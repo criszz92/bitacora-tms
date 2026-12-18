@@ -208,24 +208,26 @@ class TripRepository {
       }
     });
 
-    writeFuture.then((_) {
-      timer.cancel();
-      if (!completer.isCompleted) {
-        completer.complete(false);
-      }
-    }).catchError((Object err, StackTrace st) {
-      timer.cancel();
-      if (!completer.isCompleted) {
-        if (_isOfflineNetworkError(err)) {
-          if (updateLastFlag) _markWriteQueuedOffline();
-          completer.complete(true);
-        } else {
-          completer.completeError(err, st);
+    unawaited(
+      writeFuture.then((_) {
+        timer.cancel();
+        if (!completer.isCompleted) {
+          completer.complete(false);
         }
-      } else {
-        AppLogger.e('[OfflineSync] Error diferido al sincronizar escritura Firestore', err);
-      }
-    });
+      }).catchError((Object err, StackTrace st) {
+        timer.cancel();
+        if (!completer.isCompleted) {
+          if (_isOfflineNetworkError(err)) {
+            if (updateLastFlag) _markWriteQueuedOffline();
+            completer.complete(true);
+          } else {
+            completer.completeError(err, st);
+          }
+        } else {
+          AppLogger.e('[OfflineSync] Error diferido al sincronizar escritura Firestore', err);
+        }
+      }),
+    );
 
     return completer.future;
   }
@@ -3542,6 +3544,18 @@ class TripRepository {
         .map((snap) => snap.docs
             .map((doc) => ViaticoModel.fromMap(doc.data(), doc.id))
             .toList());
+  }
+
+  /// Obtiene un viaje puntual por ID validando pertenencia a la empresa activa (`ARQ-015`).
+  Future<TripModel?> getTripById(String tripId) async {
+    final id = tripId.trim();
+    final emp = currentEmpresaId.trim();
+    if (id.isEmpty || emp.isEmpty) return null;
+    final snap = await _firestore.collection('viajes').doc(id).get();
+    if (!snap.exists || snap.data() == null) return null;
+    final trip = TripModel.fromMap(snap.data()!, snap.id);
+    if (trip.idEmpresa.trim() != emp) return null;
+    return trip;
   }
 
   // ================= INCIDENCIAS =================

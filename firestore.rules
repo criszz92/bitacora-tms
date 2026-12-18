@@ -383,6 +383,8 @@ service cloud.firestore {
         validOptionalString(request.resource.data, 'emisorDireccion', 240) &&
         validOptionalString(request.resource.data, 'emisorTelefono', 40) &&
         validOptionalString(request.resource.data, 'emisorEmail', 160) &&
+        validOptionalString(request.resource.data, 'modogps_token', 512) &&
+        validOptionalString(request.resource.data, 'modogps_updated_at', 40) &&
         validOptionalList(request.resource.data, 'gastosRecurrentes', 100) &&
         validOptionalList(request.resource.data, 'maintenanceRules', 100) &&
         validOptionalList(request.resource.data, 'mesesGastosFijosAplicados', 240) &&
@@ -412,6 +414,8 @@ service cloud.firestore {
         validOptionalString(request.resource.data, 'emisorDireccion', 240) &&
         validOptionalString(request.resource.data, 'emisorTelefono', 40) &&
         validOptionalString(request.resource.data, 'emisorEmail', 160) &&
+        validOptionalString(request.resource.data, 'modogps_token', 512) &&
+        validOptionalString(request.resource.data, 'modogps_updated_at', 40) &&
         validOptionalList(request.resource.data, 'gastosRecurrentes', 100) &&
         validOptionalList(request.resource.data, 'maintenanceRules', 100) &&
         validOptionalList(request.resource.data, 'mesesGastosFijosAplicados', 240)

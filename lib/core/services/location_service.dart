@@ -280,17 +280,19 @@ class TelemetryPointsBuffer {
         completer.complete();
       }
     });
-    future.then((_) {
-      timer.cancel();
-      if (!completer.isCompleted) completer.complete();
-    }).catchError((Object err, StackTrace st) {
-      timer.cancel();
-      if (!completer.isCompleted) {
-        completer.completeError(err, st);
-      } else {
-        AppLogger.e('[GPS] Error diferido al sincronizar puntos offline', err);
-      }
-    });
+    unawaited(
+      future.then((_) {
+        timer.cancel();
+        if (!completer.isCompleted) completer.complete();
+      }).catchError((Object err, StackTrace st) {
+        timer.cancel();
+        if (!completer.isCompleted) {
+          completer.completeError(err, st);
+        } else {
+          AppLogger.e('[GPS] Error diferido al sincronizar puntos offline', err);
+        }
+      }),
+    );
     return completer.future;
   }
 
@@ -758,9 +760,11 @@ class LocationService {
 
           if (service is AndroidServiceInstance &&
               powerPolicy.shouldUpdateNotification(now: now, distanceKm: currentDistance)) {
-            service.setForegroundNotificationInfo(
-              title: 'Bitácora - Viaje en Progreso',
-              content: 'Distancia: ${currentDistance.toStringAsFixed(2)} KM',
+            unawaited(
+              service.setForegroundNotificationInfo(
+                title: 'Bitácora - Viaje en Progreso',
+                content: 'Distancia: ${currentDistance.toStringAsFixed(2)} KM',
+              ),
             );
           }
 
@@ -855,13 +859,15 @@ class LocationService {
       geoSub = null;
       await persistProgress();
       await flushBufferSafe(forcePartial: true);
-      service.stopSelf();
+      await service.stopSelf();
     });
 
     if (service is AndroidServiceInstance) {
-      service.setForegroundNotificationInfo(
-        title: 'Bitácora TMS - Turno Activo',
-        content: 'Monitoreo de ruta y alertas activo',
+      unawaited(
+        service.setForegroundNotificationInfo(
+          title: 'Bitácora TMS - Turno Activo',
+          content: 'Monitoreo de ruta y alertas activo',
+        ),
       );
     }
 
@@ -898,7 +904,7 @@ class LocationService {
 
     final service = FlutterBackgroundService();
 
-    _updateSubscription?.cancel();
+    await _updateSubscription?.cancel();
     _updateSubscription = service.on('update').listen((event) {
       if (event != null && event['distance'] != null) {
         _lastKnownDistance = (event['distance'] as num).toDouble();
@@ -943,7 +949,7 @@ class LocationService {
       } catch (_) {}
     }
 
-    _updateSubscription?.cancel();
+    await _updateSubscription?.cancel();
     _updateSubscription = null;
     stopFallbackStream();
 
@@ -960,7 +966,7 @@ class LocationService {
 
   /// Limpia claves de sesión GPS persistidas en SharedPreferences y suscripciones locales (`SEC-015`).
   static Future<void> clearSessionPrefs() async {
-    _updateSubscription?.cancel();
+    await _updateSubscription?.cancel();
     _updateSubscription = null;
     stopFallbackStream();
     _lastKnownDistance = 0.0;

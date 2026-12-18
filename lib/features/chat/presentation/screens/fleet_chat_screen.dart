@@ -594,6 +594,10 @@ class _FleetChatScreenState extends ConsumerState<FleetChatScreen> with SingleTi
                         await _playerSub?.cancel();
                         try {
                           await voiceService.playAudio(msg.content);
+                          if (!mounted) {
+                            unawaited(voiceService.stopAudio());
+                            return;
+                          }
                           _playerSub = voiceService.player.playerStateStream.listen((state) {
                             if (state.processingState == ProcessingState.completed) {
                               if (mounted) setState(() => _currentlyPlayingMessageId = null);
@@ -699,6 +703,7 @@ class _FleetChatScreenState extends ConsumerState<FleetChatScreen> with SingleTi
                   return;
                 }
 
+                if (!mounted) return;
                 setState(() {
                   _isHoldingMic = true;
                   _recordSeconds = 0;
@@ -714,6 +719,7 @@ class _FleetChatScreenState extends ConsumerState<FleetChatScreen> with SingleTi
                   }
                   return;
                 }
+                if (!mounted) return;
                 setState(() => _isHoldingMic = false);
                 _stopRecordTimer();
                 try {

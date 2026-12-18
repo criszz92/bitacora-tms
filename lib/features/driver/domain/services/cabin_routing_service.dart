@@ -1238,6 +1238,7 @@ class CabinRoutingService {
           .collection('incidencias_ruta')
           .where('active', isEqualTo: true)
           .where('createdAt', isGreaterThanOrEqualTo: cutoff)
+          .orderBy('createdAt', descending: true)
           .limit(50)
           .get()
           .timeout(_firestoreReadTimeout);
@@ -1296,14 +1297,16 @@ class CabinRoutingService {
     final timer = Timer(_offlineWriteTimeout, () {
       if (!completer.isCompleted) completer.complete();
     });
-    writeFuture.then((_) {
-      timer.cancel();
-      if (!completer.isCompleted) completer.complete();
-    }).catchError((Object err) {
-      timer.cancel();
-      AppLogger.e('[CabinRouting] Error diferido al reportar incidencia', err);
-      if (!completer.isCompleted) completer.complete();
-    });
+    unawaited(
+      writeFuture.then((_) {
+        timer.cancel();
+        if (!completer.isCompleted) completer.complete();
+      }).catchError((Object err) {
+        timer.cancel();
+        AppLogger.e('[CabinRouting] Error diferido al reportar incidencia', err);
+        if (!completer.isCompleted) completer.complete();
+      }),
+    );
     await completer.future;
     return true;
   }

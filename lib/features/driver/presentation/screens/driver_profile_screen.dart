@@ -464,6 +464,60 @@ class _DriverProfileScreenState extends ConsumerState<DriverProfileScreen> {
   // ── 4. ROAD MASTER SCORE (AMPLIO Y LEGIBLE) ───────────────────────────────
 
   Widget _buildRoadMasterScoreCard(UserModel user, AsyncValue<DriverRoadMasterBundle> bundleAsync) {
+    if (bundleAsync.isLoading && !bundleAsync.hasValue) {
+      return Container(
+        padding: const EdgeInsets.all(20),
+        decoration: BoxDecoration(
+          color: const Color(0xFF161A22),
+          borderRadius: BorderRadius.circular(18),
+          border: Border.all(color: Colors.white.withValues(alpha: 0.12)),
+        ),
+        child: const Row(
+          children: [
+            SizedBox(
+              width: 18,
+              height: 18,
+              child: CircularProgressIndicator(strokeWidth: 2, color: AppColors.primary),
+            ),
+            SizedBox(width: 12),
+            Expanded(
+              child: Text(
+                'Calculando historial operacional del mes...',
+                style: TextStyle(color: Colors.white70, fontSize: 12),
+              ),
+            ),
+          ],
+        ),
+      );
+    }
+
+    if (bundleAsync.hasError && !bundleAsync.hasValue) {
+      return Container(
+        padding: const EdgeInsets.all(20),
+        decoration: BoxDecoration(
+          color: const Color(0xFF161A22),
+          borderRadius: BorderRadius.circular(18),
+          border: Border.all(color: AppColors.error.withValues(alpha: 0.35)),
+        ),
+        child: Row(
+          children: [
+            const Icon(Icons.cloud_off_rounded, color: AppColors.error, size: 22),
+            const SizedBox(width: 12),
+            const Expanded(
+              child: Text(
+                'No se pudo cargar tu Road Master Score.',
+                style: TextStyle(color: Colors.white70, fontSize: 12),
+              ),
+            ),
+            TextButton(
+              onPressed: () => ref.invalidate(driverRoadMasterBundleProvider),
+              child: const Text('Reintentar'),
+            ),
+          ],
+        ),
+      );
+    }
+
     final bundle = bundleAsync.value ??
         const DriverRoadMasterBundle(
           trips: [],
@@ -476,6 +530,114 @@ class _DriverProfileScreenState extends ConsumerState<DriverProfileScreen> {
     final periodoInicio = DateTime(now.year, now.month, 1);
     final periodoFin = DateTime(now.year, now.month + 1, 0, 23, 59, 59);
 
+    bool inPeriod(DateTime dt) => !dt.isBefore(periodoInicio) && !dt.isAfter(periodoFin);
+    final finishedPeriodTrips = bundle.trips
+        .where((t) =>
+            t.idChofer == user.uid &&
+            t.isRealizadoOperativo &&
+            inPeriod(t.startDate))
+        .toList();
+
+    if (finishedPeriodTrips.isEmpty) {
+      return Container(
+        padding: const EdgeInsets.all(20),
+        decoration: BoxDecoration(
+          color: const Color(0xFF161A22),
+          borderRadius: BorderRadius.circular(18),
+          border: Border.all(color: Colors.white.withValues(alpha: 0.14)),
+        ),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+              children: [
+                Expanded(
+                  child: Row(
+                    children: [
+                      Container(
+                        padding: const EdgeInsets.all(8),
+                        decoration: BoxDecoration(
+                          color: Colors.white.withValues(alpha: 0.08),
+                          borderRadius: BorderRadius.circular(10),
+                        ),
+                        child: const Icon(
+                          Icons.workspace_premium_outlined,
+                          color: Colors.white54,
+                          size: 22,
+                        ),
+                      ),
+                      const SizedBox(width: 12),
+                      const Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              'ROAD MASTER SCORE',
+                              style: TextStyle(
+                                color: Colors.white,
+                                fontSize: 13,
+                                fontWeight: FontWeight.w900,
+                                letterSpacing: 1.2,
+                              ),
+                            ),
+                            Text(
+                              'Desempeño y cuidado operacional',
+                              style: TextStyle(color: Colors.white54, fontSize: 11),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                const SizedBox(width: 8),
+                Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                  decoration: BoxDecoration(
+                    color: Colors.white.withValues(alpha: 0.08),
+                    borderRadius: BorderRadius.circular(12),
+                    border: Border.all(color: Colors.white24),
+                  ),
+                  child: const Text(
+                    'Sin historial suficiente',
+                    style: TextStyle(
+                      color: Colors.white70,
+                      fontWeight: FontWeight.w700,
+                      fontSize: 11,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 16),
+            Container(
+              width: double.infinity,
+              padding: const EdgeInsets.all(14),
+              decoration: BoxDecoration(
+                color: Colors.white.withValues(alpha: 0.04),
+                borderRadius: BorderRadius.circular(12),
+                border: Border.all(color: Colors.white10),
+              ),
+              child: const Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Icon(Icons.info_outline_rounded, color: Colors.white54, size: 18),
+                  SizedBox(width: 10),
+                  Expanded(
+                    child: Text(
+                      'Aún no registras viajes operativos finalizados este mes. Tu puntaje Road Master aparecerá automáticamente al completar tu primer viaje del período.',
+                      style: TextStyle(color: Colors.white70, fontSize: 12, height: 1.4),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ],
+        ),
+      );
+    }
+
     final int totalScore = TmsBackbone.calculateRoadMasterScore(
       idChofer: user.uid,
       periodoInicio: periodoInicio,
@@ -486,11 +648,6 @@ class _DriverProfileScreenState extends ConsumerState<DriverProfileScreen> {
       vehicles: bundle.vehicles,
       incidencias: bundle.incidencias,
     );
-
-    bool inPeriod(DateTime dt) => !dt.isBefore(periodoInicio) && !dt.isAfter(periodoFin);
-    final finishedPeriodTrips = bundle.trips
-        .where((t) => t.idChofer == user.uid && t.status != 'En Ruta' && inPeriod(t.startDate))
-        .toList();
     final periodInc = bundle.incidencias
         .where((i) => i.idChofer == user.uid && inPeriod(i.fecha))
         .where((i) {

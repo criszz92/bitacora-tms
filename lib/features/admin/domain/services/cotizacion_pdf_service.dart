@@ -8,6 +8,7 @@ import 'package:flutter/foundation.dart';
 import '../models/cotizacion_model.dart';
 import '../models/company_config_model.dart';
 import '../../../auth/domain/models/company_model.dart';
+import '../../../../core/utils/app_logger.dart';
 import '../../../../core/utils/number_utils.dart';
 
 class CotizacionPdfService {
@@ -38,7 +39,7 @@ class CotizacionPdfService {
         }
       }
     } catch (e) {
-      debugPrint('Error decodificando logo en PDF: $e');
+      AppLogger.e('Error decodificando logo en PDF', e);
     }
 
     final dateStr = DateFormat('dd/MM/yyyy').format(cotizacion.createdAt);

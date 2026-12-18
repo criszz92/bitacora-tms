@@ -1,4 +1,3 @@
-import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:intl/intl.dart';
@@ -124,14 +123,11 @@ class _ClientesTarifarioViewState extends ConsumerState<ClientesTarifarioView> {
         tramosContratados: _tramos,
       );
 
-      await FirebaseFirestore.instance
-          .collection('clientes')
-          .doc(docId)
-          .set(model.toMap(), SetOptions(merge: true));
+      final savedId = await ref.read(adminRepositoryProvider).saveClientTariff(model);
 
       if (mounted) {
         setState(() {
-          _selectedClientId = docId;
+          _selectedClientId = savedId;
           _isCreatingNew = false;
         });
         ScaffoldMessenger.of(context).showSnackBar(
@@ -177,7 +173,12 @@ class _ClientesTarifarioViewState extends ConsumerState<ClientesTarifarioView> {
     );
 
     if (confirm != true) return;
-    await FirebaseFirestore.instance.collection('clientes').doc(docId).delete();
+    final idEmpresa = (ref.read(currentUserProfileProvider).value?.idEmpresa ?? '').trim();
+    if (idEmpresa.isEmpty) return;
+    await ref.read(adminRepositoryProvider).deleteClientTariff(
+          idEmpresa: idEmpresa,
+          clientId: docId,
+        );
     if (mounted) {
       setState(() {
         _selectedClientId = null;

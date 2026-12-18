@@ -19,6 +19,8 @@ import '../../../trips/domain/models/vehicle_model.dart';
 import '../../../trips/domain/models/viatico_model.dart';
 import '../../../auth/domain/models/company_model.dart';
 import '../../../auth/domain/models/user_model.dart';
+import '../../domain/models/client_tariff_model.dart';
+import '../../domain/models/infraestructura_vial_model.dart';
 import '../../domain/models/liquidacion_model.dart';
 import '../../domain/models/company_config_model.dart';
 import '../../domain/models/incidencia_model.dart';
@@ -3717,5 +3719,170 @@ class AdminRepository {
         .limit(limit)
         .snapshots()
         .map((s) => s.docs.map((d) => CotizacionModel.fromMap(d.data(), d.id)).toList());
+  }
+
+  // ─── INFRAESTRUCTURA VIAL EN LOTES, DESPACHO, CLIENTES E INCIDENCIAS (PRF-013 / ARQ-015) ───
+
+  /// Guarda masivamente puntos de infraestructura vial en lotes `WriteBatch` <= 450 ops (`PRF-013`).
+  /// Retorna la cantidad de documentos escritos y el número de batches ejecutados.
+  Future<({int written, int batches})> guardarPuntosBatch(
+    List<PuntoInfraestructuraModel> puntos, {
+    int chunkSize = 450,
+  }) async {
+    if (puntos.isEmpty) return (written: 0, batches: 0);
+    final effectiveChunkSize = chunkSize.clamp(1, 450);
+    int written = 0;
+    int batches = 0;
+
+    for (int i = 0; i < puntos.length; i += effectiveChunkSize) {
+      final end = (i + effectiveChunkSize) > puntos.length
+          ? puntos.length
+          : (i + effectiveChunkSize);
+      final batch = _db.batch();
+      for (int j = i; j < end; j++) {
+        final punto = puntos[j];
+        if (punto.id.isEmpty) {
+          final docRef = _db.collection('infraestructura_vial').doc();
+          batch.set(docRef, punto.toMap());
+        } else {
+          final docRef = _db.collection('infraestructura_vial').doc(punto.id);
+          batch.set(docRef, punto.toMap(), SetOptions(merge: true));
+        }
+        written++;
+      }
+      await batch.commit();
+      batches++;
+    }
+
+    return (written: written, batches: batches);
+  }
+
+  /// Carga rutas oficiales de la empresa e infraestructura vial para cascada KM en Despacho (`ARQ-015`).
+  /// Valida `idEmpresa` y encapsula consultas acotadas sin tocar Firestore directamente desde la UI.
+  Future<({
+    List<Map<String, dynamic>> officialRoutes,
+    List<Map<String, dynamic>> infraestructuraPoints,
+  })> getDispatchRouteSources(
+    String idEmpresa, {
+    int officialRoutesLimit = 60,
+    int infraestructuraLimit = 200,
+  }) async {
+    final emp = idEmpresa.trim();
+    if (emp.isEmpty) {
+      throw ArgumentError('idEmpresa es obligatorio para consultar fuentes de despacho.');
+    }
+
+    List<Map<String, dynamic>> officialRoutes = [];
+    List<Map<String, dynamic>> infraPoints = [];
+
+    try {
+      final snap = await _db
+          .collection('rutas_oficiales')
+          .where('idEmpresa', isEqualTo: emp)
+          .limit(officialRoutesLimit)
+          .get();
+      officialRoutes = snap.docs.map((d) => d.data()).toList();
+    } catch (_) {}
+
+    try {
+      final infraSnap = await _db
+          .collection('infraestructura_vial')
+          .limit(infraestructuraLimit)
+          .get();
+      infraPoints = infraSnap.docs.map((d) => d.data()).toList();
+    } catch (_) {}
+
+    return (
+      officialRoutes: officialRoutes,
+      infraestructuraPoints: infraPoints,
+    );
+  }
+
+  /// Guarda o actualiza un cliente y su tarifario validando `idEmpresa` (`ARQ-015`).
+  Future<String> saveClientTariff(ClientTariffModel client) async {
+    final emp = client.idEmpresa.trim();
+    if (emp.isEmpty) {
+      throw ArgumentError('idEmpresa es obligatorio para guardar un cliente.');
+    }
+    final docId = client.id.trim().isEmpty ? const Uuid().v4() : client.id.trim();
+    final normalized = client.copyWith(id: docId, idEmpresa: emp);
+    await _db
+        .collection('clientes')
+        .doc(docId)
+        .set(normalized.toMap(), SetOptions(merge: true));
+    return docId;
+  }
+
+  /// Elimina un cliente del tarifario validando pertenencia a [idEmpresa] (`ARQ-015`).
+  Future<void> deleteClientTariff({
+    required String idEmpresa,
+    required String clientId,
+  }) async {
+    final emp = idEmpresa.trim();
+    final id = clientId.trim();
+    if (emp.isEmpty || id.isEmpty) {
+      throw ArgumentError('idEmpresa y clientId son obligatorios para eliminar un cliente.');
+    }
+    final docRef = _db.collection('clientes').doc(id);
+    final snap = await docRef.get();
+    if (!snap.exists) return;
+    final docEmp = (snap.data()?['idEmpresa'] ?? '').toString().trim();
+    if (docEmp.isNotEmpty && docEmp != emp) {
+      throw StateError('El cliente no pertenece a la empresa activa.');
+    }
+    await docRef.delete();
+  }
+
+  /// Registra una incidencia de taller y, si está solucionada con costo > 0, crea el gasto
+  /// asociado atómicamente en un `WriteBatch` y encola recálculo histórico F29 (`ARQ-015`, `CNT-008`).
+  Future<String> createIncidenciaWithOptionalExpense({
+    required IncidenciaModel incidencia,
+    bool createExpenseIfSolved = true,
+    String tipoDocumento = ExpenseModel.docFacturaAfecta,
+  }) async {
+    final emp = incidencia.idEmpresa.trim();
+    if (emp.isEmpty) {
+      throw ArgumentError('idEmpresa es obligatorio para registrar una incidencia.');
+    }
+    final docRef = _db.collection('incidencias').doc();
+    final preparedInc = incidencia.copyWith(id: docRef.id, idEmpresa: emp);
+    final costo = preparedInc.costoReparacion;
+    final shouldCreateExpense =
+        createExpenseIfSolved && costo != null && costo > 0 && preparedInc.estado == 'Solucionado';
+
+    if (shouldCreateExpense) {
+      final gastoRef = _db.collection('gastos').doc();
+      final expenseDate = preparedInc.fechaResolucion ?? DateTime.now();
+      final effectiveTipoDoc = ExpenseModel.tiposDocumentoValidos.contains(tipoDocumento)
+          ? tipoDocumento
+          : ExpenseModel.docFacturaAfecta;
+      final tallerLabel =
+          (preparedInc.tallerProveedor != null && preparedInc.tallerProveedor!.trim().isNotEmpty)
+              ? preparedInc.tallerProveedor!.trim()
+              : 'General';
+      final expense = ExpenseModel(
+        id: gastoRef.id,
+        idEmpresa: emp,
+        idChofer: preparedInc.idChofer,
+        idJornada: 'ReporteAdmin',
+        amount: costo,
+        type: 'Mantención',
+        date: expenseDate,
+        description: '[Taller: $tallerLabel] ${preparedInc.descripcion}',
+        status: 'Pagado',
+        vehicleId: preparedInc.vehicleId,
+        isExento: ExpenseModel.isExentoForTipoDocumento(effectiveTipoDoc),
+        tipoDocumento: effectiveTipoDoc,
+      );
+      final batch = _db.batch();
+      batch.set(docRef, preparedInc.toMap());
+      batch.set(gastoRef, expense.toMap());
+      await batch.commit();
+      await _queueHistoricalRecalcIfNeeded(emp, expenseDate);
+    } else {
+      await docRef.set(preparedInc.toMap());
+    }
+
+    return docRef.id;
   }
 }

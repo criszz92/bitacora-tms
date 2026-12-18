@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'create_incidencia_dialog.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -470,10 +471,12 @@ class _FleetStatusTabState extends ConsumerState<_FleetStatusTab> {
 
   void _showEditMaintenanceDialog(BuildContext context, WidgetRef ref, VehicleModel vehicle) async {
     // 1. Mostrar un pequeño loading mientras consultamos Firestore
-    showDialog(
-      context: context,
-      barrierDismissible: false,
-      builder: (_) => const Center(child: CircularProgressIndicator(color: Colors.orange)),
+    unawaited(
+      showDialog(
+        context: context,
+        barrierDismissible: false,
+        builder: (_) => const Center(child: CircularProgressIndicator(color: Colors.orange)),
+      ),
     );
 
     // 2. Fetch the latest odometer for this specific vehicle from 'jornadas'
@@ -495,9 +498,10 @@ class _FleetStatusTabState extends ConsumerState<_FleetStatusTab> {
     DateTime? soapDate = vehicle.soapExpirationDate;
     DateTime? permisoDate = vehicle.permisoExpirationDate;
 
-    showDialog(
-      context: context,
-      builder: (context) => StatefulBuilder(
+    unawaited(
+      showDialog(
+        context: context,
+        builder: (context) => StatefulBuilder(
         builder: (context, setState) {
           final lastService = NumberUtils.parseClpInt(lastServiceCtrl.text)?.toDouble() ??
               (vehicle.lastServiceOdometer ?? vehicle.currentOdometer);
@@ -619,11 +623,12 @@ class _FleetStatusTabState extends ConsumerState<_FleetStatusTab> {
           );
         },
       ),
-    ).whenComplete(() {
-      lastServiceCtrl.dispose();
-      odometerCtrl.dispose();
-      intervalCtrl.dispose();
-    });
+      ).whenComplete(() {
+        lastServiceCtrl.dispose();
+        odometerCtrl.dispose();
+        intervalCtrl.dispose();
+      }),
+    );
   }
 
   Widget _buildField(String label, TextEditingController ctrl, IconData icon,
