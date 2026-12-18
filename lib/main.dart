@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -8,6 +9,7 @@ import 'package:intl/date_symbol_data_local.dart';
 import 'core/constants/app_branding.dart';
 import 'core/theme/app_theme.dart';
 import 'core/router/app_router.dart';
+import 'core/utils/app_logger.dart';
 import 'firebase_options.dart';
 import 'features/trips/domain/services/fuzzy_search_service.dart';
 import 'features/trips/domain/services/distance_service.dart';
@@ -36,6 +38,35 @@ bool configureFirestoreOfflinePersistence({
   }
 }
 
+/// Diferencia la inicialización de servicios pesados (FCM, permisos OS, GPS background y preferencia de tema)
+/// al ciclo post-primer-frame para garantizar arranque en frío < 1,5 s incluso sin señal (`PRF-029`).
+void _schedulePostFrameServices() {
+  WidgetsBinding.instance.addPostFrameCallback((_) {
+    unawaited(_initializePostFrameServices());
+  });
+}
+
+Future<void> _initializePostFrameServices() async {
+  try {
+    await AppTheme.themeNotifier.load();
+  } catch (e) {
+    AppLogger.e('Startup: error cargando preferencia de tema', e);
+  }
+
+  if (kIsWeb) return;
+
+  unawaited(
+    PushNotificationService.initialize().catchError((Object e, StackTrace _) {
+      AppLogger.e('Startup: error diferido en PushNotificationService', e);
+    }),
+  );
+  unawaited(
+    LocationService.initializeService().catchError((Object e, StackTrace _) {
+      AppLogger.e('Startup: error diferido en LocationService', e);
+    }),
+  );
+}
+
 void main() async {
   WidgetsFlutterBinding.ensureInitialized();
   await initializeDateFormatting('es_CL', null);
@@ -44,21 +75,22 @@ void main() async {
     options: DefaultFirebaseOptions.currentPlatform,
   );
 
-  // PRF-026: Habilitar caché persistente acotado (100 MB) tanto en APK como en Flutter Web (IndexedDB)
+  // PRF-026: Habilitar caché persistente acotado (100 MB) antes del primer acceso a Firestore
   configureFirestoreOfflinePersistence();
 
-  // Inicializar Notificaciones Push y Servicio Background solo en móvil
+  // Registro síncrono de handler FCM background (no bloquea el primer frame)
   if (!kIsWeb) {
-    FirebaseMessaging.onBackgroundMessage(firebaseMessagingBackgroundHandler);
-    await PushNotificationService.initialize();
-    await LocationService.initializeService();
+    try {
+      FirebaseMessaging.onBackgroundMessage(firebaseMessagingBackgroundHandler);
+    } catch (e) {
+      AppLogger.e('Startup: error registrando handler FCM background', e);
+    }
   }
 
   // SEC-012: Catálogos comerciales privados retirados del bundle público.
   // Los servicios se inicializan vacíos y se alimentan desde Firestore por tenant (`idEmpresa`).
   final fuzzyService = FuzzySearchService();
   final distanceService = DistanceService();
-  await AppTheme.themeNotifier.load();
 
   runApp(
     ValueListenableBuilder<int>(
@@ -75,6 +107,22 @@ void main() async {
         );
       },
     ),
+  );
+
+  // PRF-029: Inicialización no bloqueante post-frame de FCM, GPS background y tema guardado
+  _schedulePostFrameServices();
+}
+
+/// Envuelve un subárbol aplicando el clamp defensivo de tipografía accesible (`ARQ-014`).
+Widget applyDefensiveTextScaler(BuildContext context, Widget? child) {
+  final mediaQuery = MediaQuery.of(context);
+  final clampedScaler = MediaQuery.textScalerOf(context).clamp(
+    minScaleFactor: 0.9,
+    maxScaleFactor: 1.25,
+  );
+  return MediaQuery(
+    data: mediaQuery.copyWith(textScaler: clampedScaler),
+    child: child ?? const SizedBox.shrink(),
   );
 }
 
@@ -95,6 +143,7 @@ class BitacoraApp extends ConsumerWidget {
           themeMode: themeMode,
           routerConfig: router,
           debugShowCheckedModeBanner: false,
+          builder: applyDefensiveTextScaler,
         );
       },
     );

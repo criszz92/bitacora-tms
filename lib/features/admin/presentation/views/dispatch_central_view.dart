@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:collection';
 import 'dart:convert';
 import 'dart:math' as math;
 import 'package:cloud_firestore/cloud_firestore.dart';
@@ -488,7 +489,8 @@ class _DispatchCentralViewState extends ConsumerState<DispatchCentralView> {
   Map<String, ({double lat, double lng})> _geofenceCoords = const {};
   List<String> _knownGeofenceNames = const [];
   List<String> _tenantPlaceSuggestions = const [];
-  final Map<String, OsrmRouteResult> _osrmCache = {};
+  static const int _maxOsrmCacheEntries = 50;
+  final LinkedHashMap<String, OsrmRouteResult> _osrmCache = LinkedHashMap<String, OsrmRouteResult>();
   List<LatLng> _osrmActivePoints = const [];
   String? _osrmActiveKey;
   String? _lastRoutedCoordsKey;
@@ -863,8 +865,9 @@ class _DispatchCentralViewState extends ConsumerState<DispatchCentralView> {
     final coordString = DispatchKmCascadeCalculator.buildCoordsKey(nodes, _geofenceCoords);
     if (coordString.isEmpty || !coordString.contains(';')) return null;
 
-    final cached = _osrmCache[coordString];
+    final cached = _osrmCache.remove(coordString);
     if (cached != null) {
+      _osrmCache[coordString] = cached;
       if (mounted && (requestSeq == null || requestSeq == _routeRequestSeq)) {
         setState(() {
           _osrmActivePoints = cached.points;
@@ -885,6 +888,11 @@ class _DispatchCentralViewState extends ConsumerState<DispatchCentralView> {
         if (decoded is Map<String, dynamic>) {
           final parsed = DispatchKmCascadeCalculator.parseOsrmGeoJson(decoded);
           if (parsed != null) {
+            if (_osrmCache.containsKey(coordString)) {
+              _osrmCache.remove(coordString);
+            } else if (_osrmCache.length >= _maxOsrmCacheEntries) {
+              _osrmCache.remove(_osrmCache.keys.first);
+            }
             _osrmCache[coordString] = parsed;
             if (mounted && (requestSeq == null || requestSeq == _routeRequestSeq)) {
               setState(() {
@@ -2733,6 +2741,7 @@ class _DispatchCentralViewState extends ConsumerState<DispatchCentralView> {
                       context: context,
                       initialTime: TimeOfDay.fromDateTime(_fechaProgramada),
                     );
+                    if (!mounted) return;
                     if (time != null) {
                       setState(() {
                         _fechaProgramada = DateTime(date.year, date.month, date.day, time.hour, time.minute);
@@ -3672,6 +3681,7 @@ class _DispatchCentralViewState extends ConsumerState<DispatchCentralView> {
                                     context: ctx,
                                     initialTime: TimeOfDay.fromDateTime(editDate),
                                   );
+                                  if (!ctx.mounted) return;
                                   if (t != null) {
                                     setDlgState(() => editDate = DateTime(d.year, d.month, d.day, t.hour, t.minute));
                                   }
@@ -5042,6 +5052,7 @@ class _DispatchCentralViewState extends ConsumerState<DispatchCentralView> {
                                       firstDate: DateTime(2024),
                                       lastDate: DateTime.now().add(const Duration(days: 180)),
                                     );
+                                    if (!mounted) return;
                                     if (picked != null) setState(() => _scheduleDate = picked);
                                   },
                                   child: Text(

@@ -626,7 +626,10 @@ class EndTripDialogState extends ConsumerState<EndTripDialog> {
           ],
         ),
       ),
-    );
+    ).whenComplete(() {
+      nameCtrl.dispose();
+      amountCtrl.dispose();
+    });
   }
 
   Widget _buildTollsSection() {

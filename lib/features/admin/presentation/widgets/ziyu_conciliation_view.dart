@@ -204,7 +204,10 @@ class _ZiyuConciliationViewState extends ConsumerState<ZiyuConciliationView> {
         actions: [
           TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancelar', style: TextStyle(color: Colors.grey))),
           ElevatedButton(
-            style: ElevatedButton.styleFrom(backgroundColor: Colors.white, foregroundColor: Colors.black),
+            style: ElevatedButton.styleFrom(
+              backgroundColor: AppTheme.isDark(ctx) ? Colors.white : ctx.palette.accent,
+              foregroundColor: AppTheme.isDark(ctx) ? Colors.black : Colors.white,
+            ),
             onPressed: () => Navigator.pop(ctx, true),
             child: const Text('Actualizar Tarifa', style: TextStyle(fontWeight: FontWeight.bold)),
           ),
@@ -411,7 +414,10 @@ class _ZiyuConciliationViewState extends ConsumerState<ZiyuConciliationView> {
                 child: const Text('Cancelar'),
               ),
               ElevatedButton(
-                style: ElevatedButton.styleFrom(backgroundColor: Colors.white, foregroundColor: Colors.black),
+                style: ElevatedButton.styleFrom(
+                  backgroundColor: AppTheme.isDark(ctx) ? Colors.white : ctx.palette.accent,
+                  foregroundColor: AppTheme.isDark(ctx) ? Colors.black : Colors.white,
+                ),
                 onPressed: (saving || contErr != null)
                     ? null
                     : () async {

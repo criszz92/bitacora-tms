@@ -733,7 +733,7 @@ class _MonthlyReportsViewState extends ConsumerState<MonthlyReportsView> with Si
                         margin: EdgeInsets.symmetric(horizontal: 8),
                         padding: EdgeInsets.all(16),
                         decoration: BoxDecoration(
-                          color: isCurrent ? Colors.orange.withValues(alpha: 0.08) : Colors.black26,
+                          color: isCurrent ? Colors.orange.withValues(alpha: 0.08) : context.palette.bgSurfaceElevated,
                           borderRadius: BorderRadius.circular(12),
                           border: Border.all(color: isCurrent ? Colors.orange : context.palette.borderSubtle),
                         ),

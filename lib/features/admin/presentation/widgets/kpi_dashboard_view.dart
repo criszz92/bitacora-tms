@@ -1428,6 +1428,7 @@ class KpiDashboardView extends ConsumerWidget {
                                 final d = await showDatePicker(context: context, initialDate: selectedStartDate, firstDate: DateTime(2020), lastDate: DateTime(2100));
                                 if (d == null || !context.mounted) return;
                                 final t = await showTimePicker(context: context, initialTime: TimeOfDay.fromDateTime(selectedStartDate));
+                                if (!context.mounted) return;
                                 if (t != null) {
                                   setDialogState(() {
                                     selectedStartDate = DateTime(d.year, d.month, d.day, t.hour, t.minute);
@@ -1462,6 +1463,7 @@ class KpiDashboardView extends ConsumerWidget {
                                 final d = await showDatePicker(context: context, initialDate: selectedEndDate, firstDate: DateTime(2020), lastDate: DateTime(2100));
                                 if (d == null || !context.mounted) return;
                                 final t = await showTimePicker(context: context, initialTime: TimeOfDay.fromDateTime(selectedEndDate));
+                                if (!context.mounted) return;
                                 if (t != null) {
                                   setDialogState(() {
                                     selectedEndDate = DateTime(d.year, d.month, d.day, t.hour, t.minute);
@@ -2054,7 +2056,7 @@ class KpiDashboardView extends ConsumerWidget {
                                 context: context,
                                 initialTime: TimeOfDay.fromDateTime(base),
                               );
-                              if (pickedTime == null) return;
+                              if (!context.mounted || pickedTime == null) return;
                               setDialogState(() {
                                 selectedEndDate = DateTime(d.year, d.month, d.day, pickedTime.hour, pickedTime.minute);
                                 gpsWindow = GpsTelemetryWindowGuard.evaluate(

@@ -3,8 +3,9 @@ import 'package:flutter/material.dart';
 import '../theme/app_theme.dart';
 
 /// Contenedor estilizado con efecto Glassmorphism e instrumentación automotriz pesada.
-/// Implementa desenfoque de fondo (BackdropFilter), tono carbón translúcido
-/// y borde con micro-gradiente de luz o resplandor ámbar cuando está activo.
+/// Adapta superficie, borde y sombra dinámicamente según `Theme.of(context).brightness` (`ARQ-014`),
+/// y omite `BackdropFilter` cuando `blur <= 0`, `enableBlur == false` o la opacidad efectiva
+/// es alta (`>= 0.85`) para evitar saturación GPU en listas y teléfonos móviles (`PRF-022`).
 class GlassContainer extends StatelessWidget {
   final Widget child;
   final double? width;
@@ -19,6 +20,12 @@ class GlassContainer extends StatelessWidget {
   final VoidCallback? onTap;
   final double borderWidth;
   final List<BoxShadow>? customShadows;
+  final bool enableBlur;
+  final bool isolateRepaint;
+
+  /// Umbral a partir del cual el desenfoque detrás del contenedor es imperceptible
+  /// y solo desperdicia presupuesto GPU (`PRF-022`).
+  static const double opaqueBlurCutoff = 0.85;
 
   const GlassContainer({
     super.key,
@@ -35,49 +42,73 @@ class GlassContainer extends StatelessWidget {
     this.onTap,
     this.borderWidth = 1.0,
     this.customShadows,
+    this.enableBlur = true,
+    this.isolateRepaint = false,
   });
 
   @override
   Widget build(BuildContext context) {
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final palette = context.palette;
     final effectiveRadius = borderRadius ?? BorderRadius.circular(20.0);
-    final effectiveBgColor = (backgroundColor ?? AppColors.surface).withValues(
-      alpha: isActive ? 0.75 : backgroundOpacity,
-    );
 
-    // Gradiente del borde: reflejo de luz superior o resplandor ámbar activo
+    // En Modo Claro usamos una superficie limpia y legible cuando no se forzó color custom;
+    // en Modo Oscuro preservamos exactamente la estética carbón/vidrio Obsidian Cab.
+    final baseSurface = backgroundColor ?? (isDark ? AppColors.surface : palette.bgSurface);
+    final double rawOpacity = isActive
+        ? (isDark ? (backgroundOpacity > 0.75 ? backgroundOpacity : 0.75) : 0.98)
+        : (backgroundColor == null && !isDark
+            ? backgroundOpacity.clamp(0.92, 1.0)
+            : backgroundOpacity.clamp(0.0, 1.0));
+    final effectiveBgColor = baseSurface.withValues(alpha: rawOpacity);
+
+    // Gradiente del borde: reflejo de luz superior en Dark, trazo pizarra limpio en Light,
+    // o resplandor ámbar cuando está activo.
     final borderGradient = isActive
         ? LinearGradient(
             begin: Alignment.topLeft,
             end: Alignment.bottomRight,
-            colors: [
-              AppColors.primary.withValues(alpha: 0.55),
-              AppColors.primaryWarm.withValues(alpha: 0.20),
-            ],
+            colors: isDark
+                ? [
+                    AppColors.primary.withValues(alpha: 0.55),
+                    AppColors.primaryWarm.withValues(alpha: 0.20),
+                  ]
+                : [
+                    palette.accent.withValues(alpha: 0.70),
+                    palette.accent.withValues(alpha: 0.28),
+                  ],
           )
         : LinearGradient(
             begin: Alignment.topCenter,
             end: Alignment.bottomCenter,
-            colors: [
-              Colors.white.withValues(alpha: 0.14),
-              Colors.white.withValues(alpha: 0.03),
-            ],
+            colors: isDark
+                ? [
+                    Colors.white.withValues(alpha: 0.14),
+                    Colors.white.withValues(alpha: 0.03),
+                  ]
+                : [
+                    palette.borderSubtle,
+                    palette.borderSubtle.withValues(alpha: 0.65),
+                  ],
           );
 
-    final shadows = customShadows ?? [
-      if (isActive)
-        BoxShadow(
-          color: AppColors.primary.withValues(alpha: 0.16),
-          blurRadius: 18,
-          spreadRadius: 1,
-          offset: const Offset(0, 4),
-        )
-      else
-        BoxShadow(
-          color: Colors.black.withValues(alpha: 0.35),
-          blurRadius: 12,
-          offset: const Offset(0, 6),
-        ),
-    ];
+    final shadows = customShadows ??
+        [
+          if (isActive)
+            BoxShadow(
+              color: (isDark ? AppColors.primary : palette.accent)
+                  .withValues(alpha: isDark ? 0.16 : 0.12),
+              blurRadius: isDark ? 18 : 12,
+              spreadRadius: isDark ? 1 : 0,
+              offset: const Offset(0, 4),
+            )
+          else
+            BoxShadow(
+              color: Colors.black.withValues(alpha: isDark ? 0.35 : 0.07),
+              blurRadius: isDark ? 12 : 10,
+              offset: Offset(0, isDark ? 6 : 3),
+            ),
+        ];
 
     Widget content = Container(
       width: width,
@@ -97,7 +128,29 @@ class GlassContainer extends StatelessWidget {
       );
     }
 
-    return Container(
+    Widget paintedBody = CustomPaint(
+      foregroundPainter: _GlassBorderPainter(
+        borderRadius: effectiveRadius,
+        borderWidth: borderWidth,
+        gradient: borderGradient,
+      ),
+      child: Container(
+        color: effectiveBgColor,
+        child: content,
+      ),
+    );
+
+    // PRF-022: Omitir BackdropFilter cuando blur <= 0, enableBlur == false o la superficie ya es opaca (>= 0.85)
+    final bool shouldApplyBlur = enableBlur && blur > 0 && rawOpacity < opaqueBlurCutoff;
+    if (shouldApplyBlur) {
+      final safeSigma = blur.clamp(0.0, 12.0);
+      paintedBody = BackdropFilter(
+        filter: ImageFilter.blur(sigmaX: safeSigma, sigmaY: safeSigma),
+        child: paintedBody,
+      );
+    }
+
+    Widget result = Container(
       margin: margin,
       decoration: BoxDecoration(
         borderRadius: effectiveRadius,
@@ -105,22 +158,15 @@ class GlassContainer extends StatelessWidget {
       ),
       child: ClipRRect(
         borderRadius: effectiveRadius,
-        child: BackdropFilter(
-          filter: ImageFilter.blur(sigmaX: blur, sigmaY: blur),
-          child: CustomPaint(
-            foregroundPainter: _GlassBorderPainter(
-              borderRadius: effectiveRadius,
-              borderWidth: borderWidth,
-              gradient: borderGradient,
-            ),
-            child: Container(
-              color: effectiveBgColor,
-              child: content,
-            ),
-          ),
-        ),
+        child: paintedBody,
       ),
     );
+
+    if (isolateRepaint) {
+      result = RepaintBoundary(child: result);
+    }
+
+    return result;
   }
 }
 
@@ -154,4 +200,3 @@ class _GlassBorderPainter extends CustomPainter {
         oldDelegate.gradient != gradient;
   }
 }
-

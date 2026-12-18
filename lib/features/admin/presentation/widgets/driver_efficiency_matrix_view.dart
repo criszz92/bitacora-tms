@@ -207,6 +207,7 @@ class _DriverEfficiencyMatrixViewState
     required Color accentColor,
   }) {
     return GlassContainer(
+      enableBlur: false,
       child: Row(
         children: [
           Container(
@@ -302,7 +303,7 @@ class _DriverEfficiencyMatrixViewState
           children: [
             Container(
               padding: EdgeInsets.symmetric(horizontal: 20, vertical: 14),
-              color: AppColors.surfaceElevated,
+              color: context.palette.bgSurfaceElevated,
               child: Row(
                 children: [
                   Expanded(flex: 3, child: Text('CONDUCTOR / RUT', style: _headerStyle(context))),

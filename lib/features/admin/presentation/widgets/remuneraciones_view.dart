@@ -255,7 +255,7 @@ class _RemuneracionesViewState extends ConsumerState<RemuneracionesView> {
           Row(
             children: [
               CircleAvatar(
-                backgroundColor: Colors.white.withValues(alpha: 0.1),
+                backgroundColor: context.palette.bgSurfaceElevated,
                 radius: 24,
                 child: Icon(Icons.person, color: context.palette.textPrimary),
               ),
@@ -299,8 +299,8 @@ class _RemuneracionesViewState extends ConsumerState<RemuneracionesView> {
                           ),
                         Container(
                           padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-                          decoration: BoxDecoration(color: Colors.blueAccent.withValues(alpha: 0.12), borderRadius: BorderRadius.circular(4)),
-                          child: const Text('Base Legal: Total Imponible', style: TextStyle(color: Colors.lightBlueAccent, fontSize: 10, fontWeight: FontWeight.w600)),
+                          decoration: BoxDecoration(color: context.palette.infoSoft, borderRadius: BorderRadius.circular(4)),
+                          child: Text('Base Legal: Total Imponible', style: TextStyle(color: context.palette.infoText, fontSize: 10, fontWeight: FontWeight.w600)),
                         ),
                       ],
                     ),
@@ -324,8 +324,11 @@ class _RemuneracionesViewState extends ConsumerState<RemuneracionesView> {
                 icon: const Icon(Icons.receipt_long, size: 18),
                 label: const Text('Ver Pre-Liquidación'),
                 style: ElevatedButton.styleFrom(
-                  backgroundColor: Colors.white.withValues(alpha: 0.1),
-                  foregroundColor: Colors.white,
+                  backgroundColor: AppTheme.isDark(context)
+                      ? Colors.white.withValues(alpha: 0.1)
+                      : context.palette.bgSurfaceElevated,
+                  foregroundColor: context.palette.textPrimary,
+                  side: BorderSide(color: context.palette.borderSubtle),
                   elevation: 0,
                 ),
               ),

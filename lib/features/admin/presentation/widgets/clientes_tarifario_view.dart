@@ -546,6 +546,7 @@ class _ClientesTarifarioViewState extends ConsumerState<ClientesTarifarioView> {
     tarifaCtrl.dispose();
     comisionCtrl.dispose();
     peajesCtrl.dispose();
+    kmEstimadosCtrl.dispose();
   }
 
   @override

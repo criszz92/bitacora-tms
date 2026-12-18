@@ -91,27 +91,11 @@ class RefreshTriggerNotifier extends Notifier<int> {
 
 final refreshTriggerProvider = NotifierProvider<RefreshTriggerNotifier, int>(() => RefreshTriggerNotifier());
 
-final fleetStreamProvider = StreamProvider.autoDispose<List<GpsUnit>>((ref) async* {
+final fleetStreamProvider = StreamProvider.autoDispose<List<GpsUnit>>((ref) {
   final service = ref.read(modoGpsServiceProvider);
   final idEmpresa = ref.watch(currentUserProfileProvider.select((u) => u.value?.idEmpresa));
   ref.watch(refreshTriggerProvider);
-
-  var isDisposed = false;
-  ref.onDispose(() => isDisposed = true);
-
-  while (!isDisposed) {
-    try {
-      final units = await service.fetchFleetData(idEmpresa: idEmpresa);
-      if (isDisposed) break;
-      yield units;
-    } catch (e) {
-      if (isDisposed) break;
-      AppLogger.e('Error obteniendo flota ModoGPS', e);
-    }
-    if (isDisposed) break;
-    await Future.delayed(const Duration(seconds: 5));
-    if (isDisposed) break;
-  }
+  return service.fleetStream(idEmpresa: idEmpresa);
 });
 
 class _UnitMotionState {
@@ -149,7 +133,7 @@ class _ControlTowerViewState extends ConsumerState<ControlTowerView> with Single
   List<GpsUnit>? _lastUnits;
   String? _selectedPlate;
   late AnimationController _animController;
-  late Animation<double> _animCurve;
+  late CurvedAnimation _animCurve;
   bool _hasCenteredInitial = false;
   bool _useSatellite = false;
   bool _showGeofences = true;
@@ -190,7 +174,9 @@ class _ControlTowerViewState extends ConsumerState<ControlTowerView> with Single
 
   @override
   void dispose() {
+    _animCurve.dispose();
     _animController.dispose();
+    _mapController.dispose();
     super.dispose();
   }
 
@@ -230,15 +216,14 @@ class _ControlTowerViewState extends ConsumerState<ControlTowerView> with Single
       final service = ref.read(modoGpsServiceProvider);
       final userProfile = ref.read(currentUserProfileProvider).value;
       service.saveToken(validation.token!, idEmpresa: userProfile?.idEmpresa).then((_) {
+        if (!mounted) return;
         ref.read(refreshTriggerProvider.notifier).trigger();
-        if (mounted) {
-          ScaffoldMessenger.of(context).showSnackBar(
-            const SnackBar(
-              content: Text('✅ ModoGPS vinculado automáticamente desde el enlace.'),
-              backgroundColor: Colors.green,
-            ),
-          );
-        }
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('✅ ModoGPS vinculado automáticamente desde el enlace.'),
+            backgroundColor: Colors.green,
+          ),
+        );
       }).catchError((Object e) {
         AppLogger.e('[ModoGPS] Error al guardar token desde callback OAuth', e);
       });
@@ -556,7 +541,7 @@ class _ControlTowerViewState extends ConsumerState<ControlTowerView> with Single
                             hintText: 'https://monitoreo.modogps.cl/login.html?access_token=... (o solo el token)',
                             hintStyle: TextStyle(color: context.palette.textMuted, fontSize: 10),
                             filled: true,
-                            fillColor: Colors.black38,
+                            fillColor: context.palette.bgSurfaceElevated,
                             contentPadding: EdgeInsets.symmetric(horizontal: 12, vertical: 10),
                             suffixIcon: IconButton(
                               tooltip: obscureToken ? 'Mostrar token' : 'Ocultar token',
@@ -615,7 +600,7 @@ class _ControlTowerViewState extends ConsumerState<ControlTowerView> with Single
                             hintText: 'Token de API o URL de autorización de tu proveedor GPS',
                             hintStyle: TextStyle(color: context.palette.textMuted, fontSize: 10),
                             filled: true,
-                            fillColor: Colors.black38,
+                            fillColor: context.palette.bgSurfaceElevated,
                             contentPadding: EdgeInsets.symmetric(horizontal: 12, vertical: 10),
                             suffixIcon: IconButton(
                               tooltip: obscureToken ? 'Mostrar token' : 'Ocultar token',
@@ -821,7 +806,7 @@ class _ControlTowerViewState extends ConsumerState<ControlTowerView> with Single
     final isSuperAdmin = currentUser?.isSuperAdmin ?? false;
 
     return Scaffold(
-      backgroundColor: Colors.black,
+      backgroundColor: context.palette.bgCanvas,
       body: Row(
         children: [
           // ── MAPA PRINCIPAL ────────────────────────────────────────────────
@@ -859,7 +844,8 @@ class _ControlTowerViewState extends ConsumerState<ControlTowerView> with Single
 
                 return Stack(
                   children: [
-                    FlutterMap(
+                    RepaintBoundary(
+                      child: FlutterMap(
                       mapController: _mapController,
                       options: MapOptions(
                         initialCenter: units.isNotEmpty ? units.first.position : const LatLng(-36.9840, -73.1774),
@@ -926,7 +912,7 @@ class _ControlTowerViewState extends ConsumerState<ControlTowerView> with Single
                                       g.name,
                                       maxLines: 1,
                                       overflow: TextOverflow.ellipsis,
-                                      style: TextStyle(color: context.palette.textPrimary, fontSize: 9, fontWeight: FontWeight.bold),
+                                      style: const TextStyle(color: Colors.white, fontSize: 9, fontWeight: FontWeight.bold),
                                     ),
                                   ),
                                 ),
@@ -975,31 +961,31 @@ class _ControlTowerViewState extends ConsumerState<ControlTowerView> with Single
                                 point: _historicalTrip!.points.first.position,
                                 width: 36,
                                 height: 36,
-                                child: Container(
-                                  decoration: BoxDecoration(
-                                    color: Colors.green,
-                                    shape: BoxShape.circle,
-                                    border: Border.all(color: context.palette.textPrimary, width: 2),
-                                    boxShadow: const [BoxShadow(color: Colors.black54, blurRadius: 6)],
+                                  child: Container(
+                                    decoration: BoxDecoration(
+                                      color: Colors.green,
+                                      shape: BoxShape.circle,
+                                      border: Border.all(color: Colors.white, width: 2),
+                                      boxShadow: const [BoxShadow(color: Colors.black54, blurRadius: 6)],
+                                    ),
+                                    child: const Icon(Icons.play_arrow, color: Colors.white, size: 20),
                                   ),
-                                  child: Icon(Icons.play_arrow, color: context.palette.textPrimary, size: 20),
                                 ),
-                              ),
 
-                              // Marcador Fin
-                              Marker(
-                                point: _historicalTrip!.points.last.position,
-                                width: 36,
-                                height: 36,
-                                child: Container(
-                                  decoration: BoxDecoration(
-                                    color: Colors.redAccent,
-                                    shape: BoxShape.circle,
-                                    border: Border.all(color: context.palette.textPrimary, width: 2),
-                                    boxShadow: const [BoxShadow(color: Colors.black54, blurRadius: 6)],
+                                // Marcador Fin
+                                Marker(
+                                  point: _historicalTrip!.points.last.position,
+                                  width: 36,
+                                  height: 36,
+                                  child: Container(
+                                    decoration: BoxDecoration(
+                                      color: Colors.redAccent,
+                                      shape: BoxShape.circle,
+                                      border: Border.all(color: Colors.white, width: 2),
+                                      boxShadow: const [BoxShadow(color: Colors.black54, blurRadius: 6)],
+                                    ),
+                                    child: const Icon(Icons.flag, color: Colors.white, size: 18),
                                   ),
-                                  child: Icon(Icons.flag, color: context.palette.textPrimary, size: 18),
-                                ),
                               ),
 
                               // Flechas de dirección sobre la ruta (cada ~15 puntos con movimiento)
@@ -1239,7 +1225,7 @@ class _ControlTowerViewState extends ConsumerState<ControlTowerView> with Single
                                                 const SizedBox(width: 4),
                                                 Text(
                                                   '${unit.speed.toStringAsFixed(0)}k',
-                                                  style: TextStyle(color: context.palette.textPrimary, fontSize: 8, fontWeight: FontWeight.w600),
+                                                  style: const TextStyle(color: Colors.white, fontSize: 8, fontWeight: FontWeight.w600),
                                                 ),
                                               ],
                                             ],
@@ -1255,12 +1241,14 @@ class _ControlTowerViewState extends ConsumerState<ControlTowerView> with Single
                                               color: isSelected ? Colors.blueAccent : color,
                                               width: isSelected ? 2.5 : 2.0,
                                             ),
-                                            boxShadow: [
-                                              BoxShadow(
-                                                color: isSelected ? Colors.blueAccent.withValues(alpha: 0.6) : color.withValues(alpha: 0.4),
-                                                blurRadius: isSelected ? 8 : 6,
-                                              ),
-                                            ],
+                                            boxShadow: isSelected
+                                                ? [
+                                                    BoxShadow(
+                                                      color: Colors.blueAccent.withValues(alpha: 0.55),
+                                                      blurRadius: 8,
+                                                    ),
+                                                  ]
+                                                : null,
                                           ),
                                           child: isMoving
                                               ? Transform.rotate(
@@ -1286,6 +1274,7 @@ class _ControlTowerViewState extends ConsumerState<ControlTowerView> with Single
                           },
                         ),
                       ],
+                    ),
                     ),
 
                     // Selector de tipo de mapa (Calles Limpio vs. Satélite)
@@ -1871,15 +1860,18 @@ class _ControlTowerViewState extends ConsumerState<ControlTowerView> with Single
                 initialDate: _selectedDate,
                 firstDate: DateTime(2024, 1),
                 lastDate: DateTime.now(),
-                builder: (context, child) {
+                builder: (pickerCtx, child) {
                   return Theme(
-                    data: ThemeData.dark().copyWith(
-                      colorScheme: const ColorScheme.dark(primary: Colors.blueAccent),
+                    data: Theme.of(pickerCtx).copyWith(
+                      colorScheme: Theme.of(pickerCtx).colorScheme.copyWith(
+                        primary: pickerCtx.palette.accent,
+                      ),
                     ),
                     child: child!,
                   );
                 },
               );
+              if (!mounted) return;
               if (picked != null) {
                 setState(() {
                   _selectedDate = picked;
@@ -1927,6 +1919,7 @@ class _ControlTowerViewState extends ConsumerState<ControlTowerView> with Single
                           context: context,
                           initialTime: _startTime,
                         );
+                        if (!mounted) return;
                         if (picked != null) {
                           setState(() {
                             _startTime = picked;
@@ -1970,6 +1963,7 @@ class _ControlTowerViewState extends ConsumerState<ControlTowerView> with Single
                           context: context,
                           initialTime: _endTime,
                         );
+                        if (!mounted) return;
                         if (picked != null) {
                           setState(() {
                             _endTime = picked;

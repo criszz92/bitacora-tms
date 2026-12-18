@@ -32,6 +32,7 @@ class _ViaticosRequestScreenState extends ConsumerState<ViaticosRequestScreen> {
       existingViaticos: existingViaticos,
       initialRange: _selectedRange,
     );
+    if (!mounted) return;
     if (range != null) setState(() => _selectedRange = range);
   }
 

@@ -289,6 +289,14 @@ class AnalyticsView extends ConsumerWidget {
       data: (data) {
         if (data.isEmpty) return _chartPlaceholder(180, false);
 
+        final maxY = data.fold<double>(0.0, (acc, p) {
+          final hi = p.ingresos > p.gastos ? p.ingresos : p.gastos;
+          return hi > acc ? hi : acc;
+        });
+        final dynamicInterval = maxY > 0
+            ? ((maxY / 5.0).clamp(500000.0, double.infinity) / 500000.0).ceil() * 500000.0
+            : 500000.0;
+
         return Container(
           height: 300,
           padding: EdgeInsets.fromLTRB(20, 32, 32, 12),
@@ -298,7 +306,11 @@ class AnalyticsView extends ConsumerWidget {
           ),
           child: LineChart(
             LineChartData(
-              gridData: const FlGridData(show: true, drawVerticalLine: false, horizontalInterval: 500000),
+              gridData: FlGridData(
+                show: true,
+                drawVerticalLine: false,
+                horizontalInterval: dynamicInterval,
+              ),
               lineTouchData: LineTouchData(
                 touchTooltipData: LineTouchTooltipData(
                   getTooltipColor: (_) => context.palette.bgSurfaceElevated,

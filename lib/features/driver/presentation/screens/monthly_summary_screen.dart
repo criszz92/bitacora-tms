@@ -86,6 +86,29 @@ class _MonthlySummaryScreenState extends ConsumerState<MonthlySummaryScreen> {
   @override
   Widget build(BuildContext context) {
     final currentUserAsync = ref.watch(currentUserProfileProvider);
+    if (currentUserAsync.hasError && currentUserAsync.value == null) {
+      return Scaffold(
+        body: Center(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              const Icon(Icons.cloud_off_rounded, color: AppColors.error, size: 42),
+              const SizedBox(height: 12),
+              Text(
+                'No se pudo cargar tu perfil.',
+                style: TextStyle(color: context.palette.textPrimary, fontWeight: FontWeight.w600),
+              ),
+              const SizedBox(height: 12),
+              ElevatedButton.icon(
+                onPressed: () => ref.invalidate(currentUserProfileProvider),
+                icon: const Icon(Icons.refresh),
+                label: const Text('Reintentar'),
+              ),
+            ],
+          ),
+        ),
+      );
+    }
     final currentUser = currentUserAsync.value;
     if (currentUser == null) {
       return const Scaffold(body: Center(child: CircularProgressIndicator()));
@@ -1139,9 +1162,10 @@ class _MonthlySummaryScreenState extends ConsumerState<MonthlySummaryScreen> {
     );
     final formKey = GlobalKey<FormState>();
 
-    await showDialog(
-      context: context,
-      builder: (ctx) => AlertDialog(
+    try {
+      await showDialog(
+        context: context,
+        builder: (ctx) => AlertDialog(
         backgroundColor: const Color(0xFF161A22),
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
         title: const Text('Editar Kilometraje / Guía', style: TextStyle(fontWeight: FontWeight.bold, color: Colors.white)),
@@ -1219,6 +1243,7 @@ class _MonthlySummaryScreenState extends ConsumerState<MonthlySummaryScreen> {
               }
 
               if (ctx.mounted) Navigator.pop(ctx);
+              if (!mounted) return;
               setState(() {
                 _invalidateMonthlyTripsFuture();
               }); // Refresca el resumen mensual
@@ -1237,6 +1262,10 @@ class _MonthlySummaryScreenState extends ConsumerState<MonthlySummaryScreen> {
         ],
       ),
     );
+    } finally {
+      guideCtrl.dispose();
+      kmCtrl.dispose();
+    }
   }
 
   String _fmt(double n) => NumberUtils.formatClp(n);
@@ -1251,6 +1280,7 @@ class _MonthlySummaryScreenState extends ConsumerState<MonthlySummaryScreen> {
       lastDate: now,
       helpText: 'Selecciona el mes',
     );
+    if (!mounted) return;
     if (picked != null) {
       final nextMonth = DateTime(picked.year, picked.month, 1);
       if (nextMonth != _selectedMonth) {

@@ -1470,6 +1470,7 @@ class _DriverEditFormState extends State<_DriverEditForm> {
                         child: child!,
                       ),
                     );
+                    if (!mounted) return;
                     if (picked != null) setState(() => _fechaVencimientoLicencia = picked);
                   },
                 ),
@@ -1495,6 +1496,7 @@ class _DriverEditFormState extends State<_DriverEditForm> {
                         child: child!,
                       ),
                     );
+                    if (!mounted) return;
                     if (picked != null) setState(() => _fechaVencimientoCedula = picked);
                   },
                 ),
@@ -1566,6 +1568,7 @@ class _DriverEditFormState extends State<_DriverEditForm> {
                         firstDate: DateTime(2020),
                         lastDate: DateTime(2040),
                       );
+                      if (!mounted) return;
                       if (picked != null) setState(() => _ausenciaDesde = picked);
                     },
                   ),
@@ -1582,6 +1585,7 @@ class _DriverEditFormState extends State<_DriverEditForm> {
                         firstDate: DateTime(2020),
                         lastDate: DateTime(2040),
                       );
+                      if (!mounted) return;
                       if (picked != null) setState(() => _ausenciaHasta = picked);
                     },
                   ),

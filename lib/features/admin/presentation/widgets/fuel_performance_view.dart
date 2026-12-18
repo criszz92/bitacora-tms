@@ -642,7 +642,7 @@ class _FuelPerformanceViewState extends ConsumerState<FuelPerformanceView> {
                               ElevatedButton.icon(
                                 style: ElevatedButton.styleFrom(
                                   backgroundColor: context.palette.successText,
-                                  foregroundColor: Colors.black,
+                                  foregroundColor: AppTheme.isDark(context) ? Colors.black : Colors.white,
                                   padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
                                   shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
                                 ),
@@ -656,8 +656,9 @@ class _FuelPerformanceViewState extends ConsumerState<FuelPerformanceView> {
                               ),
                               ElevatedButton.icon(
                                 style: ElevatedButton.styleFrom(
-                                  backgroundColor: context.palette.borderSubtle,
-                                  foregroundColor: Colors.white,
+                                  backgroundColor: context.palette.bgSurfaceElevated,
+                                  foregroundColor: context.palette.textPrimary,
+                                  side: BorderSide(color: context.palette.borderSubtle),
                                   padding: EdgeInsets.symmetric(horizontal: 10, vertical: 6),
                                   shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
                                 ),
@@ -722,7 +723,7 @@ class _FuelPerformanceViewState extends ConsumerState<FuelPerformanceView> {
                           _buildSubMetric(
                             'Rendimiento Efectivo',
                             '${tank.rendimientoEfectivo.toStringAsFixed(2)} km/L (Base: ${tank.expectedRendimiento.toStringAsFixed(2)})',
-                            Colors.white,
+                            context.palette.textPrimary,
                           ),
                           _buildSubMetric('Consumo Ralentí', '${vehicle.consumoRalentiLitrosHora.toStringAsFixed(1)} L/h (Max ${vehicle.maxMinutosRalentiAlerta}m)', Colors.orangeAccent),
                           _buildSubMetric('Dinero en Estanque', '\$ ${NumberUtils.formatCurrency(tank.fuelValueClp)}', context.palette.successText),
@@ -1226,9 +1227,10 @@ class _FuelPerformanceViewState extends ConsumerState<FuelPerformanceView> {
     );
     bool fullTank = true;
 
-    await showDialog(
-      context: context,
-      builder: (ctx) => StatefulBuilder(
+    try {
+      await showDialog(
+        context: context,
+        builder: (ctx) => StatefulBuilder(
         builder: (ctx, setDialogState) => AlertDialog(
           backgroundColor: context.palette.bgSurfaceElevated,
           shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
@@ -1325,7 +1327,7 @@ class _FuelPerformanceViewState extends ConsumerState<FuelPerformanceView> {
             ElevatedButton(
               style: ElevatedButton.styleFrom(
                 backgroundColor: context.palette.successText,
-                foregroundColor: Colors.black,
+                foregroundColor: AppTheme.isDark(ctx) ? Colors.black : Colors.white,
                 shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
               ),
               onPressed: () async {
@@ -1346,6 +1348,8 @@ class _FuelPerformanceViewState extends ConsumerState<FuelPerformanceView> {
                 await ref.read(adminRepositoryProvider).updateVehicle(updatedVehicle);
                 if (ctx.mounted) {
                   Navigator.of(ctx).pop();
+                }
+                if (context.mounted) {
                   ScaffoldMessenger.of(context).showSnackBar(
                     SnackBar(
                       content: Text('Estanque de ${vehicle.patente} calibrado exitosamente'),
@@ -1361,6 +1365,11 @@ class _FuelPerformanceViewState extends ConsumerState<FuelPerformanceView> {
         ),
       ),
     );
+    } finally {
+      odoController.dispose();
+      capacityController.dispose();
+      computerController.dispose();
+    }
   }
 }
 

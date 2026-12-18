@@ -24,40 +24,23 @@ import 'package:bitacora/core/theme/app_theme.dart';
 /// Diálogo para registrar una nueva incidencia / ingreso a taller por parte del Administrador o Encargado.
 
 void showCreateIncidenciaDialog(BuildContext context, WidgetRef ref, List<VehicleModel> vehicles) {
+  if (vehicles.isEmpty) {
+    ScaffoldMessenger.of(context).showSnackBar(
+      const SnackBar(content: Text('No hay vehículos registrados para reportar incidencia.')),
+    );
+    return;
+  }
 
   final descCtrl = TextEditingController();
-
   final tallerCtrl = TextEditingController();
-
   final facturaCtrl = TextEditingController();
-
   final costoCtrl = TextEditingController();
 
-
-
   String tipo = 'Mecánica';
-
   String estado = 'En Taller';
-
-  String? selectedVehicleId = vehicles.isNotEmpty ? vehicles.first.id : null;
-
+  String? selectedVehicleId = vehicles.first.id;
   DateTime fechaIngreso = DateTime.now();
-
   DateTime? fechaSalida;
-
-
-
-  if (vehicles.isEmpty) {
-
-    ScaffoldMessenger.of(context).showSnackBar(
-
-      const SnackBar(content: Text('No hay vehículos registrados para reportar incidencia.')),
-
-    );
-
-    return;
-
-  }
 
 
 
@@ -279,22 +262,15 @@ void showCreateIncidenciaDialog(BuildContext context, WidgetRef ref, List<Vehicl
 
                             );
 
+                            if (!ctx.mounted) return;
                             if (d != null) setDialogState(() => fechaIngreso = d);
-
                           },
-
                           child: Container(
-
-                            padding: EdgeInsets.all(12),
-
+                            padding: const EdgeInsets.all(12),
                             decoration: BoxDecoration(
-
-                              color: Colors.black26,
-
+                              color: ctx.palette.bgSurface,
                               borderRadius: BorderRadius.circular(8),
-
-                              border: Border.all(color: context.palette.borderSubtle),
-
+                              border: Border.all(color: ctx.palette.borderSubtle),
                             ),
 
                             child: Column(
@@ -341,16 +317,12 @@ void showCreateIncidenciaDialog(BuildContext context, WidgetRef ref, List<Vehicl
 
                             );
 
+                            if (!ctx.mounted) return;
                             if (d != null) {
-
                               setDialogState(() {
-
                                 fechaSalida = d;
-
                                 estado = 'Solucionado';
-
                               });
-
                             }
 
                           },
@@ -704,48 +676,33 @@ void showCreateIncidenciaDialog(BuildContext context, WidgetRef ref, List<Vehicl
 
 
                           if (ctx.mounted) {
-
                             Navigator.pop(ctx);
-
-                            ScaffoldMessenger.of(context).showSnackBar(
-
-                              const SnackBar(
-
-                                content: Text('Incidencia y mantención guardada exitosamente'),
-
-                                backgroundColor: Colors.green,
-
-                              ),
-
-                            );
-
                           }
-
+                          if (context.mounted) {
+                            ScaffoldMessenger.of(context).showSnackBar(
+                              const SnackBar(
+                                content: Text('Incidencia y mantención guardada exitosamente'),
+                                backgroundColor: Colors.green,
+                              ),
+                            );
+                          }
                         },
-
                         child: const Text('Guardar Registro', style: TextStyle(fontWeight: FontWeight.bold)),
-
                       ),
-
                     ],
-
                   ),
-
                 ],
-
               ),
-
             ),
-
           ),
-
         );
-
       },
-
     ),
-
-  );
-
+  ).whenComplete(() {
+    descCtrl.dispose();
+    tallerCtrl.dispose();
+    facturaCtrl.dispose();
+    costoCtrl.dispose();
+  });
 }
 

@@ -1,39 +1,33 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:math' as math;
+import 'package:flutter/foundation.dart' show kIsWeb, visibleForTesting;
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart' show rootBundle;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:cloud_firestore/cloud_firestore.dart';
+import 'package:http/http.dart' as http;
 import 'package:latlong2/latlong.dart';
 import '../../../../core/utils/app_logger.dart';
 import 'wialon_caller.dart';
 
-final modoGpsServiceProvider = Provider<ModoGpsService>((ref) => ModoGpsService());
+final modoGpsServiceProvider = Provider<ModoGpsService>((ref) {
+  final service = ModoGpsService();
+  ref.onDispose(service.dispose);
+  return service;
+});
 
-/// Proveedor para observar en vivo un vehículo por patente (ej: "JH-BZ-64") con autoDispose para evitar fugas de memoria
-final singleVehicleGpsProvider = StreamProvider.autoDispose.family<GpsUnit?, String>((ref, plate) async* {
+/// Proveedor para observar en vivo un vehículo por patente (ej: "JH-BZ-64") con autoDispose y polling de 30 s (`PRF-003`).
+final singleVehicleGpsProvider = StreamProvider.autoDispose.family<GpsUnit?, String>((ref, plate) {
   final service = ref.read(modoGpsServiceProvider);
-  final cleanTarget = plate.replaceAll(RegExp(r'[^a-zA-Z0-9]'), '').toUpperCase();
-  bool isDisposed = false;
-  ref.onDispose(() {
-    isDisposed = true;
-  });
-
-  while (!isDisposed) {
-    try {
-      final units = await service.fetchFleetData();
-      if (isDisposed) break;
-      final match = units.cast<GpsUnit?>().firstWhere(
-        (u) => u != null && u.plate.replaceAll(RegExp(r'[^a-zA-Z0-9]'), '').toUpperCase() == cleanTarget,
-        orElse: () => null,
-      );
-      if (!isDisposed) yield match;
-    } catch (_) {
-      if (isDisposed) break;
+  final cleanTarget = ModoGpsService.normalizePlate(plate);
+  return service.fleetStream().map((units) {
+    for (final u in units) {
+      if (ModoGpsService.normalizePlate(u.plate) == cleanTarget) {
+        return u;
+      }
     }
-    if (isDisposed) break;
-    await Future.delayed(const Duration(seconds: 8));
-  }
+    return null;
+  });
 });
 
 class GpsGeofence {
@@ -314,9 +308,19 @@ class GpsHistoricalTrip {
 class ModoGpsService {
   static const String _defaultHost = 'https://hst-api.wialon.com';
   static const Duration hostCacheTtl = Duration(hours: 2);
+  static const Duration defaultPollingInterval = Duration(seconds: 30);
+  static const Duration requestTimeout = Duration(seconds: 8);
 
-  final FirebaseFirestore _firestore;
+  static final RegExp _alnumRegex = RegExp(r'[^a-zA-Z0-9]');
+  static final RegExp _tokenExtractRegex = RegExp(r'(?:access_token|token)=([a-fA-F0-9]+)');
+
+  static String normalizePlate(String raw) => raw.replaceAll(_alnumRegex, '').toUpperCase();
+
+  final FirebaseFirestore? _firestoreOverride;
   final DateTime Function() _now;
+  final http.Client _httpClient;
+  final bool _ownsHttpClient;
+  bool _isDisposed = false;
   String? _cachedEid;
   String? _cachedToken;
   String? _cachedTokenEmpresa;
@@ -327,8 +331,98 @@ class ModoGpsService {
   ModoGpsService({
     FirebaseFirestore? firestore,
     DateTime Function()? now,
-  })  : _firestore = firestore ?? FirebaseFirestore.instance,
-        _now = now ?? DateTime.now;
+    http.Client? httpClient,
+  })  : _firestoreOverride = firestore,
+        _now = now ?? DateTime.now,
+        _httpClient = httpClient ?? http.Client(),
+        _ownsHttpClient = httpClient == null;
+
+  FirebaseFirestore get _firestore => _firestoreOverride ?? FirebaseFirestore.instance;
+
+  /// Libera recursos HTTP y cachés en memoria (`PRF-003`, `PRF-005`).
+  void dispose() {
+    if (_isDisposed) return;
+    _isDisposed = true;
+    resetSession();
+    if (_ownsHttpClient) {
+      _httpClient.close();
+    }
+  }
+
+  /// Ejecuta una solicitud Wialon con timeout estricto (`<= 8 s`) y cliente HTTP reutilizable.
+  Future<Map<String, dynamic>> _requestWialon(String url) async {
+    if (kIsWeb) {
+      return callWialon(url).timeout(requestTimeout);
+    }
+    final res = await _httpClient.get(Uri.parse(url)).timeout(requestTimeout);
+    if (res.statusCode == 200) {
+      final decoded = jsonDecode(utf8.decode(res.bodyBytes));
+      if (decoded is Map<String, dynamic>) {
+        return decoded;
+      }
+    }
+    throw Exception('Error en respuesta Wialon (${res.statusCode})');
+  }
+
+  /// Stream de flota bajo demanda con polling espaciado a 30 s (`PRF-003`).
+  /// No realiza ningún polling sin oyentes activos y detiene el temporizador al pausar o cancelar.
+  Stream<List<GpsUnit>> fleetStream({
+    String? idEmpresa,
+    Duration interval = defaultPollingInterval,
+  }) {
+    final effectiveInterval = interval < const Duration(milliseconds: 50)
+        ? defaultPollingInterval
+        : interval;
+    Timer? timer;
+    var active = false;
+    var inFlight = false;
+    late final StreamController<List<GpsUnit>> controller;
+
+    Future<void> pollOnce() async {
+      if (!active || _isDisposed || inFlight || controller.isClosed || !controller.hasListener) {
+        return;
+      }
+      inFlight = true;
+      try {
+        final units = await fetchFleetData(idEmpresa: idEmpresa);
+        if (active && !_isDisposed && !controller.isClosed && controller.hasListener) {
+          controller.add(units);
+        }
+      } catch (e) {
+        AppLogger.e('[ModoGPS] Error en polling de flota', e);
+      } finally {
+        inFlight = false;
+        if (active && !_isDisposed && !controller.isClosed && controller.hasListener) {
+          timer?.cancel();
+          timer = Timer(effectiveInterval, pollOnce);
+        }
+      }
+    }
+
+    controller = StreamController<List<GpsUnit>>(
+      onListen: () {
+        active = true;
+        unawaited(pollOnce());
+      },
+      onPause: () {
+        active = false;
+        timer?.cancel();
+        timer = null;
+      },
+      onResume: () {
+        if (controller.isClosed) return;
+        active = true;
+        unawaited(pollOnce());
+      },
+      onCancel: () {
+        active = false;
+        timer?.cancel();
+        timer = null;
+      },
+    );
+
+    return controller.stream;
+  }
 
   /// Limpia todas las cachés de sesión en memoria al cerrar sesión o cambiar de tenant (`SEC-015`).
   void resetSession() {
@@ -350,7 +444,7 @@ class ModoGpsService {
     if (trimmed.isEmpty) return '';
 
     // Si viene como URL completa: ...access_token=XXXXX&...
-    final match = RegExp(r'(?:access_token|token)=([a-fA-F0-9]+)').firstMatch(trimmed);
+    final match = _tokenExtractRegex.firstMatch(trimmed);
     if (match != null && match.group(1) != null) {
       return match.group(1)!;
     }
@@ -441,7 +535,7 @@ class ModoGpsService {
       }
     } catch (e) {
       // Caché negativo (ej. permission-denied en cuentas chofer):
-      // cachea _defaultHost igualmente por 2 h para evitar lecturas rechazadas cada 8 s.
+      // cachea _defaultHost igualmente por 2 h para evitar lecturas rechazadas en cada tick.
       AppLogger.d('[ModoGPS] Fallback host en caché negativo (2h)');
     }
 
@@ -469,7 +563,7 @@ class ModoGpsService {
     final host = await _getHost();
     final loginUrl = '$host/wialon/ajax.html?svc=token/login&params=${Uri.encodeComponent(jsonEncode({'token': token}))}';
 
-    final res = await callWialon(loginUrl);
+    final res = await _requestWialon(loginUrl);
     if (res['error'] != null && res['error'] != 0) {
       throw Exception('Error autenticando en ModoGPS (Código: ${res['error']})');
     }
@@ -516,7 +610,7 @@ class ModoGpsService {
       };
 
       final url = '$host/wialon/ajax.html?svc=core/search_items&params=${Uri.encodeComponent(jsonEncode(spec))}&sid=$eid';
-      final res = await callWialon(url);
+      final res = await _requestWialon(url);
 
       if (res['items'] is! List) return _cachedGeofences ?? [];
 
@@ -553,112 +647,14 @@ class ModoGpsService {
         }
       }
 
-      // Cargar también las geocercas maestras de clientes locales (CSV institucional de Bitácora TMS)
-      final localClientGeofences = await _loadLocalClientGeofences();
-      
-      // Función para normalizar nombres y comparar sin guiones bajos, espacios extras ni símbolos
-      String normalize(String s) => s.replaceAll(RegExp(r'[^a-zA-Z0-9]'), '').toUpperCase();
-
-      final existingNormalizedNames = geofences.map((g) => normalize(g.name)).toSet();
-      const distanceCalc = Distance();
-
-      for (final lcg in localClientGeofences) {
-        final normLocal = normalize(lcg.name);
-        // 1. Descartar si el nombre normalizado ya existe (ej: "FORSACCHILLAN" vs "FORSAC_CHILLAN")
-        if (existingNormalizedNames.contains(normLocal)) continue;
-
-        // 2. Descartar si geográficamente ya existe una geocerca a menos de 400 metros
-        final hasProximityConflict = geofences.any((g) {
-          final meters = distanceCalc.as(LengthUnit.Meter, g.center, lcg.center);
-          return meters < 400.0;
-        });
-
-        if (!hasProximityConflict) {
-          geofences.add(lcg);
-          existingNormalizedNames.add(normLocal);
-        }
-      }
-
       _cachedGeofences = geofences;
       _lastGeofencesFetch = DateTime.now();
-      AppLogger.d('[ModoGPS] Geocercas totales unificadas cargadas: ${geofences.length}');
+      AppLogger.d('[ModoGPS] Geocercas cargadas: ${geofences.length}');
       return geofences;
     } catch (e) {
       AppLogger.e('[ModoGPS] Error cargando geocercas', e);
       return _cachedGeofences ?? [];
     }
-  }
-
-  /// Carga y parsea el archivo de clientes institucionales CSV integrado en la app
-  Future<List<GpsGeofence>> _loadLocalClientGeofences() async {
-    try {
-      final rawCsv = await rootBundle.loadString('assets/data/clientes_geocercas.csv');
-      final lines = const LineSplitter().convert(rawCsv);
-      if (lines.length <= 1) return [];
-
-      final list = <GpsGeofence>[];
-      int pseudoId = 900000;
-
-      for (int i = 1; i < lines.length; i++) {
-        final line = lines[i].trim();
-        if (line.isEmpty) continue;
-
-        // Manejar posibles comillas en el nombre de cliente
-        final parts = _parseCsvLine(line);
-        if (parts.length >= 3) {
-          final clientName = parts[0].replaceAll('"', '').trim();
-          final lat = double.tryParse(parts[1].trim());
-          final lng = double.tryParse(parts[2].trim());
-          final conf = parts.length >= 4 ? parts[3].trim() : 'alta';
-
-          if (lat != null && lng != null && lat != 0.0 && lng != 0.0) {
-            pseudoId++;
-            // Radio de geocerca según confianza y tipo de cliente (250m a 400m)
-            final double radius = conf.toLowerCase() == 'alta' ? 250.0 : 350.0;
-            // Aproximación de bounding box (1 grado ~ 111km)
-            final latDelta = radius / 111000.0;
-            final lngDelta = radius / (111000.0 * math.cos(lat * math.pi / 180.0)).abs();
-
-            list.add(GpsGeofence(
-              id: pseudoId,
-              name: clientName,
-              description: 'Cliente TMS (confianza: $conf)',
-              type: 3, // Círculo
-              radiusMeters: radius,
-              center: LatLng(lat, lng),
-              minLat: lat - latDelta,
-              maxLat: lat + latDelta,
-              minLng: lng - lngDelta,
-              maxLng: lng + lngDelta,
-            ));
-          }
-        }
-      }
-      return list;
-    } catch (e) {
-      AppLogger.e('[ModoGPS] Error cargando clientes locales CSV', e);
-      return [];
-    }
-  }
-
-  List<String> _parseCsvLine(String line) {
-    final result = <String>[];
-    bool inQuotes = false;
-    final sb = StringBuffer();
-
-    for (int i = 0; i < line.length; i++) {
-      final c = line[i];
-      if (c == '"') {
-        inQuotes = !inQuotes;
-      } else if (c == ',' && !inQuotes) {
-        result.add(sb.toString());
-        sb.clear();
-      } else {
-        sb.write(c);
-      }
-    }
-    result.add(sb.toString());
-    return result;
   }
 
   Future<List<GpsUnit>> fetchFleetData({String? idEmpresa}) async {
@@ -688,7 +684,7 @@ class ModoGpsService {
       };
 
       var searchUrl = '$host/wialon/ajax.html?svc=core/search_items&params=${Uri.encodeComponent(jsonEncode(searchParams))}&sid=$eid';
-      var res = await callWialon(searchUrl);
+      var res = await _requestWialon(searchUrl);
 
       // Si la sesión expiró (error 1 en Wialon), re-autenticar una vez
       if (res['error'] == 1) {
@@ -696,7 +692,7 @@ class ModoGpsService {
         eid = await _ensureSession(idEmpresa: idEmpresa);
         if (eid == null) return [];
         searchUrl = '$host/wialon/ajax.html?svc=core/search_items&params=${Uri.encodeComponent(jsonEncode(searchParams))}&sid=$eid';
-        res = await callWialon(searchUrl);
+        res = await _requestWialon(searchUrl);
       }
 
       if (res['error'] != null && res['error'] != 0) {
@@ -819,7 +815,7 @@ class ModoGpsService {
       final host = await _getHost();
       var eid = await _ensureSession(idEmpresa: idEmpresa);
       if (eid == null) return null;
-      final cleanTarget = plate.replaceAll(RegExp(r'[^a-zA-Z0-9]'), '').toUpperCase();
+      final cleanTarget = normalizePlate(plate);
 
       // 1. Buscar la unidad para obtener su ID numérico en Wialon
       final specUnit = {
@@ -836,13 +832,13 @@ class ModoGpsService {
       };
 
       var uUrl = '$host/wialon/ajax.html?svc=core/search_items&params=${Uri.encodeComponent(jsonEncode(specUnit))}&sid=$eid';
-      var uRes = await callWialon(uUrl);
+      var uRes = await _requestWialon(uUrl);
       if (uRes['error'] == 1) {
         _cachedEid = null;
         eid = await _ensureSession(idEmpresa: idEmpresa);
         if (eid == null) return null;
         uUrl = '$host/wialon/ajax.html?svc=core/search_items&params=${Uri.encodeComponent(jsonEncode(specUnit))}&sid=$eid';
-        uRes = await callWialon(uUrl);
+        uRes = await _requestWialon(uUrl);
       }
       if (uRes['error'] != null && uRes['error'] != 0) {
         throw Exception('Wialon search_items error ${uRes['error']}');
@@ -852,7 +848,7 @@ class ModoGpsService {
 
       dynamic matchedItem;
       for (final it in items) {
-        final nm = it['nm']?.toString().replaceAll(RegExp(r'[^a-zA-Z0-9]'), '').toUpperCase() ?? '';
+        final nm = normalizePlate(it['nm']?.toString() ?? '');
         if (nm == cleanTarget) {
           matchedItem = it;
           break;
@@ -888,13 +884,13 @@ class ModoGpsService {
         };
 
         var mUrl = '$host/wialon/ajax.html?svc=messages/load_interval&params=${Uri.encodeComponent(jsonEncode(loadParams))}&sid=$eid';
-        var mRes = await callWialon(mUrl);
+        var mRes = await _requestWialon(mUrl);
         if (mRes['error'] == 1) {
           _cachedEid = null;
           eid = await _ensureSession(idEmpresa: idEmpresa);
           if (eid == null) return null;
           mUrl = '$host/wialon/ajax.html?svc=messages/load_interval&params=${Uri.encodeComponent(jsonEncode(loadParams))}&sid=$eid';
-          mRes = await callWialon(mUrl);
+          mRes = await _requestWialon(mUrl);
         }
         if (mRes['error'] != null && mRes['error'] != 0) {
           throw Exception('Wialon load_interval error ${mRes['error']}');
