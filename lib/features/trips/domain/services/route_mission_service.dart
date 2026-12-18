@@ -106,141 +106,110 @@ class RouteTopographyAnalysis {
   }
 }
 
-/// Servicio que gestiona la arquitectura de Misión, Tramos, Geocercas y Corredores
+/// Servicio que gestiona la arquitectura de Misión, Tramos, Geocercas y Corredores.
+///
+/// Multi-tenant (`B09B` / `CNT-038` / `ARQ-017`): no contiene terminales, puertos ni
+/// clientes privados hardcodeados de una región o empresa específica. Los puntos y
+/// geocercas se inyectan dinámicamente desde los datos del tenant activo (fallback vacío).
 class RouteMissionService {
-  /// Catálogo oficial de Puertos y Depósitos de la Región del Biobío y Ñuble
-  static const List<DeliveryDestination> deliveryCatalog = [
-    // ─── PUERTOS MARÍTIMOS ───────────────────────────────────────────────
-    DeliveryDestination(
-      id: 'puerto_coronel',
-      nombre: 'Puerto Coronel',
-      tipo: 'puerto',
-      geocercaModoGps: 'PUERTO_CORONEL',
-      ubicacion: LatLng(-37.034519, -73.146822),
-      descripcion: 'Terminal marítimo principal Bahía de Coronel',
-    ),
-    DeliveryDestination(
-      id: 'puerto_lirquen',
-      nombre: 'DP World Lirquén',
-      tipo: 'puerto',
-      geocercaModoGps: 'PUERTO_LIRQUEN',
-      ubicacion: LatLng(-36.712759, -72.979223),
-      descripcion: 'Terminal portuario DP World Bahía de Concepción',
-    ),
-    DeliveryDestination(
-      id: 'puerto_svti',
-      nombre: 'Puerto SVTI (San Vicente)',
-      tipo: 'puerto',
-      geocercaModoGps: 'PUERTO_SVTI',
-      ubicacion: LatLng(-36.729008, -73.137884),
-      descripcion: 'San Vicente Terminal Internacional (Talcahuano)',
-    ),
+  static List<DeliveryDestination> _tenantDeliveryCatalog = const <DeliveryDestination>[];
+  static Map<String, String> _tenantClientGeofences = const <String, String>{};
 
-    // ─── DEPÓSITOS DE CONTENEDORES Y EXTRAPORTUARIOS ────────────────────
-    DeliveryDestination(
-      id: 'medlog_coronel',
-      nombre: 'Medlog Coronel',
-      tipo: 'deposito',
-      geocercaModoGps: 'MEDLOG_CORONEL',
-      ubicacion: LatLng(-36.983189, -73.176747),
-      descripcion: 'Depósito de contenedores vacíos MSC / Medlog',
-    ),
-    DeliveryDestination(
-      id: 'dyc_svti',
-      nombre: 'D&C San Vicente',
-      tipo: 'deposito',
-      geocercaModoGps: 'DYC_SVTI',
-      ubicacion: LatLng(-36.726791, -73.120529),
-      descripcion: 'Depósito y contenedores D&C Talcahuano',
-    ),
-    DeliveryDestination(
-      id: 'contopsa_svti',
-      nombre: 'Contopsa San Vicente',
-      tipo: 'deposito',
-      geocercaModoGps: 'CONTOPSA_SVTI',
-      ubicacion: LatLng(-36.729345, -73.113880),
-      descripcion: 'Depósito extraportuario Contopsa',
-    ),
-    DeliveryDestination(
-      id: 'sitrans_svti',
-      nombre: 'Sitrans San Vicente',
-      tipo: 'deposito',
-      geocercaModoGps: 'ISLA_ROCUANT',
-      ubicacion: LatLng(-36.728232, -73.102344),
-      descripcion: 'Terminal extraportuario Sitrans / Rocuant',
-    ),
-    DeliveryDestination(
-      id: 'compac_coronel',
-      nombre: 'Compac Coronel',
-      tipo: 'deposito',
-      geocercaModoGps: 'COMPAC_CORONEL',
-      ubicacion: LatLng(-36.983575, -73.172252),
-      descripcion: 'Parque industrial Escuadrón Coronel',
-    ),
-    DeliveryDestination(
-      id: 'emergent_svti',
-      nombre: 'Emergent Cold SVTI',
-      tipo: 'deposito',
-      geocercaModoGps: 'EMERGENCOLD_SVTI',
-      ubicacion: LatLng(-36.727494, -73.122120),
-      descripcion: 'Frigorífico y depósito refrigerado Talcahuano',
-    ),
-    DeliveryDestination(
-      id: 'emergent_sanpedro',
-      nombre: 'Emergent Cold San Pedro',
-      tipo: 'deposito',
-      geocercaModoGps: 'EMERCOLD_SANPEDRO',
-      ubicacion: LatLng(-36.866638, -73.145928),
-      descripcion: 'Frigorífico San Pedro de la Paz',
-    ),
-    DeliveryDestination(
-      id: 'agunsa_svti',
-      nombre: 'Agunsa San Vicente',
-      tipo: 'deposito',
-      geocercaModoGps: 'AGUNSA_SVTI',
-      ubicacion: LatLng(-36.719728, -73.122830),
-      descripcion: 'Depósito Agunsa Talcahuano',
-    ),
-    DeliveryDestination(
-      id: 'logistica_escuadron',
-      nombre: 'Logística Escuadrón',
-      tipo: 'deposito',
-      geocercaModoGps: 'LOGISTICA_ESCUADRON',
-      ubicacion: LatLng(-36.955293, -73.159276),
-      descripcion: 'Centro de acopio Parque Escuadrón Coronel',
-    ),
-  ];
+  /// Catálogo dinámico de destinos/terminales configurado para el tenant activo.
+  /// Por defecto está vacío si la empresa aún no ha cargado terminales o geocercas.
+  static List<DeliveryDestination> get deliveryCatalog =>
+      List<DeliveryDestination>.unmodifiable(_tenantDeliveryCatalog);
 
-  /// Asocia un nombre de cliente comercial con su geocerca configurada en ModoGPS
-  static String? findGeofenceForClient(String clientName) {
-    final clean = clientName.toUpperCase().trim();
-    if (clean.contains('FORSAC')) return 'FORSAC_CHILLAN';
-    if (clean.contains('MASISA')) return 'MASISA_SANPEDRO';
-    if (clean.contains('PROMASA')) return 'PROMASA_LOS_ANGELES';
-    if (clean.contains('INTERGLOBO')) return 'INTERGLOBO_CHILE';
-    if (clean.contains('ORIZON')) return 'ORIZON_CNL';
-    if (clean.contains('FIORDO')) return 'FIORDO_AUSTRAL_CASA_MATRIZ';
-    if (clean.contains('TERRAMAR')) return 'TERRAMAR';
-    if (clean.contains('NORAMCO')) return 'NORAMCO';
-    if (clean.contains('BASE') || clean.contains('CASA')) return 'CASA-Base';
-    return null;
+  /// Mapa dinámico `CLIENTE_NORMALIZADO -> GEOCERCA` cargado para el tenant activo.
+  static Map<String, String> get clientGeofences =>
+      Map<String, String>.unmodifiable(_tenantClientGeofences);
+
+  /// Configura el catálogo operativo del tenant activo (destinos y/o geocercas por cliente).
+  static void configureTenantCatalog({
+    Iterable<DeliveryDestination>? destinations,
+    Map<String, String>? clientGeofences,
+  }) {
+    if (destinations != null) {
+      _tenantDeliveryCatalog = List<DeliveryDestination>.unmodifiable(destinations);
+    }
+    if (clientGeofences != null) {
+      final normalized = <String, String>{};
+      clientGeofences.forEach((rawKey, rawVal) {
+        final k = rawKey.trim().toUpperCase();
+        final v = rawVal.trim();
+        if (k.isNotEmpty && v.isNotEmpty) {
+          normalized[k] = v;
+        }
+      });
+      _tenantClientGeofences = Map<String, String>.unmodifiable(normalized);
+    }
   }
 
-  /// Asocia un nombre de puerto o depósito con su geocerca configurada en ModoGPS
-  static String? findGeofenceForDestination(String destinationName) {
-    final clean = destinationName.toUpperCase().trim();
-    for (final dest in deliveryCatalog) {
-      if (clean.contains(dest.nombre.toUpperCase()) || clean.contains(dest.geocercaModoGps)) {
+  /// Limpia el catálogo inyectado del tenant (ej. al cerrar sesión o cambiar de empresa).
+  static void clearTenantCatalog() {
+    _tenantDeliveryCatalog = const <DeliveryDestination>[];
+    _tenantClientGeofences = const <String, String>{};
+  }
+
+  /// Asocia un nombre de cliente comercial con su geocerca configurada para el tenant activo.
+  /// Retorna `null` de forma segura si el tenant no ha registrado una geocerca para ese cliente.
+  static String? findGeofenceForClient(
+    String clientName, {
+    Map<String, String>? tenantGeofences,
+    Iterable<DeliveryDestination>? tenantCatalog,
+  }) {
+    final clean = clientName.toUpperCase().trim();
+    if (clean.isEmpty) return null;
+
+    final map = tenantGeofences ?? _tenantClientGeofences;
+    if (map.containsKey(clean)) return map[clean];
+    for (final entry in map.entries) {
+      final key = entry.key.toUpperCase().trim();
+      if (key.isNotEmpty && (clean.contains(key) || key.contains(clean))) {
+        return entry.value;
+      }
+    }
+
+    final catalog = tenantCatalog ?? _tenantDeliveryCatalog;
+    for (final dest in catalog) {
+      final destName = dest.nombre.toUpperCase().trim();
+      final destGeo = dest.geocercaModoGps.toUpperCase().trim();
+      if ((destName.isNotEmpty && (clean.contains(destName) || destName.contains(clean))) ||
+          (destGeo.isNotEmpty && clean.contains(destGeo))) {
         return dest.geocercaModoGps;
       }
     }
-    if (clean.contains('CORONEL')) return 'PUERTO_CORONEL';
-    if (clean.contains('LIRQUEN') || clean.contains('LIRQUÉN')) return 'PUERTO_LIRQUEN';
-    if (clean.contains('SVTI') || clean.contains('SAN VICENTE')) return 'PUERTO_SVTI';
-    if (clean.contains('MEDLOG')) return 'MEDLOG_CORONEL';
-    if (clean.contains('SITRANS')) return 'ISLA_ROCUANT';
-    if (clean.contains('DYC') || clean.contains('D&C')) return 'DYC_SVTI';
-    if (clean.contains('CONTOPSA')) return 'CONTOPSA_SVTI';
+    return null;
+  }
+
+  /// Asocia un nombre de puerto, terminal o depósito con su geocerca configurada para el tenant.
+  /// Retorna `null` de forma segura si no existe coincidencia en el catálogo del tenant.
+  static String? findGeofenceForDestination(
+    String destinationName, {
+    Iterable<DeliveryDestination>? tenantCatalog,
+    Map<String, String>? tenantGeofences,
+  }) {
+    final clean = destinationName.toUpperCase().trim();
+    if (clean.isEmpty) return null;
+
+    final catalog = tenantCatalog ?? _tenantDeliveryCatalog;
+    for (final dest in catalog) {
+      final destName = dest.nombre.toUpperCase().trim();
+      final destGeo = dest.geocercaModoGps.toUpperCase().trim();
+      if ((destName.isNotEmpty && (clean.contains(destName) || destName.contains(clean))) ||
+          (destGeo.isNotEmpty && clean.contains(destGeo))) {
+        return dest.geocercaModoGps;
+      }
+    }
+
+    final map = tenantGeofences ?? _tenantClientGeofences;
+    if (map.containsKey(clean)) return map[clean];
+    for (final entry in map.entries) {
+      final key = entry.key.toUpperCase().trim();
+      if (key.isNotEmpty && (clean.contains(key) || key.contains(clean))) {
+        return entry.value;
+      }
+    }
     return null;
   }
 
@@ -258,7 +227,19 @@ class RouteMissionService {
     required String puntoDescarga,
     List<String>? paradasIntermedias,
     String? tipoOperacion,
+    Iterable<DeliveryDestination>? tenantCatalog,
+    Map<String, String>? tenantClientGeofences,
   }) {
+    String? resolveClientGeo(String name) => findGeofenceForClient(
+          name,
+          tenantGeofences: tenantClientGeofences,
+          tenantCatalog: tenantCatalog,
+        );
+    String? resolveDestGeo(String name) => findGeofenceForDestination(
+          name,
+          tenantCatalog: tenantCatalog,
+          tenantGeofences: tenantClientGeofences,
+        );
     final legs = <Map<String, dynamic>>[];
     final nowStr = DateTime.now().toIso8601String();
     final cleanOrigin = origin.trim();
@@ -318,7 +299,7 @@ class RouteMissionService {
           nombre: 'Tramo 1: Traslado de Carga General',
           legOrigin: cleanOrigin,
           legDest: cleanClient,
-          geocercaDestino: findGeofenceForClient(cleanClient) ?? findGeofenceForDestination(cleanClient),
+          geocercaDestino: resolveClientGeo(cleanClient) ?? resolveDestGeo(cleanClient),
           active: true,
         ));
         String prevStop = cleanClient;
@@ -329,7 +310,7 @@ class RouteMissionService {
             nombre: 'Tramo $legIndex: Parada Intermedia ($stop)',
             legOrigin: prevStop,
             legDest: stop,
-            geocercaDestino: findGeofenceForClient(stop) ?? findGeofenceForDestination(stop),
+            geocercaDestino: resolveClientGeo(stop) ?? resolveDestGeo(stop),
             active: false,
           ));
           prevStop = stop;
@@ -341,7 +322,7 @@ class RouteMissionService {
           nombre: 'Tramo $legIndex: Entrega Carga General',
           legOrigin: prevStop,
           legDest: cleanDescarga,
-          geocercaDestino: findGeofenceForDestination(cleanDescarga) ?? findGeofenceForClient(cleanDescarga),
+          geocercaDestino: resolveDestGeo(cleanDescarga) ?? resolveClientGeo(cleanDescarga),
           active: false,
         ));
       } else {
@@ -358,7 +339,7 @@ class RouteMissionService {
                   : 'Tramo $legIndex: Parada Intermedia ($stop)',
               legOrigin: prevStop,
               legDest: stop,
-              geocercaDestino: findGeofenceForClient(stop) ?? findGeofenceForDestination(stop),
+              geocercaDestino: resolveClientGeo(stop) ?? resolveDestGeo(stop),
               active: i == 0,
             ));
             prevStop = stop;
@@ -371,7 +352,7 @@ class RouteMissionService {
               nombre: 'Tramo $legIndex: Entrega Carga General',
               legOrigin: prevStop,
               legDest: finalTarget,
-              geocercaDestino: findGeofenceForDestination(finalTarget) ?? findGeofenceForClient(finalTarget),
+              geocercaDestino: resolveDestGeo(finalTarget) ?? resolveClientGeo(finalTarget),
               active: false,
             ));
           }
@@ -382,7 +363,7 @@ class RouteMissionService {
             nombre: 'Tramo 1: Traslado Directo (Carga General)',
             legOrigin: cleanOrigin,
             legDest: finalTarget,
-            geocercaDestino: findGeofenceForDestination(finalTarget) ?? findGeofenceForClient(finalTarget),
+            geocercaDestino: resolveDestGeo(finalTarget) ?? resolveClientGeo(finalTarget),
             active: true,
           ));
         }
@@ -399,7 +380,7 @@ class RouteMissionService {
         nombre: 'Tramo 1: Retiro Cargado a Planta (Importación)',
         legOrigin: cleanOrigin,
         legDest: firstTarget,
-        geocercaDestino: findGeofenceForClient(firstTarget) ?? findGeofenceForDestination(firstTarget),
+        geocercaDestino: resolveClientGeo(firstTarget) ?? resolveDestGeo(firstTarget),
         active: true,
       ));
 
@@ -412,7 +393,7 @@ class RouteMissionService {
           nombre: 'Tramo $legIndex: Parada Intermedia ($stop)',
           legOrigin: prevStop,
           legDest: stop,
-          geocercaDestino: findGeofenceForClient(stop) ?? findGeofenceForDestination(stop),
+          geocercaDestino: resolveClientGeo(stop) ?? resolveDestGeo(stop),
           active: false,
         ));
         prevStop = stop;
@@ -428,7 +409,7 @@ class RouteMissionService {
           nombre: 'Tramo $legIndex: Devolución Contenedor Vacío',
           legOrigin: prevStop,
           legDest: cleanDescarga,
-          geocercaDestino: findGeofenceForDestination(cleanDescarga) ?? findGeofenceForClient(cleanDescarga),
+          geocercaDestino: resolveDestGeo(cleanDescarga) ?? resolveClientGeo(cleanDescarga),
           active: false,
         ));
       }
@@ -443,7 +424,7 @@ class RouteMissionService {
       nombre: 'Tramo 1: Posicionamiento a Planta (Vacío)',
       legOrigin: origin,
       legDest: client,
-      geocercaDestino: findGeofenceForClient(client),
+      geocercaDestino: resolveClientGeo(client),
       active: true,
     ));
 
@@ -459,7 +440,7 @@ class RouteMissionService {
           nombre: 'Tramo $legIndex: Parada Intermedia ($stop)',
           legOrigin: prevStop,
           legDest: stop,
-          geocercaDestino: findGeofenceForClient(stop) ?? findGeofenceForDestination(stop),
+          geocercaDestino: resolveClientGeo(stop) ?? resolveDestGeo(stop),
           active: false,
         ));
         prevStop = stop;
@@ -476,7 +457,7 @@ class RouteMissionService {
       nombre: 'Tramo $legIndex: Traslado a Destino (Cargado)',
       legOrigin: prevOrigin,
       legDest: puntoDescarga,
-      geocercaDestino: findGeofenceForDestination(puntoDescarga),
+      geocercaDestino: resolveDestGeo(puntoDescarga),
       active: false,
     ));
 

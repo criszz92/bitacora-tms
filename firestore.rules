@@ -135,8 +135,9 @@ service cloud.firestore {
         validString(request.resource.data, 'email', 160) &&
         validOptionalString(request.resource.data, 'modoOperacion', 30) &&
         validOptionalString(request.resource.data, 'authUid', 128) &&
-        validOptionalString(request.resource.data, 'creadoPorAdminUid', 128) && (
-          // (a) Admin de empresa creando perfil dentro de su propia empresa
+        validOptionalString(request.resource.data, 'creadoPorAdminUid', 128) &&
+        validOptionalString(request.resource.data, 'invitationId', 40) && (
+          // (a) Admin de empresa creando perfil dentro de su propia empresa (incluye Chofer Pasivo sin invitationId)
           (isCompanyAdmin() && isCreatingForSameEmpresa()) ||
           // (b) Onboarding ADMIN (WriteBatch atómico en auth_repository.createAdminProfile):
           //     la empresa NO existía antes y se crea en el mismo batch con idAdmin == uid.
@@ -148,15 +149,23 @@ service cloud.firestore {
             existsAfter(/databases/$(database)/documents/empresas/$(request.resource.data.idEmpresa)) &&
             getAfter(/databases/$(database)/documents/empresas/$(request.resource.data.idEmpresa)).data.get('idAdmin', '') == request.auth.uid
           ) ||
-          // (c) Onboarding CHOFER (runTransaction en auth_repository.redeemInvitationTransaction):
-          //     la empresa debe existir y solo se admiten valores base sin sueldo/comisión personalizada.
-          // TODO(B11): mover canje de invitaciones y alta de chofer a Cloud Function server-side
-          // (o incluir invitationId en UserModel para verificar get(/invitaciones/$(id)) en rules).
+          // (c) Onboarding CHOFER (B09B — cierre brecha B02B con prueba transaccional get/getAfter de invitationId):
+          //     la invitación debe existir sin usar/revocar/expirar para la misma empresa y marcarse usada en el mismo tx.
           (
             request.auth.uid == userId &&
             !userExists() &&
             request.resource.data.rol == 'CHOFER' &&
             exists(/databases/$(database)/documents/empresas/$(request.resource.data.idEmpresa)) &&
+            request.resource.data.invitationId is string &&
+            request.resource.data.invitationId.size() >= 7 &&
+            request.resource.data.invitationId.size() <= 32 &&
+            exists(/databases/$(database)/documents/invitaciones/$(request.resource.data.invitationId)) &&
+            get(/databases/$(database)/documents/invitaciones/$(request.resource.data.invitationId)).data.get('usada', true) == false &&
+            get(/databases/$(database)/documents/invitaciones/$(request.resource.data.invitationId)).data.get('revocada', false) != true &&
+            isNotExpiredInvitation(get(/databases/$(database)/documents/invitaciones/$(request.resource.data.invitationId)).data) &&
+            get(/databases/$(database)/documents/invitaciones/$(request.resource.data.invitationId)).data.idEmpresa == request.resource.data.idEmpresa &&
+            getAfter(/databases/$(database)/documents/invitaciones/$(request.resource.data.invitationId)).data.usada == true &&
+            getAfter(/databases/$(database)/documents/invitaciones/$(request.resource.data.invitationId)).data.usadaPor == request.auth.uid &&
             request.resource.data.get('tipoComision', 'empresa') == 'empresa' &&
             (!('porcentajeComisionPersonalizado' in request.resource.data) || request.resource.data.porcentajeComisionPersonalizado == null) &&
             (!('sueldoBase' in request.resource.data) || request.resource.data.sueldoBase == null) &&
@@ -180,6 +189,7 @@ service cloud.firestore {
           validOptionalString(request.resource.data, 'motivoAusencia', 300) &&
           validOptionalString(request.resource.data, 'modoOperacion', 30) &&
           validOptionalString(request.resource.data, 'authUid', 128) &&
+          validOptionalString(request.resource.data, 'invitationId', 40) &&
           validOptionalList(request.resource.data, 'licencias', 20) &&
           (!('chatLastReadAt' in request.resource.data) ||
             request.resource.data.chatLastReadAt == null ||
@@ -233,9 +243,14 @@ service cloud.firestore {
         empresaId.lower() != 'heirlog' &&
         empresaId.size() >= 3 &&
         empresaId.size() <= 80 &&
-        request.resource.data.keys().size() <= 15 &&
+        request.resource.data.keys().size() <= 20 &&
         request.resource.data.get('idAdmin', '') == request.auth.uid &&
         validString(request.resource.data, 'nombre', 120) &&
+        validOptionalString(request.resource.data, 'rut', 30) &&
+        validOptionalString(request.resource.data, 'nombreFantasia', 160) &&
+        validOptionalString(request.resource.data, 'giro', 200) &&
+        validOptionalString(request.resource.data, 'direccion', 240) &&
+        validOptionalString(request.resource.data, 'tipoOperacion', 80) &&
         existsAfter(userDocPath()) &&
         getAfter(userDocPath()).data.get('idEmpresa', '') == empresaId &&
         getAfter(userDocPath()).data.get('rol', '') == 'ADMIN';
@@ -244,7 +259,12 @@ service cloud.firestore {
         isCompanyAdmin() &&
         getUserEmpresa() == empresaId &&
         request.resource.data.keys().size() <= 20 &&
-        validOptionalString(request.resource.data, 'nombre', 120)
+        validOptionalString(request.resource.data, 'nombre', 120) &&
+        validOptionalString(request.resource.data, 'rut', 30) &&
+        validOptionalString(request.resource.data, 'nombreFantasia', 160) &&
+        validOptionalString(request.resource.data, 'giro', 200) &&
+        validOptionalString(request.resource.data, 'direccion', 240) &&
+        validOptionalString(request.resource.data, 'tipoOperacion', 80)
       ) || isSuperAdmin();
 
       allow delete: if false;
@@ -290,26 +310,40 @@ service cloud.firestore {
     // ─── 3. INVITACIONES (SEC-003, SEC-016) ─────────────────────────────────
 
     match /invitaciones/{docId} {
-      // TODO(B11): mover validación/canje de invitaciones a Cloud Function + App Check
-      // para eliminar lectura cliente por usuarios recién autenticados sin perfil en Spark.
-      allow read: if (isCompanyAdmin() && isSameEmpresa()) ||
+      // B09B: cierre definitivo brecha B02B — lectura puntual `get` por código normalizado (`docId`),
+      // cero enumeración `list` por usuarios sin perfil o ajenos a la empresa.
+      allow get: if isSignedIn() && (
         isSuperAdmin() ||
-        (isSignedIn() && !userExists() && resource != null && resource.data.usada == false) ||
-        (isSignedIn() && resource != null && 'email' in resource.data && request.auth.token.get('email', '') == resource.data.email);
+        (userExists() && isActiveUser() && resource != null && resource.data.idEmpresa == getUserEmpresa()) ||
+        (
+          !userExists() &&
+          resource != null &&
+          resource.data.usada == false &&
+          resource.data.get('revocada', false) != true &&
+          isNotExpiredInvitation(resource.data)
+        )
+      );
+
+      allow list: if isSignedIn() && (
+        isSuperAdmin() ||
+        (isCompanyAdmin() && isSameEmpresa())
+      );
 
       allow create: if isCompanyAdmin() &&
         isCreatingForSameEmpresa() &&
-        request.resource.data.keys().size() <= 12 &&
+        request.resource.data.keys().size() <= 16 &&
         request.resource.data.get('usada', true) == false &&
         request.resource.data.get('revocada', false) != true &&
         validString(request.resource.data, 'codigo', 32) &&
-        request.resource.data.codigo.size() >= 7;
+        request.resource.data.codigo.size() >= 7 &&
+        docId == request.resource.data.codigo &&
+        validOptionalString(request.resource.data, 'creadoPor', 128);
 
       allow update: if (
         // Admin revocando código de su propia empresa
         isCompanyAdmin() &&
         isEmpresaImmutable() &&
-        request.resource.data.keys().size() <= 15
+        request.resource.data.keys().size() <= 18
       ) || (
         // Canje atómico en runTransaction (auth_repository.redeemInvitationTransaction)
         isSignedIn() &&
@@ -318,14 +352,17 @@ service cloud.firestore {
         resource.data.get('usada', false) == false &&
         resource.data.get('revocada', false) != true &&
         isNotExpiredInvitation(resource.data) &&
+        request.resource.data.keys().size() <= 18 &&
         request.resource.data.idEmpresa == resource.data.idEmpresa &&
-        request.resource.data.diff(resource.data).affectedKeys().hasOnly(['usada', 'usadaPor', 'usadaEn']) &&
+        request.resource.data.diff(resource.data).affectedKeys().hasOnly(['usada', 'usadaPor', 'usadaEn', 'usadaAt']) &&
         request.resource.data.usada == true &&
         request.resource.data.usadaPor == request.auth.uid &&
         validOptionalString(request.resource.data, 'usadaEn', 40) &&
+        (!('usadaAt' in request.resource.data) || request.resource.data.usadaAt is timestamp) &&
         existsAfter(userDocPath()) &&
         getAfter(userDocPath()).data.get('idEmpresa', '') == resource.data.idEmpresa &&
-        getAfter(userDocPath()).data.get('rol', '') == 'CHOFER'
+        getAfter(userDocPath()).data.get('rol', '') == 'CHOFER' &&
+        getAfter(userDocPath()).data.get('invitationId', '') == docId
       );
 
       allow delete: if isCompanyAdmin() && isSameEmpresa();
@@ -336,10 +373,38 @@ service cloud.firestore {
     match /configuraciones_empresa/{empresaId} {
       allow read: if (isActiveUser() && getUserEmpresa() == empresaId) || isSuperAdmin();
 
-      allow create, update: if (
+      // B09B: permite creación por Admin de la misma empresa O durante bootstrap atómico de Empresa B
+      allow create: if (
+        request.resource.data.keys().size() <= 50 &&
+        validOptionalString(request.resource.data, 'emisorLogoBase64', 600000) &&
+        validOptionalString(request.resource.data, 'emisorRazonSocial', 160) &&
+        validOptionalString(request.resource.data, 'emisorRut', 30) &&
+        validOptionalString(request.resource.data, 'emisorGiro', 200) &&
+        validOptionalString(request.resource.data, 'emisorDireccion', 240) &&
+        validOptionalString(request.resource.data, 'emisorTelefono', 40) &&
+        validOptionalString(request.resource.data, 'emisorEmail', 160) &&
+        validOptionalList(request.resource.data, 'gastosRecurrentes', 100) &&
+        validOptionalList(request.resource.data, 'maintenanceRules', 100) &&
+        validOptionalList(request.resource.data, 'mesesGastosFijosAplicados', 240) &&
+        (
+          (isCompanyAdmin() && getUserEmpresa() == empresaId) ||
+          (
+            isSignedIn() &&
+            !userExists() &&
+            !exists(/databases/$(database)/documents/configuraciones_empresa/$(empresaId)) &&
+            !exists(/databases/$(database)/documents/empresas/$(empresaId)) &&
+            existsAfter(/databases/$(database)/documents/empresas/$(empresaId)) &&
+            existsAfter(userDocPath()) &&
+            getAfter(userDocPath()).data.get('rol', '') == 'ADMIN' &&
+            getAfter(userDocPath()).data.get('idEmpresa', '') == empresaId
+          )
+        )
+      ) || isSuperAdmin();
+
+      allow update: if (
         isCompanyAdmin() &&
         getUserEmpresa() == empresaId &&
-        request.resource.data.keys().size() <= 45 &&
+        request.resource.data.keys().size() <= 50 &&
         validOptionalString(request.resource.data, 'emisorLogoBase64', 600000) &&
         validOptionalString(request.resource.data, 'emisorRazonSocial', 160) &&
         validOptionalString(request.resource.data, 'emisorRut', 30) &&

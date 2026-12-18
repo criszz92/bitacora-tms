@@ -1,5 +1,7 @@
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import '../../../trips/domain/services/fuzzy_search_service.dart';
+import '../../../trips/domain/services/route_mission_service.dart';
 import '../../../trips/domain/services/route_tariff_baseline_service.dart';
 import '../../data/repositories/admin_repository.dart';
 import '../../domain/services/cierre_mensual_service.dart';
@@ -353,10 +355,48 @@ final adminIncidenciasProvider = StreamProvider.autoDispose<List<IncidenciaModel
 
 // ─── STREAMS AUTO-DISPOSE DE DESPACHO CENTRAL Y CLIENTES ─────────────────────
 
+/// Sincroniza en memoria los catálogos de búsqueda difusa (`FuzzySearchService`) y
+/// geocercas por cliente (`RouteMissionService`) a partir del stream `clientes` del tenant,
+/// sin abrir listeners Firestore adicionales (`B09B` / `SEC-012`).
+void syncTenantClientCatalogs({
+  required List<ClientTariffModel> clients,
+  required FuzzySearchService fuzzySearchService,
+}) {
+  final searchableClients = <String>{};
+  final clientGeofences = <String, String>{};
+  for (final client in clients) {
+    final name = client.razonSocial.trim();
+    if (name.isNotEmpty) {
+      searchableClients.add(name);
+      if (client.geocercasAsociadas.isNotEmpty) {
+        final primaryGeo = client.geocercasAsociadas.first.trim();
+        if (primaryGeo.isNotEmpty) {
+          clientGeofences[name] = primaryGeo;
+        }
+      }
+    }
+    for (final tramo in client.tramosContratados) {
+      final planta = tramo.clientePlanta.trim();
+      if (planta.isNotEmpty) {
+        searchableClients.add(planta);
+      }
+    }
+  }
+  fuzzySearchService.loadClients(searchableClients);
+  RouteMissionService.configureTenantCatalog(clientGeofences: clientGeofences);
+}
+
 /// Stream memoizado por empresa de clientes y tarifarios (reutilizado en Despacho y Tarifario).
+/// Alimenta automáticamente [FuzzySearchService] y [RouteMissionService] con los clientes del tenant
+/// sin abrir suscripciones adicionales a Firestore (`B09B`).
 final companyClientsProvider =
     StreamProvider.autoDispose.family<List<ClientTariffModel>, String>((ref, idEmpresa) {
-  if (idEmpresa.isEmpty) return Stream.value(const <ClientTariffModel>[]);
+  final fuzzy = ref.read(fuzzySearchProvider);
+  if (idEmpresa.isEmpty) {
+    fuzzy.loadClients(const <String>[]);
+    RouteMissionService.clearTenantCatalog();
+    return Stream.value(const <ClientTariffModel>[]);
+  }
   return FirebaseFirestore.instance
       .collection('clientes')
       .where('idEmpresa', isEqualTo: idEmpresa)
@@ -367,6 +407,7 @@ final companyClientsProvider =
         .map((d) => ClientTariffModel.fromMap(d.data(), d.id))
         .toList()
       ..sort((a, b) => a.razonSocial.toLowerCase().compareTo(b.razonSocial.toLowerCase()));
+    syncTenantClientCatalogs(clients: list, fuzzySearchService: fuzzy);
     return list;
   });
 });

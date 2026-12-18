@@ -1,6 +1,9 @@
 import 'dart:math';
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
+import '../../../../core/utils/rut_validator.dart';
+import '../../../../core/utils/security_utils.dart';
+import '../../../admin/domain/models/company_config_model.dart';
 import '../../domain/models/user_model.dart';
 import '../../domain/models/company_model.dart';
 import '../../domain/models/invitation_model.dart';
@@ -8,6 +11,12 @@ import '../../domain/models/invitation_model.dart';
 /// Alfabeto seguro de 32 símbolos no ambiguos (sin 0/O/1/I).
 /// 12 caracteres aleatorios con `Random.secure()` = `12 * log2(32)` = 60 bits de entropía.
 const String kSecureInvitationAlphabet = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+
+/// Normaliza un código de invitación a mayúsculas sin espacios (`B09B`).
+/// Se utiliza directamente como `docId` en `invitaciones/{codigo}` y en `usuarios/{uid}.invitationId`.
+String normalizeInvitationCode(String raw) {
+  return raw.trim().toUpperCase().replaceAll(RegExp(r'\s+'), '');
+}
 
 /// Genera un código de invitación criptográficamente seguro (`SEC-016`):
 /// 12 símbolos de [kSecureInvitationAlphabet] en formato `BIT-XXXX-XXXX-XXXX`.
@@ -31,67 +40,160 @@ class AuthRepository {
         _now = now ?? DateTime.now;
 
   // ─────────────────────────────────────────────
-  // FLUJO ADMIN — Primer registro
+  // FLUJO ADMIN — Bootstrap Atómico Multi-Tenant (B09B / ARQ-018)
   // ─────────────────────────────────────────────
 
-  /// Crea el perfil de un administrador nuevo.
-  /// Genera un idEmpresa único a partir del nombre de la empresa.
-  /// Crea el documento en `empresas` y en `usuarios`.
-  Future<void> createAdminProfile({
+  /// Crea el perfil de un administrador nuevo junto con `empresas/{empresaId}` y
+  /// `configuraciones_empresa/{empresaId}` en un único `WriteBatch` atómico.
+  /// Retorna el `idEmpresa` generado.
+  Future<String> createAdminProfile({
     required User authUser,
     required String nombre,
     required String nombreEmpresa,
+    String? rutEmpresa,
+    String? giro,
+    String? direccion,
+    String? tipoOperacion,
+  }) {
+    return createAdminProfileForUid(
+      uid: authUser.uid,
+      email: authUser.email ?? '',
+      nombre: nombre,
+      nombreEmpresa: nombreEmpresa,
+      rutEmpresa: rutEmpresa,
+      giro: giro,
+      direccion: direccion,
+      tipoOperacion: tipoOperacion,
+    );
+  }
+
+  /// Implementación testeable del bootstrap atómico de Empresa B (`B09B` / `ARQ-018`).
+  ///
+  /// En un único `WriteBatch` crea simultáneamente:
+  /// 1. `empresas/{idEmpresa}` (con nombre, RUT normalizado, `activo: true`, `createdAt: serverTimestamp()`)
+  /// 2. `usuarios/{uid}` (`rol: 'ADMIN'`, `idEmpresa`, `activo: true`, `estadoLaboral: 'activo'`, sin `isSuperAdmin`)
+  /// 3. `configuraciones_empresa/{idEmpresa}` con [CompanyConfigModel.initialDefaults]
+  Future<String> createAdminProfileForUid({
+    required String uid,
+    required String email,
+    required String nombre,
+    required String nombreEmpresa,
+    String? rutEmpresa,
+    String? giro,
+    String? direccion,
+    String? tipoOperacion,
   }) async {
-    final idEmpresa = _generateEmpresaId(nombreEmpresa);
+    final cleanUid = uid.trim();
+    final cleanEmail = SecurityUtils.sanitizeText(email.trim());
+    final cleanNombre = SecurityUtils.sanitizeText(nombre.trim());
+    final cleanEmpresa = SecurityUtils.sanitizeText(nombreEmpresa.trim());
+    final cleanGiro = giro != null ? SecurityUtils.sanitizeText(giro.trim()) : null;
+    final cleanDireccion = direccion != null ? SecurityUtils.sanitizeText(direccion.trim()) : null;
+    final cleanTipoOp = tipoOperacion != null ? SecurityUtils.sanitizeText(tipoOperacion.trim()) : null;
+
+    if (cleanUid.isEmpty) {
+      throw ArgumentError('UID de administrador inválido.');
+    }
+    if (cleanNombre.length < 2) {
+      throw ArgumentError('Ingresa tu nombre completo (mínimo 2 caracteres).');
+    }
+    if (cleanEmpresa.length < 2) {
+      throw ArgumentError('Ingresa el nombre o razón social de tu empresa.');
+    }
+
+    String? formattedRut;
+    final rawRut = (rutEmpresa ?? '').trim();
+    if (rawRut.isNotEmpty) {
+      final rutError = RutValidator.validateField(rawRut, required: true);
+      if (rutError != null) {
+        throw ArgumentError(rutError);
+      }
+      formattedRut = RutValidator.format(rawRut);
+    }
+
+    final idEmpresa = _generateEmpresaId(cleanEmpresa);
+    final now = _now();
 
     final company = CompanyModel(
       id: idEmpresa,
-      nombre: nombreEmpresa,
-      idAdmin: authUser.uid,
-      creadaEn: _now(),
+      nombre: cleanEmpresa,
+      idAdmin: cleanUid,
+      creadaEn: now,
+      rut: formattedRut,
+      giro: (cleanGiro != null && cleanGiro.isNotEmpty) ? cleanGiro : null,
+      direccion: (cleanDireccion != null && cleanDireccion.isNotEmpty) ? cleanDireccion : null,
+      tipoOperacion: (cleanTipoOp != null && cleanTipoOp.isNotEmpty) ? cleanTipoOp : null,
+      activo: true,
     );
 
     final userProfile = UserModel(
-      uid: authUser.uid,
+      uid: cleanUid,
       idEmpresa: idEmpresa,
-      email: authUser.email ?? '',
-      nombre: nombre,
+      email: cleanEmail,
+      nombre: cleanNombre,
       rol: 'ADMIN',
+      activo: true,
+      estadoLaboral: 'activo',
+      isSuperAdminFlag: false,
     );
 
-    // Transacción atómica: ambos documentos se crean juntos
+    final initialConfig = CompanyConfigModel.initialDefaults(
+      idEmpresa: idEmpresa,
+      emisorRazonSocial: cleanEmpresa,
+      emisorRut: formattedRut ?? '',
+      emisorGiro: (cleanGiro != null && cleanGiro.isNotEmpty) ? cleanGiro : '',
+      emisorDireccion: (cleanDireccion != null && cleanDireccion.isNotEmpty) ? cleanDireccion : '',
+      emisorEmail: cleanEmail,
+      extraMetadata: {
+        if (cleanTipoOp != null && cleanTipoOp.isNotEmpty) 'tipoOperacion': cleanTipoOp,
+      },
+    );
+
+    final companyPayload = company.toMap();
+    companyPayload['createdAt'] = FieldValue.serverTimestamp();
+
+    final userPayload = userProfile.toMap();
+    // Defensa explícita SEC-001: jamás escribir isSuperAdmin desde el cliente
+    userPayload.remove('isSuperAdmin');
+    userPayload['createdAt'] = FieldValue.serverTimestamp();
+
+    final configPayload = initialConfig.toMap();
+    configPayload['createdAt'] = FieldValue.serverTimestamp();
+
+    // Lote único atómico: empresa + usuario ADMIN + configuración inicial de tenant
     final batch = _firestore.batch();
-    batch.set(_firestore.collection('empresas').doc(idEmpresa), company.toMap());
-    batch.set(_firestore.collection('usuarios').doc(authUser.uid), userProfile.toMap());
+    batch.set(_firestore.collection('empresas').doc(idEmpresa), companyPayload);
+    batch.set(_firestore.collection('usuarios').doc(cleanUid), userPayload);
+    batch.set(_firestore.collection('configuraciones_empresa').doc(idEmpresa), configPayload);
     await batch.commit();
+
+    return idEmpresa;
   }
 
   // ─────────────────────────────────────────────
-  // FLUJO CHOFER — Registro con código de invitación
+  // FLUJO CHOFER — Registro con código de invitación (B02B cerrado en B09B)
   // ─────────────────────────────────────────────
 
-  /// Valida el código de invitación (normalizado con `.trim().toUpperCase()`).
-  /// Compatible con códigos nuevos (`BIT-XXXX-XXXX-XXXX`) y códigos legacy mientras no venzan.
-  /// Retorna `null` si no existe, ya fue usado, fue revocado o expiró.
+  /// Valida el código de invitación mediante lectura puntual `invitaciones/{codigoNormalizado}` (`allow get`,
+  /// sin `allow list` público — cierra brecha menor de `B02B`).
+  /// Retorna `null` si no existe, ya fue usado, fue revocado, expiró o es denegado por reglas.
   Future<InvitationModel?> validateInvitationCode(String code) async {
-    final normalizedCode = code.trim().toUpperCase();
-    if (normalizedCode.isEmpty) return null;
+    final normalizedCode = normalizeInvitationCode(code);
+    if (normalizedCode.isEmpty || normalizedCode.contains('/')) return null;
 
-    final snapshot = await _firestore
-        .collection('invitaciones')
-        .where('codigo', isEqualTo: normalizedCode)
-        .where('usada', isEqualTo: false)
-        .limit(1)
-        .get();
+    try {
+      final doc = await _firestore.collection('invitaciones').doc(normalizedCode).get();
+      if (!doc.exists || doc.data() == null) return null;
 
-    if (snapshot.docs.isEmpty) return null;
-
-    final doc = snapshot.docs.first;
-    final invitation = InvitationModel.fromMap(doc.data(), doc.id);
-    if (!invitation.isValidForRedemption(_now())) {
-      return null;
+      final invitation = InvitationModel.fromMap(doc.data()!, doc.id);
+      if (!invitation.isValidForRedemption(_now())) {
+        return null;
+      }
+      return invitation;
+    } on FirebaseException catch (e) {
+      if (e.code == 'permission-denied') return null;
+      rethrow;
     }
-    return invitation;
   }
 
   /// Obtiene el nombre comercial amigable de la empresa si está accesible (sin exponer `idEmpresa`).
@@ -107,7 +209,8 @@ class AuthRepository {
   }
 
   /// Crea el perfil del chofer y marca el código de invitación como usado de forma
-  /// atómica mediante `runTransaction` (`SEC-016`, cierra condición TOCTOU).
+  /// atómica mediante `runTransaction` (`SEC-016` / `B09B`, cierra condición TOCTOU y
+  /// vincula `invitationId` verificado en `firestore.rules`).
   Future<void> createChoferProfile({
     required User authUser,
     required String nombre,
@@ -121,18 +224,39 @@ class AuthRepository {
     );
   }
 
-  /// Ejecuta el canje atómico en transacción Firestore validando `!usada`, `!revocada` y vigencia.
+  /// Ejecuta el canje atómico en transacción Firestore estricta (TODAS las lecturas `tx.get`
+  /// antes de cualquier escritura), validando `!usada`, `!revocada`, vigencia y perfil inexistente.
+  ///
+  /// Guarda `invitationId: codigoNormalizado` en `usuarios/{uid}` y marca `invitaciones/{codigoNormalizado}`
+  /// con `usada: true`, `usadaPor: uid`, `usadaEn` y `usadaAt: FieldValue.serverTimestamp()`.
   Future<void> redeemInvitationTransaction({
     required String uid,
     required String email,
     required String nombre,
     required String invitationId,
   }) async {
-    final invRef = _firestore.collection('invitaciones').doc(invitationId);
-    final userRef = _firestore.collection('usuarios').doc(uid);
+    final normalizedCode = normalizeInvitationCode(invitationId);
+    if (normalizedCode.isEmpty || normalizedCode.contains('/')) {
+      throw StateError('El código de invitación no es válido.');
+    }
+    final cleanUid = uid.trim();
+    final cleanNombre = SecurityUtils.sanitizeText(nombre.trim());
+    final cleanEmail = SecurityUtils.sanitizeText(email.trim());
+    if (cleanUid.isEmpty || cleanNombre.isEmpty) {
+      throw ArgumentError('Datos de conductor incompletos para canjear la invitación.');
+    }
+
+    final invRef = _firestore.collection('invitaciones').doc(normalizedCode);
+    final userRef = _firestore.collection('usuarios').doc(cleanUid);
 
     await _firestore.runTransaction((tx) async {
+      // TODAS las lecturas (tx.get) ANTES de cualquier escritura
       final invSnap = await tx.get(invRef);
+      final existingUserSnap = await tx.get(userRef);
+
+      if (existingUserSnap.exists) {
+        throw StateError('Esta cuenta ya posee un perfil registrado.');
+      }
       if (!invSnap.exists || invSnap.data() == null) {
         throw StateError('El código de invitación no existe o ya no está disponible.');
       }
@@ -148,18 +272,29 @@ class AuthRepository {
       }
 
       final userProfile = UserModel(
-        uid: uid,
+        uid: cleanUid,
         idEmpresa: liveInv.idEmpresa,
-        email: email,
-        nombre: nombre,
+        email: cleanEmail,
+        nombre: cleanNombre,
         rol: 'CHOFER',
+        activo: true,
+        estadoLaboral: 'activo',
+        isSuperAdminFlag: false,
+        modoOperacion: UserModel.modoActivoApk,
+        authUid: cleanUid,
+        invitationId: invSnap.id,
       );
 
-      tx.set(userRef, userProfile.toMap());
+      final userPayload = userProfile.toMap();
+      userPayload.remove('isSuperAdmin');
+
+      // TODAS las escrituras después de las lecturas
+      tx.set(userRef, userPayload);
       tx.update(invRef, {
         'usada': true,
-        'usadaPor': uid,
+        'usadaPor': cleanUid,
         'usadaEn': _now().toIso8601String(),
+        'usadaAt': FieldValue.serverTimestamp(),
       });
     });
   }
@@ -168,31 +303,42 @@ class AuthRepository {
   // GESTIÓN DE CÓDIGOS DE INVITACIÓN (Admin)
   // ─────────────────────────────────────────────
 
-  /// Genera un código seguro de 60 bits (`BIT-XXXX-XXXX-XXXX`) con TTL de 48 horas.
-  Future<String> generateInvitationCode(String idEmpresa) async {
-    if (idEmpresa.trim().isEmpty) {
+  /// Genera un código seguro de 60 bits (`BIT-XXXX-XXXX-XXXX`) con TTL de 48 horas
+  /// usando el código normalizado directamente como `docId` en `invitaciones/{codigo}`.
+  Future<String> generateInvitationCode(
+    String idEmpresa, {
+    String? creadoPor,
+  }) async {
+    final cleanEmpresa = idEmpresa.trim();
+    if (cleanEmpresa.isEmpty) {
       throw StateError('No se puede generar una invitación sin empresa asociada.');
     }
 
     final now = _now();
-    final code = generateSecureInvitationCode();
+    final normalizedCode = normalizeInvitationCode(generateSecureInvitationCode());
 
     final invitation = InvitationModel(
-      id: _firestore.collection('invitaciones').doc().id,
-      codigo: code,
-      idEmpresa: idEmpresa,
+      id: normalizedCode,
+      codigo: normalizedCode,
+      idEmpresa: cleanEmpresa,
       usada: false,
       revocada: false,
       creadaEn: now,
       expiresAt: now.add(InvitationModel.defaultTtl),
     );
 
+    final payload = invitation.toMap();
+    payload['createdAt'] = FieldValue.serverTimestamp();
+    if (creadoPor != null && creadoPor.trim().isNotEmpty) {
+      payload['creadoPor'] = creadoPor.trim();
+    }
+
     await _firestore
         .collection('invitaciones')
-        .doc(invitation.id)
-        .set(invitation.toMap());
+        .doc(normalizedCode)
+        .set(payload);
 
-    return code;
+    return normalizedCode;
   }
 
   /// Escucha las invitaciones recientes de la empresa usando el índice
@@ -219,8 +365,9 @@ class AuthRepository {
 
   /// Revoca una invitación pendiente marcándola como usada y revocada.
   Future<void> revokeInvitationCode(String invitationId) async {
-    if (invitationId.trim().isEmpty) return;
-    await _firestore.collection('invitaciones').doc(invitationId).update({
+    final cleanId = invitationId.trim();
+    if (cleanId.isEmpty) return;
+    await _firestore.collection('invitaciones').doc(cleanId).update({
       'usada': true,
       'revocada': true,
       'revocadaEn': _now().toIso8601String(),
@@ -231,9 +378,9 @@ class AuthRepository {
   // HELPERS PRIVADOS
   // ─────────────────────────────────────────────
 
-  /// Convierte "Transportes Inostroza SpA" → "transportes_inostroza_spa_3f2a"
+  /// Convierte "Transportes Inostroza SpA" → "transportes_inostroza_spa_3F2A"
   String _generateEmpresaId(String nombreEmpresa) {
-    final slug = nombreEmpresa
+    var slug = nombreEmpresa
         .toLowerCase()
         .replaceAll(RegExp(r'[áàä]'), 'a')
         .replaceAll(RegExp(r'[éèë]'), 'e')
@@ -245,8 +392,16 @@ class AuthRepository {
         .replaceAll(RegExp(r'_+'), '_')
         .replaceAll(RegExp(r'^_|_$'), '');
 
+    if (slug.isEmpty) {
+      slug = 'empresa';
+    }
+    if (slug.length > 60) {
+      slug = slug.substring(0, 60).replaceAll(RegExp(r'_$'), '');
+    }
+
     final suffix = _randomHex(4);
-    return '${slug}_$suffix';
+    final candidate = '${slug}_$suffix';
+    return candidate.toLowerCase() == 'heirlog' ? 'emp_$candidate' : candidate;
   }
 
   String _randomHex(int length) {

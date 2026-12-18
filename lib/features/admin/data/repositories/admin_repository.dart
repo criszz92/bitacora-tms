@@ -6,6 +6,7 @@ import '../../../../core/utils/rut_validator.dart';
 import '../../../../core/utils/security_utils.dart';
 import '../../../../core/utils/tms_backbone.dart';
 import '../../domain/services/cierre_mensual_service.dart';
+import '../../domain/services/tenant_excel_importer_service.dart';
 import '../../../trips/data/repositories/trip_repository.dart';
 import '../../../trips/domain/services/container_validator.dart';
 import '../../../trips/domain/services/mop_compliance_service.dart';
@@ -23,6 +24,36 @@ import '../../domain/models/company_config_model.dart';
 import '../../domain/models/incidencia_model.dart';
 import '../../domain/models/recurring_expense_model.dart';
 import '../../domain/models/cotizacion_model.dart';
+
+/// Resultado de la importación masiva Excel de carga inicial por tenant (`B09B`).
+class TenantExcelCommitResult {
+  final bool companyUpdated;
+  final int vehiclesWritten;
+  final int passiveDriversWritten;
+  final int clientsWritten;
+  final int tariffRoutesWritten;
+  final int recurringExpensesWritten;
+  final int driversRequiringInvitation;
+  final int batchesExecuted;
+
+  const TenantExcelCommitResult({
+    required this.companyUpdated,
+    required this.vehiclesWritten,
+    required this.passiveDriversWritten,
+    required this.clientsWritten,
+    required this.tariffRoutesWritten,
+    required this.recurringExpensesWritten,
+    required this.driversRequiringInvitation,
+    required this.batchesExecuted,
+  });
+
+  int get totalRecordsWritten =>
+      (companyUpdated ? 1 : 0) +
+      vehiclesWritten +
+      passiveDriversWritten +
+      clientsWritten +
+      recurringExpensesWritten;
+}
 
 /// Resultado unificado del registro de gastos/diésel 100% Web (`ARQ-009` / `B07B`).
 class WebExpenseSaveResult {
@@ -3338,6 +3369,245 @@ class AdminRepository {
         SetOptions(merge: true),
       );
     }
+  }
+
+  /// Persiste de forma atómica por chunks (`WriteBatch <= 450` ops) e idempotente el
+  /// plan de carga inicial Excel del tenant (`B09B`).
+  ///
+  /// - Valida estrictamente pertenencia al `idEmpresa` del Admin autenticado.
+  /// - Usa IDs determinísticos para `vehiculos`, `usuarios` (choferes pasivos),
+  ///   `clientes` y `gastosRecurrentes`, evitando duplicados al re-subir la plantilla.
+  /// - Registra un único resumen en `auditoria` y encola recálculo contable si
+  ///   se cargaron gastos fijos o parámetros tributarios.
+  Future<TenantExcelCommitResult> commitTenantExcelImport({
+    required String idEmpresa,
+    required String adminUid,
+    String? adminNombre,
+    required TenantExcelImportPlan plan,
+    String? fileName,
+  }) async {
+    final cleanEmpresa = idEmpresa.trim();
+    final cleanAdminUid = adminUid.trim();
+    if (cleanEmpresa.length < 3 || cleanEmpresa.length > 80) {
+      throw ArgumentError('idEmpresa inválido para ejecutar la importación Excel.');
+    }
+    if (cleanAdminUid.isEmpty) {
+      throw ArgumentError('UID de administrador obligatorio para auditar la importación.');
+    }
+    if (plan.idEmpresa.trim() != cleanEmpresa) {
+      throw StateError(
+        'El plan de importación pertenece a otra empresa (${plan.idEmpresa}) y fue bloqueado por aislamiento multi-tenant.',
+      );
+    }
+    if (plan.hasFatalError) {
+      throw StateError(plan.fatalError!);
+    }
+    if (!plan.hasImportableRecords) {
+      return TenantExcelCommitResult(
+        companyUpdated: false,
+        vehiclesWritten: 0,
+        passiveDriversWritten: 0,
+        clientsWritten: 0,
+        tariffRoutesWritten: 0,
+        recurringExpensesWritten: 0,
+        driversRequiringInvitation: plan.requierenInvitacion.length,
+        batchesExecuted: 0,
+      );
+    }
+
+    // Lectura previa de configuración actual para fusionar gastos recurrentes sin sobreescribir historial
+    final configRef = _db.collection('configuraciones_empresa').doc(cleanEmpresa);
+    final existingConfigSnap = await configRef.get();
+    final baseConfig = (existingConfigSnap.exists && existingConfigSnap.data() != null)
+        ? CompanyConfigModel.fromMap(existingConfigSnap.data()!, cleanEmpresa)
+        : CompanyConfigModel.initialDefaults(idEmpresa: cleanEmpresa);
+
+    final writeOps = <void Function(WriteBatch batch)>[];
+
+    // 1) Patch de empresas/{idEmpresa}
+    final patch = plan.empresaPatch;
+    bool companyUpdated = false;
+    if (patch != null && !patch.isEmpty) {
+      final empUpdates = <String, dynamic>{
+        if (patch.razonSocial != null) 'nombre': patch.razonSocial,
+        if (patch.nombreFantasia != null) 'nombreFantasia': patch.nombreFantasia,
+        if (patch.rut != null) 'rut': patch.rut,
+        if (patch.giro != null) 'giro': patch.giro,
+        if (patch.direccion != null) 'direccion': patch.direccion,
+        if (patch.tipoOperacion != null) 'tipoOperacion': patch.tipoOperacion,
+        'updatedAt': FieldValue.serverTimestamp(),
+      };
+      if (empUpdates.length > 1) {
+        final empRef = _db.collection('empresas').doc(cleanEmpresa);
+        writeOps.add((batch) => batch.set(empRef, empUpdates, SetOptions(merge: true)));
+        companyUpdated = true;
+      }
+    }
+
+    // 2) Patch de configuraciones_empresa/{idEmpresa} (datos emisor + fiscales + gastos fijos)
+    final mergedExpensesById = <String, RecurringExpenseModel>{
+      for (final g in baseConfig.gastosRecurrentes) g.id: g,
+    };
+    for (final imp in plan.recurringExpenses) {
+      mergedExpensesById[imp.expense.id] = imp.expense;
+    }
+    final mergedExpenses = mergedExpensesById.values.toList();
+    if (mergedExpenses.length > 100) {
+      throw StateError(
+        'El total de gastos fijos (${mergedExpenses.length}) supera el máximo de 100 registros por empresa.',
+      );
+    }
+
+    if (companyUpdated || (patch != null && !patch.isEmpty) || plan.recurringExpenses.isNotEmpty) {
+      var nextCatalog = baseConfig.effectiveFiscalCatalog;
+      double? nextIepd = baseConfig.ley19764TramoConfigurado
+          ? baseConfig.porcentajeRecuperacionIepd
+          : null;
+      bool nextLeyConfigured = baseConfig.ley19764TramoConfigurado;
+
+      if (patch?.porcentajeRecuperacionIepd != null) {
+        nextIepd = patch!.porcentajeRecuperacionIepd!;
+        nextLeyConfigured = true;
+        final bracketId = nextCatalog.findBracketIdByPercentage(nextIepd, DateTime.now());
+        if (bracketId != null) {
+          nextCatalog = nextCatalog.copyWith(selectedLey19764TramoId: bracketId);
+        }
+      }
+
+      final nextExtras = Map<String, dynamic>.from(baseConfig.extras);
+      if (patch?.tipoOperacion != null) {
+        nextExtras['tipoOperacion'] = patch!.tipoOperacion;
+      }
+
+      final nextConfig = baseConfig.copyWith(
+        emisorRazonSocial: patch?.razonSocial ?? baseConfig.emisorRazonSocial,
+        emisorRut: patch?.rut ?? baseConfig.emisorRut,
+        emisorGiro: patch?.giro ?? baseConfig.emisorGiro,
+        emisorDireccion: patch?.direccion ?? baseConfig.emisorDireccion,
+        emisorTelefono: patch?.telefono ?? baseConfig.emisorTelefono,
+        emisorEmail: patch?.correoAdmin ?? baseConfig.emisorEmail,
+        tasaPPM: patch?.tasaPpm ?? baseConfig.tasaPPM,
+        porcentajeRecuperacionIepd: nextIepd,
+        ley19764TramoConfigurado: nextLeyConfigured,
+        parametrosFiscales: nextCatalog,
+        viaticoDiaHabilBase: patch?.viaticoDiaHabil ?? baseConfig.viaticoDiaHabilBase,
+        viaticoFestivoBase: patch?.viaticoFestivo ?? baseConfig.viaticoFestivoBase,
+        gastosRecurrentes: mergedExpenses,
+        onboardingCompletado: true,
+        extras: nextExtras,
+      );
+
+      final cfgPayload = nextConfig.toMap();
+      cfgPayload['updatedAt'] = FieldValue.serverTimestamp();
+      writeOps.add((batch) => batch.set(configRef, cfgPayload, SetOptions(merge: true)));
+      companyUpdated = true;
+    }
+
+    // 3) Vehículos (ID determinístico ${idEmpresa}_${PATENTE})
+    for (final v in plan.vehicles) {
+      final plate = TenantExcelImporterService.normalizePlate(v.patente);
+      final docId = TenantExcelImporterService.buildVehicleDocId(cleanEmpresa, plate);
+      final scopedVehicle = v.copyWith(
+        id: docId,
+        idEmpresa: cleanEmpresa,
+        patente: plate,
+      );
+      final vehRef = _db.collection('vehiculos').doc(docId);
+      final payload = scopedVehicle.toMap();
+      writeOps.add((batch) => batch.set(vehRef, payload, SetOptions(merge: true)));
+    }
+
+    // 4) Conductores SOLO WEB como Choferes Pasivos (nunca APP MÓVIL ni isSuperAdmin)
+    for (final impDriver in plan.passiveDrivers) {
+      final canonicalRut = RutValidator.canonical(impDriver.user.rut ?? '');
+      final docId = buildPassiveDriverDocId(
+        cleanEmpresa,
+        randomSuffix: canonicalRut.isNotEmpty ? canonicalRut : impDriver.user.uid,
+      );
+      final scopedDriver = impDriver.user.copyWith(
+        uid: docId,
+        idEmpresa: cleanEmpresa,
+        rol: 'CHOFER',
+        modoOperacion: UserModel.modoPasivoWeb,
+        clearAuthUid: true,
+        isSuperAdminFlag: false,
+      );
+      final payload = scopedDriver.toMap();
+      // Defensa SEC-001: jamás serializar isSuperAdmin
+      payload.remove('isSuperAdmin');
+      payload['creadoPorAdminUid'] = cleanAdminUid;
+      payload['updatedAt'] = FieldValue.serverTimestamp();
+      final userRef = _db.collection('usuarios').doc(docId);
+      writeOps.add((batch) => batch.set(userRef, payload, SetOptions(merge: true)));
+    }
+
+    // 5) Clientes y Tarifario (ID determinístico por empresa y cliente)
+    for (final c in plan.clients) {
+      final docId = TenantExcelImporterService.buildClientDocId(cleanEmpresa, c.razonSocial);
+      final scopedClient = c.copyWith(
+        id: docId,
+        idEmpresa: cleanEmpresa,
+      );
+      final payload = scopedClient.toMap();
+      payload['updatedAt'] = FieldValue.serverTimestamp();
+      final clientRef = _db.collection('clientes').doc(docId);
+      writeOps.add((batch) => batch.set(clientRef, payload, SetOptions(merge: true)));
+    }
+
+    // 6) Registro único de auditoría
+    final auditId = const Uuid().v4();
+    final auditRef = _db.collection('auditoria').doc(auditId);
+    final auditPayload = _buildAuditPayload(
+      id: auditId,
+      idEmpresa: cleanEmpresa,
+      adminUid: cleanAdminUid,
+      adminNombre: adminNombre,
+      accion: 'IMPORTACION_EXCEL_CARGA_INICIAL',
+      coleccion: 'empresas',
+      documentoId: cleanEmpresa,
+      detalles: {
+        if (fileName != null && fileName.trim().isNotEmpty)
+          'archivo': SecurityUtils.sanitizeText(fileName.trim()),
+        'empresaActualizada': companyUpdated,
+        'vehiculos': plan.vehicles.length,
+        'conductoresPasivos': plan.passiveDrivers.length,
+        'conductoresRequierenInvitacion': plan.requierenInvitacion.length,
+        'clientes': plan.clients.length,
+        'tramos': plan.totalTariffRoutes,
+        'gastosFijos': plan.recurringExpenses.length,
+        'erroresOmitidos': plan.errors.length,
+      },
+    );
+    writeOps.add((batch) => batch.set(auditRef, auditPayload));
+
+    // Ejecución estricta en chunks <= 450 operaciones por WriteBatch
+    final chunks = TenantExcelImportPlan.chunkList(
+      writeOps,
+      chunkSize: TenantExcelImporterService.maxBatchOps,
+    );
+    for (final chunk in chunks) {
+      final batch = _db.batch();
+      for (final op in chunk) {
+        op(batch);
+      }
+      await batch.commit();
+    }
+
+    if (plan.recurringExpenses.isNotEmpty || plan.hasFiscalConfigChanges) {
+      final now = DateTime.now();
+      await _queueHistoricalRecalcIfNeeded(cleanEmpresa, DateTime(now.year, now.month, 1));
+    }
+
+    return TenantExcelCommitResult(
+      companyUpdated: companyUpdated,
+      vehiclesWritten: plan.vehicles.length,
+      passiveDriversWritten: plan.passiveDrivers.length,
+      clientsWritten: plan.clients.length,
+      tariffRoutesWritten: plan.totalTariffRoutes,
+      recurringExpensesWritten: plan.recurringExpenses.length,
+      driversRequiringInvitation: plan.requierenInvitacion.length,
+      batchesExecuted: chunks.length,
+    );
   }
 
   // ─── SOLICITUDES DE SERVICIO (IA Inbox) ───────────────────────────────────
