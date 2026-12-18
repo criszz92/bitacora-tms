@@ -159,13 +159,6 @@ class DispatchKmCascadeCalculator {
     // Paso (a): exacta normalizada
     if (geofenceCoords.containsKey(norm)) return geofenceCoords[norm];
 
-    // Alias portuario conocido (SVTI / San Vicente)
-    if (norm.contains('SAN VICENTE') || norm.contains('SVTI')) {
-      for (final alias in const ['PUERTO SAN VICENTE', 'PUERTO SVTI', 'SVTI']) {
-        if (geofenceCoords.containsKey(alias)) return geofenceCoords[alias];
-      }
-    }
-
     // Paso (b): contención (a.contains(b) o b.contains(a))
     for (final entry in geofenceCoords.entries) {
       if (entry.key.contains(norm) || norm.contains(entry.key)) {
@@ -494,6 +487,7 @@ class _DispatchCentralViewState extends ConsumerState<DispatchCentralView> {
   List<Map<String, dynamic>> _officialRoutes = const [];
   Map<String, ({double lat, double lng})> _geofenceCoords = const {};
   List<String> _knownGeofenceNames = const [];
+  List<String> _tenantPlaceSuggestions = const [];
   final Map<String, OsrmRouteResult> _osrmCache = {};
   List<LatLng> _osrmActivePoints = const [];
   String? _osrmActiveKey;
@@ -753,13 +747,9 @@ class _DispatchCentralViewState extends ConsumerState<DispatchCentralView> {
       final displayNames = <String>{};
       List<Map<String, dynamic>> officialRoutes = _officialRoutes;
 
-      // 1) Catálogo privado CSV retirado del bundle público por SEC-012:
-      //    las coordenadas de clientes provienen ahora de Firestore por tenant (`idEmpresa`).
-
-      // Respaldo determinista portuario San Vicente / SVTI si no venía en CSV
-      coords.putIfAbsent('PUERTO SAN VICENTE', () => (lat: -36.7277, lng: -73.1286));
-      coords.putIfAbsent('PUERTO SVTI', () => (lat: -36.7277, lng: -73.1286));
-      displayNames.add('PUERTO SAN VICENTE');
+      // 1) Catálogo privado CSV y puertos Biobío hardcodeados retirados (`SEC-012` / `B09B`):
+      //    las sugerencias y coordenadas provienen exclusivamente de clientes, tarifario,
+      //    rutas oficiales y telemetría del tenant (`idEmpresa`).
 
       // 2) Rutas Oficiales de la empresa en Firestore (try/catch independiente)
       try {
@@ -769,6 +759,12 @@ class _DispatchCentralViewState extends ConsumerState<DispatchCentralView> {
             .limit(60)
             .get();
         officialRoutes = snap.docs.map((d) => d.data()).toList();
+        for (final r in officialRoutes) {
+          for (final field in const ['originName', 'clientName', 'destinationName']) {
+            final key = DispatchKmCascadeCalculator.normalizePlace((r[field] ?? '').toString());
+            if (key.isNotEmpty) displayNames.add(key);
+          }
+        }
       } catch (_) {}
 
       // 3) Infraestructura Vial en Firestore (try/catch independiente)
@@ -1740,6 +1736,7 @@ class _DispatchCentralViewState extends ConsumerState<DispatchCentralView> {
     _ensureOfficialRoutesLoaded(user.idEmpresa);
 
     final clients = ref.watch(companyClientsProvider(user.idEmpresa)).value ?? const <ClientTariffModel>[];
+    _tenantPlaceSuggestions = _buildTenantPlaceSuggestions(clients);
     final shifts = ref.watch(dispatchShiftsProvider(user.idEmpresa)).value ?? const <ShiftModel>[];
     final trips = ref.watch(dispatchTripsProvider(user.idEmpresa)).value ?? const <TripModel>[];
 
@@ -2579,14 +2576,14 @@ class _DispatchCentralViewState extends ConsumerState<DispatchCentralView> {
             },
           ),
           const SizedBox(height: 10),
-          // OS Medlog/Ziyu + Tipo Facturación + Checkbox Documentos Pendientes (`ARQ-010`)
+          // N° OS + Tipo Facturación + Checkbox Documentos Pendientes (`ARQ-010`)
           AdminResponsiveFormRow(
             children: [
               TextField(
                 controller: _osNumberCtrl,
                 textCapitalization: TextCapitalization.characters,
                 style: TextStyle(color: titleColor, fontSize: 13),
-                decoration: _deco(context, 'N° OS (Ziyu / Mandante)', hint: 'Ej: OS-998877'),
+                decoration: _deco(context, 'N° OS (Orden de Servicio)', hint: 'Ej: OS-998877'),
               ),
               DropdownButtonFormField<String>(
                 key: ValueKey('billing_type_dd_$_formVersion'),
@@ -2596,7 +2593,7 @@ class _DispatchCentralViewState extends ConsumerState<DispatchCentralView> {
                 style: TextStyle(color: titleColor, fontSize: 12.5),
                 decoration: _deco(context, 'Tipo Facturación'),
                 items: const [
-                  DropdownMenuItem(value: TripModel.billingTypeOs, child: Text('OS (Conciliable Ziyu)')),
+                  DropdownMenuItem(value: TripModel.billingTypeOs, child: Text('OS (Orden de Servicio)')),
                   DropdownMenuItem(value: TripModel.billingTypeOt, child: Text('OT (Orden de Trabajo)')),
                   DropdownMenuItem(value: TripModel.billingTypeDirecto, child: Text('Directo')),
                 ],
@@ -3445,7 +3442,8 @@ class _DispatchCentralViewState extends ConsumerState<DispatchCentralView> {
     }
 
     Widget dlgGeoField(BuildContext ctx, TextEditingController ctrl, String label, VoidCallback refresh) {
-      if (_knownGeofenceNames.isEmpty) {
+      final suggestions = _tenantPlaceSuggestions.isNotEmpty ? _tenantPlaceSuggestions : _knownGeofenceNames;
+      if (suggestions.isEmpty) {
         return TextField(
           controller: ctrl,
           style: TextStyle(color: ctx.palette.textPrimary, fontSize: 13),
@@ -3457,8 +3455,8 @@ class _DispatchCentralViewState extends ConsumerState<DispatchCentralView> {
         initialValue: TextEditingValue(text: ctrl.text),
         optionsBuilder: (val) {
           final q = DispatchKmCascadeCalculator.normalizePlace(val.text);
-          if (q.isEmpty) return _knownGeofenceNames.take(10);
-          return _knownGeofenceNames.where((n) => n.contains(q)).take(10);
+          if (q.isEmpty) return suggestions.take(10);
+          return suggestions.where((n) => n.contains(q)).take(10);
         },
         onSelected: (sel) {
           ctrl.text = sel;
@@ -3966,7 +3964,7 @@ class _DispatchCentralViewState extends ConsumerState<DispatchCentralView> {
                                   controller: osNumberCtrl,
                                   textCapitalization: TextCapitalization.characters,
                                   style: TextStyle(color: ctx.palette.textPrimary, fontSize: 13),
-                                  decoration: _deco(ctx, 'N° OS (Medlog / Ziyu)', hint: 'OS-998877'),
+                                  decoration: _deco(ctx, 'N° OS (Mandante / Servicio)', hint: 'OS-998877'),
                                 ),
                               ),
                               const SizedBox(width: 10),
@@ -3979,7 +3977,7 @@ class _DispatchCentralViewState extends ConsumerState<DispatchCentralView> {
                                   style: TextStyle(color: ctx.palette.textPrimary, fontSize: 12.5),
                                   decoration: _deco(ctx, 'Facturación'),
                                   items: const [
-                                    DropdownMenuItem(value: TripModel.billingTypeOs, child: Text('OS (Ziyu)')),
+                                    DropdownMenuItem(value: TripModel.billingTypeOs, child: Text('OS')),
                                     DropdownMenuItem(value: TripModel.billingTypeOt, child: Text('OT')),
                                     DropdownMenuItem(value: TripModel.billingTypeDirecto, child: Text('Directo')),
                                   ],
@@ -5724,20 +5722,42 @@ class _DispatchCentralViewState extends ConsumerState<DispatchCentralView> {
     );
   }
 
+  List<String> _buildTenantPlaceSuggestions(List<ClientTariffModel> clients) {
+    final names = <String>{..._knownGeofenceNames};
+    for (final c in clients) {
+      final clientKey = DispatchKmCascadeCalculator.normalizePlace(c.razonSocial);
+      if (clientKey.isNotEmpty) names.add(clientKey);
+      for (final g in c.geocercasAsociadas) {
+        final geoKey = DispatchKmCascadeCalculator.normalizePlace(g);
+        if (geoKey.isNotEmpty) names.add(geoKey);
+      }
+      for (final t in c.tramosContratados) {
+        final o = DispatchKmCascadeCalculator.normalizePlace(t.origen);
+        final p = DispatchKmCascadeCalculator.normalizePlace(t.clientePlanta);
+        final d = DispatchKmCascadeCalculator.normalizePlace(t.destino);
+        if (o.isNotEmpty) names.add(o);
+        if (p.isNotEmpty) names.add(p);
+        if (d.isNotEmpty) names.add(d);
+      }
+    }
+    return names.toList()..sort();
+  }
+
   Widget _geoTxt(
     BuildContext context,
     TextEditingController ctrl,
     String label,
   ) {
-    if (_knownGeofenceNames.isEmpty) {
+    final suggestions = _tenantPlaceSuggestions.isNotEmpty ? _tenantPlaceSuggestions : _knownGeofenceNames;
+    if (suggestions.isEmpty) {
       return _txt(context, ctrl, label);
     }
     return Autocomplete<String>(
       initialValue: TextEditingValue(text: ctrl.text),
       optionsBuilder: (textEditingValue) {
         final q = DispatchKmCascadeCalculator.normalizePlace(textEditingValue.text);
-        if (q.isEmpty) return _knownGeofenceNames.take(12);
-        return _knownGeofenceNames.where((name) => name.contains(q)).take(12);
+        if (q.isEmpty) return suggestions.take(12);
+        return suggestions.where((name) => name.contains(q)).take(12);
       },
       onSelected: (selection) {
         ctrl.text = selection;

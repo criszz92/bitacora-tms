@@ -60,6 +60,10 @@ class UserModel {
   /// Reemplaza el array `readBy` por mensaje para eliminar tormentas de escritura O(N²).
   final DateTime? chatLastReadAt;
 
+  /// Código normalizado de invitación canjeado al registrar un conductor por APK (`B09B` / `B02B`).
+  /// Permite validar cruce `get`/`getAfter` contra `invitaciones/{invitationId}` en `firestore.rules`.
+  final String? invitationId;
+
   /// Normaliza `modoOperacion` manteniendo retrocompatibilidad con cuentas legacy sin el campo
   /// y con aliases (`'app_movil'` / `'usaAppMovil: false'`).
   static String normalizeModoOperacion(dynamic raw, {bool? usaAppMovil}) {
@@ -123,8 +127,12 @@ class UserModel {
     String modoOperacion = modoActivoApk,
     String? authUid,
     this.chatLastReadAt,
+    String? invitationId,
   })  : modoOperacion = normalizeModoOperacion(modoOperacion),
-        authUid = (authUid != null && authUid.trim().isNotEmpty) ? authUid.trim() : null;
+        authUid = (authUid != null && authUid.trim().isNotEmpty) ? authUid.trim() : null,
+        invitationId = (invitationId != null && invitationId.trim().isNotEmpty)
+            ? invitationId.trim().toUpperCase()
+            : null;
 
   factory UserModel.fromMap(Map<String, dynamic> map, String documentId) {
     DateTime? parseDate(dynamic val) {
@@ -176,6 +184,7 @@ class UserModel {
       ),
       authUid: map['authUid'] is String ? map['authUid'] as String : null,
       chatLastReadAt: parseDate(map['chatLastReadAt']),
+      invitationId: map['invitationId'] is String ? map['invitationId'] as String : null,
     );
   }
 
@@ -214,6 +223,7 @@ class UserModel {
       'modoOperacion': modoOperacion,
       if (authUid != null && authUid!.isNotEmpty) 'authUid': authUid,
       if (chatLastReadAt != null) 'chatLastReadAt': Timestamp.fromDate(chatLastReadAt!),
+      if (invitationId != null && invitationId!.isNotEmpty) 'invitationId': invitationId,
     };
   }
 
@@ -255,6 +265,8 @@ class UserModel {
     bool clearAuthUid = false,
     DateTime? chatLastReadAt,
     bool clearChatLastReadAt = false,
+    String? invitationId,
+    bool clearInvitationId = false,
   }) {
     final nextTipoComision = tipoComision ?? this.tipoComision;
     return UserModel(
@@ -293,6 +305,7 @@ class UserModel {
       modoOperacion: modoOperacion ?? this.modoOperacion,
       authUid: clearAuthUid ? null : (authUid ?? this.authUid),
       chatLastReadAt: clearChatLastReadAt ? null : (chatLastReadAt ?? this.chatLastReadAt),
+      invitationId: clearInvitationId ? null : (invitationId ?? this.invitationId),
     );
   }
 
@@ -331,7 +344,8 @@ class UserModel {
         other.isSuperAdminFlag == isSuperAdminFlag &&
         other.modoOperacion == modoOperacion &&
         other.authUid == authUid &&
-        other.chatLastReadAt == chatLastReadAt;
+        other.chatLastReadAt == chatLastReadAt &&
+        other.invitationId == invitationId;
   }
 
   @override
@@ -372,5 +386,6 @@ class UserModel {
         modoOperacion,
         authUid,
         chatLastReadAt,
+        invitationId,
       ]);
 }

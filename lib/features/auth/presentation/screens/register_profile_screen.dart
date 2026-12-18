@@ -1,7 +1,8 @@
-import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import '../../../../core/constants/app_branding.dart';
 import '../../../../core/utils/rut_validator.dart';
+import '../../data/repositories/auth_repository.dart';
 import '../../domain/models/invitation_model.dart';
 import '../providers/auth_provider.dart';
 
@@ -31,10 +32,13 @@ class _RegisterProfileScreenState
   final _nombreCtrl = TextEditingController();
   final _empresaCtrl = TextEditingController();
   final _rutEmpresaCtrl = TextEditingController();
+  final _giroCtrl = TextEditingController();
+  final _direccionCtrl = TextEditingController();
   final _codigoCtrl = TextEditingController();
   final _formKey = GlobalKey<FormState>();
 
-  bool _isLoading = false;
+  String _tipoOperacion = 'Contenedores / Puerto';
+  bool _isSubmitting = false;
   String? _errorMessage;
   bool _codigoValidado = false;
   InvitationModel? _validatedInvitation;
@@ -45,6 +49,8 @@ class _RegisterProfileScreenState
     _nombreCtrl.dispose();
     _empresaCtrl.dispose();
     _rutEmpresaCtrl.dispose();
+    _giroCtrl.dispose();
+    _direccionCtrl.dispose();
     _codigoCtrl.dispose();
     super.dispose();
   }
@@ -52,71 +58,81 @@ class _RegisterProfileScreenState
   // ─── FLUJO ADMIN ─────────────────────────────────────────────────────────────
 
   Future<void> _crearPerfilAdmin() async {
+    if (_isSubmitting) return;
     if (!_formKey.currentState!.validate()) return;
-    setState(() { _isLoading = true; _errorMessage = null; });
+    setState(() {
+      _isSubmitting = true;
+      _errorMessage = null;
+    });
 
     try {
       final authUser = ref.read(authStateProvider).value;
-      if (authUser == null) throw Exception('No hay sesión activa.');
+      if (authUser == null) {
+        throw StateError('No hay sesión activa.');
+      }
 
       final rawRutEmpresa = _rutEmpresaCtrl.text.trim();
-      final formattedRutEmpresa = rawRutEmpresa.isEmpty ? null : RutValidator.format(rawRutEmpresa);
+      final formattedRutEmpresa =
+          rawRutEmpresa.isEmpty ? null : RutValidator.format(rawRutEmpresa);
       if (formattedRutEmpresa != null) {
         _rutEmpresaCtrl.text = formattedRutEmpresa;
       }
 
+      // Lote único atómico: empresas/{id} + usuarios/{uid} + configuraciones_empresa/{id}
       await ref.read(authRepositoryProvider).createAdminProfile(
-        authUser: authUser,
-        nombre: _nombreCtrl.text.trim(),
-        nombreEmpresa: _empresaCtrl.text.trim(),
-      );
-
-      // Si el administrador ingresó un RUT de empresa válido, guardarlo en empresas/{idEmpresa}
-      // y en configuraciones_empresa/{idEmpresa} (emisorRut).
-      if (formattedRutEmpresa != null && formattedRutEmpresa.isNotEmpty) {
-        try {
-          final userSnap = await FirebaseFirestore.instance
-              .collection('usuarios')
-              .doc(authUser.uid)
-              .get();
-          final idEmpresa = (userSnap.data()?['idEmpresa'] ?? '').toString().trim();
-          if (idEmpresa.isNotEmpty) {
-            await FirebaseFirestore.instance
-                .collection('empresas')
-                .doc(idEmpresa)
-                .update({'rut': formattedRutEmpresa});
-            await FirebaseFirestore.instance
-                .collection('configuraciones_empresa')
-                .doc(idEmpresa)
-                .set({'emisorRut': formattedRutEmpresa}, SetOptions(merge: true));
-          }
-        } catch (_) {}
-      }
+            authUser: authUser,
+            nombre: _nombreCtrl.text.trim(),
+            nombreEmpresa: _empresaCtrl.text.trim(),
+            rutEmpresa: formattedRutEmpresa,
+            giro: _giroCtrl.text.trim().isEmpty ? null : _giroCtrl.text.trim(),
+            direccion: _direccionCtrl.text.trim().isEmpty
+                ? null
+                : _direccionCtrl.text.trim(),
+            tipoOperacion: _tipoOperacion,
+          );
       // El StreamProvider de Firestore detecta el nuevo documento y el router
       // redirige automáticamente al panel correspondiente.
+    } on ArgumentError catch (e) {
+      if (mounted) {
+        setState(() => _errorMessage = e.message?.toString() ?? 'Revisa los datos ingresados.');
+      }
+    } on StateError catch (e) {
+      if (mounted) {
+        setState(() => _errorMessage = e.message);
+      }
     } catch (_) {
-      setState(() => _errorMessage = 'No pudimos crear tu empresa en este momento. Verifica tu conexión e intenta nuevamente.');
+      if (mounted) {
+        setState(
+          () => _errorMessage =
+              'No pudimos crear tu empresa en este momento. Verifica tu conexión e intenta nuevamente.',
+        );
+      }
     } finally {
-      if (mounted) setState(() => _isLoading = false);
+      if (mounted) setState(() => _isSubmitting = false);
     }
   }
 
   // ─── FLUJO CHOFER — Paso 1: Validar código ────────────────────────────────
 
   Future<void> _validarCodigo() async {
-    final codigo = _codigoCtrl.text.trim().toUpperCase();
+    if (_isSubmitting) return;
+    final codigo = normalizeInvitationCode(_codigoCtrl.text);
     if (codigo.isEmpty) {
       setState(() => _errorMessage = 'Ingresa el código de invitación.');
       return;
     }
     _codigoCtrl.text = codigo;
-    setState(() { _isLoading = true; _errorMessage = null; });
+    setState(() {
+      _isSubmitting = true;
+      _errorMessage = null;
+    });
 
     try {
       final repo = ref.read(authRepositoryProvider);
       final invitation = await repo.validateInvitationCode(codigo);
 
       if (invitation == null) {
+        if (!mounted) return;
         setState(() {
           _codigoValidado = false;
           _validatedInvitation = null;
@@ -133,17 +149,26 @@ class _RegisterProfileScreenState
         });
       }
     } catch (_) {
-      setState(() => _errorMessage = 'No se pudo validar el código. Verifica tu conexión e intenta nuevamente.');
+      if (mounted) {
+        setState(
+          () => _errorMessage =
+              'No se pudo validar el código. Verifica tu conexión e intenta nuevamente.',
+        );
+      }
     } finally {
-      if (mounted) setState(() => _isLoading = false);
+      if (mounted) setState(() => _isSubmitting = false);
     }
   }
 
   // ─── FLUJO CHOFER — Paso 2: Crear perfil ─────────────────────────────────
 
   Future<void> _crearPerfilChofer() async {
+    if (_isSubmitting) return;
     if (!_formKey.currentState!.validate()) return;
-    setState(() { _isLoading = true; _errorMessage = null; });
+    setState(() {
+      _isSubmitting = true;
+      _errorMessage = null;
+    });
 
     try {
       final authUser = ref.read(authStateProvider).value;
@@ -151,10 +176,15 @@ class _RegisterProfileScreenState
 
       final repo = ref.read(authRepositoryProvider);
       final invitation = _validatedInvitation ??
-          await repo.validateInvitationCode(_codigoCtrl.text.trim().toUpperCase());
+          await repo.validateInvitationCode(normalizeInvitationCode(_codigoCtrl.text));
 
       if (invitation == null) {
-        setState(() => _errorMessage = 'El código ya fue utilizado o expiró. Pide uno nuevo al administrador.');
+        if (mounted) {
+          setState(
+            () => _errorMessage =
+                'El código ya fue utilizado o expiró. Pide uno nuevo al administrador.',
+          );
+        }
         return;
       }
 
@@ -165,16 +195,23 @@ class _RegisterProfileScreenState
       );
       // El router detecta el nuevo perfil y redirige a /driver automáticamente.
     } on StateError catch (e) {
-      setState(() {
-        _codigoValidado = false;
-        _validatedInvitation = null;
-        _empresaDisplayName = null;
-        _errorMessage = e.message;
-      });
+      if (mounted) {
+        setState(() {
+          _codigoValidado = false;
+          _validatedInvitation = null;
+          _empresaDisplayName = null;
+          _errorMessage = e.message;
+        });
+      }
     } catch (_) {
-      setState(() => _errorMessage = 'No se pudo completar el registro. Verifica el código o solicita uno nuevo.');
+      if (mounted) {
+        setState(
+          () => _errorMessage =
+              'No se pudo completar el registro. Verifica el código o solicita uno nuevo.',
+        );
+      }
     } finally {
-      if (mounted) setState(() => _isLoading = false);
+      if (mounted) setState(() => _isSubmitting = false);
     }
   }
 
@@ -243,7 +280,7 @@ class _RegisterProfileScreenState
         const Icon(Icons.shield_outlined, size: 80, color: Color(0xFFFFFFFF)),
         const SizedBox(height: 24),
         const Text(
-          'Bienvenido a HEIRLOG-TMS',
+          'Bienvenido a ${AppBranding.appName}',
           textAlign: TextAlign.center,
           style: TextStyle(fontSize: 26, fontWeight: FontWeight.bold, color: Colors.white),
         ),
@@ -266,7 +303,7 @@ class _RegisterProfileScreenState
           icon: Icons.admin_panel_settings_outlined,
           color: const Color(0xFFE0E0E0),
           title: 'Soy Administrador',
-          subtitle: 'Tengo una empresa de transporte y quiero gestionar mi flota, conductores y conciliación Ziyu.',
+          subtitle: 'Tengo una empresa de transporte y quiero gestionar mi flota, conductores, despachos y finanzas.',
           onTap: () => setState(() { _flow = _RegistrationFlow.adminFlow; _errorMessage = null; }),
         ),
         const SizedBox(height: 16),
@@ -396,9 +433,75 @@ class _RegisterProfileScreenState
               validator: (v) => RutValidator.validateField(v, required: false),
             ),
           ),
+          const SizedBox(height: 16),
+          TextFormField(
+            controller: _giroCtrl,
+            textCapitalization: TextCapitalization.sentences,
+            decoration: InputDecoration(
+              labelText: 'Giro comercial (opcional)',
+              hintText: 'Ej: Transporte de carga por carretera',
+              filled: true,
+              fillColor: const Color(0xFF1E1E1E),
+              border: OutlineInputBorder(
+                  borderRadius: BorderRadius.circular(12),
+                  borderSide: BorderSide.none),
+              prefixIcon: const Icon(Icons.work_outline, color: Colors.grey),
+            ),
+          ),
+          const SizedBox(height: 16),
+          TextFormField(
+            controller: _direccionCtrl,
+            textCapitalization: TextCapitalization.sentences,
+            decoration: InputDecoration(
+              labelText: 'Dirección / Ciudad base (opcional)',
+              hintText: 'Ej: Av. Argentina 1200, Valparaíso',
+              filled: true,
+              fillColor: const Color(0xFF1E1E1E),
+              border: OutlineInputBorder(
+                  borderRadius: BorderRadius.circular(12),
+                  borderSide: BorderSide.none),
+              prefixIcon: const Icon(Icons.location_on_outlined, color: Colors.grey),
+            ),
+          ),
+          const SizedBox(height: 16),
+          DropdownButtonFormField<String>(
+            initialValue: _tipoOperacion,
+            dropdownColor: const Color(0xFF1E1E1E),
+            style: const TextStyle(color: Colors.white, fontSize: 14),
+            decoration: InputDecoration(
+              labelText: 'Tipo de operación principal',
+              filled: true,
+              fillColor: const Color(0xFF1E1E1E),
+              border: OutlineInputBorder(
+                  borderRadius: BorderRadius.circular(12),
+                  borderSide: BorderSide.none),
+              prefixIcon: const Icon(Icons.local_shipping_outlined, color: Colors.grey),
+            ),
+            items: const [
+              DropdownMenuItem(
+                value: 'Contenedores / Puerto',
+                child: Text('Contenedores / Puerto'),
+              ),
+              DropdownMenuItem(
+                value: 'Carga General',
+                child: Text('Carga General'),
+              ),
+              DropdownMenuItem(
+                value: 'Mixto (Contenedores + Carga General)',
+                child: Text('Mixto (Contenedores + Carga General)'),
+              ),
+              DropdownMenuItem(
+                value: 'Forestal / Minería / Áridos',
+                child: Text('Forestal / Minería / Áridos'),
+              ),
+            ],
+            onChanged: (v) {
+              if (v != null) setState(() => _tipoOperacion = v);
+            },
+          ),
           const SizedBox(height: 8),
           const Text(
-            '💡 El sistema generará automáticamente un ID único para tu empresa.',
+            '💡 Se creará tu empresa y su configuración fiscal inicial chilena en una sola operación.',
             style: TextStyle(color: Colors.grey, fontSize: 12),
           ),
           if (_errorMessage != null) ...[
@@ -486,8 +589,8 @@ class _RegisterProfileScreenState
                           borderRadius: BorderRadius.circular(12)),
                       side: const BorderSide(color: Color(0xFFFFFFFF)),
                     ),
-                    onPressed: _isLoading ? null : _validarCodigo,
-                    child: _isLoading
+                    onPressed: _isSubmitting ? null : _validarCodigo,
+                    child: _isSubmitting
                         ? const SizedBox(
                             width: 20,
                             height: 20,
@@ -593,8 +696,8 @@ class _RegisterProfileScreenState
           foregroundColor: (color == const Color(0xFFFFFFFF) || color == const Color(0xFFE0E0E0)) ? Colors.black : Colors.white,
           shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
         ),
-        onPressed: _isLoading ? null : onPressed,
-        icon: _isLoading
+        onPressed: _isSubmitting ? null : onPressed,
+        icon: _isSubmitting
             ? SizedBox(
                 width: 20,
                 height: 20,

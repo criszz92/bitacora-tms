@@ -69,6 +69,15 @@ class CompanyConfigModel {
   final String emisorEmail;
   final String emisorLogoBase64; // Logo comprimido en Base64 (~300px ancho)
 
+  // ─── Feature Flags & Onboarding Multi-Tenant (B09B / ARQ-017 / ARQ-018) ───
+  final bool usaGpsSatelital;
+  final bool integracionZiyuHabilitada;
+  final bool modogpsHabilitado;
+  final bool iaHabilitada;
+  final bool onboardingCompletado;
+  final double viaticoDiaHabilBase;
+  final double viaticoFestivoBase;
+
   CompanyConfigModel({
     required this.idEmpresa,
     this.sueldoMinimo = defaultSeedSueldoMinimo,
@@ -93,7 +102,7 @@ class CompanyConfigModel {
     this.periodoInicioRemanente,
     this.cierresMigrados = false,
     this.parametrosFiscales,
-    this.extras = const {},
+    Map<String, dynamic> extras = const {},
     this.emisorRazonSocial = '',
     this.emisorRut = '',
     this.emisorGiro = '',
@@ -101,10 +110,104 @@ class CompanyConfigModel {
     this.emisorTelefono = '',
     this.emisorEmail = '',
     this.emisorLogoBase64 = '',
-  })  : porcentajeRecuperacionIepd = (porcentajeRecuperacionIepd ?? 0.0).clamp(0.0, 100.0),
+    bool? usaGpsSatelital,
+    this.integracionZiyuHabilitada = true,
+    this.modogpsHabilitado = true,
+    this.iaHabilitada = true,
+    this.onboardingCompletado = true,
+    this.viaticoDiaHabilBase = 0.0,
+    this.viaticoFestivoBase = 0.0,
+  })  : usaGpsSatelital = usaGpsSatelital ??
+            (extras['usaGpsSatelital'] is bool ? extras['usaGpsSatelital'] as bool : true),
+        extras = {
+          ...extras,
+          'usaGpsSatelital': usaGpsSatelital ??
+              (extras['usaGpsSatelital'] is bool ? extras['usaGpsSatelital'] as bool : true),
+        },
+        porcentajeRecuperacionIepd = (porcentajeRecuperacionIepd ?? 0.0).clamp(0.0, 100.0),
         ley19764TramoConfigurado = ley19764TramoConfigurado ??
             (porcentajeRecuperacionIepd != null ||
                 (parametrosFiscales?.selectedLey19764TramoId?.trim().isNotEmpty ?? false));
+
+  /// Factory de bootstrap inicial chileno seguro para nuevas empresas (Empresa B — `B09B` / `ARQ-018`).
+  ///
+  /// - IVA 19% vía [FiscalParametersCatalog.defaultSeed]
+  /// - PPM inicial conservador 1.0% (editable)
+  /// - Ley 19.764 en 0% conservador (sin configurar hasta que el contador confirme tramo)
+  /// - `usaGpsSatelital: false` y flags de integraciones (`Ziyu`, `ModoGPS`, `IA`) en `false`
+  ///   hasta ser habilitados por el tenant
+  /// - Viáticos base configurables desde `$0` y `onboardingCompletado: false`
+  factory CompanyConfigModel.initialDefaults({
+    required String idEmpresa,
+    String emisorRazonSocial = '',
+    String emisorRut = '',
+    String emisorGiro = '',
+    String emisorDireccion = '',
+    String emisorTelefono = '',
+    String emisorEmail = '',
+    double tasaPPM = 1.0,
+    double? porcentajeRecuperacionIepd,
+    double viaticoDiaHabilBase = 0.0,
+    double viaticoFestivoBase = 0.0,
+    bool usaGpsSatelital = false,
+    bool integracionZiyuHabilitada = false,
+    bool modogpsHabilitado = false,
+    bool iaHabilitada = false,
+    bool onboardingCompletado = false,
+    Map<String, dynamic> extraMetadata = const {},
+  }) {
+    final defaultCatalog = FiscalParametersCatalog.defaultSeed();
+    final String? matchedBracketId = porcentajeRecuperacionIepd != null
+        ? defaultCatalog.findBracketIdByPercentage(porcentajeRecuperacionIepd, DateTime.now())
+        : null;
+    final catalog = matchedBracketId != null
+        ? defaultCatalog.copyWith(selectedLey19764TramoId: matchedBracketId)
+        : defaultCatalog;
+
+    return CompanyConfigModel(
+      idEmpresa: idEmpresa,
+      sueldoMinimo: defaultSeedSueldoMinimo,
+      umbralKilometrosViatico: 100,
+      tasaMutual: defaultSeedTasaMutual,
+      tasaSIS: defaultSeedTasaSis,
+      porcentajeComision: 0.0,
+      tipoViatico: 'POR_JORNADA',
+      valorUTM: defaultSeedValorUtm,
+      utmHistory: const {},
+      precioDieselNeto: defaultSeedPrecioDieselNeto,
+      dieselHistory: const {},
+      maintenanceRules: const [],
+      diasLaboralesMes: 22,
+      margenObjetivoCotizacion: 25.0,
+      gastosRecurrentes: const [],
+      mesesGastosFijosAplicados: const [],
+      tasaPPM: tasaPPM,
+      porcentajeRecuperacionIepd: porcentajeRecuperacionIepd,
+      ley19764TramoConfigurado: porcentajeRecuperacionIepd != null,
+      remanenteCreditoFiscalAcumulado: 0.0,
+      periodoInicioRemanente: null,
+      cierresMigrados: false,
+      parametrosFiscales: catalog,
+      extras: {
+        ...extraMetadata,
+        'usaGpsSatelital': usaGpsSatelital,
+      },
+      emisorRazonSocial: emisorRazonSocial.trim(),
+      emisorRut: emisorRut.trim(),
+      emisorGiro: emisorGiro.trim(),
+      emisorDireccion: emisorDireccion.trim(),
+      emisorTelefono: emisorTelefono.trim(),
+      emisorEmail: emisorEmail.trim(),
+      emisorLogoBase64: '',
+      usaGpsSatelital: usaGpsSatelital,
+      integracionZiyuHabilitada: integracionZiyuHabilitada,
+      modogpsHabilitado: modogpsHabilitado,
+      iaHabilitada: iaHabilitada,
+      onboardingCompletado: onboardingCompletado,
+      viaticoDiaHabilBase: viaticoDiaHabilBase,
+      viaticoFestivoBase: viaticoFestivoBase,
+    );
+  }
 
   /// Catálogo efectivo de parámetros fiscales (usa el persistido o la semilla referencial).
   FiscalParametersCatalog get effectiveFiscalCatalog =>
@@ -236,6 +339,17 @@ class CompanyConfigModel {
       emisorTelefono: map['emisorTelefono'] ?? '',
       emisorEmail: map['emisorEmail'] ?? '',
       emisorLogoBase64: map['emisorLogoBase64'] ?? '',
+      usaGpsSatelital: map['usaGpsSatelital'] is bool
+          ? map['usaGpsSatelital'] as bool
+          : (rawExtras['usaGpsSatelital'] is bool ? rawExtras['usaGpsSatelital'] as bool : true),
+      integracionZiyuHabilitada:
+          map['integracionZiyuHabilitada'] is bool ? map['integracionZiyuHabilitada'] as bool : true,
+      modogpsHabilitado: map['modogpsHabilitado'] is bool ? map['modogpsHabilitado'] as bool : true,
+      iaHabilitada: map['iaHabilitada'] is bool ? map['iaHabilitada'] as bool : true,
+      onboardingCompletado:
+          map['onboardingCompletado'] is bool ? map['onboardingCompletado'] as bool : true,
+      viaticoDiaHabilBase: (map['viaticoDiaHabilBase'] as num?)?.toDouble() ?? 0.0,
+      viaticoFestivoBase: (map['viaticoFestivoBase'] as num?)?.toDouble() ?? 0.0,
     );
   }
 
@@ -264,7 +378,10 @@ class CompanyConfigModel {
       'cierresMigrados': cierresMigrados,
       if (parametrosFiscales != null)
         'parametrosFiscales': parametrosFiscales!.toMap(),
-      'extras': extras,
+      'extras': {
+        ...extras,
+        'usaGpsSatelital': usaGpsSatelital,
+      },
       'emisorRazonSocial': emisorRazonSocial,
       'emisorRut': emisorRut,
       'emisorGiro': emisorGiro,
@@ -272,6 +389,13 @@ class CompanyConfigModel {
       'emisorTelefono': emisorTelefono,
       'emisorEmail': emisorEmail,
       'emisorLogoBase64': emisorLogoBase64,
+      'usaGpsSatelital': usaGpsSatelital,
+      'integracionZiyuHabilitada': integracionZiyuHabilitada,
+      'modogpsHabilitado': modogpsHabilitado,
+      'iaHabilitada': iaHabilitada,
+      'onboardingCompletado': onboardingCompletado,
+      'viaticoDiaHabilBase': viaticoDiaHabilBase,
+      'viaticoFestivoBase': viaticoFestivoBase,
     };
   }
 
@@ -308,6 +432,13 @@ class CompanyConfigModel {
     String? emisorTelefono,
     String? emisorEmail,
     String? emisorLogoBase64,
+    bool? usaGpsSatelital,
+    bool? integracionZiyuHabilitada,
+    bool? modogpsHabilitado,
+    bool? iaHabilitada,
+    bool? onboardingCompletado,
+    double? viaticoDiaHabilBase,
+    double? viaticoFestivoBase,
   }) {
     final nextCatalog = parametrosFiscales ?? this.parametrosFiscales;
     final nextConfigured = ley19764TramoConfigurado ??
@@ -315,6 +446,7 @@ class CompanyConfigModel {
             ? true
             : (this.ley19764TramoConfigurado ||
                 (nextCatalog?.selectedLey19764TramoId?.trim().isNotEmpty ?? false)));
+    final nextUsaGps = usaGpsSatelital ?? this.usaGpsSatelital;
     return CompanyConfigModel(
       idEmpresa: idEmpresa ?? this.idEmpresa,
       sueldoMinimo: sueldoMinimo ?? this.sueldoMinimo,
@@ -349,6 +481,13 @@ class CompanyConfigModel {
       emisorTelefono: emisorTelefono ?? this.emisorTelefono,
       emisorEmail: emisorEmail ?? this.emisorEmail,
       emisorLogoBase64: emisorLogoBase64 ?? this.emisorLogoBase64,
+      usaGpsSatelital: nextUsaGps,
+      integracionZiyuHabilitada: integracionZiyuHabilitada ?? this.integracionZiyuHabilitada,
+      modogpsHabilitado: modogpsHabilitado ?? this.modogpsHabilitado,
+      iaHabilitada: iaHabilitada ?? this.iaHabilitada,
+      onboardingCompletado: onboardingCompletado ?? this.onboardingCompletado,
+      viaticoDiaHabilBase: viaticoDiaHabilBase ?? this.viaticoDiaHabilBase,
+      viaticoFestivoBase: viaticoFestivoBase ?? this.viaticoFestivoBase,
     );
   }
 

@@ -13,8 +13,8 @@ import '../../../trips/domain/models/expense_model.dart';
 import '../../../trips/domain/models/vehicle_model.dart';
 import 'csv_importer_dialog.dart';
 import 'commission_rule_banner.dart';
+import 'tenant_excel_importer_dialog.dart';
 import '../../../../core/models/fiscal_parameters_model.dart';
-import '../../../../core/services/app_update_service.dart';
 import '../../../../core/utils/number_utils.dart';
 import '../../../../core/utils/rut_validator.dart';
 import 'package:bitacora/core/theme/app_theme.dart';
@@ -42,7 +42,6 @@ class _ConfigAdminViewState extends ConsumerState<ConfigAdminView> {
   final _remanenteCtrl = TextEditingController();
   final _periodoInicioRemanenteCtrl = TextEditingController();
   final _recuperacionIepdCtrl = TextEditingController();
-  bool _isActivatingOta = false;
 
   // Emisor
   final _razonSocialCtrl = TextEditingController();
@@ -55,8 +54,15 @@ class _ConfigAdminViewState extends ConsumerState<ConfigAdminView> {
   Uint8List? _logoPreviewBytes;
   bool _isUploadingLogo = false;
   
-  String _tipoViatico = 'POR_VIAJE';
+  String _tipoViatico = 'POR_JORNADA';
   bool _exigirArt25BisEstricto = false;
+  bool _usaGpsSatelital = false;
+  bool _integracionZiyuHabilitada = false;
+  bool _modogpsHabilitado = false;
+  bool _iaHabilitada = false;
+  bool _onboardingCompletado = false;
+  double _viaticoDiaHabilBase = 0.0;
+  double _viaticoFestivoBase = 0.0;
 
   @override
   void dispose() {
@@ -132,6 +138,13 @@ class _ConfigAdminViewState extends ConsumerState<ConfigAdminView> {
     _emailCtrl.text = config.emisorEmail;
     _tipoViatico = config.tipoViatico;
     _exigirArt25BisEstricto = config.extras['exigirArt25BisEstricto'] as bool? ?? false;
+    _usaGpsSatelital = config.usaGpsSatelital;
+    _integracionZiyuHabilitada = config.integracionZiyuHabilitada;
+    _modogpsHabilitado = config.modogpsHabilitado;
+    _iaHabilitada = config.iaHabilitada;
+    _onboardingCompletado = config.onboardingCompletado;
+    _viaticoDiaHabilBase = config.viaticoDiaHabilBase;
+    _viaticoFestivoBase = config.viaticoFestivoBase;
     _logoBase64 = config.emisorLogoBase64;
     _logoPreviewBytes = config.emisorLogoBase64.isNotEmpty
         ? base64Decode(config.emisorLogoBase64)
@@ -326,6 +339,13 @@ class _ConfigAdminViewState extends ConsumerState<ConfigAdminView> {
         emisorTelefono: _telefonoCtrl.text.trim(),
         emisorEmail: _emailCtrl.text.trim(),
         emisorLogoBase64: _logoBase64,
+        usaGpsSatelital: _usaGpsSatelital,
+        integracionZiyuHabilitada: _integracionZiyuHabilitada,
+        modogpsHabilitado: _modogpsHabilitado,
+        iaHabilitada: _iaHabilitada,
+        onboardingCompletado: _onboardingCompletado,
+        viaticoDiaHabilBase: _viaticoDiaHabilBase,
+        viaticoFestivoBase: _viaticoFestivoBase,
       );
 
       await ref.read(adminRepositoryProvider).updateCompanyConfig(newConfig);
@@ -690,9 +710,14 @@ class _ConfigAdminViewState extends ConsumerState<ConfigAdminView> {
       loading: () => Center(child: CircularProgressIndicator(color: context.palette.textPrimary)),
       error: (e, s) => Center(child: Text('Error: $e')),
       data: (config) {
-        if (config != null && _loadedConfigId != config.idEmpresa) {
+        final userProfile = ref.read(currentUserProfileProvider).value;
+        final effectiveConfig = config ??
+            ((userProfile != null && userProfile.idEmpresa.isNotEmpty)
+                ? CompanyConfigModel.initialDefaults(idEmpresa: userProfile.idEmpresa)
+                : null);
+        if (effectiveConfig != null && _loadedConfigId != effectiveConfig.idEmpresa) {
           WidgetsBinding.instance.addPostFrameCallback((_) {
-            if (mounted) setState(() => _loadConfig(config));
+            if (mounted) setState(() => _loadConfig(effectiveConfig));
           });
         }
         return SingleChildScrollView(
@@ -933,120 +958,146 @@ class _ConfigAdminViewState extends ConsumerState<ConfigAdminView> {
                 ],
               ),
               SizedBox(height: 24),
-              // --- SECCIÓN CONTROL DE ACTUALIZACIÓN EN LÍNEA (OTA) ---
+              // --- SECCIÓN CARGA INICIAL DE EMPRESA (EXCEL .XLSX POR TENANT — B09B) ---
               _buildSectionCard(
-                title: 'Control de Versiones y Actualización en Línea (OTA)',
-                icon: Icons.system_update_alt,
+                title: 'Carga Inicial de Empresa (Excel .xlsx)',
+                icon: Icons.table_view_rounded,
                 children: [
-                  Text(
-                    'Permite activar y forzar actualizaciones automáticas e inalámbricas en los celulares de todos los choferes.',
-                    style: TextStyle(color: context.palette.textSecondary, fontSize: 13),
-                  ),
-                  SizedBox(height: 16),
-                  Container(
-                    width: double.infinity,
-                    padding: EdgeInsets.all(16),
-                    decoration: BoxDecoration(
-                      color: context.palette.borderSubtle.withValues(alpha: 0.45),
-                      borderRadius: BorderRadius.circular(12),
-                      border: Border.all(color: context.palette.borderSubtle),
-                    ),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Row(
+                  Row(
+                    crossAxisAlignment: CrossAxisAlignment.center,
+                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                    children: [
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
-                            Icon(Icons.verified_outlined, color: context.palette.successText, size: 20),
-                            SizedBox(width: 8),
+                            Wrap(
+                              spacing: 8,
+                              runSpacing: 6,
+                              crossAxisAlignment: WrapCrossAlignment.center,
+                              children: [
+                                Text(
+                                  'Importa en un solo paso los datos de Empresa, Flota, Conductores, Clientes/Tarifario y Gastos Fijos.',
+                                  style: TextStyle(color: context.palette.textSecondary, fontSize: 13),
+                                ),
+                                Container(
+                                  padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                                  decoration: BoxDecoration(
+                                    color: _onboardingCompletado
+                                        ? context.palette.successSoft
+                                        : context.palette.accentSoft,
+                                    borderRadius: BorderRadius.circular(6),
+                                  ),
+                                  child: Text(
+                                    _onboardingCompletado
+                                        ? 'Onboarding completado'
+                                        : 'Pendiente de carga inicial',
+                                    style: TextStyle(
+                                      color: _onboardingCompletado
+                                          ? context.palette.successText
+                                          : context.palette.accentText,
+                                      fontSize: 11,
+                                      fontWeight: FontWeight.bold,
+                                    ),
+                                  ),
+                                ),
+                              ],
+                            ),
+                            const SizedBox(height: 6),
                             Text(
-                              'Nueva Versión Lista: v1.1.3 (Build 14)',
-                              style: TextStyle(color: context.palette.textPrimary, fontWeight: FontWeight.bold, fontSize: 15),
+                              'Compatible con HEIRLOG_TMS_Plantilla_Carga_Inicial_v1.xlsx (máx. 2 MB y 500 filas; re-subir actualiza sin duplicar).',
+                              style: TextStyle(color: context.palette.textMuted, fontSize: 11.5),
                             ),
                           ],
                         ),
-                        SizedBox(height: 8),
-                        Text(
-                          'Incluye: Matriz de tarifas por moda ponderada, resolución oficial de patentes en resumen y rediseño espacioso y legible de la Ficha del Conductor.',
-                          style: TextStyle(color: context.palette.textSecondary, fontSize: 12),
+                      ),
+                      const SizedBox(width: 16),
+                      ElevatedButton.icon(
+                        onPressed: () {
+                          showDialog(
+                            context: context,
+                            barrierDismissible: false,
+                            builder: (ctx) => const TenantExcelImporterDialog(),
+                          );
+                        },
+                        style: ElevatedButton.styleFrom(
+                          backgroundColor: context.palette.accent,
+                          foregroundColor: Colors.black,
+                          padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 14),
+                          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
                         ),
-                        SizedBox(height: 12),
-                        Container(
-                          padding: EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-                          decoration: BoxDecoration(
-                            color: Colors.black26,
-                            borderRadius: BorderRadius.circular(8),
-                            border: Border.all(color: context.palette.borderSubtle),
-                          ),
-                          child: Row(
-                            children: [
-                              Icon(Icons.link, color: Colors.amber, size: 16),
-                              SizedBox(width: 8),
-                              Expanded(
-                                child: Text(
-                                  'Canal Oficial: GitHub Releases (Direct CDN v1.1.3)',
-                                  style: TextStyle(color: context.palette.textSecondary, fontSize: 12, fontFamily: 'monospace'),
-                                  overflow: TextOverflow.ellipsis,
-                                ),
-                              ),
-                            ],
-                          ),
+                        icon: const Icon(Icons.upload_file_rounded, size: 18),
+                        label: const Text(
+                          'Importar Carga Inicial (Excel .xlsx)',
+                          style: TextStyle(fontWeight: FontWeight.w800),
                         ),
-                        const SizedBox(height: 16),
-                        if (_isActivatingOta) ...[
-                          const Row(
-                            children: [
-                              SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2, color: Colors.orange)),
-                              SizedBox(width: 12),
-                              Text('Notificando a la flota... Por favor espera.', style: TextStyle(color: Colors.orangeAccent, fontSize: 13, fontWeight: FontWeight.bold)),
-                            ],
-                          ),
-                        ] else ...[
-                          ElevatedButton.icon(
-                            style: ElevatedButton.styleFrom(
-                              backgroundColor: Colors.orange,
-                              foregroundColor: Colors.black,
-                              padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 14),
-                              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
-                            ),
-                            icon: const Icon(Icons.cloud_done_rounded),
-                            label: const Text(
-                              'ACTIVAR / FORZAR ACTUALIZACIÓN OTA v1.1.3 EN FLOTA',
-                              style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13),
-                            ),
-                            onPressed: () async {
-                              setState(() => _isActivatingOta = true);
-                              try {
-                                await AppUpdateService.publishAppVersion(
-                                  buildNumber: 14,
-                                  versionName: '1.1.3',
-                                  apkUrl: 'https://github.com/criszz92/bitacora-tms/releases/download/v1.1.3/bitacora-tms-v1.1.3.apk',
-                                  releaseNotes: 'Actualización obligatoria v1.1.3: Matriz inteligente de tarifas (moda ponderada), resolución de patentes en resumen y rediseño legible de Ficha de Conductor.',
-                                  mandatory: true,
-                                );
-
-                                if (context.mounted) {
-                                  ScaffoldMessenger.of(context).showSnackBar(
-                                    const SnackBar(
-                                      content: Text('✓ Actualización v1.1.3 (Build 14) activada en GitHub Releases para todos los conductores.'),
-                                      backgroundColor: Colors.green,
-                                      duration: Duration(seconds: 5),
-                                    ),
-                                  );
-                                }
-                              } catch (e) {
-                                if (context.mounted) {
-                                  ScaffoldMessenger.of(context).showSnackBar(
-                                    SnackBar(content: Text('Error al activar actualización: $e'), backgroundColor: Colors.red),
-                                  );
-                                }
-                              } finally {
-                                if (mounted) setState(() => _isActivatingOta = false);
-                              }
-                            },
-                          ),
-                        ],
-                      ],
+                      ),
+                    ],
+                  ),
+                ],
+              ),
+              SizedBox(height: 24),
+              // --- SECCIÓN MÓDULOS E INTEGRACIONES DEL TENANT (ARQ-017 / B09B) ---
+              _buildSectionCard(
+                title: 'Módulos e Integraciones del Tenant',
+                icon: Icons.tune_outlined,
+                children: [
+                  SwitchListTile(
+                    contentPadding: EdgeInsets.zero,
+                    title: Text(
+                      'Telemetría GPS Satelital activa (ModoGPS / Wialon)',
+                      style: TextStyle(
+                        color: context.palette.textPrimary,
+                        fontWeight: FontWeight.bold,
+                        fontSize: 13.5,
+                      ),
                     ),
+                    subtitle: Text(
+                      'Desactívalo mientras operas sin GPS satelital para usar la traza empaquetada de cabina.',
+                      style: TextStyle(color: context.palette.textSecondary, fontSize: 12),
+                    ),
+                    value: _usaGpsSatelital,
+                    activeThumbColor: context.palette.accent,
+                    onChanged: (val) => setState(() {
+                      _usaGpsSatelital = val;
+                      _modogpsHabilitado = val;
+                    }),
+                  ),
+                  SwitchListTile(
+                    contentPadding: EdgeInsets.zero,
+                    title: Text(
+                      'Integración de Conciliación Ziyu / Proformas',
+                      style: TextStyle(
+                        color: context.palette.textPrimary,
+                        fontWeight: FontWeight.bold,
+                        fontSize: 13.5,
+                      ),
+                    ),
+                    subtitle: Text(
+                      'Habilita el cruce automático con archivos de liquidación de mandantes compatibles con Ziyu.',
+                      style: TextStyle(color: context.palette.textSecondary, fontSize: 12),
+                    ),
+                    value: _integracionZiyuHabilitada,
+                    activeThumbColor: context.palette.accent,
+                    onChanged: (val) => setState(() => _integracionZiyuHabilitada = val),
+                  ),
+                  SwitchListTile(
+                    contentPadding: EdgeInsets.zero,
+                    title: Text(
+                      'Asistente Analítico IA Operativo',
+                      style: TextStyle(
+                        color: context.palette.textPrimary,
+                        fontWeight: FontWeight.bold,
+                        fontSize: 13.5,
+                      ),
+                    ),
+                    subtitle: Text(
+                      'Activa resúmenes operativos asistidos cuando exista credencial configurada.',
+                      style: TextStyle(color: context.palette.textSecondary, fontSize: 12),
+                    ),
+                    value: _iaHabilitada,
+                    activeThumbColor: context.palette.accent,
+                    onChanged: (val) => setState(() => _iaHabilitada = val),
                   ),
                 ],
               ),

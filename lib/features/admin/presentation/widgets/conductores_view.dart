@@ -59,9 +59,11 @@ class _ConductoresViewState extends ConsumerState<ConductoresView> {
                       child: choferesAsync.when(
                         loading: () => Center(child: CircularProgressIndicator(color: context.palette.textPrimary)),
                         error: (e, s) => Text('Error: $e'),
-                        data: (choferes) => _isListView 
-                          ? _buildListView(choferes) 
-                          : _buildGridView(choferes, isMobile),
+                        data: (choferes) => choferes.isEmpty
+                          ? _buildEmptyDriversState(configAsync.value, tractocamiones)
+                          : (_isListView
+                              ? _buildListView(choferes)
+                              : _buildGridView(choferes, isMobile)),
                       ),
                     ),
                   ],
@@ -102,9 +104,11 @@ class _ConductoresViewState extends ConsumerState<ConductoresView> {
           child: choferesAsync.when(
             loading: () => Center(child: CircularProgressIndicator(color: context.palette.textPrimary)),
             error: (e, s) => Text('Error: $e'),
-            data: (choferes) => _isListView 
-              ? _buildListView(choferes) 
-              : _buildGridView(choferes, true),
+            data: (choferes) => choferes.isEmpty
+              ? _buildEmptyDriversState(configAsync.value, tractocamiones)
+              : (_isListView
+                  ? _buildListView(choferes)
+                  : _buildGridView(choferes, true)),
           ),
         ),
       ],
@@ -344,6 +348,74 @@ class _ConductoresViewState extends ConsumerState<ConductoresView> {
           borderRadius: BorderRadius.circular(10),
         ),
         child: Icon(icon, color: active ? Colors.white : Colors.grey, size: 18),
+      ),
+    );
+  }
+
+  // ── ESTADO VACÍO (ARQ-018) ────────────────────────────────────────────────
+
+  Widget _buildEmptyDriversState(
+    CompanyConfigModel? config,
+    List<VehicleModel> tractocamiones,
+  ) {
+    return Center(
+      child: Container(
+        constraints: const BoxConstraints(maxWidth: 460),
+        padding: const EdgeInsets.all(28),
+        decoration: BoxDecoration(
+          color: context.palette.bgSurface,
+          borderRadius: BorderRadius.circular(16),
+          border: Border.all(color: context.palette.borderSubtle),
+        ),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(Icons.badge_outlined, size: 42, color: context.palette.accent),
+            const SizedBox(height: 14),
+            Text(
+              'Aún no tienes conductores registrados',
+              textAlign: TextAlign.center,
+              style: TextStyle(
+                color: context.palette.textPrimary,
+                fontSize: 16,
+                fontWeight: FontWeight.bold,
+              ),
+            ),
+            const SizedBox(height: 8),
+            Text(
+              'Puedes crear un conductor Solo Web en segundos para despachar desde oficina, o generar un código de invitación para la app móvil.',
+              textAlign: TextAlign.center,
+              style: TextStyle(
+                color: context.palette.textSecondary,
+                fontSize: 12.5,
+                height: 1.45,
+              ),
+            ),
+            const SizedBox(height: 18),
+            Wrap(
+              spacing: 10,
+              runSpacing: 10,
+              alignment: WrapAlignment.center,
+              children: [
+                ElevatedButton.icon(
+                  onPressed: () => _showCreatePassiveDriverDialog(config, tractocamiones),
+                  icon: const Icon(Icons.desktop_windows_outlined, size: 17),
+                  label: const Text('Crear Conductor (Solo Web)'),
+                  style: ElevatedButton.styleFrom(
+                    backgroundColor: context.palette.accent,
+                    foregroundColor: Colors.black,
+                    padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+                  ),
+                ),
+                OutlinedButton.icon(
+                  onPressed: _isGeneratingCode ? null : _generarCodigo,
+                  icon: const Icon(Icons.vpn_key_outlined, size: 17),
+                  label: const Text('Generar Invitación App'),
+                ),
+              ],
+            ),
+          ],
+        ),
       ),
     );
   }
@@ -1083,7 +1155,9 @@ class _ConductoresViewState extends ConsumerState<ConductoresView> {
     if (user == null || user.idEmpresa.isEmpty) return;
     setState(() => _isGeneratingCode = true);
     try {
-      final code = await ref.read(authRepositoryProvider).generateInvitationCode(user.idEmpresa);
+      final code = await ref
+          .read(authRepositoryProvider)
+          .generateInvitationCode(user.idEmpresa, creadoPor: user.uid);
       if (mounted) setState(() => _lastGeneratedCode = code);
     } catch (_) {
       if (mounted) {
