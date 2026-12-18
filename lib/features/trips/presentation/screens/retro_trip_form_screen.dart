@@ -88,6 +88,7 @@ class _RetroTripFormScreenState extends ConsumerState<RetroTripFormScreen> {
         child: child!,
       ),
     );
+    if (!mounted) return;
     if (picked != null) setState(() => _selectedDate = picked);
   }
 
@@ -530,13 +531,16 @@ class _RetroTripFormScreenState extends ConsumerState<RetroTripFormScreen> {
       },
       onSelected: (String selection) { controller.text = selection; },
       fieldViewBuilder: (ctx, innerCtrl, focusNode, onEditingComplete) {
-        innerCtrl.addListener(() {
-          if (controller.text != innerCtrl.text) controller.text = innerCtrl.text;
-        });
+        if (innerCtrl.text != controller.text && !focusNode.hasFocus) {
+          innerCtrl.text = controller.text;
+        }
         return TextFormField(
           controller: innerCtrl,
           focusNode: focusNode,
           textCapitalization: TextCapitalization.characters,
+          onChanged: (val) {
+            if (controller.text != val) controller.text = val;
+          },
           decoration: InputDecoration(
             labelText: label,
             filled: true,

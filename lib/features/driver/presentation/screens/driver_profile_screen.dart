@@ -28,14 +28,13 @@ class _DriverProfileScreenState extends ConsumerState<DriverProfileScreen> {
 
   Future<void> _loadLocalProfilePhoto() async {
     final prefs = await SharedPreferences.getInstance();
+    if (!mounted) return;
     final user = ref.read(currentUserProfileProvider).value;
     if (user != null) {
       final savedPath = prefs.getString('driver_photo_${user.uid}');
       if (mounted) {
         setState(() => _localPhotoPath = savedPath);
       }
-    } else {
-      
     }
   }
 
@@ -48,6 +47,7 @@ class _DriverProfileScreenState extends ConsumerState<DriverProfileScreen> {
       );
 
       if (result != null && result.files.single.path != null) {
+        if (!mounted) return;
         final path = result.files.single.path!;
         final user = ref.read(currentUserProfileProvider).value;
         if (user != null) {
@@ -102,7 +102,27 @@ class _DriverProfileScreenState extends ConsumerState<DriverProfileScreen> {
           onPressed: () => Navigator.of(context).pop(),
         ),
       ),
-      body: user == null
+      body: userAsync.hasError && user == null
+          ? Center(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  const Icon(Icons.cloud_off_rounded, color: AppColors.error, size: 42),
+                  const SizedBox(height: 12),
+                  const Text(
+                    'No se pudo cargar tu ficha de conductor.',
+                    style: TextStyle(color: AppColors.textPrimary, fontWeight: FontWeight.w600),
+                  ),
+                  const SizedBox(height: 12),
+                  ElevatedButton.icon(
+                    onPressed: () => ref.invalidate(currentUserProfileProvider),
+                    icon: const Icon(Icons.refresh),
+                    label: const Text('Reintentar'),
+                  ),
+                ],
+              ),
+            )
+          : user == null
           ? const Center(child: CircularProgressIndicator(color: AppColors.primary))
           : SingleChildScrollView(
               padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 16),

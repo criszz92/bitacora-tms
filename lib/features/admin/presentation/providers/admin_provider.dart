@@ -63,7 +63,11 @@ final cierresMensualesProvider = StreamProvider<Map<String, CierreMensualModel>>
       .distinct(CierreMensualService.areCierresMapsEqual);
 });
 
-final aiAnalyticServiceProvider = Provider((ref) => AIAnalyticService());
+final aiAnalyticServiceProvider = Provider<AIAnalyticService>((ref) {
+  final service = AIAnalyticService();
+  ref.onDispose(service.dispose);
+  return service;
+});
 
 // ─── ESTADO DE ANÁLISIS IA ──────────────────────────────────────────────────
 
@@ -97,17 +101,24 @@ class ChatMessage {
 }
 
 class OperationalChatNotifier extends Notifier<AsyncValue<List<ChatMessage>>> {
+  static const int maxMessages = 40;
+
   @override
   AsyncValue<List<ChatMessage>> build() => const AsyncValue.data([]);
+
+  List<ChatMessage> _trimMessages(List<ChatMessage> list) {
+    if (list.length <= maxMessages) return list;
+    return list.sublist(list.length - maxMessages);
+  }
 
   Future<void> sendMessage(String text, List<RouteProfitability> data) async {
     final currentMessages = state.value ?? [];
     final newUserMessage = ChatMessage(role: 'user', content: text, timestamp: DateTime.now());
     
-    state = AsyncValue.data([...currentMessages, newUserMessage]);
+    state = AsyncValue.data(_trimMessages([...currentMessages, newUserMessage]));
 
     try {
-      // Preparar historial para la API
+      // Preparar historial acotado para la API
       final history = currentMessages.map((m) => {'role': m.role, 'content': m.content}).toList();
       
       final response = await ref.read(aiAnalyticServiceProvider).askOperationalAssistant(
@@ -117,7 +128,7 @@ class OperationalChatNotifier extends Notifier<AsyncValue<List<ChatMessage>>> {
       );
 
       final aiMessage = ChatMessage(role: 'assistant', content: response, timestamp: DateTime.now());
-      state = AsyncValue.data([...state.value!, aiMessage]);
+      state = AsyncValue.data(_trimMessages([...(state.value ?? const []), aiMessage]));
     } catch (e, s) {
       state = AsyncValue.error(e, s);
     }

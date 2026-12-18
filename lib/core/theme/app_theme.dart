@@ -115,8 +115,8 @@ class AppSemanticPalette extends ThemeExtension<AppSemanticPalette> {
     accent: Color(0xFFB45309),
     accentText: Color(0xFFB45309),
     accentSoft: Color(0x1FB45309),
-    successText: Color(0xFF15803D),
-    successSoft: Color(0x1A15803D),
+    successText: Color(0xFF166534),
+    successSoft: Color(0x1A166534),
     dangerText: Color(0xFFB91C1C),
     dangerSoft: Color(0x1AB91C1C),
     infoText: Color(0xFF0369A1),
@@ -268,7 +268,9 @@ class AppTheme {
     );
   }
 
-  static ThemeData get darkTheme {
+  static final ThemeData darkTheme = _buildDarkTheme();
+
+  static ThemeData _buildDarkTheme() {
     return ThemeData(
       useMaterial3: true,
       brightness: Brightness.dark,
@@ -349,16 +351,18 @@ class AppTheme {
     );
   }
 
-  static ThemeData get lightTheme {
+  static final ThemeData lightTheme = _buildLightTheme();
+
+  static ThemeData _buildLightTheme() {
     return ThemeData(
       useMaterial3: true,
       brightness: Brightness.light,
       extensions: const [AppSemanticPalette.light],
       colorScheme: const ColorScheme.light(
         primary: AppLightColors.primary,
-        secondary: AppColors.primary,
+        secondary: AppColors.primaryDark,
         surface: AppLightColors.surface,
-        error: AppColors.error,
+        error: Color(0xFFB91C1C),
         onPrimary: Colors.white,
         onSecondary: Colors.white,
         onSurface: AppLightColors.textPrimary,
@@ -367,6 +371,61 @@ class AppTheme {
       canvasColor: AppLightColors.surface,
       cardColor: AppLightColors.surface,
       dividerColor: AppLightColors.surfaceBorder,
+      iconTheme: const IconThemeData(color: AppLightColors.textPrimary),
+      listTileTheme: const ListTileThemeData(
+        textColor: AppLightColors.textPrimary,
+        iconColor: AppLightColors.textSecondary,
+      ),
+      chipTheme: ChipThemeData(
+        backgroundColor: AppLightColors.surfaceElevated,
+        selectedColor: AppLightColors.primary.withValues(alpha: 0.16),
+        disabledColor: AppLightColors.surfaceElevated.withValues(alpha: 0.6),
+        labelStyle: const TextStyle(color: AppLightColors.textPrimary, fontSize: 12, fontWeight: FontWeight.w600),
+        secondaryLabelStyle: const TextStyle(color: AppLightColors.primary, fontSize: 12, fontWeight: FontWeight.w700),
+        side: const BorderSide(color: AppLightColors.surfaceBorder),
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+      ),
+      tabBarTheme: const TabBarThemeData(
+        labelColor: AppLightColors.textPrimary,
+        unselectedLabelColor: AppLightColors.textMuted,
+        indicatorColor: AppLightColors.primary,
+      ),
+      popupMenuTheme: PopupMenuThemeData(
+        color: AppLightColors.surface,
+        surfaceTintColor: Colors.transparent,
+        textStyle: const TextStyle(color: AppLightColors.textPrimary, fontSize: 13),
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(12),
+          side: const BorderSide(color: AppLightColors.surfaceBorder),
+        ),
+      ),
+      bottomSheetTheme: const BottomSheetThemeData(
+        backgroundColor: AppLightColors.surface,
+        surfaceTintColor: Colors.transparent,
+      ),
+      textButtonTheme: TextButtonThemeData(
+        style: TextButton.styleFrom(
+          foregroundColor: AppLightColors.primary,
+        ),
+      ),
+      outlinedButtonTheme: OutlinedButtonThemeData(
+        style: OutlinedButton.styleFrom(
+          foregroundColor: AppLightColors.textPrimary,
+          side: const BorderSide(color: AppLightColors.surfaceBorder),
+        ),
+      ),
+      dataTableTheme: const DataTableThemeData(
+        headingRowColor: WidgetStatePropertyAll(AppLightColors.surfaceElevated),
+        headingTextStyle: TextStyle(
+          color: AppLightColors.textPrimary,
+          fontWeight: FontWeight.w700,
+          fontSize: 12,
+        ),
+        dataTextStyle: TextStyle(
+          color: AppLightColors.textPrimary,
+          fontSize: 13,
+        ),
+      ),
       dialogTheme: const DialogThemeData(
         backgroundColor: AppLightColors.surface,
         surfaceTintColor: Colors.transparent,

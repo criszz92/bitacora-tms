@@ -248,10 +248,12 @@ class _AdminDashboardScreenState extends ConsumerState<AdminDashboardScreen> {
                               );
                             }
                           } catch (e) {
-                            setDialogState(() {
-                              isSubmitting = false;
-                              errorMsg = 'Error al migrar: $e';
-                            });
+                            if (ctx.mounted) {
+                              setDialogState(() {
+                                isSubmitting = false;
+                                errorMsg = 'Error al migrar: $e';
+                              });
+                            }
                           }
                         },
                   child: isSubmitting

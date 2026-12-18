@@ -4,6 +4,7 @@ import 'package:flutter/foundation.dart';
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:firebase_core/firebase_core.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import '../utils/app_logger.dart';
 import '../../firebase_options.dart';
 
@@ -55,67 +56,77 @@ class PushNotificationService {
 
   static bool _initialized = false;
 
+  /// Clave de deduplicación local del token FCM en `SharedPreferences` (`PRF-006`).
+  static String syncedTokenPrefsKey(String uid) => 'last_synced_fcm_token_$uid';
+
   static Future<void> initialize() async {
     if (_initialized) return;
     _initialized = true;
 
-    // 1. Configurar notificaciones locales
-    const AndroidInitializationSettings initializationSettingsAndroid =
-        AndroidInitializationSettings('@mipmap/ic_launcher');
-    const InitializationSettings initializationSettings =
-        InitializationSettings(android: initializationSettingsAndroid);
-    await _localNotificationsPlugin.initialize(settings: initializationSettings);
+    try {
+      // 1. Configurar notificaciones locales
+      const AndroidInitializationSettings initializationSettingsAndroid =
+          AndroidInitializationSettings('@mipmap/ic_launcher');
+      const InitializationSettings initializationSettings =
+          InitializationSettings(android: initializationSettingsAndroid);
+      await _localNotificationsPlugin.initialize(settings: initializationSettings);
 
-    // 2. Crear NotificationChannel v4 de alta prioridad en Android con tono binaural
-    final androidImplementation = _localNotificationsPlugin
-        .resolvePlatformSpecificImplementation<AndroidFlutterLocalNotificationsPlugin>();
-    if (androidImplementation != null) {
-      await androidImplementation.createNotificationChannel(
-        const AndroidNotificationChannel(
-          'bitacora_binaural_v4',
-          'Alertas Inteligentes de Ruta (Binaural 528Hz)',
-          description:
-              'Canal prioritario para advertencias de romanas, peajes y restricciones con tono binaural 528Hz',
-          importance: Importance.max,
-          playSound: true,
-          sound: RawResourceAndroidNotificationSound('bitacora_alert'),
-          enableVibration: true,
-        ),
-      );
+      // 2. Crear NotificationChannel v4 de alta prioridad en Android con tono binaural
+      final androidImplementation = _localNotificationsPlugin
+          .resolvePlatformSpecificImplementation<AndroidFlutterLocalNotificationsPlugin>();
+      if (androidImplementation != null) {
+        await androidImplementation.createNotificationChannel(
+          const AndroidNotificationChannel(
+            'bitacora_binaural_v4',
+            'Alertas Inteligentes de Ruta (Binaural 528Hz)',
+            description:
+                'Canal prioritario para advertencias de romanas, peajes y restricciones con tono binaural 528Hz',
+            importance: Importance.max,
+            playSound: true,
+            sound: RawResourceAndroidNotificationSound('bitacora_alert'),
+            enableVibration: true,
+          ),
+        );
 
-      // Canal legacy v3 para compatibilidad con triggers en la nube ya desplegados
-      await androidImplementation.createNotificationChannel(
-        const AndroidNotificationChannel(
-          'bitacora_binaural_v3',
-          'Alertas Operacionales Bitácora TMS',
-          description: 'Canal compatible para notificaciones push en segundo plano',
-          importance: Importance.max,
-          playSound: true,
-          sound: RawResourceAndroidNotificationSound('bitacora_alert'),
-          enableVibration: true,
-        ),
-      );
+        // Canal legacy v3 para compatibilidad con triggers en la nube ya desplegados
+        await androidImplementation.createNotificationChannel(
+          const AndroidNotificationChannel(
+            'bitacora_binaural_v3',
+            'Alertas Operacionales Bitácora TMS',
+            description: 'Canal compatible para notificaciones push en segundo plano',
+            importance: Importance.max,
+            playSound: true,
+            sound: RawResourceAndroidNotificationSound('bitacora_alert'),
+            enableVibration: true,
+          ),
+        );
 
-      // Solicitar permisos de notificación explícitos para Android 13+ (API 33+)
-      await androidImplementation.requestNotificationsPermission();
+        // Solicitar permisos de notificación explícitos para Android 13+ (API 33+)
+        await androidImplementation.requestNotificationsPermission();
+      }
+    } catch (e) {
+      AppLogger.e('FCM: error inicializando notificaciones locales', e);
     }
 
-    // 3. Solicitar permisos en Firebase Messaging
-    NotificationSettings settings = await _messaging.requestPermission(
-      alert: true,
-      badge: true,
-      sound: true,
-      provisional: false,
-    );
+    try {
+      // 3. Solicitar permisos en Firebase Messaging
+      final settings = await _messaging.requestPermission(
+        alert: true,
+        badge: true,
+        sound: true,
+        provisional: false,
+      );
+      AppLogger.d('FCM AuthorizationStatus: ${settings.authorizationStatus}');
 
-    AppLogger.d('FCM AuthorizationStatus: ${settings.authorizationStatus}');
-
-    // 4. Mostrar notificaciones como HUD/banner incluso si la app está en primer plano
-    await _messaging.setForegroundNotificationPresentationOptions(
-      alert: true,
-      badge: true,
-      sound: true,
-    );
+      // 4. Mostrar notificaciones como HUD/banner incluso si la app está en primer plano
+      await _messaging.setForegroundNotificationPresentationOptions(
+        alert: true,
+        badge: true,
+        sound: true,
+      );
+    } catch (e) {
+      AppLogger.e('FCM: error configurando permisos o presentación foreground', e);
+    }
 
     // 5. Escuchar mensajes en FOREGROUND (Primer plano)
     FirebaseMessaging.onMessage.listen((RemoteMessage message) {
@@ -126,18 +137,17 @@ class PushNotificationService {
     // 6. Escuchar cuando se refresca el token FCM
     _messaging.onTokenRefresh.listen((token) {
       AppLogger.d('FCM: token refrescado');
-      _saveTokenToFirestore(token);
+      saveTokenToFirestore(token);
     });
 
-    // 7. Sincronización continua de token con FirebaseAuth:
-    // En cuanto el chofer se loguea o restaura su sesión, se persiste el token en su doc de Firestore
+    // 7. Sincronización continua de token con FirebaseAuth (deduplicada localmente en SharedPreferences)
     FirebaseAuth.instance.authStateChanges().listen((user) async {
       if (user != null) {
         try {
-          AppLogger.d('FCM: usuario autenticado, sincronizando token');
+          AppLogger.d('FCM: usuario autenticado, verificando sincronización de token');
           final token = await _messaging.getToken();
           if (token != null) {
-            await _saveTokenToFirestore(token, uid: user.uid);
+            await saveTokenToFirestore(token, uid: user.uid);
           }
         } catch (e) {
           AppLogger.e('FCM: error al obtener token', e);
@@ -152,7 +162,7 @@ class PushNotificationService {
       final token = await _messaging.getToken();
       final user = FirebaseAuth.instance.currentUser;
       if (token != null && user != null) {
-        await _saveTokenToFirestore(token, uid: user.uid);
+        await saveTokenToFirestore(token, uid: user.uid);
       }
     } catch (e) {
       AppLogger.e('FCM: error en syncToken', e);
@@ -237,48 +247,96 @@ class PushNotificationService {
     }
   }
 
-  static Future<void> _saveTokenToFirestore(String token, {String? uid}) async {
-    final targetUid = uid ?? FirebaseAuth.instance.currentUser?.uid;
-    if (targetUid == null || targetUid.isEmpty) {
-      AppLogger.d('FCM: no hay usuario autenticado para asociar el token todavía.');
-      return;
+  /// Persiste el token FCM en `usuarios/{uid}` únicamente si difiere del último token
+  /// sincronizado localmente en `SharedPreferences` (`last_synced_fcm_token_$uid`, `PRF-006`).
+  /// Si coincide, omite completamente la lectura y escritura en Firestore y retorna `false`.
+  static Future<bool> saveTokenToFirestore(
+    String token, {
+    String? uid,
+    FirebaseFirestore? firestore,
+    SharedPreferences? prefs,
+    bool? isWebOverride,
+  }) async {
+    final cleanToken = token.trim();
+    final targetUid = (uid ?? FirebaseAuth.instance.currentUser?.uid ?? '').trim();
+    if (cleanToken.isEmpty || targetUid.isEmpty) {
+      AppLogger.d('FCM: no hay usuario autenticado o token válido para asociar todavía.');
+      return false;
     }
+
+    final prefsKey = syncedTokenPrefsKey(targetUid);
+    SharedPreferences? storage = prefs;
     try {
-      final docRef = FirebaseFirestore.instance.collection('usuarios').doc(targetUid);
+      storage ??= await SharedPreferences.getInstance();
+      final lastSynced = storage.getString(prefsKey);
+      if (lastSynced == cleanToken) {
+        AppLogger.d('FCM: token sin cambios en caché local, omitiendo acceso a Firestore.');
+        return false;
+      }
+    } catch (e) {
+      AppLogger.e('FCM: error leyendo caché local de token', e);
+    }
+
+    try {
+      final db = firestore ?? FirebaseFirestore.instance;
+      final docRef = db.collection('usuarios').doc(targetUid);
       final docSnap = await docRef.get();
       final idEmpresa = (docSnap.data()?['idEmpresa'] as String? ?? '').trim();
       // SEC-017: jamás crear documentos `usuarios/{uid}` prematuramente antes de /register-profile
       if (!docSnap.exists || idEmpresa.isEmpty) {
         AppLogger.d('FCM: omitiendo guardado de token (perfil incompleto o sin empresa).');
-        return;
+        return false;
       }
 
-      final payload = kIsWeb
+      final useWebPayload = isWebOverride ?? kIsWeb;
+      final payload = useWebPayload
           ? <String, dynamic>{
-              'fcmTokenWeb': token,
+              'fcmTokenWeb': cleanToken,
               'fcmWebUpdatedAt': FieldValue.serverTimestamp(),
             }
           : <String, dynamic>{
-              'fcmToken': token,
+              'fcmToken': cleanToken,
               'fcmUpdatedAt': FieldValue.serverTimestamp(),
               'platform': defaultTargetPlatform.name,
             };
       await docRef.update(payload);
-      AppLogger.d('FCM: token (${kIsWeb ? "Web" : "Móvil"}) actualizado en Firestore.');
+      try {
+        await storage?.setString(prefsKey, cleanToken);
+      } catch (e) {
+        AppLogger.e('FCM: error guardando caché local de token', e);
+      }
+      AppLogger.d('FCM: token (${useWebPayload ? "Web" : "Móvil"}) actualizado en Firestore.');
+      return true;
     } catch (e) {
       AppLogger.e('FCM: error al actualizar token en Firestore', e);
+      return false;
     }
   }
 
-  /// Limpia el token FCM en Firestore del usuario actual antes de cerrar sesión (`SEC-015`).
-  static Future<void> clearTokenFromFirestore({String? uid}) async {
-    final targetUid = uid ?? FirebaseAuth.instance.currentUser?.uid;
-    if (targetUid == null || targetUid.isEmpty) return;
+  /// Limpia el token FCM en caché local y en Firestore antes de cerrar sesión (`SEC-015`, `PRF-006`).
+  static Future<void> clearTokenFromFirestore({
+    String? uid,
+    FirebaseFirestore? firestore,
+    SharedPreferences? prefs,
+    bool? isWebOverride,
+  }) async {
+    final targetUid = (uid ?? FirebaseAuth.instance.currentUser?.uid ?? '').trim();
+    if (targetUid.isEmpty) return;
+
     try {
-      final docRef = FirebaseFirestore.instance.collection('usuarios').doc(targetUid);
+      final storage = prefs ?? await SharedPreferences.getInstance();
+      await storage.remove(syncedTokenPrefsKey(targetUid));
+    } catch (e) {
+      AppLogger.e('FCM: error limpiando caché local de token', e);
+    }
+
+    try {
+      final db = firestore ?? FirebaseFirestore.instance;
+      final docRef = db.collection('usuarios').doc(targetUid);
       final docSnap = await docRef.get();
       if (!docSnap.exists) return;
-      final payload = kIsWeb
+      final useWebPayload = isWebOverride ?? kIsWeb;
+      final payload = useWebPayload
           ? <String, dynamic>{
               'fcmTokenWeb': FieldValue.delete(),
               'fcmWebUpdatedAt': FieldValue.serverTimestamp(),

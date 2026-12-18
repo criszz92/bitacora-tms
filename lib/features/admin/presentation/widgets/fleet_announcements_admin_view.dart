@@ -45,17 +45,16 @@ class _FleetAnnouncementsAdminViewState extends ConsumerState<FleetAnnouncements
         isUrgent: _isUrgent,
       );
 
+      if (!mounted) return;
       _announcementController.clear();
       setState(() => _isUrgent = false);
 
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(
-            content: Text('✓ Comunicado masivo emitido exitosamente a toda la flota.'),
-            backgroundColor: Colors.green,
-          ),
-        );
-      }
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('✓ Comunicado masivo emitido exitosamente a toda la flota.'),
+          backgroundColor: Colors.green,
+        ),
+      );
     } catch (e) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(

@@ -920,15 +920,18 @@ class _TripFormScreenState extends ConsumerState<TripFormScreen> {
         controller.text = selection;
       },
       fieldViewBuilder: (ctx, innerCtrl, focusNode, onEditingComplete) {
-        innerCtrl.addListener(() {
-          if (controller.text != innerCtrl.text) {
-            controller.value = innerCtrl.value;
-          }
-        });
+        if (innerCtrl.text != controller.text && !focusNode.hasFocus) {
+          innerCtrl.value = controller.value;
+        }
         return TextFormField(
           controller: innerCtrl,
           focusNode: focusNode,
           textCapitalization: TextCapitalization.characters,
+          onChanged: (val) {
+            if (controller.text != val) {
+              controller.value = innerCtrl.value;
+            }
+          },
           decoration: InputDecoration(
             labelText: label,
             filled: true,

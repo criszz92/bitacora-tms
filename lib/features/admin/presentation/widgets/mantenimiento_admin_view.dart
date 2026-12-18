@@ -33,9 +33,9 @@ class MantenimientoAdminView extends ConsumerWidget {
                   isScrollable: true,
                   tabAlignment: TabAlignment.start,
                   dividerColor: Colors.transparent,
-                  indicatorColor: Colors.white,
-                  labelColor: Colors.white,
-                  unselectedLabelColor: Colors.grey,
+                  indicatorColor: context.palette.accent,
+                  labelColor: context.palette.textPrimary,
+                  unselectedLabelColor: context.palette.textMuted,
                   tabs: [
                     Tab(
                       child: Row(

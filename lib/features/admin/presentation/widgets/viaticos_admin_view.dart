@@ -455,7 +455,10 @@ class ViaticosAdminView extends ConsumerWidget {
             ),
           if (v.isPendiente)
             ElevatedButton(
-              style: ElevatedButton.styleFrom(backgroundColor: const Color(0xFFFFFFFF), foregroundColor: Colors.black),
+              style: ElevatedButton.styleFrom(
+                backgroundColor: AppTheme.isDark(ctx) ? const Color(0xFFFFFFFF) : ctx.palette.accent,
+                foregroundColor: AppTheme.isDark(ctx) ? Colors.black : Colors.white,
+              ),
               onPressed: () {
                 Navigator.pop(ctx);
                 _marcarPagado(context, ref, v);
@@ -516,7 +519,10 @@ class ViaticosAdminView extends ConsumerWidget {
           TextButton(onPressed: () => Navigator.pop(ctx, false),
               child: const Text('Cancelar', style: TextStyle(color: Colors.grey))),
           ElevatedButton(
-            style: ElevatedButton.styleFrom(backgroundColor: const Color(0xFFFFFFFF), foregroundColor: Colors.black),
+            style: ElevatedButton.styleFrom(
+              backgroundColor: AppTheme.isDark(ctx) ? const Color(0xFFFFFFFF) : ctx.palette.accent,
+              foregroundColor: AppTheme.isDark(ctx) ? Colors.black : Colors.white,
+            ),
             onPressed: () => Navigator.pop(ctx, true),
             child: const Text('Confirmar Pago'),
           ),
@@ -656,34 +662,34 @@ class ViaticosAdminView extends ConsumerWidget {
     showDialog(
       context: context,
       builder: (ctx) => AlertDialog(
-        backgroundColor: context.palette.bgSurfaceElevated,
-        title: Text('Editar Kilometraje / Guía', style: TextStyle(color: context.palette.textPrimary, fontWeight: FontWeight.bold)),
+        backgroundColor: ctx.palette.bgSurfaceElevated,
+        title: Text('Editar Kilometraje / Guía', style: TextStyle(color: ctx.palette.textPrimary, fontWeight: FontWeight.bold)),
         content: Form(
           key: formKey,
           child: Column(
             mainAxisSize: MainAxisSize.min,
             children: [
-              Text('${t.origin} → ${t.destination}', style: TextStyle(color: Colors.grey, fontSize: 13)),
-              SizedBox(height: 16),
+              Text('${t.origin} → ${t.destination}', style: TextStyle(color: ctx.palette.textSecondary, fontSize: 13)),
+              const SizedBox(height: 16),
               TextFormField(
                 controller: guideCtrl,
-                style: TextStyle(color: context.palette.textPrimary),
+                style: TextStyle(color: ctx.palette.textPrimary),
                 decoration: InputDecoration(
                   labelText: 'Nº Guía',
                   filled: true,
-                  fillColor: Colors.black26,
+                  fillColor: ctx.palette.bgSurface,
                 ),
               ),
-              SizedBox(height: 16),
+              const SizedBox(height: 16),
               TextFormField(
                 controller: kmCtrl,
                 keyboardType: const TextInputType.numberWithOptions(decimal: true),
-                style: TextStyle(color: context.palette.textPrimary),
-                decoration: const InputDecoration(
+                style: TextStyle(color: ctx.palette.textPrimary),
+                decoration: InputDecoration(
                   labelText: 'Kilómetros aprox.',
                   suffixText: 'KM',
                   filled: true,
-                  fillColor: Colors.black26,
+                  fillColor: ctx.palette.bgSurface,
                 ),
                 validator: (v) {
                   if (v == null || NumberUtils.parseClDecimal(v) == null) {
@@ -698,10 +704,13 @@ class ViaticosAdminView extends ConsumerWidget {
         actions: [
           TextButton(
             onPressed: () => Navigator.pop(ctx),
-            child: const Text('Cancelar', style: TextStyle(color: Colors.grey)),
+            child: Text('Cancelar', style: TextStyle(color: ctx.palette.textSecondary)),
           ),
           ElevatedButton(
-            style: ElevatedButton.styleFrom(backgroundColor: Colors.white, foregroundColor: Colors.black),
+            style: ElevatedButton.styleFrom(
+              backgroundColor: AppTheme.isDark(ctx) ? Colors.white : ctx.palette.accent,
+              foregroundColor: AppTheme.isDark(ctx) ? Colors.black : Colors.white,
+            ),
             onPressed: () async {
               if (!formKey.currentState!.validate()) return;
               final km = NumberUtils.parseClDecimal(kmCtrl.text) ?? 0.0;
@@ -725,7 +734,10 @@ class ViaticosAdminView extends ConsumerWidget {
           ),
         ],
       ),
-    );
+    ).whenComplete(() {
+      kmCtrl.dispose();
+      guideCtrl.dispose();
+    });
   }
 
   String _fmtDate(DateTime dt) =>

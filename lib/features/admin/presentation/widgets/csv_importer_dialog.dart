@@ -461,7 +461,7 @@ class _CsvImporterDialogState extends ConsumerState<CsvImporterDialog> with Sing
         withData: true,
       );
 
-      if (res == null || res.files.isEmpty || res.files.first.bytes == null) return;
+      if (!mounted || res == null || res.files.isEmpty || res.files.first.bytes == null) return;
 
       final file = res.files.first;
       final bytes = file.bytes!;
@@ -501,6 +501,7 @@ class _CsvImporterDialogState extends ConsumerState<CsvImporterDialog> with Sing
       // Obtener peajes existentes en Firestore para evitar duplicados
       final repo = ref.read(infraestructuraRepositoryProvider);
       final existingPuntos = await repo.getPuntos(soloActivos: false);
+      if (!mounted) return;
       final existingKeys = <String>{};
 
       for (final ep in existingPuntos) {
@@ -627,6 +628,7 @@ class _CsvImporterDialogState extends ConsumerState<CsvImporterDialog> with Sing
         _peajesDuplicatesCount = duplicates;
       });
     } catch (e) {
+      if (!mounted) return;
       setState(() => _peajesError = 'Error leyendo el archivo: $e');
     }
   }
@@ -674,6 +676,7 @@ class _CsvImporterDialogState extends ConsumerState<CsvImporterDialog> with Sing
         Navigator.of(context).pop();
       }
     } catch (e) {
+      if (!mounted) return;
       setState(() {
         _peajesError = 'Error al guardar peajes: $e';
         _isProcessingPeajes = false;
@@ -697,7 +700,7 @@ class _CsvImporterDialogState extends ConsumerState<CsvImporterDialog> with Sing
         withData: true,
       );
 
-      if (res == null || res.files.isEmpty || res.files.first.bytes == null) return;
+      if (!mounted || res == null || res.files.isEmpty || res.files.first.bytes == null) return;
 
       final file = res.files.first;
       final bytes = file.bytes!;
@@ -732,6 +735,7 @@ class _CsvImporterDialogState extends ConsumerState<CsvImporterDialog> with Sing
       // Obtener geocercas existentes para no duplicar
       final modoGps = ref.read(modoGpsServiceProvider);
       final existingGeofences = await modoGps.fetchGeofences();
+      if (!mounted) return;
       final existingSet = existingGeofences.map((g) => g.name.trim().toUpperCase()).toSet();
 
       final parsed = <Map<String, dynamic>>[];
@@ -769,6 +773,7 @@ class _CsvImporterDialogState extends ConsumerState<CsvImporterDialog> with Sing
         _clientesDuplicatesCount = duplicates;
       });
     } catch (e) {
+      if (!mounted) return;
       setState(() => _clientesError = 'Error leyendo archivo: $e');
     }
   }
@@ -810,6 +815,7 @@ class _CsvImporterDialogState extends ConsumerState<CsvImporterDialog> with Sing
         Navigator.of(context).pop();
       }
     } catch (e) {
+      if (!mounted) return;
       setState(() {
         _clientesError = 'Error al guardar clientes: $e';
         _isProcessingClientes = false;

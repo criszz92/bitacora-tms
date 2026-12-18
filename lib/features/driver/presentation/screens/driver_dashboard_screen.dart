@@ -30,7 +30,6 @@ import '../../../../core/widgets/app_update_dialog.dart';
 import '../../../../core/services/push_notification_service.dart';
 import '../../../../core/services/location_service.dart';
 import '../../../trips/domain/services/fuzzy_search_service.dart';
-import 'dart:ui';
 import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:package_info_plus/package_info_plus.dart';
 import 'package:url_launcher/url_launcher.dart';
@@ -1177,19 +1176,17 @@ class _DriverDashboardScreenState extends ConsumerState<DriverDashboardScreen> {
       backgroundColor: Colors.transparent,
       elevation: 0,
       child: ClipRRect(
-        child: BackdropFilter(
-          filter: ImageFilter.blur(sigmaX: 18, sigmaY: 18),
-          child: Container(
-            decoration: BoxDecoration(
-              color: const Color(0xFF11141B).withValues(alpha: 0.88),
-              border: Border(
-                right: BorderSide(
-                  color: Colors.white.withValues(alpha: 0.08),
-                  width: 1,
-                ),
+        child: Container(
+          decoration: BoxDecoration(
+            color: const Color(0xFF11141B).withValues(alpha: 0.96),
+            border: Border(
+              right: BorderSide(
+                color: Colors.white.withValues(alpha: 0.08),
+                width: 1,
               ),
             ),
-            child: SafeArea(
+          ),
+          child: SafeArea(
               child: ListView(
                 padding: EdgeInsets.zero,
                 children: [
@@ -1541,8 +1538,7 @@ class _DriverDashboardScreenState extends ConsumerState<DriverDashboardScreen> {
             ),
           ),
         ),
-      ),
-    );
+      );
   }
 
   // ================= DASHBOARD REAL MÓVIL =================
@@ -2245,7 +2241,7 @@ class _DriverDashboardScreenState extends ConsumerState<DriverDashboardScreen> {
           ],
         ),
       ),
-    );
+    ).whenComplete(descCtrl.dispose);
   }
 
   // ================= AUXILIARES =================
@@ -3588,74 +3584,78 @@ class _DriverDashboardScreenState extends ConsumerState<DriverDashboardScreen> {
     TripModel trip,
   ) async {
     final stopCtrl = TextEditingController();
-    await showDialog(
-      context: context,
-      builder: (ctx) {
-        bool isSaving = false;
-        return StatefulBuilder(
-          builder: (dialogCtx, setDialogState) {
-            return AlertDialog(
-              backgroundColor: const Color(0xFF1E222B),
-              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
-              title: const Row(
-                children: [
-                  Icon(Icons.alt_route, color: Colors.blueAccent),
-                  SizedBox(width: 8),
-                  Expanded(
-                    child: Text(
-                      'Agregar Parada Intermedia',
-                      style: TextStyle(color: Colors.white, fontSize: 16, fontWeight: FontWeight.bold),
-                    ),
-                  ),
-                ],
-              ),
-              content: SingleChildScrollView(
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  crossAxisAlignment: CrossAxisAlignment.start,
+    try {
+      await showDialog(
+        context: context,
+        builder: (ctx) {
+          bool isSaving = false;
+          return StatefulBuilder(
+            builder: (dialogCtx, setDialogState) {
+              return AlertDialog(
+                backgroundColor: const Color(0xFF1E222B),
+                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+                title: const Row(
                   children: [
-                    const Text(
-                      'Ingresa el punto o faena que visitarás antes de llegar al destino final. La misión satelital actualizará los tramos.',
-                      style: TextStyle(color: Colors.white70, fontSize: 12),
+                    Icon(Icons.alt_route, color: Colors.blueAccent),
+                    SizedBox(width: 8),
+                    Expanded(
+                      child: Text(
+                        'Agregar Parada Intermedia',
+                        style: TextStyle(color: Colors.white, fontSize: 16, fontWeight: FontWeight.bold),
+                      ),
                     ),
-                    const SizedBox(height: 14),
-                    Autocomplete<String>(
-                      initialValue: stopCtrl.value,
-                      optionsBuilder: (TextEditingValue textValue) {
-                        final query = textValue.text.trim();
-                        if (query.isEmpty) return const [];
-                        return ref.read(fuzzySearchProvider).search(query);
-                      },
-                      onSelected: (String selection) {
-                        stopCtrl.text = selection;
-                      },
-                      fieldViewBuilder: (fCtx, innerCtrl, focusNode, onEditingComplete) {
-                        innerCtrl.addListener(() {
-                          if (stopCtrl.text != innerCtrl.text) {
-                            stopCtrl.value = innerCtrl.value;
+                  ],
+                ),
+                content: SingleChildScrollView(
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      const Text(
+                        'Ingresa el punto o faena que visitarás antes de llegar al destino final. La misión satelital actualizará los tramos.',
+                        style: TextStyle(color: Colors.white70, fontSize: 12),
+                      ),
+                      const SizedBox(height: 14),
+                      Autocomplete<String>(
+                        initialValue: stopCtrl.value,
+                        optionsBuilder: (TextEditingValue textValue) {
+                          final query = textValue.text.trim();
+                          if (query.isEmpty) return const [];
+                          return ref.read(fuzzySearchProvider).search(query);
+                        },
+                        onSelected: (String selection) {
+                          stopCtrl.text = selection;
+                        },
+                        fieldViewBuilder: (fCtx, innerCtrl, focusNode, onEditingComplete) {
+                          if (innerCtrl.text != stopCtrl.text && !focusNode.hasFocus) {
+                            innerCtrl.value = stopCtrl.value;
                           }
-                        });
-                        return TextField(
-                          controller: innerCtrl,
-                          focusNode: focusNode,
-                          textCapitalization: TextCapitalization.characters,
-                          style: const TextStyle(color: Colors.white),
-                          decoration: InputDecoration(
-                            labelText: 'Punto / Planta / Romana',
-                            labelStyle: const TextStyle(color: Colors.white60),
-                            hintText: 'Ej: FORSAC, ORIZON, BASE...',
-                            hintStyle: const TextStyle(color: Colors.white24),
-                            filled: true,
-                            fillColor: const Color(0xFF13161C),
-                            border: OutlineInputBorder(
-                              borderRadius: BorderRadius.circular(10),
-                              borderSide: BorderSide.none,
+                          return TextField(
+                            controller: innerCtrl,
+                            focusNode: focusNode,
+                            textCapitalization: TextCapitalization.characters,
+                            style: const TextStyle(color: Colors.white),
+                            onChanged: (val) {
+                              if (stopCtrl.text != val) {
+                                stopCtrl.value = innerCtrl.value;
+                              }
+                            },
+                            decoration: InputDecoration(
+                              labelText: 'Punto / Planta / Romana',
+                              labelStyle: const TextStyle(color: Colors.white60),
+                              hintText: 'Ej: FORSAC, ORIZON, BASE...',
+                              hintStyle: const TextStyle(color: Colors.white24),
+                              filled: true,
+                              fillColor: const Color(0xFF13161C),
+                              border: OutlineInputBorder(
+                                borderRadius: BorderRadius.circular(10),
+                                borderSide: BorderSide.none,
+                              ),
+                              prefixIcon: const Icon(Icons.add_location, color: Colors.blueAccent),
                             ),
-                            prefixIcon: const Icon(Icons.add_location, color: Colors.blueAccent),
-                          ),
-                        );
-                      },
-                    ),
+                          );
+                        },
+                      ),
                     if (trip.paradasIntermedias != null && trip.paradasIntermedias!.isNotEmpty) ...[
                       const SizedBox(height: 12),
                       const Text(
@@ -3723,7 +3723,7 @@ class _DriverDashboardScreenState extends ConsumerState<DriverDashboardScreen> {
                               );
                             }
                           } catch (e) {
-                            setDialogState(() => isSaving = false);
+                            if (dialogCtx.mounted) setDialogState(() => isSaving = false);
                             if (context.mounted) {
                               ScaffoldMessenger.of(context).showSnackBar(
                                 SnackBar(content: Text('Error: $e'), backgroundColor: Colors.red),
@@ -3745,6 +3745,9 @@ class _DriverDashboardScreenState extends ConsumerState<DriverDashboardScreen> {
         );
       },
     );
+    } finally {
+      stopCtrl.dispose();
+    }
   }
 
   Future<void> _showTripGpsComparisonDialog(
@@ -3990,10 +3993,11 @@ class _DriverDashboardScreenState extends ConsumerState<DriverDashboardScreen> {
     );
     final formKey = GlobalKey<FormState>();
 
-    await showDialog(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        backgroundColor: const Color(0xFF1E1E1E),
+    try {
+      await showDialog(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          backgroundColor: const Color(0xFF1E1E1E),
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
         title: const Text('Editar Kilometraje / Guía', style: TextStyle(fontWeight: FontWeight.bold, color: Colors.white)),
         content: Form(
@@ -4100,6 +4104,10 @@ class _DriverDashboardScreenState extends ConsumerState<DriverDashboardScreen> {
         ],
       ),
     );
+    } finally {
+      guideCtrl.dispose();
+      kmCtrl.dispose();
+    }
   }
 
   Future<void> _showExportContainerGuideDialog(
@@ -4111,10 +4119,11 @@ class _DriverDashboardScreenState extends ConsumerState<DriverDashboardScreen> {
     final guideCtrl = TextEditingController(text: trip.guideNumber ?? '');
     final formKey = GlobalKey<FormState>();
 
-    await showDialog(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        backgroundColor: const Color(0xFF161A22),
+    try {
+      await showDialog(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          backgroundColor: const Color(0xFF161A22),
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
         title: const Row(
           children: [
@@ -4201,6 +4210,10 @@ class _DriverDashboardScreenState extends ConsumerState<DriverDashboardScreen> {
         ],
       ),
     );
+    } finally {
+      containerCtrl.dispose();
+      guideCtrl.dispose();
+    }
   }
 
   void _openExpenseGuarded(BuildContext context, WidgetRef ref, String type) {
@@ -4283,11 +4296,11 @@ class _DriverDashboardScreenState extends ConsumerState<DriverDashboardScreen> {
     VehicleModel? selectedTractor;
     VehicleModel? selectedTrailer;
 
+    if (!context.mounted) return;
     final odoCtrl = TextEditingController();
     final formKey = GlobalKey<FormState>();
     bool saving = false;
 
-    if (!context.mounted) return;
     await showModalBottomSheet(
       context: context,
       isScrollControlled: true,

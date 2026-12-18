@@ -1176,9 +1176,11 @@ class _CabinNavigatorScreenState extends ConsumerState<CabinNavigatorScreen>
             _futureRoutePoints = updatedSegments.expand((s) => s).toList();
           });
           await _redrawMapLayers();
+          if (!mounted) return;
         }
       }
     } else {
+      if (!mounted) return;
       setState(() {
         _isLoadingRoute = false;
         _maneuverText = 'No se pudo calcular la ruta';
@@ -1235,9 +1237,11 @@ class _CabinNavigatorScreenState extends ConsumerState<CabinNavigatorScreen>
         _isLoadingRoute = false;
       });
       await _redrawMapLayers();
+      if (!mounted) return;
       _fitOverview();
       await _voiceService.speak('Ruta alternativa cargada hacia $q');
     } else {
+      if (!mounted) return;
       setState(() => _isLoadingRoute = false);
     }
   }

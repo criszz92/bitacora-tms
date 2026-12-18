@@ -101,6 +101,7 @@ class _ConfigAdminViewState extends ConsumerState<ConfigAdminView> {
   void initState() {
     super.initState();
     Future.microtask(() {
+      if (!mounted) return;
       final config = ref.read(companyConfigProvider).value;
       if (config != null) _loadConfig(config);
     });
