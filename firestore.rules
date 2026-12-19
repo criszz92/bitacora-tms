@@ -21,10 +21,28 @@ service cloud.firestore {
       return get(userDocPath()).data;
     }
 
+    function isActiveData(u) {
+      return u.get('activo', true) == true &&
+        u.get('estadoLaboral', 'activo') != 'desvinculado';
+    }
+
+    function isSuperAdminData(u) {
+      return isActiveData(u) && (
+        u.get('rol', '') == 'SUPER_ADMIN' ||
+        u.get('isSuperAdmin', false) == true
+      );
+    }
+
+    function isCompanyAdminData(u) {
+      return isActiveData(u) && (
+        u.get('rol', '') == 'ADMIN' ||
+        u.get('rol', '') == 'SUPER_ADMIN' ||
+        u.get('isSuperAdmin', false) == true
+      );
+    }
+
     function isActiveUser() {
-      return userExists() &&
-        userData().get('activo', true) == true &&
-        userData().get('estadoLaboral', 'activo') != 'desvinculado';
+      return userExists() && isActiveData(userData());
     }
 
     function getUserEmpresa() {
@@ -33,39 +51,42 @@ service cloud.firestore {
 
     // SEC-001: Sin backdoors por subcadena de email ni fallback por idEmpresa.
     function isSuperAdmin() {
-      return isActiveUser() && (
-        userData().get('rol', '') == 'SUPER_ADMIN' ||
-        userData().get('isSuperAdmin', false) == true
-      );
+      return userExists() && isSuperAdminData(userData());
     }
 
     function isCompanyAdmin() {
-      return isActiveUser() && (
-        userData().get('rol', '') == 'ADMIN' ||
-        isSuperAdmin()
-      );
+      return userExists() && isCompanyAdminData(userData());
     }
 
     function isSameEmpresa() {
+      let emp = getUserEmpresa();
       return resource != null &&
         'idEmpresa' in resource.data &&
         resource.data.idEmpresa is string &&
-        getUserEmpresa() != '' &&
-        resource.data.idEmpresa == getUserEmpresa();
+        emp != '' &&
+        resource.data.idEmpresa == emp;
     }
 
     function isCreatingForSameEmpresa() {
+      let emp = getUserEmpresa();
       return request.resource != null &&
         'idEmpresa' in request.resource.data &&
         request.resource.data.idEmpresa is string &&
-        getUserEmpresa() != '' &&
-        request.resource.data.idEmpresa == getUserEmpresa();
+        emp != '' &&
+        request.resource.data.idEmpresa == emp;
     }
 
     function isEmpresaImmutable() {
-      return isSameEmpresa() &&
-        isCreatingForSameEmpresa() &&
-        request.resource.data.idEmpresa == resource.data.idEmpresa;
+      let emp = getUserEmpresa();
+      return resource != null &&
+        request.resource != null &&
+        emp != '' &&
+        'idEmpresa' in resource.data &&
+        resource.data.idEmpresa is string &&
+        'idEmpresa' in request.resource.data &&
+        request.resource.data.idEmpresa is string &&
+        resource.data.idEmpresa == emp &&
+        request.resource.data.idEmpresa == emp;
     }
 
     function isOwner() {
@@ -442,103 +463,87 @@ service cloud.firestore {
 
     // ─── 5. OPERACIÓN MULTI-TENANT (SEC-003, SEC-005, SEC-007, SEC-008, SEC-024, SEC-028) ───
 
-    match /viajes/{docId} {
-      allow get: if isActiveUser() && (
-        resource == null ||
-        (
-          isSameEmpresa() && (
-            isCompanyAdmin() ||
-            isOwner() ||
-            request.auth.uid in resource.data.get('participantesUids', [])
-          )
-        )
-      );
-      allow list: if isActiveUser() && isSameEmpresa() && (
-        isCompanyAdmin() ||
-        isOwner() ||
-        request.auth.uid in resource.data.get('participantesUids', [])
-      );
+    function validViajeBounds(d) {
+      return d.keys().size() <= 85 &&
+        validOptionalString(d, 'origin', 500) &&
+        validOptionalString(d, 'destination', 500) &&
+        validOptionalString(d, 'client', 500) &&
+        validOptionalString(d, 'mandante', 500) &&
+        validOptionalString(d, 'comments', 500) &&
+        validOptionalString(d, 'puntoDescarga', 500) &&
+        validOptionalString(d, 'guideNumber', 120) &&
+        validOptionalString(d, 'containerNumber', 40) &&
+        validOptionalString(d, 'osNumber', 60) &&
+        validOptionalString(d, 'cerradoPorAdminUid', 128) &&
+        validOptionalString(d, 'hitoActual', 200) &&
+        validOptionalString(d, 'ultimoCambioResumen', 500) &&
+        validOptionalString(d, 'motivoCancelacion', 500) &&
+        validOptionalList(d, 'paradasIntermedias', 30) &&
+        validOptionalList(d, 'hitos', 100) &&
+        validOptionalList(d, 'tramos', 30) &&
+        validOptionalList(d, 'participantesUids', 20);
+    }
 
-      allow create: if isActiveUser() &&
-        isCreatingForSameEmpresa() &&
-        request.resource.data.keys().size() <= 85 &&
-        ('value' in request.resource.data) &&
-        request.resource.data.value is number &&
-        request.resource.data.value >= 0 &&
-        request.resource.data.value <= 20000000 &&
-        validOptionalString(request.resource.data, 'origin', 500) &&
-        validOptionalString(request.resource.data, 'destination', 500) &&
-        validOptionalString(request.resource.data, 'client', 500) &&
-        validOptionalString(request.resource.data, 'mandante', 500) &&
-        validOptionalString(request.resource.data, 'comments', 500) &&
-        validOptionalString(request.resource.data, 'puntoDescarga', 500) &&
-        validOptionalString(request.resource.data, 'guideNumber', 120) &&
-        validOptionalString(request.resource.data, 'containerNumber', 40) &&
-        validOptionalString(request.resource.data, 'osNumber', 60) &&
-        validOptionalString(request.resource.data, 'cerradoPorAdminUid', 128) &&
-        validOptionalString(request.resource.data, 'hitoActual', 200) &&
-        validOptionalString(request.resource.data, 'ultimoCambioResumen', 500) &&
-        validOptionalString(request.resource.data, 'motivoCancelacion', 500) &&
-        validOptionalList(request.resource.data, 'paradasIntermedias', 30) &&
-        validOptionalList(request.resource.data, 'hitos', 100) &&
-        validOptionalList(request.resource.data, 'tramos', 30) &&
-        validOptionalList(request.resource.data, 'participantesUids', 20) && (
-          isCompanyAdmin() ||
+    function canCreateViaje(u) {
+      let d = request.resource.data;
+      let emp = u.get('idEmpresa', '');
+      return isActiveData(u) &&
+        emp != '' &&
+        d.get('idEmpresa', '') == emp &&
+        validViajeBounds(d) &&
+        ('value' in d) &&
+        d.value is number &&
+        d.value >= 0 &&
+        d.value <= 20000000 && (
+          isCompanyAdminData(u) ||
           (
-            request.resource.data.get('idChofer', '') == request.auth.uid &&
-            request.resource.data.get('origenRegistro', 'manual_app') != 'web_despacho' &&
-            !(request.resource.data.get('status', '') in ['Liquidada', 'Facturada', 'Pagada']) &&
-            (!('comisionMontoCalculado' in request.resource.data) || request.resource.data.comisionMontoCalculado == null) &&
-            (!('comisionPorcentajeAplicado' in request.resource.data) || request.resource.data.comisionPorcentajeAplicado == null) &&
-            (!('comisionTipoAplicado' in request.resource.data) || request.resource.data.comisionTipoAplicado == null) &&
-            (!('estadoLiquidacion' in request.resource.data) || request.resource.data.estadoLiquidacion == null) &&
-            (!('liquidacionId' in request.resource.data) || request.resource.data.liquidacionId == null) &&
-            (!('osNumber' in request.resource.data) || request.resource.data.osNumber == null) &&
-            (!('cerradoDesdeWeb' in request.resource.data) || request.resource.data.cerradoDesdeWeb == false) &&
-            (!('cerradoPorAdminUid' in request.resource.data) || request.resource.data.cerradoPorAdminUid == null) &&
-            (!('tarifaFlete' in request.resource.data) || request.resource.data.tarifaFlete == null) &&
-            (!('extraCostos' in request.resource.data) || request.resource.data.extraCostos == null) &&
-            (!('sobreEstadia' in request.resource.data) || request.resource.data.sobreEstadia == null) &&
-            (!('aprobadoPor' in request.resource.data) || request.resource.data.aprobadoPor == null) &&
-            (!('aprobadoEn' in request.resource.data) || request.resource.data.aprobadoEn == null) &&
-            (!('canceladoPor' in request.resource.data) || request.resource.data.canceladoPor == null) &&
-            (!('canceladoAt' in request.resource.data) || request.resource.data.canceladoAt == null) &&
-            (!('motivoCancelacion' in request.resource.data) || request.resource.data.motivoCancelacion == null)
+            d.get('idChofer', '') == request.auth.uid &&
+            d.get('origenRegistro', 'manual_app') != 'web_despacho' &&
+            !(d.get('status', '') in ['Liquidada', 'Facturada', 'Pagada']) &&
+            d.get('comisionMontoCalculado', null) == null &&
+            d.get('comisionPorcentajeAplicado', null) == null &&
+            d.get('comisionTipoAplicado', null) == null &&
+            d.get('estadoLiquidacion', null) == null &&
+            d.get('liquidacionId', null) == null &&
+            d.get('osNumber', null) == null &&
+            d.get('cerradoDesdeWeb', false) == false &&
+            d.get('cerradoPorAdminUid', null) == null &&
+            (d.get('tarifaFlete', null) == null || d.get('tarifaFlete', 0) == 0) &&
+            d.get('extraCostos', null) == null &&
+            d.get('sobreEstadia', null) == null &&
+            d.get('aprobadoPor', null) == null &&
+            d.get('aprobadoEn', null) == null &&
+            d.get('canceladoPor', null) == null &&
+            d.get('canceladoAt', null) == null &&
+            d.get('motivoCancelacion', null) == null
           )
         );
+    }
 
-      allow update: if request.resource.data.keys().size() <= 85 &&
-        validOptionalString(request.resource.data, 'origin', 500) &&
-        validOptionalString(request.resource.data, 'destination', 500) &&
-        validOptionalString(request.resource.data, 'client', 500) &&
-        validOptionalString(request.resource.data, 'mandante', 500) &&
-        validOptionalString(request.resource.data, 'comments', 500) &&
-        validOptionalString(request.resource.data, 'puntoDescarga', 500) &&
-        validOptionalString(request.resource.data, 'guideNumber', 120) &&
-        validOptionalString(request.resource.data, 'containerNumber', 40) &&
-        validOptionalString(request.resource.data, 'osNumber', 60) &&
-        validOptionalString(request.resource.data, 'cerradoPorAdminUid', 128) &&
-        validOptionalString(request.resource.data, 'hitoActual', 200) &&
-        validOptionalString(request.resource.data, 'ultimoCambioResumen', 500) &&
-        validOptionalString(request.resource.data, 'motivoCancelacion', 500) &&
-        validOptionalList(request.resource.data, 'paradasIntermedias', 30) &&
-        validOptionalList(request.resource.data, 'hitos', 100) &&
-        validOptionalList(request.resource.data, 'tramos', 30) &&
-        validOptionalList(request.resource.data, 'participantesUids', 20) && (
-          (isCompanyAdmin() && isEmpresaImmutable()) ||
+    function canUpdateViaje(u) {
+      let d = request.resource.data;
+      let r = resource.data;
+      let emp = u.get('idEmpresa', '');
+      let changed = d.diff(r).affectedKeys();
+      return isActiveData(u) &&
+        emp != '' &&
+        r.get('idEmpresa', '') == emp &&
+        d.get('idEmpresa', '') == emp &&
+        validViajeBounds(d) && (
+          isCompanyAdminData(u) ||
           (
-            isActiveUser() &&
-            isEmpresaImmutable() &&
-            isOwner() &&
-            !(resource.data.get('status', '') in ['Finalizado', 'Cancelado', 'Liquidada', 'Facturada', 'Pagada', 'Pendiente_Aprobacion']) &&
-            !(request.resource.data.get('status', '') in ['Liquidada', 'Facturada', 'Pagada']) &&
-            !request.resource.data.diff(resource.data).affectedKeys().hasAny([
-              'value',
-              'tarifaFlete',
-              'extraCostos',
-              'sobreEstadia',
+            r.get('idChofer', '') == request.auth.uid &&
+            !(r.get('status', '') in ['Finalizado', 'Cancelado', 'Liquidada', 'Facturada', 'Pagada', 'Pendiente_Aprobacion']) &&
+            !(d.get('status', '') in ['Liquidada', 'Facturada', 'Pagada']) &&
+            d.get('value', 0) == r.get('value', 0) &&
+            (!changed.hasAny(['tarifaFlete']) || d.get('tarifaFlete', 0) == r.get('value', 0)) &&
+            !changed.hasAny([
               'idEmpresa',
               'idChofer',
+              'client',
+              'mandante',
+              'extraCostos',
+              'sobreEstadia',
               'billingType',
               'osNumber',
               'cerradoDesdeWeb',
@@ -558,16 +563,44 @@ service cloud.firestore {
               'ultimoCambioResumen'
             ]) &&
             (
-              !request.resource.data.diff(resource.data).affectedKeys().hasAny(['participantesUids']) ||
+              !changed.hasAny(['participantesUids']) ||
               (
-                resource.data.get('participantesUids', []).size() == 0 &&
-                request.resource.data.participantesUids is list &&
-                request.resource.data.participantesUids.size() == 1 &&
-                request.resource.data.participantesUids[0] == request.auth.uid
+                r.get('participantesUids', []).size() == 0 &&
+                d.participantesUids is list &&
+                d.participantesUids.size() == 1 &&
+                d.participantesUids[0] == request.auth.uid
               )
             )
           )
         );
+    }
+
+    match /viajes/{docId} {
+      allow get: if userExists() && (
+        resource == null
+          ? isActiveData(userData())
+          : (
+              isActiveData(userData()) &&
+              resource.data.get('idEmpresa', '') == userData().get('idEmpresa', '') &&
+              userData().get('idEmpresa', '') != '' && (
+                isCompanyAdminData(userData()) ||
+                isOwner() ||
+                request.auth.uid in resource.data.get('participantesUids', [])
+              )
+            )
+      );
+      allow list: if userExists() &&
+        isActiveData(userData()) &&
+        userData().get('idEmpresa', '') != '' &&
+        resource.data.get('idEmpresa', '') == userData().get('idEmpresa', '') && (
+          isCompanyAdminData(userData()) ||
+          isOwner() ||
+          request.auth.uid in resource.data.get('participantesUids', [])
+        );
+
+      allow create: if userExists() && canCreateViaje(userData());
+
+      allow update: if userExists() && canUpdateViaje(userData());
 
       allow delete: if isCompanyAdmin() && isSameEmpresa();
 
