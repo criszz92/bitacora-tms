@@ -64,3 +64,6 @@
 -keepattributes InnerClasses
 -keepattributes EnclosingMethod
 -keepattributes Exceptions
+
+# Flutter Play Store deferred components (no usados en APK standalone)
+-dontwarn com.google.android.play.core.**
