@@ -58,7 +58,7 @@ class DefaultFirebaseOptions {
 
   static const FirebaseOptions android = FirebaseOptions(
     apiKey: 'AIzaSyAfDuZIIhddadcXqGd_zQhaf-NoQzZx-pc',
-    appId: '1:1046068537997:android:efd27d2c440f424e3ed0c4',
+    appId: '1:1046068537997:android:0e67d5e6718256183ed0c4',
     messagingSenderId: '1046068537997',
     projectId: 'bitacora-tms',
     storageBucket: 'bitacora-tms.firebasestorage.app',
