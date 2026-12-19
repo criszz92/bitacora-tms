@@ -116,7 +116,11 @@ service cloud.firestore {
     match /usuarios/{userId} {
       // El propio usuario puede leer su doc incluso recién creado o desactivado
       // para que app_router lo redirija a /register-profile o /account-disabled.
-      allow read: if (isSignedIn() && request.auth.uid == userId) ||
+      // get permite resource == null para validaciones de existencia (_assertDriverLaborallyActive).
+      allow get: if (isSignedIn() && request.auth.uid == userId) ||
+        (isCompanyAdmin() && (resource == null || isSameEmpresa())) ||
+        isSuperAdmin();
+      allow list: if (isSignedIn() && request.auth.uid == userId) ||
         (isCompanyAdmin() && isSameEmpresa()) ||
         isSuperAdmin();
 
@@ -439,7 +443,17 @@ service cloud.firestore {
     // ─── 5. OPERACIÓN MULTI-TENANT (SEC-003, SEC-005, SEC-007, SEC-008, SEC-024, SEC-028) ───
 
     match /viajes/{docId} {
-      allow read: if isActiveUser() && isSameEmpresa() && (
+      allow get: if isActiveUser() && (
+        resource == null ||
+        (
+          isSameEmpresa() && (
+            isCompanyAdmin() ||
+            isOwner() ||
+            request.auth.uid in resource.data.get('participantesUids', [])
+          )
+        )
+      );
+      allow list: if isActiveUser() && isSameEmpresa() && (
         isCompanyAdmin() ||
         isOwner() ||
         request.auth.uid in resource.data.get('participantesUids', [])
@@ -579,7 +593,11 @@ service cloud.firestore {
     }
 
     match /gastos/{docId} {
-      allow read: if isActiveUser() && isSameEmpresa() && (isCompanyAdmin() || isOwner());
+      allow get: if isActiveUser() && (
+        resource == null ||
+        (isSameEmpresa() && (isCompanyAdmin() || isOwner()))
+      );
+      allow list: if isActiveUser() && isSameEmpresa() && (isCompanyAdmin() || isOwner());
 
       allow create: if isActiveUser() &&
         isCreatingForSameEmpresa() &&
@@ -631,7 +649,11 @@ service cloud.firestore {
     }
 
     match /jornadas/{docId} {
-      allow read: if isActiveUser() && isSameEmpresa() && (isCompanyAdmin() || isOwner());
+      allow get: if isActiveUser() && (
+        resource == null ||
+        (isSameEmpresa() && (isCompanyAdmin() || isOwner()))
+      );
+      allow list: if isActiveUser() && isSameEmpresa() && (isCompanyAdmin() || isOwner());
 
       allow create: if isActiveUser() &&
         isCreatingForSameEmpresa() &&
@@ -653,7 +675,11 @@ service cloud.firestore {
     }
 
     match /viaticos/{docId} {
-      allow read: if isActiveUser() && isSameEmpresa() && (isCompanyAdmin() || isOwner());
+      allow get: if isActiveUser() && (
+        resource == null ||
+        (isSameEmpresa() && (isCompanyAdmin() || isOwner()))
+      );
+      allow list: if isActiveUser() && isSameEmpresa() && (isCompanyAdmin() || isOwner());
 
       allow create: if isActiveUser() &&
         isCreatingForSameEmpresa() &&
@@ -774,7 +800,11 @@ service cloud.firestore {
     }
 
     match /incidencias/{docId} {
-      allow read: if isActiveUser() && isSameEmpresa() && (isCompanyAdmin() || isOwner());
+      allow get: if isActiveUser() && (
+        resource == null ||
+        (isSameEmpresa() && (isCompanyAdmin() || isOwner()))
+      );
+      allow list: if isActiveUser() && isSameEmpresa() && (isCompanyAdmin() || isOwner());
 
       allow create: if isActiveUser() &&
         isCreatingForSameEmpresa() &&
@@ -798,7 +828,8 @@ service cloud.firestore {
     }
 
     match /clientes/{docId} {
-      allow read: if isActiveUser() && isSameEmpresa();
+      allow get: if isActiveUser() && (resource == null || isSameEmpresa());
+      allow list: if isActiveUser() && isSameEmpresa();
 
       allow create: if isCompanyAdmin() &&
         isCreatingForSameEmpresa() &&
@@ -828,7 +859,8 @@ service cloud.firestore {
     // ─── 6. COLECCIONES EXCLUSIVAS DE ADMINISTRACIÓN (SEC-003, SEC-024, TODO(B02B)) ───
 
     match /liquidaciones/{docId} {
-      allow read: if isCompanyAdmin() && isSameEmpresa();
+      allow get: if isCompanyAdmin() && (resource == null || isSameEmpresa());
+      allow list: if isCompanyAdmin() && isSameEmpresa();
 
       allow create: if isCompanyAdmin() &&
         isCreatingForSameEmpresa() &&
@@ -861,7 +893,8 @@ service cloud.firestore {
     }
 
     match /cotizaciones/{docId} {
-      allow read: if isCompanyAdmin() && isSameEmpresa();
+      allow get: if isCompanyAdmin() && (resource == null || isSameEmpresa());
+      allow list: if isCompanyAdmin() && isSameEmpresa();
 
       allow create: if isCompanyAdmin() &&
         isCreatingForSameEmpresa() &&
@@ -944,7 +977,8 @@ service cloud.firestore {
     }
 
     match /auditoria/{docId} {
-      allow read: if isCompanyAdmin() && isSameEmpresa();
+      allow get: if isCompanyAdmin() && (resource == null || isSameEmpresa());
+      allow list: if isCompanyAdmin() && isSameEmpresa();
 
       allow create: if isActiveUser() &&
         isCreatingForSameEmpresa() &&
