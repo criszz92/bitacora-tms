@@ -245,3 +245,13 @@ Ninguna fase se considera cerrada sin cumplir estos 6 puntos en orden:
 4. Commit limpio y sincronizado en `origin/main`.
 5. Despliegue validado en producción (`hosting`, `firestore:rules` solo si aplica, y/o `scripts/publicar_ota.js` tras prueba controlada).
 6. Reporte final con **Radar de Hallazgos** en los 4 ejes documentado para retroalimentar el backlog.
+
+---
+
+## 7. Reglas Permanentes de Consolidación (Pre-Fase 2)
+
+- **Disciplina Spark sobre Blaze (\$0 CLP/mes):** Aunque el proyecto opera en plan Blaze, toda la arquitectura sigue estrictamente bajo disciplina Spark (cero listeners globales, consultas acotadas bajo demanda). Toda Cloud Function v2 usa región Tier 1 (`us-central1`), `maxInstances: 2`, `memory: "256MiB"`, `timeoutSeconds: 30`, triggers solo lectura (prohibido re-escribir en la misma colección para evitar bucles infinitos) y política de borrado automático en `Artifact Registry` (`<= 2` días) para no exceder 500 MB gratis.
+- **Formato 24 horas obligatorio:** Cero AM/PM en toda la plataforma (Web, APK, iOS, PDFs y pickers).
+- **Identidad visual oficial:** Logo Opción 1 (Monograma `H` con doble carril blanco `#FFFFFF` y flecha de ruta ámbar `#F97316` sobre fondo carbón `#181A1F`).
+- **Arquitectura Push FCM:** Cloud Functions v2 (en reemplazo de Cloudflare Worker), disparadas únicamente por eventos reales (sin jobs programados / Cloud Scheduler).
+- **Checklist base iOS (pruebas nativas en Mac/iPhone/iPad):** `cl.heirlog.tms`, `GoogleService-Info.plist`, permisos en `ios/Runner/Info.plist`, guarda `Platform.isAndroid` en descargador OTA y futura llave APNs `.p8`.

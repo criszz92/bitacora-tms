@@ -433,7 +433,7 @@ class CuentaCorrienteRepository {
     return snap.docs.map((d) => ExpenseModel.fromMap(d.data(), d.id)).toList();
   }
 
-  /// Consulta acotada bajo demanda de viáticos del período (usa índice existente `idEmpresa + creadoEn`).
+  /// Consulta acotada bajo demanda de viáticos del período (reutiliza índice existente `idEmpresa + creadoEn DESC`).
   Future<List<ViaticoModel>> fetchViaticosPeriodo({
     required String idEmpresa,
     required DateTime start,
@@ -447,6 +447,7 @@ class CuentaCorrienteRepository {
         .where('idEmpresa', isEqualTo: emp)
         .where('creadoEn', isGreaterThanOrEqualTo: start.toIso8601String())
         .where('creadoEn', isLessThan: end.toIso8601String())
+        .orderBy('creadoEn', descending: true)
         .limit(limit)
         .get();
     return snap.docs.map((d) => ViaticoModel.fromMap(d.data(), d.id)).toList();

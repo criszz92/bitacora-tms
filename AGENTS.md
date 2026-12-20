@@ -56,3 +56,10 @@ Toda corrección, rediseño o nueva función hereda obligatoriamente las optimiz
    - Cero secretos, `.jks` o `key.properties` en Git.
    - No ejecutar `firebase deploy --only storage` mientras Firebase Storage no esté habilitado.
    - Cierre obligatorio con `flutter analyze --no-pub` en **0 issues** y verificación explícita en el reporte de que no se aumentó el consumo de lecturas Spark ni el uso de batería en segundo plano.
+
+5. **Disciplina Spark sobre Blaze (\$0 CLP/mes), Formato 24h, Branding, FCM e iOS:**
+   - **Disciplina Spark sobre Blaze:** Aunque el proyecto opera en plan Blaze, toda la arquitectura mantiene disciplina Spark (cero listeners globales, consultas acotadas bajo demanda). Toda Cloud Function v2 debe usar región Tier 1 (`us-central1`), `maxInstances: 2`, `memory: "256MiB"`, `timeoutSeconds: 30`, triggers solo lectura (prohibido re-escribir en la misma colección para evitar bucles infinitos) y política de borrado automático en `Artifact Registry` (`<= 2` días) para no exceder 500 MB gratis.
+   - **Formato 24 horas obligatorio:** Cero AM/PM en toda la plataforma (Web, APK, iOS, PDFs y pickers). `MediaQuery` global con `alwaysUse24HourFormat: true` y `DateFormat` con `HH:mm`.
+   - **Identidad visual oficial:** Logo Opción 1 (Monograma `H` con doble carril blanco `#FFFFFF` y flecha de ruta ámbar `#F97316` sobre fondo carbón `#181A1F`). Activos maestros en `assets/branding/`.
+   - **Arquitectura Push FCM:** Cloud Functions v2 (en reemplazo de Cloudflare Worker), disparadas únicamente por eventos reales (sin jobs programados / Cloud Scheduler).
+   - **Checklist base iOS (pruebas nativas en Mac/iPhone/iPad):** Bundle ID `cl.heirlog.tms`, `GoogleService-Info.plist`, permisos en `ios/Runner/Info.plist`, guarda `Platform.isAndroid` en descargador OTA y futura llave APNs `.p8`.
