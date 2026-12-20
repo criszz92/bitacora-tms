@@ -126,6 +126,10 @@ class ClientTariffModel {
   final bool aplicaSobreestadia;
   final double horasLibresSobreestadia;
   final double valorHoraSobreestadia;
+  // Campos aditivos V1.1 (Cobranza / Aging y Sobreestadías)
+  final int? plazoPagoDias;
+  final num? horasLibresEspera;
+  final num? tarifaSobreestadiaHora;
   final List<ContractedRouteTariff> tramosContratados;
 
   const ClientTariffModel({
@@ -139,12 +143,20 @@ class ClientTariffModel {
     this.aplicaSobreestadia = false,
     this.horasLibresSobreestadia = 2.0,
     this.valorHoraSobreestadia = 0.0,
+    this.plazoPagoDias,
+    this.horasLibresEspera,
+    this.tarifaSobreestadiaHora,
     this.tramosContratados = const [],
   });
 
   factory ClientTariffModel.fromMap(Map<String, dynamic> map, String documentId) {
     final rawGeos = (map['geocercasAsociadas'] as List?) ?? const [];
     final rawTramos = (map['tramosContratados'] as List?) ?? const [];
+    final legacyHoras = (map['horasLibresSobreestadia'] as num?)?.toDouble() ?? 2.0;
+    final legacyValor = (map['valorHoraSobreestadia'] as num?)?.toDouble() ?? 0.0;
+    final rawPlazo = (map['plazoPagoDias'] as num?)?.toInt();
+    final rawHorasEspera = map['horasLibresEspera'] as num?;
+    final rawTarifaHora = map['tarifaSobreestadiaHora'] as num?;
     return ClientTariffModel(
       id: documentId,
       idEmpresa: (map['idEmpresa'] ?? '').toString(),
@@ -154,8 +166,11 @@ class ClientTariffModel {
       contactoTelefono: (map['contactoTelefono'] ?? '').toString(),
       geocercasAsociadas: rawGeos.map((e) => e.toString()).where((s) => s.trim().isNotEmpty).toList(),
       aplicaSobreestadia: map['aplicaSobreestadia'] as bool? ?? false,
-      horasLibresSobreestadia: (map['horasLibresSobreestadia'] as num?)?.toDouble() ?? 2.0,
-      valorHoraSobreestadia: (map['valorHoraSobreestadia'] as num?)?.toDouble() ?? 0.0,
+      horasLibresSobreestadia: rawHorasEspera?.toDouble() ?? legacyHoras,
+      valorHoraSobreestadia: rawTarifaHora?.toDouble() ?? legacyValor,
+      plazoPagoDias: (rawPlazo != null && rawPlazo > 0) ? rawPlazo : null,
+      horasLibresEspera: rawHorasEspera ?? (map.containsKey('horasLibresSobreestadia') ? legacyHoras : null),
+      tarifaSobreestadiaHora: rawTarifaHora ?? (map.containsKey('valorHoraSobreestadia') ? legacyValor : null),
       tramosContratados: rawTramos
           .whereType<Map>()
           .map((m) => ContractedRouteTariff.fromMap(Map<String, dynamic>.from(m)))
@@ -175,6 +190,9 @@ class ClientTariffModel {
       'aplicaSobreestadia': aplicaSobreestadia,
       'horasLibresSobreestadia': horasLibresSobreestadia,
       'valorHoraSobreestadia': valorHoraSobreestadia,
+      if (plazoPagoDias != null) 'plazoPagoDias': plazoPagoDias,
+      if (horasLibresEspera != null) 'horasLibresEspera': horasLibresEspera,
+      if (tarifaSobreestadiaHora != null) 'tarifaSobreestadiaHora': tarifaSobreestadiaHora,
       'tramosContratados': tramosContratados.map((t) => t.toMap()).toList(),
     };
   }
@@ -190,6 +208,9 @@ class ClientTariffModel {
     bool? aplicaSobreestadia,
     double? horasLibresSobreestadia,
     double? valorHoraSobreestadia,
+    int? plazoPagoDias,
+    num? horasLibresEspera,
+    num? tarifaSobreestadiaHora,
     List<ContractedRouteTariff>? tramosContratados,
   }) {
     return ClientTariffModel(
@@ -203,6 +224,9 @@ class ClientTariffModel {
       aplicaSobreestadia: aplicaSobreestadia ?? this.aplicaSobreestadia,
       horasLibresSobreestadia: horasLibresSobreestadia ?? this.horasLibresSobreestadia,
       valorHoraSobreestadia: valorHoraSobreestadia ?? this.valorHoraSobreestadia,
+      plazoPagoDias: plazoPagoDias ?? this.plazoPagoDias,
+      horasLibresEspera: horasLibresEspera ?? this.horasLibresEspera,
+      tarifaSobreestadiaHora: tarifaSobreestadiaHora ?? this.tarifaSobreestadiaHora,
       tramosContratados: tramosContratados ?? this.tramosContratados,
     );
   }

@@ -25,6 +25,7 @@ class _ClientesTarifarioViewState extends ConsumerState<ClientesTarifarioView> {
   final _contactoNombreCtrl = TextEditingController();
   final _contactoTelefonoCtrl = TextEditingController();
   final _geocercasCtrl = TextEditingController();
+  final _plazoPagoCtrl = TextEditingController();
   final _horasLibresCtrl = TextEditingController(text: '2.0');
   final _valorHoraCtrl = TextEditingController(text: '0');
 
@@ -45,6 +46,7 @@ class _ClientesTarifarioViewState extends ConsumerState<ClientesTarifarioView> {
     _contactoNombreCtrl.dispose();
     _contactoTelefonoCtrl.dispose();
     _geocercasCtrl.dispose();
+    _plazoPagoCtrl.dispose();
     _horasLibresCtrl.dispose();
     _valorHoraCtrl.dispose();
     super.dispose();
@@ -59,9 +61,10 @@ class _ClientesTarifarioViewState extends ConsumerState<ClientesTarifarioView> {
       _contactoNombreCtrl.text = c.contactoNombre;
       _contactoTelefonoCtrl.text = c.contactoTelefono;
       _geocercasCtrl.text = c.geocercasAsociadas.join(', ');
+      _plazoPagoCtrl.text = c.plazoPagoDias != null ? '${c.plazoPagoDias}' : '';
       _aplicaSobreestadia = c.aplicaSobreestadia;
-      _horasLibresCtrl.text = c.horasLibresSobreestadia.toStringAsFixed(1);
-      _valorHoraCtrl.text = c.valorHoraSobreestadia.toStringAsFixed(0);
+      _horasLibresCtrl.text = (c.horasLibresEspera ?? c.horasLibresSobreestadia).toDouble().toStringAsFixed(1);
+      _valorHoraCtrl.text = (c.tarifaSobreestadiaHora ?? c.valorHoraSobreestadia).toDouble().toStringAsFixed(0);
       _tramos = List<ContractedRouteTariff>.from(c.tramosContratados);
     });
   }
@@ -75,6 +78,7 @@ class _ClientesTarifarioViewState extends ConsumerState<ClientesTarifarioView> {
       _contactoNombreCtrl.clear();
       _contactoTelefonoCtrl.clear();
       _geocercasCtrl.clear();
+      _plazoPagoCtrl.clear();
       _aplicaSobreestadia = false;
       _horasLibresCtrl.text = '2.0';
       _valorHoraCtrl.text = '0';
@@ -109,6 +113,11 @@ class _ClientesTarifarioViewState extends ConsumerState<ClientesTarifarioView> {
           .map((e) => e.trim())
           .where((e) => e.isNotEmpty)
           .toList();
+      final parsedPlazo = int.tryParse(_plazoPagoCtrl.text.trim());
+      final parsedHorasLibres =
+          double.tryParse(_horasLibresCtrl.text.replaceAll(',', '.')) ?? 2.0;
+      final parsedTarifaHora =
+          double.tryParse(_valorHoraCtrl.text.replaceAll('.', '').replaceAll(',', '.')) ?? 0.0;
       final model = ClientTariffModel(
         id: docId,
         idEmpresa: idEmpresa,
@@ -118,8 +127,11 @@ class _ClientesTarifarioViewState extends ConsumerState<ClientesTarifarioView> {
         contactoTelefono: _contactoTelefonoCtrl.text.trim(),
         geocercasAsociadas: geocercas,
         aplicaSobreestadia: _aplicaSobreestadia,
-        horasLibresSobreestadia: double.tryParse(_horasLibresCtrl.text.replaceAll(',', '.')) ?? 2.0,
-        valorHoraSobreestadia: double.tryParse(_valorHoraCtrl.text.replaceAll('.', '').replaceAll(',', '.')) ?? 0.0,
+        horasLibresSobreestadia: parsedHorasLibres,
+        valorHoraSobreestadia: parsedTarifaHora,
+        plazoPagoDias: (parsedPlazo != null && parsedPlazo > 0) ? parsedPlazo : null,
+        horasLibresEspera: parsedHorasLibres,
+        tarifaSobreestadiaHora: parsedTarifaHora,
         tramosContratados: _tramos,
       );
 
@@ -900,12 +912,26 @@ class _ClientesTarifarioViewState extends ConsumerState<ClientesTarifarioView> {
                           ),
                         ),
                         subtitle: Text(
-                          'Define horas libres de espera en planta/puerto y valor por hora adicional.',
+                          'Define horas libres de espera en planta/puerto y valor neto por hora adicional.',
                           style: TextStyle(color: context.palette.textSecondary, fontSize: 12),
                         ),
                         value: _aplicaSobreestadia,
                         activeThumbColor: context.palette.accent,
                         onChanged: (v) => setState(() => _aplicaSobreestadia = v),
+                      ),
+                      const SizedBox(height: 10),
+                      Row(
+                        children: [
+                          Expanded(
+                            child: _field(
+                              context,
+                              _plazoPagoCtrl,
+                              'Plazo Pago Pactado (días, ej: 15 / 30 / 45)',
+                              required: false,
+                              isNumber: true,
+                            ),
+                          ),
+                        ],
                       ),
                       if (_aplicaSobreestadia) ...[
                         const SizedBox(height: 10),
@@ -915,7 +941,7 @@ class _ClientesTarifarioViewState extends ConsumerState<ClientesTarifarioView> {
                               child: _field(
                                 context,
                                 _horasLibresCtrl,
-                                'Horas Libres (h)',
+                                'Horas Libres Espera (h)',
                                 required: false,
                                 isNumber: true,
                               ),
@@ -925,7 +951,7 @@ class _ClientesTarifarioViewState extends ConsumerState<ClientesTarifarioView> {
                               child: _field(
                                 context,
                                 _valorHoraCtrl,
-                                'Valor Hora Extra (\$)',
+                                'Tarifa Sobreestadía / Hora Neto (\$)',
                                 required: false,
                                 isNumber: true,
                               ),

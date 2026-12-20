@@ -299,6 +299,55 @@ void main() {
       expect(ZiyuConciliationView.maxZiyuRows, equals(2000));
       expect(ConfigAdminView.maxLogoFileBytes, equals(2 * 1024 * 1024));
     });
+
+    test('Fase 1A — firestore.rules blinda movimientos_cuenta_corriente, cierres_contables y modogps_host <= 200', () {
+      final rules = File('firestore.rules').readAsStringSync();
+
+      // 1) configuraciones_empresa acota modogps_host <= 200 en create y update
+      final cfgStart = rules.indexOf('match /configuraciones_empresa/{empresaId}');
+      final cfgEnd = rules.indexOf('match /config_empresas/{empresaId}', cfgStart);
+      expect(cfgStart, greaterThan(-1));
+      expect(cfgEnd, greaterThan(cfgStart));
+      final cfgBlock = rules.substring(cfgStart, cfgEnd);
+      final hostMatches = RegExp(
+        r"validOptionalString\(request\.resource\.data,\s*'modogps_host',\s*200\)",
+      ).allMatches(cfgBlock);
+      expect(hostMatches.length, greaterThanOrEqualTo(2));
+
+      // 2) movimientos_cuenta_corriente: solo ADMIN/SUPER_ADMIN del tenant, inmutable en delete y montos base
+      final movStart = rules.indexOf('function canCreateMovimientoCuentaCorriente(u)');
+      final movEnd = rules.indexOf('function canCreateCierreContable(u, cierreId)', movStart);
+      expect(movStart, greaterThan(-1));
+      expect(movEnd, greaterThan(movStart));
+      final movBlock = rules.substring(movStart, movEnd);
+
+      expect(movBlock, contains('match /movimientos_cuenta_corriente/{movId}'));
+      expect(movBlock, contains('isCompanyAdmin()'));
+      expect(movBlock, contains('isCompanyAdminData(u)'));
+      expect(movBlock, isNot(contains('isOwner()')));
+      expect(movBlock, contains('allow delete: if false;'));
+      expect(movBlock, contains("d.get('idEmpresa', '') == r.get('idEmpresa', '')"));
+      expect(movBlock, contains('changed.hasOnly(['));
+      expect(movBlock, contains("'estadoDocumento'"));
+      expect(movBlock, contains("'compensadoConFolio'"));
+      expect(movBlock, contains("'montoAbonado'"));
+      expect(movBlock, isNot(contains("'montoTotal',\n")));
+      expect(movBlock, contains('cierres_contables/'));
+
+      // 3) cierres_contables: solo ADMIN/SUPER_ADMIN del tenant, inmutable tras cierre (update/delete false)
+      final cierreStart = rules.indexOf('function canCreateCierreContable(u, cierreId)');
+      final cierreEnd = rules.indexOf('match /service_requests/{docId}', cierreStart);
+      expect(cierreStart, greaterThan(-1));
+      expect(cierreEnd, greaterThan(cierreStart));
+      final cierreBlock = rules.substring(cierreStart, cierreEnd);
+
+      expect(cierreBlock, contains('match /cierres_contables/{cierreId}'));
+      expect(cierreBlock, contains('isCompanyAdmin()'));
+      expect(cierreBlock, contains("d.get('estado', '') == 'PERIODO_CERRADO'"));
+      expect(cierreBlock, contains("cierreId == d.idEmpresa + '_' + d.periodo"));
+      expect(cierreBlock, contains('allow update: if false;'));
+      expect(cierreBlock, contains('allow delete: if false;'));
+    });
   });
 }
 

@@ -16,6 +16,7 @@ import 'package:bitacora/core/utils/file_downloader.dart';
 import 'package:bitacora/core/utils/number_utils.dart';
 import 'package:bitacora/core/utils/tms_backbone.dart';
 import 'admin_responsive_header.dart';
+import 'cuenta_corriente_mandante_view.dart';
 
 class ZiyuConciliationView extends ConsumerStatefulWidget {
   static const int maxZiyuFileBytes = 5 * 1024 * 1024; // 5 MB (SEC-028)
@@ -30,6 +31,7 @@ class ZiyuConciliationView extends ConsumerStatefulWidget {
 class _ZiyuConciliationViewState extends ConsumerState<ZiyuConciliationView> {
   final _referenciaController = TextEditingController();
   final Set<String> _approvedWarningTripIds = <String>{};
+  int _activeTab = 0; // 0 = Conciliación Ziyu / Proformas, 1 = Cuenta Corriente por Mandante
 
   @override
   void dispose() {
@@ -688,9 +690,28 @@ class _ZiyuConciliationViewState extends ConsumerState<ZiyuConciliationView> {
                 ),
             ],
           ),
-          const SizedBox(height: 28),
+          const SizedBox(height: 16),
+          Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            children: [
+              ChoiceChip(
+                label: const Text('Conciliación Ziyu / Proformas'),
+                selected: _activeTab == 0,
+                onSelected: (_) => setState(() => _activeTab = 0),
+              ),
+              ChoiceChip(
+                label: const Text('Cuenta Corriente por Mandante'),
+                selected: _activeTab == 1,
+                onSelected: (_) => setState(() => _activeTab = 1),
+              ),
+            ],
+          ),
+          const SizedBox(height: 18),
 
-          if (state.results == null)
+          if (_activeTab == 1)
+            const Expanded(child: CuentaCorrienteMandanteView())
+          else if (state.results == null)
             _buildUploader(state)
           else if (state.fileName == null && state.results != null)
             Expanded(

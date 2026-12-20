@@ -409,6 +409,7 @@ service cloud.firestore {
         validOptionalString(request.resource.data, 'emisorTelefono', 40) &&
         validOptionalString(request.resource.data, 'emisorEmail', 160) &&
         validOptionalString(request.resource.data, 'modogps_token', 512) &&
+        validOptionalString(request.resource.data, 'modogps_host', 200) &&
         validOptionalString(request.resource.data, 'modogps_updated_at', 40) &&
         validOptionalList(request.resource.data, 'gastosRecurrentes', 100) &&
         validOptionalList(request.resource.data, 'maintenanceRules', 100) &&
@@ -440,6 +441,7 @@ service cloud.firestore {
         validOptionalString(request.resource.data, 'emisorTelefono', 40) &&
         validOptionalString(request.resource.data, 'emisorEmail', 160) &&
         validOptionalString(request.resource.data, 'modogps_token', 512) &&
+        validOptionalString(request.resource.data, 'modogps_host', 200) &&
         validOptionalString(request.resource.data, 'modogps_updated_at', 40) &&
         validOptionalList(request.resource.data, 'gastosRecurrentes', 100) &&
         validOptionalList(request.resource.data, 'maintenanceRules', 100) &&
@@ -1122,6 +1124,103 @@ service cloud.firestore {
         validOptionalString(request.resource.data, 'tipo', 80);
 
       allow update, delete: if isSuperAdmin();
+    }
+
+    // ─── 7B. LIBRO AUXILIAR CUENTA CORRIENTE POR MANDANTE Y CIERRES CONTABLES (FASE 1A - V1.1) ───
+
+    function isValidCuentaCorrienteEstado(estado) {
+      return estado in [
+        'PENDIENTE',
+        'PAGADA',
+        'PAGADA_CON_COMPENSACION_NC',
+        'PAGO_PARCIAL_EN_DISPUTA',
+        'REVERSADA_NC',
+        'CEDIDA_FACTORING'
+      ];
+    }
+
+    function canCreateMovimientoCuentaCorriente(u) {
+      let d = request.resource.data;
+      let emp = u.get('idEmpresa', '');
+      return isActiveData(u) &&
+        (isSuperAdminData(u) || (isCompanyAdminData(u) && emp != '' && d.get('idEmpresa', '') == emp)) &&
+        d.keys().size() <= 30 &&
+        validString(d, 'idEmpresa', 128) &&
+        validString(d, 'clienteId', 128) &&
+        validString(d, 'clienteNombre', 200) &&
+        validString(d, 'periodoContable', 7) &&
+        validString(d, 'creadoPor', 128) &&
+        d.get('tipoMovimiento', '') in [
+          'FACTURA_EMITIDA',
+          'NOTA_DEBITO',
+          'NOTA_CREDITO',
+          'ABONO_BANCARIO',
+          'COMPENSACION_NC',
+          'DESCUENTO_COMERCIAL',
+          'CESION_FACTORING'
+        ] &&
+        isValidCuentaCorrienteEstado(d.get('estadoDocumento', '')) &&
+        ('montoNeto' in d) && d.montoNeto is number && d.montoNeto >= 0 &&
+        ('montoIva' in d) && d.montoIva is number && d.montoIva >= 0 &&
+        ('montoTotal' in d) && d.montoTotal is number && d.montoTotal > 0 &&
+        validOptionalString(d, 'folioDte', 60) &&
+        validOptionalString(d, 'folioReferencia', 60) &&
+        validOptionalString(d, 'referenciaOperativa', 120) &&
+        validOptionalString(d, 'numeroOperacion', 80) &&
+        validOptionalString(d, 'motivo', 500) &&
+        !exists(/databases/$(database)/documents/cierres_contables/$(d.idEmpresa + '_' + d.periodoContable));
+    }
+
+    function canUpdateMovimientoCuentaCorriente(u) {
+      let d = request.resource.data;
+      let r = resource.data;
+      let emp = u.get('idEmpresa', '');
+      let changed = d.diff(r).affectedKeys();
+      return isActiveData(u) &&
+        (isSuperAdminData(u) || (isCompanyAdminData(u) && emp != '' && r.get('idEmpresa', '') == emp)) &&
+        d.get('idEmpresa', '') == r.get('idEmpresa', '') &&
+        d.keys().size() <= 30 &&
+        changed.hasOnly([
+          'estadoDocumento',
+          'compensadoConFolio',
+          'montoAbonado',
+          'updatedAt',
+          'updatedBy'
+        ]) &&
+        isValidCuentaCorrienteEstado(d.get('estadoDocumento', '')) &&
+        validOptionalString(d, 'compensadoConFolio', 60) &&
+        validOptionalString(d, 'updatedBy', 128) &&
+        (!('montoAbonado' in d) || (d.montoAbonado is number && d.montoAbonado >= 0)) &&
+        !exists(/databases/$(database)/documents/cierres_contables/$(r.idEmpresa + '_' + r.periodoContable));
+    }
+
+    match /movimientos_cuenta_corriente/{movId} {
+      allow get: if isSuperAdmin() || (isCompanyAdmin() && (resource == null || isSameEmpresa()));
+      allow list: if isSuperAdmin() || (isCompanyAdmin() && isSameEmpresa());
+      allow create: if userExists() && canCreateMovimientoCuentaCorriente(userData());
+      allow update: if userExists() && canUpdateMovimientoCuentaCorriente(userData());
+      allow delete: if false;
+    }
+
+    function canCreateCierreContable(u, cierreId) {
+      let d = request.resource.data;
+      let emp = u.get('idEmpresa', '');
+      return isActiveData(u) &&
+        (isSuperAdminData(u) || (isCompanyAdminData(u) && emp != '' && d.get('idEmpresa', '') == emp)) &&
+        d.keys().size() <= 10 &&
+        validString(d, 'idEmpresa', 128) &&
+        validString(d, 'periodo', 7) &&
+        validString(d, 'cerradoPor', 128) &&
+        d.get('estado', '') == 'PERIODO_CERRADO' &&
+        cierreId == d.idEmpresa + '_' + d.periodo;
+    }
+
+    match /cierres_contables/{cierreId} {
+      allow get: if isSuperAdmin() || (isCompanyAdmin() && (resource == null || isSameEmpresa()));
+      allow list: if isSuperAdmin() || (isCompanyAdmin() && isSameEmpresa());
+      allow create: if userExists() && canCreateCierreContable(userData(), cierreId);
+      allow update: if false;
+      allow delete: if false;
     }
 
     // ─── 8. COLECCIONES RETIRADAS / SIN USO Y CATCH-ALL DENY ────────────────
