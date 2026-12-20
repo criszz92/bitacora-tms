@@ -379,21 +379,40 @@ class AdminRepository {
     final docRef = _db.collection('viajes').doc(tripId);
     String empId = '';
     DateTime? startDt;
+    String existingStatus = '';
+    String idJornada = '';
+    String idChofer = '';
+    String vehiclePlate = '';
+    String trailerPlate = '';
+
     final snap = await docRef.get();
     final docData = snap.data();
     if (docData != null) {
-      final existingStatus = (docData['status'] ?? '').toString();
+      existingStatus = (docData['status'] ?? '').toString();
       if (TripModel.estadosInmutables.contains(existingStatus)) {
         throw StateError(
           'Viaje bloqueado por liquidación/facturación ($existingStatus). No puede eliminarse.',
         );
       }
       empId = docData['idEmpresa']?.toString() ?? '';
+      idJornada = (docData['idJornada'] ?? '').toString().trim();
+      idChofer = (docData['idChofer'] ?? '').toString().trim();
+      vehiclePlate = (docData['vehicleId'] ?? '').toString().trim();
+      trailerPlate = (docData['patenteRemolque'] ?? '').toString().trim();
       if (docData['startDate'] != null) {
         startDt = TmsBackbone.parseDate(docData['startDate']);
       }
     }
     await docRef.delete();
+    if (existingStatus == 'En Ruta' && empId.isNotEmpty) {
+      await _releaseOrphanTripVehicleOccupancy(
+        idEmpresa: empId,
+        idJornada: idJornada,
+        idChofer: idChofer,
+        tractorPlate: vehiclePlate,
+        trailerPlate: trailerPlate,
+      );
+    }
     if (startDt != null) {
       await _queueHistoricalRecalcIfNeeded(empId, startDt);
     }
@@ -769,6 +788,11 @@ class AdminRepository {
 
     String? recalcEmpresa;
     DateTime? recalcStartDate;
+    String cancelledPrevStatus = '';
+    String cancelledJornadaId = '';
+    String cancelledChoferId = '';
+    String cancelledTractorPlate = '';
+    String cancelledTrailerPlate = '';
 
     await _db.runTransaction<void>((tx) async {
       final snap = await tx.get(tripRef);
@@ -789,6 +813,11 @@ class AdminRepository {
 
       recalcEmpresa = tripEmpresa.isNotEmpty ? tripEmpresa : (idEmpresa ?? '');
       recalcStartDate = TmsBackbone.parseNullableDate(data['startDate']);
+      cancelledPrevStatus = status;
+      cancelledJornadaId = (data['idJornada'] ?? '').toString().trim();
+      cancelledChoferId = (data['idChofer'] ?? '').toString().trim();
+      cancelledTractorPlate = (data['vehicleId'] ?? '').toString().trim();
+      cancelledTrailerPlate = (data['patenteRemolque'] ?? '').toString().trim();
 
       tx.update(tripRef, {
         'status': 'Cancelado',
@@ -814,6 +843,18 @@ class AdminRepository {
         ),
       );
     });
+
+    if (cancelledPrevStatus == 'En Ruta' &&
+        recalcEmpresa != null &&
+        recalcEmpresa!.isNotEmpty) {
+      await _releaseOrphanTripVehicleOccupancy(
+        idEmpresa: recalcEmpresa!,
+        idJornada: cancelledJornadaId,
+        idChofer: cancelledChoferId,
+        tractorPlate: cancelledTractorPlate,
+        trailerPlate: cancelledTrailerPlate,
+      );
+    }
 
     if (recalcEmpresa != null && recalcStartDate != null) {
       await _queueHistoricalRecalcIfNeeded(recalcEmpresa!, recalcStartDate!);
@@ -1363,6 +1404,84 @@ class AdminRepository {
         ..sort((a, b) => b.date.compareTo(a.date));
       return list;
     });
+  }
+
+  /// Libera ocupación residual en `vehiculos/{id}` cuando un viaje `'En Ruta'` es eliminado o anulado desde Web.
+  /// - Si la jornada asociada ya no existe o no está `'Activa'`, libera tracto y semirremolque vinculados.
+  /// - Si la jornada sigue `'Activa'`, conserva el tracto asignado a la jornada pero libera el semirremolque del viaje eliminado
+  ///   cuando no corresponde a la patente principal de la jornada.
+  Future<void> _releaseOrphanTripVehicleOccupancy({
+    required String idEmpresa,
+    required String idJornada,
+    required String idChofer,
+    required String tractorPlate,
+    required String trailerPlate,
+  }) async {
+    if (idEmpresa.isEmpty) return;
+
+    String normalizePlate(String raw) =>
+        raw.trim().toUpperCase().replaceAll(RegExp(r'[^A-Z0-9]'), '');
+
+    bool shiftStillActive = false;
+    String activeShiftTractorNorm = '';
+    if (idJornada.isNotEmpty) {
+      try {
+        final shiftSnap = await _db.collection('jornadas').doc(idJornada).get();
+        final shiftData = shiftSnap.data();
+        if (shiftSnap.exists &&
+            shiftData != null &&
+            (shiftData['status'] ?? '').toString() == 'Activa') {
+          shiftStillActive = true;
+          activeShiftTractorNorm =
+              normalizePlate((shiftData['patenteCamion'] ?? '').toString());
+        }
+      } catch (_) {}
+    }
+
+    final targetTractorNorm = normalizePlate(tractorPlate);
+    final targetTrailerNorm = normalizePlate(trailerPlate);
+
+    try {
+      final snap = await _db
+          .collection('vehiculos')
+          .where('idEmpresa', isEqualTo: idEmpresa)
+          .get();
+
+      for (final doc in snap.docs) {
+        final data = doc.data();
+        final docPlateNorm = normalizePlate((data['patente'] ?? '').toString());
+        final docOccUid = (data['ocupadoPorUid'] ?? '').toString().trim();
+        final docShiftId = (data['jornadaActivaId'] ?? '').toString().trim();
+
+        final belongsToDriverOrShift =
+            (idJornada.isNotEmpty && docShiftId == idJornada) ||
+            (idChofer.isNotEmpty && docOccUid == idChofer);
+        if (!belongsToDriverOrShift) continue;
+
+        final matchesTractor =
+            targetTractorNorm.isNotEmpty && docPlateNorm == targetTractorNorm;
+        final matchesTrailer =
+            targetTrailerNorm.isNotEmpty && docPlateNorm == targetTrailerNorm;
+
+        final bool shouldRelease;
+        if (!shiftStillActive) {
+          shouldRelease = (idJornada.isNotEmpty && docShiftId == idJornada) ||
+              matchesTractor ||
+              matchesTrailer;
+        } else {
+          // Jornada activa: mantener el tracto de la jornada, liberar solo el semirremolque del viaje borrado
+          shouldRelease = matchesTrailer && docPlateNorm != activeShiftTractorNorm;
+        }
+
+        if (shouldRelease) {
+          await doc.reference.update({
+            'ocupadoPorUid': null,
+            'ocupadoPorNombre': null,
+            'jornadaActivaId': null,
+          });
+        }
+      }
+    } catch (_) {}
   }
 
   /// Libera la ocupación cross-chofer (`ocupadoPorUid`, `ocupadoPorNombre`, `jornadaActivaId`)

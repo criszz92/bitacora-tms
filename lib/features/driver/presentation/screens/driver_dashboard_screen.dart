@@ -496,64 +496,39 @@ class _DriverDashboardScreenState extends ConsumerState<DriverDashboardScreen> {
               ),
         title: Row(
           children: [
-            Container(
-              width: 9,
-              height: 9,
-              decoration: BoxDecoration(
-                shape: BoxShape.circle,
-                color: hasActiveShift ? colors.success : colors.warning,
-                boxShadow: [
-                  BoxShadow(
-                    color: (hasActiveShift ? colors.success : colors.warning).withValues(alpha: 0.55),
-                    blurRadius: 6,
-                    spreadRadius: 1,
-                  ),
-                ],
-              ),
-            ),
-            const SizedBox(width: 8),
             Expanded(
-              child: Text(
-                AppBranding.driverAppBarTitle,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: TextStyle(
-                  fontWeight: FontWeight.w800,
-                  fontSize: 16.5,
-                  letterSpacing: 0.2,
-                  color: colors.textPrimary,
+              child: FittedBox(
+                fit: BoxFit.scaleDown,
+                alignment: Alignment.centerLeft,
+                child: Text(
+                  AppBranding.driverAppBarTitle,
+                  maxLines: 1,
+                  style: TextStyle(
+                    fontWeight: FontWeight.w800,
+                    fontSize: 15.5,
+                    letterSpacing: 0.1,
+                    color: colors.textPrimary,
+                  ),
                 ),
               ),
             ),
             const SizedBox(width: 8),
-            Flexible(
-              flex: 0,
-              child: ConstrainedBox(
-                constraints: const BoxConstraints(maxWidth: 132),
-                child: Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-                  decoration: BoxDecoration(
-                    color: hasActiveShift ? colors.successSoft : colors.surfaceElevated,
-                    borderRadius: BorderRadius.circular(8),
-                    border: Border.all(
-                      color: hasActiveShift
-                          ? colors.success.withValues(alpha: 0.45)
-                          : colors.borderStrong,
-                      width: 0.9,
-                    ),
-                  ),
-                  child: FittedBox(
-                    fit: BoxFit.scaleDown,
-                    child: Text(
-                      hasActiveShift ? 'EN JORNADA' : 'FUERA DE JORNADA',
-                      maxLines: 1,
-                      style: TextStyle(
-                        fontSize: 10,
-                        fontWeight: FontWeight.w800,
-                        letterSpacing: 0.5,
-                        color: hasActiveShift ? colors.success : colors.textSecondary,
-                      ),
-                    ),
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4),
+              decoration: BoxDecoration(
+                color: hasActiveShift ? colors.successSoft : colors.inputFill,
+                borderRadius: BorderRadius.circular(999),
+              ),
+              child: FittedBox(
+                fit: BoxFit.scaleDown,
+                child: Text(
+                  hasActiveShift ? 'EN JORNADA' : 'FUERA DE JORNADA',
+                  maxLines: 1,
+                  style: TextStyle(
+                    fontSize: 10,
+                    fontWeight: FontWeight.w800,
+                    letterSpacing: 0.4,
+                    color: hasActiveShift ? colors.success : colors.textSecondary,
                   ),
                 ),
               ),
@@ -1842,90 +1817,102 @@ class _DriverDashboardScreenState extends ConsumerState<DriverDashboardScreen> {
         ),
         const SizedBox(height: 10),
 
-        // Barra resumen responsiva (1 Activo | 0 KM Jornada | Incidencia)
-        LayoutBuilder(
-          builder: (context, constraints) {
-            return Container(
-              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
-              decoration: BoxDecoration(
-                color: colors.cardBg,
-                borderRadius: BorderRadius.circular(14),
-                border: Border.all(color: colors.border),
-              ),
-              child: Row(
-                children: [
-                  Expanded(
-                    child: FittedBox(
-                      fit: BoxFit.scaleDown,
-                      alignment: Alignment.centerLeft,
-                      child: Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          Icon(
-                            Icons.local_shipping_rounded,
-                            size: 15,
-                            color: activeCount > 0 ? colors.success : colors.textMuted,
-                          ),
-                          const SizedBox(width: 5),
-                          Text(
-                            '$activeCount ${activeCount == 1 ? 'Activo' : 'Activos'}',
-                            style: TextStyle(
-                              fontWeight: FontWeight.w700,
-                              fontSize: 12.5,
-                              color: colors.textPrimary,
-                            ),
-                          ),
-                          Padding(
-                            padding: const EdgeInsets.symmetric(horizontal: 10),
-                            child: Container(width: 1, height: 15, color: colors.border),
-                          ),
-                          Icon(Icons.route_rounded, size: 15, color: colors.accentDeep),
-                          const SizedBox(width: 5),
-                          Text(
-                            '${totalKmJornada.toStringAsFixed(0)} KM Jornada',
-                            style: TextStyle(
-                              fontWeight: FontWeight.w700,
-                              fontSize: 12.5,
-                              color: colors.textPrimary,
-                              fontFeatures: const [FontFeature.tabularFigures()],
-                            ),
-                          ),
-                        ],
+        // 3 píldoras independientes con fondo tintado suave directo sobre el fondo
+        Row(
+          children: [
+            Expanded(
+              child: Container(
+                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 9),
+                decoration: BoxDecoration(
+                  color: activeCount > 0 ? colors.successSoft : colors.inputFill,
+                  borderRadius: BorderRadius.circular(12),
+                ),
+                child: FittedBox(
+                  fit: BoxFit.scaleDown,
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Icon(
+                        Icons.local_shipping_rounded,
+                        size: 14.5,
+                        color: activeCount > 0 ? colors.success : colors.textMuted,
                       ),
+                      const SizedBox(width: 5),
+                      Text(
+                        '$activeCount ${activeCount == 1 ? 'Activo' : 'Activos'}',
+                        style: TextStyle(
+                          fontWeight: FontWeight.w700,
+                          fontSize: 12,
+                          color: activeCount > 0 ? colors.success : colors.textPrimary,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+            const SizedBox(width: 8),
+            Expanded(
+              child: Container(
+                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 9),
+                decoration: BoxDecoration(
+                  color: colors.inputFill,
+                  borderRadius: BorderRadius.circular(12),
+                ),
+                child: FittedBox(
+                  fit: BoxFit.scaleDown,
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Icon(Icons.route_rounded, size: 14.5, color: colors.textSecondary),
+                      const SizedBox(width: 5),
+                      Text(
+                        '${totalKmJornada.toStringAsFixed(0)} KM Jornada',
+                        style: TextStyle(
+                          fontWeight: FontWeight.w700,
+                          fontSize: 12,
+                          color: colors.textPrimary,
+                          fontFeatures: const [FontFeature.tabularFigures()],
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+            const SizedBox(width: 8),
+            Expanded(
+              child: InkWell(
+                onTap: () => _showReportIncidentDialog(context, ref, shift),
+                borderRadius: BorderRadius.circular(12),
+                child: Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 9),
+                  decoration: BoxDecoration(
+                    color: colors.dangerSoft,
+                    borderRadius: BorderRadius.circular(12),
+                  ),
+                  child: FittedBox(
+                    fit: BoxFit.scaleDown,
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Icon(Icons.report_problem_outlined, size: 14.5, color: colors.danger),
+                        const SizedBox(width: 5),
+                        Text(
+                          'Incidencia',
+                          style: TextStyle(
+                            color: colors.danger,
+                            fontSize: 12,
+                            fontWeight: FontWeight.w700,
+                          ),
+                        ),
+                      ],
                     ),
                   ),
-                  const SizedBox(width: 8),
-                  InkWell(
-                    onTap: () => _showReportIncidentDialog(context, ref, shift),
-                    borderRadius: BorderRadius.circular(8),
-                    child: Container(
-                      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 5),
-                      decoration: BoxDecoration(
-                        color: colors.dangerSoft,
-                        borderRadius: BorderRadius.circular(8),
-                        border: Border.all(color: colors.danger.withValues(alpha: 0.4), width: 0.8),
-                      ),
-                      child: Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          Icon(Icons.report_problem_outlined, size: 13, color: colors.danger),
-                          const SizedBox(width: 4),
-                          Text(
-                            'Incidencia',
-                            style: TextStyle(
-                              color: colors.danger,
-                              fontSize: 11,
-                              fontWeight: FontWeight.bold,
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-                  ),
-                ],
+                ),
               ),
-            );
-          },
+            ),
+          ],
         ),
         const SizedBox(height: 14),
 
@@ -2730,43 +2717,39 @@ class _DriverDashboardScreenState extends ConsumerState<DriverDashboardScreen> {
         break;
     }
 
-    return ConstrainedBox(
-      constraints: const BoxConstraints(maxWidth: 230),
-      child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4),
-        decoration: BoxDecoration(
-          color: pillBg,
-          borderRadius: BorderRadius.circular(999),
-          border: Border.all(color: pillColor.withValues(alpha: 0.42), width: 0.9),
-        ),
-        child: Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            if (pulsing)
-              _PulsingStatusDot(color: pillColor)
-            else
-              Icon(
-                state.status == GpsTelemetryStatus.inactive
-                    ? Icons.gps_off_rounded
-                    : Icons.signal_wifi_off_rounded,
-                size: 11,
-                color: pillColor,
-              ),
-            const SizedBox(width: 6),
-            Flexible(
-              child: Text(
-                label,
-                style: TextStyle(
-                  color: pillColor,
-                  fontSize: 11,
-                  fontWeight: FontWeight.w700,
-                ),
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-              ),
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 5),
+      decoration: BoxDecoration(
+        color: pillBg,
+        borderRadius: BorderRadius.circular(999),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          if (pulsing)
+            _PulsingStatusDot(color: pillColor)
+          else
+            Icon(
+              state.status == GpsTelemetryStatus.inactive
+                  ? Icons.gps_off_rounded
+                  : Icons.signal_wifi_off_rounded,
+              size: 11,
+              color: pillColor,
             ),
-          ],
-        ),
+          const SizedBox(width: 6),
+          Flexible(
+            child: Text(
+              label,
+              style: TextStyle(
+                color: pillColor,
+                fontSize: 11,
+                fontWeight: FontWeight.w700,
+              ),
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+            ),
+          ),
+        ],
       ),
     );
   }
@@ -2918,13 +2901,16 @@ class _DriverDashboardScreenState extends ConsumerState<DriverDashboardScreen> {
         ((trip.containerNumber ?? '').trim().isEmpty ||
             (trip.guideNumber ?? '').trim().isEmpty);
 
+    final isDark = AppTheme.isDark(context);
+    final isDirectNoCargoTrip = !trip.isOperativo;
+
     // Origen visual del viaje (Despacho Central vs Manual Comercial vs Sin Ganancia)
     late final String originBadgeLabel;
     late final IconData originBadgeIcon;
     late final Color originBadgeColor;
     late final Color originBadgeBg;
 
-    if (!trip.isOperativo) {
+    if (isDirectNoCargoTrip) {
       originBadgeLabel = trip.isRetiroAnticipado
           ? 'SIN GANANCIA · RETIRO'
           : 'SIN GANANCIA · TALLER';
@@ -2946,77 +2932,80 @@ class _DriverDashboardScreenState extends ConsumerState<DriverDashboardScreen> {
     }
 
     final nextAction = _resolveNextMilestoneAction(trip, gpsUnit);
+    final showExportStrip = !isDirectNoCargoTrip && needsExportDocs;
 
-    return GlassContainer(
-      isActive: true,
+    return Container(
       margin: const EdgeInsets.only(bottom: 12),
-      borderRadius: BorderRadius.circular(16),
-      padding: const EdgeInsets.all(14.0),
+      padding: const EdgeInsets.all(15.0),
+      decoration: BoxDecoration(
+        color: colors.cardBg,
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(color: colors.border, width: 1.0),
+        boxShadow: [
+          BoxShadow(
+            color: Colors.black.withValues(alpha: isDark ? 0.28 : 0.05),
+            blurRadius: 12,
+            offset: const Offset(0, 4),
+          ),
+        ],
+      ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           // ═══════════════════════════════════════════════════════════════
-          // ZONA 1: CABECERA EN 1 FILA (Wrap en pantallas angostas)
-          // Badge de origen + Rampla opcional + Pill en vivo de ModoGPS
+          // ZONA 1: CABECERA EN 1 SOLA FILA
+          // Badge de origen (izq) + Píldora en vivo ModoGPS (der), sin bordes pesados
           // ═══════════════════════════════════════════════════════════════
-          Wrap(
-            spacing: 8,
-            runSpacing: 6,
-            alignment: WrapAlignment.spaceBetween,
-            crossAxisAlignment: WrapCrossAlignment.center,
+          Row(
             children: [
-              Container(
-                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-                decoration: BoxDecoration(
-                  color: originBadgeBg,
-                  borderRadius: BorderRadius.circular(7),
-                  border: Border.all(color: originBadgeColor.withValues(alpha: 0.5), width: 0.9),
-                ),
-                child: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Icon(originBadgeIcon, size: 12.5, color: originBadgeColor),
-                    const SizedBox(width: 5),
-                    Text(
-                      originBadgeLabel,
-                      style: TextStyle(
-                        color: originBadgeColor,
-                        fontSize: 10.5,
-                        fontWeight: FontWeight.w800,
-                        letterSpacing: 0.5,
+              Flexible(
+                flex: 5,
+                child: Align(
+                  alignment: Alignment.centerLeft,
+                  child: FittedBox(
+                    fit: BoxFit.scaleDown,
+                    alignment: Alignment.centerLeft,
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 5),
+                      decoration: BoxDecoration(
+                        color: originBadgeBg,
+                        borderRadius: BorderRadius.circular(999),
+                      ),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Icon(originBadgeIcon, size: 12.5, color: originBadgeColor),
+                          const SizedBox(width: 5),
+                          Text(
+                            originBadgeLabel,
+                            style: TextStyle(
+                              color: originBadgeColor,
+                              fontSize: 10.5,
+                              fontWeight: FontWeight.w800,
+                              letterSpacing: 0.4,
+                            ),
+                          ),
+                        ],
                       ),
                     ),
-                  ],
+                  ),
                 ),
               ),
-              if (trip.patenteRemolque != null && trip.patenteRemolque!.trim().isNotEmpty)
-                Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 4),
-                  decoration: BoxDecoration(
-                    color: colors.surfaceElevated,
-                    borderRadius: BorderRadius.circular(7),
-                    border: Border.all(color: colors.border),
-                  ),
-                  child: Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      Icon(Icons.rv_hookup_rounded, size: 12, color: colors.textSecondary),
-                      const SizedBox(width: 4),
-                      Text(
-                        trip.patenteRemolque!.trim().toUpperCase(),
-                        style: TextStyle(
-                          color: colors.textPrimary,
-                          fontSize: 10.5,
-                          fontWeight: FontWeight.w700,
-                        ),
-                      ),
-                    ],
+              const SizedBox(width: 8),
+              Flexible(
+                flex: 6,
+                child: Align(
+                  alignment: Alignment.centerRight,
+                  child: FittedBox(
+                    fit: BoxFit.scaleDown,
+                    alignment: Alignment.centerRight,
+                    child: _buildModoGpsStatusPill(context, gpsStatusAsync),
                   ),
                 ),
-              _buildModoGpsStatusPill(context, gpsStatusAsync),
+              ),
             ],
           ),
-          const SizedBox(height: 10),
+          const SizedBox(height: 12),
 
           // Alertas operativas críticas (confirmación de cambio / llegada geocerca / monitor ruta)
           if (trip.requiereConfirmacionCambio) _buildPendingChangeBanner(context, trip),
@@ -3189,11 +3178,10 @@ class _DriverDashboardScreenState extends ConsumerState<DriverDashboardScreen> {
           ),
 
           // ═══════════════════════════════════════════════════════════════
-          // ZONA 2: LÍNEA DE RUTA VISUAL (STEPPER COMPACTO) + TRAMOS T1/T2
-          // Sin repetir innecesariamente los mismos nombres dos veces
+          // ZONA 2: STEPPER DE RUTA HORIZONTAL (3 nodos comercial / 2 nodos directo)
           // ═══════════════════════════════════════════════════════════════
           Container(
-            padding: const EdgeInsets.all(11),
+            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 10),
             decoration: BoxDecoration(
               color: colors.surfaceElevated,
               borderRadius: BorderRadius.circular(12),
@@ -3202,136 +3190,151 @@ class _DriverDashboardScreenState extends ConsumerState<DriverDashboardScreen> {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                // Step 1: Origen
-                _buildRouteStepperNode(
-                  context,
-                  icon: Icons.radio_button_checked_rounded,
-                  color: colors.success,
-                  roleLabel: 'Origen',
-                  placeName: trip.origin,
-                  trailing: Text(
-                    DateFormat('HH:mm').format(trip.startDate),
-                    style: TextStyle(
-                      color: colors.textMuted,
-                      fontSize: 10.5,
-                      fontWeight: FontWeight.w600,
-                      fontFeatures: const [FontFeature.tabularFigures()],
+                Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Expanded(
+                      child: _buildHorizontalRouteNode(
+                        context,
+                        icon: Icons.radio_button_checked_rounded,
+                        color: colors.success,
+                        roleLabel: 'Origen',
+                        placeName: trip.origin,
+                      ),
                     ),
-                  ),
-                ),
-                // Conector + Step 2: Faena / Carga (solo si cliente es distinto al origen y destino)
-                if (trip.client.trim().isNotEmpty) ...[
-                  _buildRouteStepperConnector(context),
-                  _buildRouteStepperNode(
-                    context,
-                    icon: Icons.factory_outlined,
-                    color: currentMilestone.isInTramoT2
-                        ? colors.success
-                        : (currentMilestone.isInFaena ? colors.accentDeep : colors.info),
-                    roleLabel: 'Faena / Carga',
-                    placeName: trip.client,
-                  ),
-                ],
-                // Paradas intermedias si existen
-                if (trip.paradasIntermedias != null && trip.paradasIntermedias!.isNotEmpty)
-                  for (final stop in trip.paradasIntermedias!) ...[
-                    _buildRouteStepperConnector(context),
-                    _buildRouteStepperNode(
-                      context,
-                      icon: Icons.alt_route_rounded,
-                      color: colors.warning,
-                      roleLabel: 'Parada',
-                      placeName: stop,
+                    Padding(
+                      padding: const EdgeInsets.only(top: 10, left: 4, right: 4),
+                      child: Icon(Icons.arrow_forward_rounded, size: 15, color: colors.textMuted),
+                    ),
+                    if (!isDirectNoCargoTrip && trip.client.trim().isNotEmpty) ...[
+                      Expanded(
+                        child: _buildHorizontalRouteNode(
+                          context,
+                          icon: Icons.factory_outlined,
+                          color: currentMilestone.isInTramoT2
+                              ? colors.success
+                              : (currentMilestone.isInFaena ? colors.accentDeep : colors.info),
+                          roleLabel: 'Faena / Carga',
+                          placeName: trip.client,
+                        ),
+                      ),
+                      Padding(
+                        padding: const EdgeInsets.only(top: 10, left: 4, right: 4),
+                        child: Icon(Icons.arrow_forward_rounded, size: 15, color: colors.textMuted),
+                      ),
+                    ],
+                    Expanded(
+                      child: _buildHorizontalRouteNode(
+                        context,
+                        icon: Icons.location_on_rounded,
+                        color: currentMilestone.shouldHighlightFinish ? colors.success : colors.danger,
+                        roleLabel: 'Destino',
+                        placeName: destDisplay,
+                      ),
                     ),
                   ],
-                // Conector + Step Final: Destino
-                _buildRouteStepperConnector(context),
-                _buildRouteStepperNode(
-                  context,
-                  icon: Icons.location_on_rounded,
-                  color: currentMilestone.shouldHighlightFinish ? colors.success : colors.danger,
-                  roleLabel: 'Destino',
-                  placeName: destDisplay,
                 ),
-
-                // Tramos compactos T1 / T2 debajo en fila adaptable (sin duplicar nombres de destino)
-                if (missionSegments.isNotEmpty) ...[
-                  const SizedBox(height: 10),
-                  Divider(height: 1, color: colors.border),
-                  const SizedBox(height: 9),
-                  Row(
-                    children: [
-                      for (int i = 0; i < missionSegments.length; i++) ...[
-                        Expanded(
-                          child: Builder(
-                            builder: (_) {
-                              final seg = missionSegments[i];
-                              final segColor = seg.isDone
-                                  ? colors.success
-                                  : (seg.isCurrent ? colors.accentDeep : colors.textMuted);
-                              final segBg = seg.isDone
-                                  ? colors.successSoft
-                                  : (seg.isCurrent ? colors.accentSoft : colors.cardBg);
-                              final stageText = seg.isDone
-                                  ? 'Completado'
-                                  : (seg.isCurrent ? 'En curso' : 'Pendiente');
-
-                              return Container(
-                                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
-                                decoration: BoxDecoration(
-                                  color: segBg,
-                                  borderRadius: BorderRadius.circular(8),
-                                  border: Border.all(
-                                    color: segColor.withValues(alpha: seg.isCurrent ? 0.55 : 0.3),
-                                    width: seg.isCurrent ? 1.1 : 0.8,
-                                  ),
-                                ),
-                                child: FittedBox(
-                                  fit: BoxFit.scaleDown,
-                                  alignment: Alignment.centerLeft,
-                                  child: Row(
-                                    mainAxisSize: MainAxisSize.min,
-                                    children: [
-                                      Icon(
-                                        seg.isDone
-                                            ? Icons.check_circle_rounded
-                                            : (seg.isCurrent
-                                                ? Icons.play_circle_filled_rounded
-                                                : Icons.radio_button_unchecked_rounded),
-                                        size: 13,
-                                        color: segColor,
-                                      ),
-                                      const SizedBox(width: 5),
-                                      Text(
-                                        '${seg.badgeLabel} · $stageText',
-                                        style: TextStyle(
-                                          fontSize: 10.5,
-                                          fontWeight: FontWeight.w700,
-                                          color: seg.isCurrent || seg.isDone
-                                              ? segColor
-                                              : colors.textSecondary,
-                                        ),
-                                      ),
-                                    ],
-                                  ),
-                                ),
-                              );
-                            },
+                if (trip.paradasIntermedias != null && trip.paradasIntermedias!.isNotEmpty) ...[
+                  const SizedBox(height: 8),
+                  Wrap(
+                    spacing: 6,
+                    runSpacing: 4,
+                    children: trip.paradasIntermedias!
+                        .map(
+                          (stop) => Container(
+                            padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2.5),
+                            decoration: BoxDecoration(
+                              color: colors.warningSoft,
+                              borderRadius: BorderRadius.circular(6),
+                            ),
+                            child: Text(
+                              'Parada: $stop',
+                              style: TextStyle(
+                                color: colors.warning,
+                                fontSize: 10.5,
+                                fontWeight: FontWeight.w600,
+                              ),
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                            ),
                           ),
-                        ),
-                        if (i < missionSegments.length - 1) const SizedBox(width: 6),
-                      ],
-                    ],
+                        )
+                        .toList(),
                   ),
                 ],
               ],
             ),
           ),
 
+          // Tramos T1 / T2: solo para viajes comerciales con carga (2 tarjetas limpias lado a lado)
+          if (!isDirectNoCargoTrip && missionSegments.isNotEmpty) ...[
+            const SizedBox(height: 9),
+            Row(
+              children: [
+                for (int i = 0; i < missionSegments.length; i++) ...[
+                  Expanded(
+                    child: Builder(
+                      builder: (_) {
+                        final seg = missionSegments[i];
+                        final segColor = seg.isDone
+                            ? colors.success
+                            : (seg.isCurrent ? colors.info : colors.textMuted);
+                        final segBg = seg.isDone
+                            ? colors.successSoft
+                            : (seg.isCurrent ? colors.infoSoft : colors.inputFill);
+                        final stageText = seg.isDone
+                            ? 'Completado'
+                            : (seg.isCurrent ? 'En curso' : 'Pendiente');
+
+                        return Container(
+                          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                          decoration: BoxDecoration(
+                            color: segBg,
+                            borderRadius: BorderRadius.circular(10),
+                          ),
+                          child: FittedBox(
+                            fit: BoxFit.scaleDown,
+                            alignment: Alignment.centerLeft,
+                            child: Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                Icon(
+                                  seg.isDone
+                                      ? Icons.check_circle_rounded
+                                      : (seg.isCurrent
+                                          ? Icons.play_circle_filled_rounded
+                                          : Icons.radio_button_unchecked_rounded),
+                                  size: 14,
+                                  color: segColor,
+                                ),
+                                const SizedBox(width: 6),
+                                Text(
+                                  '${seg.badgeLabel} · $stageText',
+                                  style: TextStyle(
+                                    fontSize: 11,
+                                    fontWeight: FontWeight.w700,
+                                    color: seg.isCurrent || seg.isDone
+                                        ? segColor
+                                        : colors.textSecondary,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                        );
+                      },
+                    ),
+                  ),
+                  if (i < missionSegments.length - 1) const SizedBox(width: 8),
+                ],
+              ],
+            ),
+          ],
+
           // ═══════════════════════════════════════════════════════════════
-          // ZONA 3: REQUISITO CONTEXTUAL COMPACTO (1–2 líneas)
+          // ZONA 3: REQUISITO CONTEXTUAL COMPACTO / METADATOS (Contenedor, Guía, Rampla)
           // ═══════════════════════════════════════════════════════════════
-          if (needsExportDocs) ...[
+          if (showExportStrip) ...[
             const SizedBox(height: 9),
             InkWell(
               onTap: () => _showExportContainerGuideDialog(context, ref, trip),
@@ -3342,7 +3345,7 @@ class _DriverDashboardScreenState extends ConsumerState<DriverDashboardScreen> {
                 decoration: BoxDecoration(
                   color: colors.warningSoft,
                   borderRadius: BorderRadius.circular(10),
-                  border: Border.all(color: colors.warning.withValues(alpha: 0.55), width: 1),
+                  border: Border.all(color: colors.warning.withValues(alpha: 0.45), width: 0.9),
                 ),
                 child: Row(
                   children: [
@@ -3367,20 +3370,48 @@ class _DriverDashboardScreenState extends ConsumerState<DriverDashboardScreen> {
                 ),
               ),
             ),
-          ] else if ((trip.containerNumber != null && trip.containerNumber!.trim().isNotEmpty) ||
-              (trip.guideNumber != null && trip.guideNumber!.trim().isNotEmpty)) ...[
+          ],
+
+          if ((trip.patenteRemolque != null && trip.patenteRemolque!.trim().isNotEmpty) ||
+              (!isDirectNoCargoTrip &&
+                  ((trip.containerNumber != null && trip.containerNumber!.trim().isNotEmpty) ||
+                      (trip.guideNumber != null && trip.guideNumber!.trim().isNotEmpty)))) ...[
             const SizedBox(height: 8),
             Wrap(
-              spacing: 8,
+              spacing: 6,
               runSpacing: 4,
               children: [
-                if (trip.containerNumber != null && trip.containerNumber!.trim().isNotEmpty)
+                if (trip.patenteRemolque != null && trip.patenteRemolque!.trim().isNotEmpty)
                   Container(
                     padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3.5),
                     decoration: BoxDecoration(
-                      color: colors.surfaceElevated,
+                      color: colors.inputFill,
                       borderRadius: BorderRadius.circular(7),
-                      border: Border.all(color: colors.border),
+                    ),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Icon(Icons.rv_hookup_rounded, size: 12, color: colors.textSecondary),
+                        const SizedBox(width: 4),
+                        Text(
+                          'Rampla ${trip.patenteRemolque!.trim().toUpperCase()}',
+                          style: TextStyle(
+                            color: colors.textPrimary,
+                            fontSize: 10.5,
+                            fontWeight: FontWeight.w700,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                if (!isDirectNoCargoTrip &&
+                    trip.containerNumber != null &&
+                    trip.containerNumber!.trim().isNotEmpty)
+                  Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3.5),
+                    decoration: BoxDecoration(
+                      color: colors.inputFill,
+                      borderRadius: BorderRadius.circular(7),
                     ),
                     child: Row(
                       mainAxisSize: MainAxisSize.min,
@@ -3391,20 +3422,21 @@ class _DriverDashboardScreenState extends ConsumerState<DriverDashboardScreen> {
                           trip.containerNumber!.trim(),
                           style: TextStyle(
                             color: colors.textPrimary,
-                            fontSize: 11,
+                            fontSize: 10.5,
                             fontWeight: FontWeight.w700,
                           ),
                         ),
                       ],
                     ),
                   ),
-                if (trip.guideNumber != null && trip.guideNumber!.trim().isNotEmpty)
+                if (!isDirectNoCargoTrip &&
+                    trip.guideNumber != null &&
+                    trip.guideNumber!.trim().isNotEmpty)
                   Container(
                     padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3.5),
                     decoration: BoxDecoration(
-                      color: colors.surfaceElevated,
+                      color: colors.inputFill,
                       borderRadius: BorderRadius.circular(7),
-                      border: Border.all(color: colors.border),
                     ),
                     child: Row(
                       mainAxisSize: MainAxisSize.min,
@@ -3415,7 +3447,7 @@ class _DriverDashboardScreenState extends ConsumerState<DriverDashboardScreen> {
                           'Guía ${trip.guideNumber!.trim()}',
                           style: TextStyle(
                             color: colors.textSecondary,
-                            fontSize: 11,
+                            fontSize: 10.5,
                             fontWeight: FontWeight.w600,
                           ),
                         ),
@@ -3427,131 +3459,168 @@ class _DriverDashboardScreenState extends ConsumerState<DriverDashboardScreen> {
           ],
 
           // ═══════════════════════════════════════════════════════════════
-          // ZONA 4: ACCIÓN PROTAGONISTA + BARRA SECUNDARIA DE 3 ACCIONES
+          // ZONA 4: ACCIÓN PRINCIPAL "TERMINAR VIAJE" SIEMPRE VISIBLE
+          // + Respaldo manual compacto de hitos + Barra secundaria limpia
           // ═══════════════════════════════════════════════════════════════
-          const SizedBox(height: 11),
-          Row(
-            children: [
-              Icon(Icons.flag_outlined, size: 13, color: colors.textMuted),
-              const SizedBox(width: 5),
-              Expanded(
+          const SizedBox(height: 12),
+          SizedBox(
+            width: double.infinity,
+            height: 48,
+            child: ElevatedButton.icon(
+              style: ElevatedButton.styleFrom(
+                backgroundColor: currentMilestone.shouldHighlightFinish
+                    ? colors.success
+                    : colors.accent,
+                foregroundColor: currentMilestone.shouldHighlightFinish
+                    ? Colors.white
+                    : colors.onAccent,
+                padding: const EdgeInsets.symmetric(horizontal: 14),
+                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                elevation: 0,
+              ),
+              onPressed: () async {
+                final liveTrip = ref.read(activeTripProvider(trip.id)) ?? trip;
+                if (liveTrip.requiereConfirmacionCambio) {
+                  _showPendingChangeBlockedSnack(context, liveTrip);
+                  return;
+                }
+                await _showEndTripDialog(context, ref, liveTrip, targetPlate);
+              },
+              icon: const Icon(Icons.check_circle_rounded, size: 19),
+              label: const FittedBox(
+                fit: BoxFit.scaleDown,
                 child: Text(
-                  'Estado actual: ${currentMilestone.label}',
+                  'TERMINAR VIAJE',
                   style: TextStyle(
-                    color: colors.textSecondary,
-                    fontSize: 11.5,
-                    fontWeight: FontWeight.w600,
+                    fontSize: 13.5,
+                    fontWeight: FontWeight.w800,
+                    letterSpacing: 0.4,
                   ),
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
                 ),
               ),
-              if (trip.hitos != null && trip.hitos!.isNotEmpty)
-                Text(
-                  '${trip.hitos!.length} hitos',
-                  style: TextStyle(color: colors.textMuted, fontSize: 10.5, fontWeight: FontWeight.w600),
-                ),
-            ],
+            ),
           ),
-          const SizedBox(height: 8),
 
-          // Botón protagonista grande + selector completo de hitos
-          Row(
-            children: [
-              Expanded(
-                child: SizedBox(
-                  height: 48,
-                  child: ElevatedButton.icon(
-                    style: ElevatedButton.styleFrom(
-                      backgroundColor: nextAction.isFinishAction ? colors.success : colors.accent,
-                      foregroundColor: nextAction.isFinishAction ? Colors.white : colors.onAccent,
-                      padding: const EdgeInsets.symmetric(horizontal: 12),
-                      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-                      elevation: 0,
+          // Control secundario compacto de respaldo manual de hitos (solo viajes comerciales / con hitos)
+          if (!isDirectNoCargoTrip) ...[
+            const SizedBox(height: 8),
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+              decoration: BoxDecoration(
+                color: colors.surfaceElevated,
+                borderRadius: BorderRadius.circular(10),
+                border: Border.all(color: colors.border),
+              ),
+              child: Row(
+                children: [
+                  Expanded(
+                    flex: 3,
+                    child: InkWell(
+                      onTap: () {
+                        if (trip.requiereConfirmacionCambio) {
+                          _showPendingChangeBlockedSnack(context, trip);
+                          return;
+                        }
+                        _showChangeHitoModal(context, ref, trip);
+                      },
+                      borderRadius: BorderRadius.circular(6),
+                      child: Row(
+                        children: [
+                          Icon(Icons.flag_outlined, size: 13.5, color: colors.textMuted),
+                          const SizedBox(width: 5),
+                          Expanded(
+                            child: Text(
+                              'Hito: ${currentMilestone.label}',
+                              style: TextStyle(
+                                color: colors.textSecondary,
+                                fontSize: 11.5,
+                                fontWeight: FontWeight.w600,
+                              ),
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                            ),
+                          ),
+                        ],
+                      ),
                     ),
-                    onPressed: () async {
-                      final liveTrip = ref.read(activeTripProvider(trip.id)) ?? trip;
-                      if (liveTrip.requiereConfirmacionCambio) {
-                        _showPendingChangeBlockedSnack(context, liveTrip);
-                        return;
-                      }
-                      if (nextAction.isFinishAction) {
-                        await _showEndTripDialog(context, ref, liveTrip, targetPlate);
-                        return;
-                      }
-                      final targetMilestone = nextAction.targetMilestone;
-                      if (targetMilestone == null) return;
+                  ),
+                  if (!nextAction.isFinishAction && nextAction.targetMilestone != null) ...[
+                    const SizedBox(width: 8),
+                    Flexible(
+                      flex: 2,
+                      child: InkWell(
+                        onTap: () async {
+                          final liveTrip = ref.read(activeTripProvider(trip.id)) ?? trip;
+                          if (liveTrip.requiereConfirmacionCambio) {
+                            _showPendingChangeBlockedSnack(context, liveTrip);
+                            return;
+                          }
+                          final targetMilestone = nextAction.targetMilestone;
+                          if (targetMilestone == null) return;
 
-                      // Intercepción fluida: al salir de faena hacia puerto en exportación sin Contenedor/Guía,
-                      // abre el formulario rápido y avanza el hito automáticamente al guardar.
-                      final liveNeedsDocs = liveTrip.tipoOperacion == 'exportacion' &&
-                          ((liveTrip.containerNumber ?? '').trim().isEmpty ||
-                              (liveTrip.guideNumber ?? '').trim().isEmpty);
-                      if (targetMilestone == TripMilestone.enRutaDestino && liveNeedsDocs) {
-                        await _showExportContainerGuideDialog(
-                          context,
-                          ref,
-                          liveTrip,
-                          onSavedContinue: () => _executeAdvanceMilestone(
+                          final liveNeedsDocs = liveTrip.tipoOperacion == 'exportacion' &&
+                              ((liveTrip.containerNumber ?? '').trim().isEmpty ||
+                                  (liveTrip.guideNumber ?? '').trim().isEmpty);
+                          if (targetMilestone == TripMilestone.enRutaDestino && liveNeedsDocs) {
+                            await _showExportContainerGuideDialog(
+                              context,
+                              ref,
+                              liveTrip,
+                              onSavedContinue: () => _executeAdvanceMilestone(
+                                context,
+                                ref,
+                                liveTrip,
+                                targetPlate,
+                                targetMilestone,
+                              ),
+                            );
+                            return;
+                          }
+
+                          await _executeAdvanceMilestone(
                             context,
                             ref,
                             liveTrip,
                             targetPlate,
                             targetMilestone,
+                          );
+                        },
+                        borderRadius: BorderRadius.circular(8),
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                          decoration: BoxDecoration(
+                            color: colors.accentSoft,
+                            borderRadius: BorderRadius.circular(8),
                           ),
-                        );
-                        return;
-                      }
-
-                      await _executeAdvanceMilestone(
-                        context,
-                        ref,
-                        liveTrip,
-                        targetPlate,
-                        targetMilestone,
-                      );
-                    },
-                    icon: Icon(nextAction.ctaIcon, size: 18),
-                    label: FittedBox(
-                      fit: BoxFit.scaleDown,
-                      child: Text(
-                        nextAction.ctaLabel,
-                        style: const TextStyle(
-                          fontSize: 12.5,
-                          fontWeight: FontWeight.w800,
-                          letterSpacing: 0.3,
+                          child: FittedBox(
+                            fit: BoxFit.scaleDown,
+                            child: Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                Text(
+                                  'Avanzar hito',
+                                  style: TextStyle(
+                                    color: colors.accentDeep,
+                                    fontSize: 11,
+                                    fontWeight: FontWeight.w700,
+                                  ),
+                                ),
+                                const SizedBox(width: 2),
+                                Icon(Icons.chevron_right_rounded, size: 15, color: colors.accentDeep),
+                              ],
+                            ),
+                          ),
                         ),
                       ),
                     ),
-                  ),
-                ),
+                  ],
+                ],
               ),
-              const SizedBox(width: 8),
-              SizedBox(
-                width: 44,
-                height: 48,
-                child: OutlinedButton(
-                  style: OutlinedButton.styleFrom(
-                    foregroundColor: colors.textSecondary,
-                    side: BorderSide(color: colors.borderStrong),
-                    padding: EdgeInsets.zero,
-                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-                  ),
-                  onPressed: () {
-                    if (trip.requiereConfirmacionCambio) {
-                      _showPendingChangeBlockedSnack(context, trip);
-                      return;
-                    }
-                    _showChangeHitoModal(context, ref, trip);
-                  },
-                  child: const Icon(Icons.more_horiz_rounded, size: 20),
-                ),
-              ),
-            ],
-          ),
+            ),
+          ],
           const SizedBox(height: 9),
 
-          // Barra secundaria de 3 acciones rápidas: Navegar · Contenedor / Guía · Gastos / Más
+          // Barra secundaria inferior limpia (Navegar · [Contenedor / Guía si aplica] · Gastos / Más)
           Row(
             children: [
               Expanded(
@@ -3599,17 +3668,19 @@ class _DriverDashboardScreenState extends ConsumerState<DriverDashboardScreen> {
                   },
                 ),
               ),
-              const SizedBox(width: 7),
-              Expanded(
-                child: _buildQuickTripActionButton(
-                  context,
-                  icon: Icons.inventory_2_outlined,
-                  label: 'Contenedor / Guía',
-                  accentColor: needsExportDocs ? colors.warning : colors.textPrimary,
-                  showBadgeDot: needsExportDocs,
-                  onTap: () => _showExportContainerGuideDialog(context, ref, trip),
+              if (!isDirectNoCargoTrip) ...[
+                const SizedBox(width: 7),
+                Expanded(
+                  child: _buildQuickTripActionButton(
+                    context,
+                    icon: Icons.inventory_2_outlined,
+                    label: 'Contenedor / Guía',
+                    accentColor: needsExportDocs ? colors.warning : colors.textPrimary,
+                    showBadgeDot: needsExportDocs,
+                    onTap: () => _showExportContainerGuideDialog(context, ref, trip),
+                  ),
                 ),
-              ),
+              ],
               const SizedBox(width: 7),
               Expanded(
                 child: _buildQuickTripActionButton(
@@ -3627,59 +3698,50 @@ class _DriverDashboardScreenState extends ConsumerState<DriverDashboardScreen> {
     );
   }
 
-  Widget _buildRouteStepperNode(
+  Widget _buildHorizontalRouteNode(
     BuildContext context, {
     required IconData icon,
     required Color color,
     required String roleLabel,
     required String placeName,
-    Widget? trailing,
   }) {
     final colors = context.heirlogColors;
-    return Row(
-      crossAxisAlignment: CrossAxisAlignment.center,
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      mainAxisSize: MainAxisSize.min,
       children: [
-        Icon(icon, size: 15, color: color),
-        const SizedBox(width: 8),
-        Expanded(
-          child: RichText(
-            maxLines: 2,
-            overflow: TextOverflow.ellipsis,
-            text: TextSpan(
-              children: [
-                TextSpan(
-                  text: '$roleLabel: ',
-                  style: TextStyle(
-                    color: colors.textMuted,
-                    fontSize: 11.5,
-                    fontWeight: FontWeight.w600,
-                  ),
+        Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(icon, size: 13.5, color: color),
+            const SizedBox(width: 4),
+            Flexible(
+              child: Text(
+                roleLabel,
+                style: TextStyle(
+                  color: colors.textMuted,
+                  fontSize: 10,
+                  fontWeight: FontWeight.w700,
                 ),
-                TextSpan(
-                  text: placeName,
-                  style: TextStyle(
-                    color: colors.textPrimary,
-                    fontSize: 12.5,
-                    fontWeight: FontWeight.w700,
-                  ),
-                ),
-              ],
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+              ),
             ),
-          ),
+          ],
         ),
-        if (trailing != null) ...[
-          const SizedBox(width: 6),
-          trailing,
-        ],
+        const SizedBox(height: 3),
+        Text(
+          placeName,
+          style: TextStyle(
+            color: colors.textPrimary,
+            fontSize: 12,
+            fontWeight: FontWeight.w700,
+            height: 1.2,
+          ),
+          maxLines: 2,
+          overflow: TextOverflow.ellipsis,
+        ),
       ],
-    );
-  }
-
-  Widget _buildRouteStepperConnector(BuildContext context) {
-    final colors = context.heirlogColors;
-    return Padding(
-      padding: const EdgeInsets.only(left: 7, top: 2, bottom: 2),
-      child: Container(width: 1.5, height: 11, color: colors.borderStrong),
     );
   }
 

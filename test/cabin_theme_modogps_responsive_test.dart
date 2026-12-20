@@ -313,55 +313,64 @@ void main() {
           originalOnError?.call(details);
         }
       };
-      addTearDown(() => FlutterError.onError = originalOnError);
 
-      await tester.pumpWidget(
-        ProviderScope(
-          overrides: [
-            currentUserProfileProvider.overrideWith((_) => Stream.value(testUser)),
-            tripRepositoryProvider.overrideWithValue(fakeRepo),
-            activeShiftProvider.overrideWith((_) => Stream.value(testShift)),
-            activeTripsProvider.overrideWith((_) => Stream.value([activeExportTrip])),
-            currentShiftTripsProvider.overrideWith(
-              (_) => Stream.value([activeExportTrip, completedTrip]),
-            ),
-            scheduledTripsProvider.overrideWith((_) => Stream.value([scheduledNextTrip])),
-            vehiclesProvider.overrideWith((_) => Stream.value(const <VehicleModel>[])),
-            currentVehicleProvider.overrideWith((_) => const AsyncValue<VehicleModel?>.data(null)),
-            cabinSyncStatusProvider.overrideWith((_) => Stream.value(const CabinSyncSnapshot())),
-            singleVehicleGpsStatusProvider('JH-BZ-64').overrideWith(
-              (_) => Stream.value(liveGpsState),
-            ),
-            routeMonitorStreamProvider('JH-BZ-64').overrideWith(
-              (_) => Stream.value(RouteMonitorState()),
-            ),
-            silentNavigatorObserverProvider('JH-BZ-64').overrideWith((_) {}),
-          ],
-          child: MaterialApp(
-            theme: AppTheme.lightTheme,
-            darkTheme: AppTheme.darkTheme,
-            themeMode: themeMode,
-            builder: (context, child) => MediaQuery(
-              data: MediaQuery.of(context).copyWith(
-                textScaler: TextScaler.linear(textScale),
+      try {
+        await tester.pumpWidget(
+          ProviderScope(
+            overrides: [
+              currentUserProfileProvider.overrideWith((_) => Stream.value(testUser)),
+              tripRepositoryProvider.overrideWithValue(fakeRepo),
+              activeShiftProvider.overrideWith((_) => Stream.value(testShift)),
+              activeTripsProvider.overrideWith((_) => Stream.value([activeExportTrip])),
+              currentShiftTripsProvider.overrideWith(
+                (_) => Stream.value([activeExportTrip, completedTrip]),
               ),
-              child: child!,
+              scheduledTripsProvider.overrideWith((_) => Stream.value([scheduledNextTrip])),
+              vehiclesProvider.overrideWith((_) => Stream.value(const <VehicleModel>[])),
+              currentVehicleProvider.overrideWith((_) => const AsyncValue<VehicleModel?>.data(null)),
+              cabinSyncStatusProvider.overrideWith((_) => Stream.value(const CabinSyncSnapshot())),
+              singleVehicleGpsStatusProvider('JH-BZ-64').overrideWith(
+                (_) => Stream.value(liveGpsState),
+              ),
+              routeMonitorStreamProvider('JH-BZ-64').overrideWith(
+                (_) => Stream.value(RouteMonitorState()),
+              ),
+              silentNavigatorObserverProvider('JH-BZ-64').overrideWith((_) {}),
+            ],
+            child: MaterialApp(
+              theme: AppTheme.lightTheme,
+              darkTheme: AppTheme.darkTheme,
+              themeMode: themeMode,
+              builder: (context, child) => MediaQuery(
+                data: MediaQuery.of(context).copyWith(
+                  textScaler: TextScaler.linear(textScale),
+                ),
+                child: child!,
+              ),
+              home: const DriverDashboardScreen(),
             ),
-            home: const DriverDashboardScreen(),
           ),
-        ),
+        );
+
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 120));
+      } finally {
+        FlutterError.onError = originalOnError;
+      }
+
+      expect(
+        overflowErrors,
+        isEmpty,
+        reason: 'RenderFlex overflow en $viewport ($themeMode, scale $textScale): ${overflowErrors.map((e) => e.exceptionAsString()).join('\n')}',
       );
 
-      await tester.pump();
-      await tester.pump(const Duration(milliseconds: 120));
-
-      expect(overflowErrors, isEmpty, reason: 'No debe existir RenderFlex overflow en $viewport ($themeMode, scale $textScale)');
-
-      // Verifica elementos clave de la tarjeta unificada y Modo Foco
+      // Verifica elementos clave de la tarjeta unificada, botón directo TERMINAR VIAJE y Modo Foco
       expect(find.text('EN JORNADA'), findsOneWidget);
       expect(find.text('DESPACHO CENTRAL'), findsOneWidget);
       expect(find.textContaining('En tránsito · 68 km/h'), findsOneWidget);
       expect(find.textContaining('Requisito: Ingresar Contenedor ISO'), findsOneWidget);
+      expect(find.text('TERMINAR VIAJE'), findsOneWidget);
+      expect(find.byIcon(Icons.more_horiz_rounded), findsNothing);
       expect(find.text('Navegar'), findsOneWidget);
       expect(find.text('Contenedor / Guía'), findsOneWidget);
       expect(find.text('Gastos / Más'), findsOneWidget);
@@ -372,6 +381,7 @@ void main() {
         find.text('PRÓXIMO SERVICIO'),
         220,
         scrollable: listFinder,
+        maxScrolls: 15,
       );
       expect(find.text('PRÓXIMO SERVICIO'), findsOneWidget);
 
@@ -379,22 +389,22 @@ void main() {
         find.text('Completados hoy (1)'),
         220,
         scrollable: listFinder,
+        maxScrolls: 15,
       );
       expect(find.text('Completados hoy (1)'), findsOneWidget);
-      expect(overflowErrors, isEmpty);
 
       // Regresa arriba para abrir modal "Selecciona el Tipo de Movimiento" y verificar 0 overflow
       await tester.scrollUntilVisible(
         find.text('Nuevo Movimiento'),
         -260,
         scrollable: listFinder,
+        maxScrolls: 15,
       );
       await tester.tap(find.text('Nuevo Movimiento'));
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 300));
       expect(find.text('Selecciona el Tipo de Movimiento'), findsOneWidget);
       expect(find.text('Traslado a Mantenimiento'), findsOneWidget);
-      expect(overflowErrors, isEmpty);
 
       // Cierra el modal para evitar tickers abiertos al finalizar
       Navigator.of(tester.element(find.text('Selecciona el Tipo de Movimiento'))).pop();
@@ -418,6 +428,94 @@ void main() {
         textScale: 1.0,
         themeMode: ThemeMode.dark,
       );
+    });
+
+    testWidgets('Traslado a Mantenimiento oculta T2 y Contenedor/Guía y muestra TERMINAR VIAJE directo', (tester) async {
+      tester.view.physicalSize = const Size(360, 640);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
+      final maintenanceTrip = TripModel(
+        id: 'TRIP-MANT',
+        idEmpresa: 'emp-1',
+        idChofer: 'chofer-1',
+        idJornada: 'JOR-1',
+        vehicleId: 'JH-BZ-64',
+        origin: 'Base Coronel',
+        client: 'Taller Volvo',
+        mandante: 'Interno',
+        destination: 'Taller Volvo Talcahuano',
+        cargoType: 'Sin Carga',
+        billingType: 'Flete',
+        value: 0,
+        comments: '',
+        status: 'En Ruta',
+        tipoMovimiento: 'traslado_mantenimiento',
+        startDate: DateTime(2026, 12, 19, 9, 0),
+      );
+
+      final fakeDb = FakeFirebaseFirestore();
+      final fakeRepo = TripRepository(firestore: fakeDb, currentUser: testUser);
+
+      final overflowErrors = <FlutterErrorDetails>[];
+      final originalOnError = FlutterError.onError;
+      FlutterError.onError = (details) {
+        if (details.exceptionAsString().contains('RenderFlex overflowed')) {
+          overflowErrors.add(details);
+        } else {
+          originalOnError?.call(details);
+        }
+      };
+
+      try {
+        await tester.pumpWidget(
+          ProviderScope(
+            overrides: [
+              currentUserProfileProvider.overrideWith((_) => Stream.value(testUser)),
+              tripRepositoryProvider.overrideWithValue(fakeRepo),
+              activeShiftProvider.overrideWith((_) => Stream.value(testShift)),
+              activeTripsProvider.overrideWith((_) => Stream.value([maintenanceTrip])),
+              currentShiftTripsProvider.overrideWith((_) => Stream.value([maintenanceTrip])),
+              scheduledTripsProvider.overrideWith((_) => Stream.value(const <TripModel>[])),
+              vehiclesProvider.overrideWith((_) => Stream.value(const <VehicleModel>[])),
+              currentVehicleProvider.overrideWith((_) => const AsyncValue<VehicleModel?>.data(null)),
+              cabinSyncStatusProvider.overrideWith((_) => Stream.value(const CabinSyncSnapshot())),
+              singleVehicleGpsStatusProvider('JH-BZ-64').overrideWith((_) => Stream.value(liveGpsState)),
+              routeMonitorStreamProvider('JH-BZ-64').overrideWith((_) => Stream.value(RouteMonitorState())),
+              silentNavigatorObserverProvider('JH-BZ-64').overrideWith((_) {}),
+            ],
+            child: MaterialApp(
+              theme: AppTheme.lightTheme,
+              darkTheme: AppTheme.darkTheme,
+              themeMode: ThemeMode.light,
+              builder: (context, child) => MediaQuery(
+                data: MediaQuery.of(context).copyWith(textScaler: const TextScaler.linear(1.2)),
+                child: child!,
+              ),
+              home: const DriverDashboardScreen(),
+            ),
+          ),
+        );
+
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 120));
+      } finally {
+        FlutterError.onError = originalOnError;
+      }
+
+      expect(
+        overflowErrors,
+        isEmpty,
+        reason: overflowErrors.map((e) => e.exceptionAsString()).join('\n'),
+      );
+      expect(find.text('SIN GANANCIA · TALLER'), findsOneWidget);
+      expect(find.text('TERMINAR VIAJE'), findsOneWidget);
+      expect(find.text('Navegar'), findsOneWidget);
+      expect(find.text('Gastos / Más'), findsOneWidget);
+      expect(find.text('Contenedor / Guía'), findsNothing);
+      expect(find.textContaining('T2:'), findsNothing);
+      expect(find.text('Faena / Carga'), findsNothing);
     });
   });
 }

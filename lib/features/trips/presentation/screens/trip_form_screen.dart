@@ -353,6 +353,7 @@ class _TripFormScreenState extends ConsumerState<TripFormScreen> {
                       vehicles: vehicles,
                       habitualPlate: user?.patenteAsignada,
                       occupiedPlatesByDriver: _occupiedPlates,
+                      currentDriverUid: user?.uid,
                       selectedTractorPlate: effectiveTractor,
                       selectedTrailerPlate: _selectedTrailerPlate,
                       onChanged: (tractor, trailer) {

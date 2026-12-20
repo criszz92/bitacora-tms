@@ -9,12 +9,14 @@ class SmartUnitOption {
   final VehicleModel vehicle;
   final bool isHabitual;
   final bool isAvailable;
+  final bool isInOwnShift;
   final String? blockReason;
 
   const SmartUnitOption({
     required this.vehicle,
     required this.isHabitual,
     required this.isAvailable,
+    this.isInOwnShift = false,
     this.blockReason,
   });
 }
@@ -25,6 +27,12 @@ class SmartUnitSelectorLogic {
   static String normalizePlate(String? plate) =>
       (plate ?? '').trim().toUpperCase().replaceAll(RegExp(r'[^A-Z0-9]'), '');
 
+  static bool _isOccupiedBySelf(VehicleModel vehicle, String? currentDriverUid) {
+    final occUid = (vehicle.ocupadoPorUid ?? '').trim();
+    final selfUid = (currentDriverUid ?? '').trim();
+    return occUid.isNotEmpty && selfUid.isNotEmpty && occUid == selfUid;
+  }
+
   static String? _resolveOccupancyDriver({
     required VehicleModel vehicle,
     required Map<String, String> normOccupied,
@@ -33,6 +41,11 @@ class SmartUnitSelectorLogic {
     final normPlate = normalizePlate(vehicle.patente);
     final occUid = (vehicle.ocupadoPorUid ?? '').trim();
     final selfUid = (currentDriverUid ?? '').trim();
+    // Cero auto-bloqueo: si la unidad está marcada en uso por el mismo UID del chofer logueado,
+    // jamás debe bloquearse aunque exista una entrada residual en normOccupied.
+    if (occUid.isNotEmpty && selfUid.isNotEmpty && occUid == selfUid) {
+      return null;
+    }
     if (occUid.isNotEmpty && (selfUid.isEmpty || occUid != selfUid)) {
       final occName = (vehicle.ocupadoPorNombre ?? '').trim();
       return occName.isNotEmpty ? occName : 'otro conductor';
@@ -85,11 +98,13 @@ class SmartUnitSelectorLogic {
         }
       }
 
+      final inOwnShift = _isOccupiedBySelf(v, currentDriverUid);
       options.add(
         SmartUnitOption(
           vehicle: v,
           isHabitual: isHabitual,
           isAvailable: blockReason == null,
+          isInOwnShift: blockReason == null && inOwnShift,
           blockReason: blockReason,
         ),
       );
@@ -154,11 +169,13 @@ class SmartUnitSelectorLogic {
         }
       }
       final linked = normalizePlate(t.tractoVinculadoPatente);
+      final inOwnShift = _isOccupiedBySelf(t, currentDriverUid);
       options.add(
         SmartUnitOption(
           vehicle: t,
           isHabitual: normTractor.isNotEmpty && linked == normTractor,
           isAvailable: blockReason == null,
+          isInOwnShift: blockReason == null && inOwnShift,
           blockReason: blockReason,
         ),
       );
@@ -390,6 +407,23 @@ class SmartUnitSelector extends StatelessWidget {
                               ),
                             ),
                           ),
+                          if (opt.isInOwnShift)
+                            Container(
+                              padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
+                              decoration: BoxDecoration(
+                                color: colors.successSoft,
+                                borderRadius: BorderRadius.circular(6),
+                                border: Border.all(color: colors.success.withValues(alpha: 0.45)),
+                              ),
+                              child: Text(
+                                'Tu equipo en jornada',
+                                style: TextStyle(
+                                  color: colors.success,
+                                  fontSize: 10,
+                                  fontWeight: FontWeight.w700,
+                                ),
+                              ),
+                            ),
                           if (opt.isHabitual)
                             Container(
                               padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
@@ -533,9 +567,11 @@ class SmartUnitSelector extends StatelessWidget {
                 final isLinked = normSelected.isNotEmpty && linked == normSelected;
                 final tag = !opt.isAvailable
                     ? (opt.blockReason ?? 'No disponible')
-                    : (isLinked
-                        ? 'Vinculada'
-                        : (linked.isEmpty ? 'Pool / Relevos' : 'De ${t.tractoVinculadoPatente}'));
+                    : (opt.isInOwnShift
+                        ? 'En tu turno'
+                        : (isLinked
+                            ? 'Vinculada'
+                            : (linked.isEmpty ? 'Pool / Relevos' : 'De ${t.tractoVinculadoPatente}')));
                 final sub = t.subtipoRampla ?? 'Rampla';
                 return DropdownMenuItem<String?>(
                   value: opt.isAvailable ? t.patente : '__BLOCKED_${t.patente}',
