@@ -369,6 +369,7 @@ class _ControlTowerViewState extends ConsumerState<ControlTowerView> with Single
 
   void _showGpsConfigDialog(BuildContext parentContext) {
     final textController = TextEditingController();
+    final hostController = TextEditingController();
     final messenger = ScaffoldMessenger.of(parentContext);
     final nav = Navigator.of(parentContext, rootNavigator: true);
     bool isSaving = false;
@@ -420,9 +421,10 @@ class _ControlTowerViewState extends ConsumerState<ControlTowerView> with Single
               ),
               content: SizedBox(
                 width: adminResponsiveDialogWidth(context, 500),
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  crossAxisAlignment: CrossAxisAlignment.start,
+                child: SingleChildScrollView(
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     // ── Selector de Proveedor ──────────────────────────────
                     Container(
@@ -618,7 +620,27 @@ class _ControlTowerViewState extends ConsumerState<ControlTowerView> with Single
                         ),
                       ),
                     ],
+                    const SizedBox(height: 12),
+                    _buildStep(
+                      number: '3',
+                      title: 'Host API personalizado (opcional)',
+                      description: 'Déjalo vacío para usar el servidor estándar de ModoGPS/Wialon (https://hst-api.wialon.com). Se guarda por empresa en configuraciones_empresa.',
+                      child: TextField(
+                        controller: hostController,
+                        style: TextStyle(color: context.palette.textPrimary, fontSize: 12),
+                        decoration: InputDecoration(
+                          hintText: 'https://hst-api.wialon.com',
+                          hintStyle: TextStyle(color: context.palette.textMuted, fontSize: 10),
+                          filled: true,
+                          fillColor: context.palette.bgSurfaceElevated,
+                          contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+                          border: OutlineInputBorder(borderRadius: BorderRadius.circular(8), borderSide: BorderSide(color: context.palette.borderSubtle)),
+                          focusedBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(8), borderSide: BorderSide(color: selectedProvider == 0 ? Colors.blueAccent : Colors.purpleAccent)),
+                        ),
+                      ),
+                    ),
                   ],
+                  ),
                 ),
               ),
               actions: [
@@ -634,7 +656,11 @@ class _ControlTowerViewState extends ConsumerState<ControlTowerView> with Single
                     try {
                       final service = ref.read(modoGpsServiceProvider);
                       final userProfile = ref.read(currentUserProfileProvider).value;
-                      await service.saveToken(raw, idEmpresa: userProfile?.idEmpresa);
+                      await service.saveToken(
+                        raw,
+                        idEmpresa: userProfile?.idEmpresa,
+                        host: hostController.text.trim(),
+                      );
                       ref.read(refreshTriggerProvider.notifier).trigger();
                       if (!mounted) return;
                       nav.pop();
@@ -674,6 +700,7 @@ class _ControlTowerViewState extends ConsumerState<ControlTowerView> with Single
       },
     ).whenComplete(() {
       textController.dispose();
+      hostController.dispose();
     });
   }
 

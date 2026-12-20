@@ -2056,7 +2056,121 @@ class TripRepository {
     await _awaitWriteOfflineSafe(
       _firestore.collection('viajes').doc(sanitizedTrip.id).set(payload),
     );
+    await _lockTripTrailerIfChanged(sanitizedTrip);
     await _queueHistoricalRecalcIfNeeded(sanitizedTrip.idEmpresa, sanitizedTrip.startDate);
+  }
+
+  /// Bloqueo cross-chofer de semirremolque cuando un viaje manual (o activo) asigna una
+  /// rampla distinta a la registrada al iniciar la jornada activa.
+  /// Respeta aislamiento por `idEmpresa` y escribe solo campos allowlist de `vehiculos.update`.
+  Future<void> _lockTripTrailerIfChanged(TripModel trip) async {
+    if (trip.status != 'En Ruta') return;
+    final empresaId = trip.idEmpresa.trim();
+    final driverUid = trip.idChofer.trim();
+    final normTripTrailer = TmsBackbone.normalizePlate(trip.patenteRemolque);
+    if (empresaId.isEmpty || driverUid.isEmpty || normTripTrailer.isEmpty) return;
+
+    try {
+      final shiftId = trip.idJornada.trim();
+      if (shiftId.isNotEmpty) {
+        final shiftSnap = await _getDocWithCacheFallback(
+          _firestore.collection('jornadas').doc(shiftId),
+        );
+        final shiftData = shiftSnap.data();
+        if (shiftData != null &&
+            (shiftData['idEmpresa'] ?? '').toString().trim() == empresaId) {
+          final shiftTrailer = TmsBackbone.normalizePlate(
+            shiftData['patenteRemolque'] as String?,
+          );
+          if (shiftTrailer.isNotEmpty && shiftTrailer == normTripTrailer) {
+            return; // Ya cubierta por la ocupación de jornada activa
+          }
+        }
+      }
+
+      final trailerRef = await _resolveVehicleRef(trip.patenteRemolque, empresaId);
+      if (trailerRef == null) return;
+      final trailerSnap = await _getDocWithCacheFallback(trailerRef);
+      final trailerData = trailerSnap.data();
+      if (!trailerSnap.exists || trailerData == null) return;
+      if ((trailerData['idEmpresa'] ?? '').toString().trim() != empresaId) return;
+
+      var driverName = (currentUser?.nombre ?? '').trim();
+      if (driverName.isEmpty) {
+        final userSnap = await _getDocWithCacheFallback(
+          _firestore.collection('usuarios').doc(driverUid),
+        );
+        driverName = (userSnap.data()?['nombre'] ?? '').toString().trim();
+      }
+      final safeDriverName = driverName.isNotEmpty ? driverName : 'Otro conductor';
+      final effectiveRef = shiftId.isNotEmpty ? shiftId : 'trip:${trip.id}';
+
+      await _awaitWriteOfflineSafe(
+        trailerRef.update({
+          'ocupadoPorUid': driverUid,
+          'ocupadoPorNombre': safeDriverName.length > 120
+              ? safeDriverName.substring(0, 120)
+              : safeDriverName,
+          'jornadaActivaId': effectiveRef.length > 120
+              ? effectiveRef.substring(0, 120)
+              : effectiveRef,
+        }),
+        updateLastFlag: false,
+      );
+    } catch (_) {}
+  }
+
+  /// Libera el semirremolque ocupado temporalmente por un viaje cuando difiere de la rampla
+  /// principal de la jornada abierta (o cuando la jornada ya no está abierta).
+  Future<void> _releaseTripTrailerIfTemporary({
+    required String idEmpresa,
+    required String driverUid,
+    required String idJornada,
+    required String trailerPlate,
+  }) async {
+    final empresaId = idEmpresa.trim();
+    final uid = driverUid.trim();
+    final normTrailer = TmsBackbone.normalizePlate(trailerPlate);
+    if (empresaId.isEmpty || uid.isEmpty || normTrailer.isEmpty) return;
+
+    try {
+      final shiftId = idJornada.trim();
+      if (shiftId.isNotEmpty) {
+        final shiftSnap = await _getDocWithCacheFallback(
+          _firestore.collection('jornadas').doc(shiftId),
+        );
+        final shiftData = shiftSnap.data();
+        if (shiftData != null &&
+            (shiftData['idEmpresa'] ?? '').toString().trim() == empresaId &&
+            (shiftData['status'] ?? '').toString().trim() == 'Abierta') {
+          final shiftTrailer = TmsBackbone.normalizePlate(
+            shiftData['patenteRemolque'] as String?,
+          );
+          if (shiftTrailer.isNotEmpty && shiftTrailer == normTrailer) {
+            return; // Pertenece a la jornada abierta; se libera al cerrar jornada
+          }
+        }
+      }
+
+      final trailerRef = await _resolveVehicleRef(trailerPlate, empresaId);
+      if (trailerRef == null) return;
+      final trailerSnap = await _getDocWithCacheFallback(trailerRef);
+      final trailerData = trailerSnap.data();
+      if (!trailerSnap.exists || trailerData == null) return;
+      if ((trailerData['idEmpresa'] ?? '').toString().trim() != empresaId) return;
+
+      final currentOccupant = (trailerData['ocupadoPorUid'] ?? '').toString().trim();
+      if (currentOccupant != uid) return;
+
+      await _awaitWriteOfflineSafe(
+        trailerRef.update({
+          'ocupadoPorUid': null,
+          'ocupadoPorNombre': null,
+          'jornadaActivaId': null,
+        }),
+        updateLastFlag: false,
+      );
+    } catch (_) {}
   }
 
   /// Registra un viaje retroactivo (`CNT-016`):
@@ -2266,6 +2380,9 @@ class TripRepository {
     // TODO(B11): replicar guarda odometerApplied == true y status === 'Finalizado' en onTripFinished (functions/index.js)
     String? recalcEmpresaId;
     DateTime? recalcStartDate;
+    String? closedTripTrailer;
+    String? closedTripJornada;
+    String? closedTripChofer;
 
     try {
       await _firestore.runTransaction<void>((tx) async {
@@ -2482,6 +2599,9 @@ class TripRepository {
 
       recalcEmpresaId = tripEmpresa.isNotEmpty ? tripEmpresa : currentEmpresaId;
       recalcStartDate = startDt;
+      closedTripTrailer = (existingTripData['patenteRemolque'] ?? '').toString().trim();
+      closedTripJornada = (existingTripData['idJornada'] ?? '').toString().trim();
+      closedTripChofer = tripChofer.trim();
     }).timeout(_transactionTimeout);
     } catch (e) {
       if (_isOfflineNetworkError(e)) {
@@ -2491,6 +2611,21 @@ class TripRepository {
       }
       rethrow;
     }
+
+    try {
+      if (recalcEmpresaId != null &&
+          closedTripTrailer != null &&
+          closedTripTrailer!.isNotEmpty &&
+          closedTripChofer != null &&
+          closedTripChofer!.isNotEmpty) {
+        await _releaseTripTrailerIfTemporary(
+          idEmpresa: recalcEmpresaId!,
+          driverUid: closedTripChofer!,
+          idJornada: closedTripJornada ?? '',
+          trailerPlate: closedTripTrailer!,
+        );
+      }
+    } catch (_) {}
 
     try {
       if (recalcEmpresaId != null && recalcStartDate != null) {

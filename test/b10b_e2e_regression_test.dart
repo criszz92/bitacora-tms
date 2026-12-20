@@ -1225,22 +1225,26 @@ void main() {
       }
     });
 
-    test('0 archivos .jks/key.properties en el repo, 24 índices intactos, servicios activos presentes y analysis_options endurecido', () {
-      // 0 archivos .jks o key.properties en el workspace
+    test('0 archivos .jks/key.properties rastreados en Git, 24 índices intactos, servicios activos presentes y analysis_options endurecido', () {
+      // 0 archivos .jks o key.properties rastreados en Git (permite key.properties local gitignored en máquina de compilación)
+      final gitLsResult = Process.runSync('git', ['ls-files']);
+      expect(gitLsResult.exitCode, equals(0));
+      final trackedFiles = (gitLsResult.stdout as String)
+          .split(RegExp(r'\r?\n'))
+          .map((e) => e.trim())
+          .where((e) => e.isNotEmpty);
       final forbiddenSecrets = <String>[];
-      for (final entity in Directory.current.listSync(recursive: true, followLinks: false)) {
-        final norm = entity.path.replaceAll('\\', '/');
-        if (norm.contains('/.git/') || norm.contains('/build/') || norm.contains('/.dart_tool/')) {
-          continue;
-        }
-        if (entity is File) {
-          final lower = norm.toLowerCase();
-          if (lower.endsWith('.jks') || lower.endsWith('/key.properties') || lower == 'key.properties') {
-            forbiddenSecrets.add(norm);
-          }
+      for (final tracked in trackedFiles) {
+        final norm = tracked.replaceAll('\\', '/');
+        final lower = norm.toLowerCase();
+        if (lower.endsWith('.jks') || lower.endsWith('/key.properties') || lower == 'key.properties') {
+          forbiddenSecrets.add(norm);
         }
       }
-      expect(forbiddenSecrets, isEmpty, reason: 'Secretos de firma encontrados: $forbiddenSecrets');
+      expect(forbiddenSecrets, isEmpty, reason: 'Secretos de firma rastreados en Git: $forbiddenSecrets');
+      final gitignore = File('.gitignore').readAsStringSync();
+      expect(gitignore, contains('android/key.properties'));
+      expect(gitignore, contains('*.jks'));
 
       // firestore.indexes.json intacto con exactamente 24 índices
       final indexesJson = jsonDecode(File('firestore.indexes.json').readAsStringSync()) as Map<String, dynamic>;

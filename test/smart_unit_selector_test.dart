@@ -1,7 +1,10 @@
 import 'package:fake_cloud_firestore/fake_cloud_firestore.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:bitacora/features/admin/data/repositories/admin_repository.dart';
+import 'package:bitacora/features/auth/domain/models/user_model.dart';
 import 'package:bitacora/features/driver/presentation/widgets/smart_unit_selector.dart';
+import 'package:bitacora/features/trips/data/repositories/trip_repository.dart';
+import 'package:bitacora/features/trips/domain/models/trip_model.dart';
 import 'package:bitacora/features/trips/domain/models/vehicle_model.dart';
 
 VehicleModel _buildUnit({
@@ -253,6 +256,131 @@ void main() {
       expect(ramplaAfter.data()!['ocupadoPorUid'], isNull);
       expect(ramplaAfter.data()!['jornadaActivaId'], isNull);
     });
+
+    test(
+      'TripRepository bloquea cross-chofer nueva rampla en viaje manual y la libera al cerrar sin soltar rampla de jornada',
+      () async {
+        final db = FakeFirebaseFirestore();
+        final driverA = UserModel(
+          uid: 'uid-a',
+          email: 'a@test.cl',
+          nombre: 'Conductor A',
+          rol: 'CHOFER',
+          idEmpresa: 'emp-1',
+          activo: true,
+        );
+        final repo = TripRepository(
+          firestore: db,
+          currentUser: driverA,
+        );
+
+        await db.collection('usuarios').doc('uid-a').set(driverA.toMap());
+        await db.collection('jornadas').doc('JOR-A').set({
+          'idEmpresa': 'emp-1',
+          'idChofer': 'uid-a',
+          'patenteCamion': 'JH-BZ-64',
+          'patenteRemolque': 'JA-45-88',
+          'status': 'Abierta',
+        });
+        await db.collection('vehiculos').doc('v-rampla-jornada').set({
+          'idEmpresa': 'emp-1',
+          'patente': 'JA-45-88',
+          'tipoUnidad': 'semirremolque',
+          'estadoOperativo': 'disponible',
+          'ocupadoPorUid': 'uid-a',
+          'ocupadoPorNombre': 'Conductor A',
+          'jornadaActivaId': 'JOR-A',
+        });
+        await db.collection('vehiculos').doc('v-rampla-cambio').set({
+          'idEmpresa': 'emp-1',
+          'patente': 'RB-99-11',
+          'tipoUnidad': 'semirremolque',
+          'estadoOperativo': 'disponible',
+        });
+        // Misma patente en otra empresa: nunca debe tocarse (aislamiento multi-tenant)
+        await db.collection('vehiculos').doc('v-rampla-otro-tenant').set({
+          'idEmpresa': 'emp-otra',
+          'patente': 'RB-99-11',
+          'tipoUnidad': 'semirremolque',
+          'estadoOperativo': 'disponible',
+        });
+
+        final manualTrip = TripModel(
+          id: 'TRIP-RAMPLA-SWAP',
+          idEmpresa: 'emp-1',
+          idChofer: 'uid-a',
+          idJornada: 'JOR-A',
+          origin: 'San Vicente',
+          destination: 'Coronel',
+          client: 'Cliente Demo',
+          mandante: 'Mandante Demo',
+          comments: '',
+          vehicleId: 'JH-BZ-64',
+          patenteRemolque: 'RB-99-11',
+          status: 'En Ruta',
+          startDate: DateTime(2026, 12, 20, 8, 0),
+          cargoType: 'completo',
+          billingType: 'OS',
+          value: 0,
+        );
+
+        await repo.startTrip(manualTrip);
+
+        final swapDuring =
+            (await db.collection('vehiculos').doc('v-rampla-cambio').get()).data()!;
+        expect(swapDuring['ocupadoPorUid'], 'uid-a');
+        expect(swapDuring['ocupadoPorNombre'], 'Conductor A');
+        expect(swapDuring['jornadaActivaId'], 'JOR-A');
+
+        // Aislamiento multi-tenant intacto
+        final otherTenantDuring =
+            (await db.collection('vehiculos').doc('v-rampla-otro-tenant').get()).data()!;
+        expect(otherTenantDuring['ocupadoPorUid'], isNull);
+
+        // Cero auto-bloqueo para Conductor A y bloqueo activo para Conductor B
+        final swapModelDuring = _buildUnit(
+          id: 'v-rampla-cambio',
+          patente: 'RB-99-11',
+          tipoUnidad: 'semirremolque',
+          ocupadoPorUid: swapDuring['ocupadoPorUid'] as String?,
+          ocupadoPorNombre: swapDuring['ocupadoPorNombre'] as String?,
+          jornadaActivaId: swapDuring['jornadaActivaId'] as String?,
+        );
+        final forDriverA = SmartUnitSelectorLogic.sortTrailerOptions(
+          vehicles: [swapModelDuring],
+          selectedTractorPlate: 'JH-BZ-64',
+          currentDriverUid: 'uid-a',
+        );
+        expect(forDriverA.single.isAvailable, isTrue);
+        expect(forDriverA.single.isInOwnShift, isTrue);
+
+        final forDriverB = SmartUnitSelectorLogic.sortTrailerOptions(
+          vehicles: [swapModelDuring],
+          selectedTractorPlate: null,
+          currentDriverUid: 'uid-b',
+        );
+        expect(forDriverB.single.isAvailable, isFalse);
+        expect(forDriverB.single.blockReason, 'En uso por Conductor A');
+
+        // Al finalizar el viaje se libera RB-99-11 pero se mantiene JA-45-88 (rampla de jornada)
+        await repo.endTripWithGuide(
+          'TRIP-RAMPLA-SWAP',
+          'GD-1234',
+          endDate: DateTime(2026, 12, 20, 11, 30),
+        );
+
+        final swapAfter =
+            (await db.collection('vehiculos').doc('v-rampla-cambio').get()).data()!;
+        expect(swapAfter['ocupadoPorUid'], isNull);
+        expect(swapAfter['ocupadoPorNombre'], isNull);
+        expect(swapAfter['jornadaActivaId'], isNull);
+
+        final shiftTrailerAfter =
+            (await db.collection('vehiculos').doc('v-rampla-jornada').get()).data()!;
+        expect(shiftTrailerAfter['ocupadoPorUid'], 'uid-a');
+        expect(shiftTrailerAfter['jornadaActivaId'], 'JOR-A');
+      },
+    );
   });
 }
 

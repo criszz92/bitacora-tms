@@ -880,9 +880,9 @@ void main() {
     test('firestore.rules endurece viajes/puntos y participantesUids sin agregar índices nuevos', () {
       final rules = File('firestore.rules').readAsStringSync();
       expect(rules.contains("validOptionalList(request.resource.data, 'points', 50)"), isTrue);
-      expect(rules.contains("resource.data.get('participantesUids', []).size() == 0"), isTrue);
-      expect(rules.contains("request.resource.data.participantesUids.size() == 1"), isTrue);
-      expect(rules.contains("request.resource.data.participantesUids[0] == request.auth.uid"), isTrue);
+      expect(rules.contains("r.get('participantesUids', []).size() == 0"), isTrue);
+      expect(rules.contains("d.participantesUids.size() == 1"), isTrue);
+      expect(rules.contains("d.participantesUids[0] == request.auth.uid"), isTrue);
       expect(
         rules.contains("(!('idEmpresa' in request.resource.data) || request.resource.data.idEmpresa == getUserEmpresa())"),
         isTrue,

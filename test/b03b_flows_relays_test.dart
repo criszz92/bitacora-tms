@@ -498,18 +498,21 @@ void main() {
   });
 
   group('B03B-5 — firestore.rules y firestore.indexes.json', () {
-    test('firestore.rules endurece viajes con participantesUids, Pendiente_Aprobacion, campos de auditoría y keys().size() <= 75', () {
+    test('firestore.rules endurece viajes con participantesUids, Pendiente_Aprobacion, campos de auditoría y keys().size() <= 85', () {
       final rules = File('firestore.rules').readAsStringSync();
-      const header = 'match /viajes/{docId} {';
-      final start = rules.indexOf(header);
+      const boundsHeader = 'function validViajeBounds(d)';
+      final start = rules.indexOf(boundsHeader);
       expect(start, greaterThan(-1));
       final subStart = rules.indexOf('match /puntos/{puntoId}', start);
       expect(subStart, greaterThan(start));
       final viajesBlock = rules.substring(start, subStart);
 
+      expect(viajesBlock, contains('match /viajes/{docId} {'));
+      expect(viajesBlock, contains('canCreateViaje(userData())'));
+      expect(viajesBlock, contains('canUpdateViaje(userData())'));
       expect(viajesBlock, contains("request.auth.uid in resource.data.get('participantesUids', [])"));
-      expect(viajesBlock, contains('request.resource.data.keys().size() <= 85'));
-      expect(viajesBlock, isNot(contains('request.resource.data.keys().size() <= 60')));
+      expect(viajesBlock, contains('d.keys().size() <= 85'));
+      expect(viajesBlock, isNot(contains('d.keys().size() <= 60')));
       expect(viajesBlock, contains("'Pendiente_Aprobacion'"));
       expect(viajesBlock, contains("'aprobadoPor'"));
       expect(viajesBlock, contains("'aprobadoEn'"));

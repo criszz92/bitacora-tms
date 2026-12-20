@@ -132,6 +132,50 @@ function resolveGithubToken() {
   process.exit(1);
 }
 
+function parseCliArgs(argv) {
+  const args = argv.slice(2);
+  let firestoreOnly = false;
+  let skipBuild = false;
+  const positional = [];
+
+  for (const arg of args) {
+    if (arg === '--firestore-only') {
+      firestoreOnly = true;
+    } else if (arg === '--skip-build') {
+      skipBuild = true;
+    } else if (!arg.startsWith('--')) {
+      positional.push(arg);
+    }
+  }
+
+  return {
+    firestoreOnly,
+    skipBuild,
+    customNotes: positional.join(' ').trim()
+  };
+}
+
+function readPubspecVersion() {
+  if (!fs.existsSync(PUBSPEC_PATH)) {
+    throw new Error(`No se encontró pubspec.yaml en ${PUBSPEC_PATH}`);
+  }
+
+  const content = fs.readFileSync(PUBSPEC_PATH, 'utf8');
+  const match = content.match(/^version:\s*(\d+)\.(\d+)\.(\d+)\+(\d+)(\r?)$/m);
+  if (!match) {
+    throw new Error("No se pudo parsear 'version: X.Y.Z+N' en pubspec.yaml");
+  }
+
+  const major = Number(match[1]);
+  const minor = Number(match[2]);
+  const patch = Number(match[3]);
+  const buildNumber = Number(match[4]);
+  const versionName = `${major}.${minor}.${patch}`;
+  const fullVersion = `${versionName}+${buildNumber}`;
+
+  return { versionName, buildNumber, fullVersion, tag: `v${versionName}` };
+}
+
 function bumpPubspecVersion() {
   if (!fs.existsSync(PUBSPEC_PATH)) {
     throw new Error(`No se encontró pubspec.yaml en ${PUBSPEC_PATH}`);
@@ -239,6 +283,60 @@ async function uploadFileStream(token, uploadUrl, filePath, fileName) {
   });
 }
 
+function refreshFirebaseCliAuth() {
+  try {
+    execSync('firebase projects:list', {
+      cwd: REPO_ROOT,
+      stdio: ['ignore', 'ignore', 'ignore'],
+      timeout: 20000
+    });
+    return true;
+  } catch (_) {
+    return false;
+  }
+}
+
+function readFirebaseAccessToken() {
+  if (!fs.existsSync(FIREBASE_CONFIG_PATH)) {
+    throw new Error(`No se encontró ${FIREBASE_CONFIG_PATH}. Ejecuta 'firebase login' primero.`);
+  }
+  const config = JSON.parse(fs.readFileSync(FIREBASE_CONFIG_PATH, 'utf8'));
+  const accessToken = config?.tokens?.access_token;
+  if (!accessToken) {
+    throw new Error("No se encontró 'tokens.access_token' en firebase-tools.json. Ejecuta 'firebase login --reauth'.");
+  }
+  return accessToken;
+}
+
+function patchFirestoreDoc(docPath, postData, accessToken) {
+  return new Promise((resolve, reject) => {
+    const req = https.request(`https://firestore.googleapis.com/v1/${docPath}`, {
+      method: 'PATCH',
+      headers: {
+        'Authorization': `Bearer ${accessToken}`,
+        'Content-Type': 'application/json',
+        'Content-Length': Buffer.byteLength(postData)
+      }
+    }, (res) => {
+      let body = '';
+      res.on('data', chunk => { body += chunk; });
+      res.on('end', () => {
+        if (res.statusCode >= 200 && res.statusCode < 300) {
+          resolve(JSON.parse(body));
+        } else {
+          const err = new Error(`Error en Firestore (${res.statusCode}): ${body}`);
+          err.statusCode = res.statusCode;
+          reject(err);
+        }
+      });
+    });
+
+    req.on('error', reject);
+    req.write(postData);
+    req.end();
+  });
+}
+
 async function updateFirestore(projectId, {
   buildNumber,
   versionName,
@@ -253,15 +351,9 @@ async function updateFirestore(projectId, {
   if (!/^[0-9a-f]{64}$/.test(String(sha256 || ''))) {
     throw new Error('Hash sha256 inválido al publicar en Firestore (se exigen 64 caracteres hex en minúsculas).');
   }
-  if (!fs.existsSync(FIREBASE_CONFIG_PATH)) {
-    throw new Error(`No se encontró ${FIREBASE_CONFIG_PATH}. Ejecuta 'firebase login' primero.`);
-  }
 
-  const config = JSON.parse(fs.readFileSync(FIREBASE_CONFIG_PATH, 'utf8'));
-  const accessToken = config?.tokens?.access_token;
-  if (!accessToken) {
-    throw new Error("No se encontró 'tokens.access_token' en firebase-tools.json. Ejecuta 'firebase login --reauth'.");
-  }
+  // Pre-check y refresco preventivo de sesión OAuth de Firebase CLI
+  refreshFirebaseCliAuth();
 
   const docPath = `projects/${projectId}/databases/(default)/documents/app_version/android_driver`;
   const payload = {
@@ -277,64 +369,126 @@ async function updateFirestore(projectId, {
       updatedAt: { timestampValue: new Date().toISOString() }
     }
   };
+  const postData = JSON.stringify(payload);
 
-  return new Promise((resolve, reject) => {
-    const postData = JSON.stringify(payload);
-    const req = https.request(`https://firestore.googleapis.com/v1/${docPath}`, {
-      method: 'PATCH',
-      headers: {
-        'Authorization': `Bearer ${accessToken}`,
-        'Content-Type': 'application/json',
-        'Content-Length': Buffer.byteLength(postData)
+  try {
+    return await patchFirestoreDoc(docPath, postData, readFirebaseAccessToken());
+  } catch (err) {
+    if (err && err.statusCode === 401) {
+      console.warn('   ⚠️ Firestore devolvió HTTP 401. Refrescando sesión OAuth de Firebase CLI y reintentando...');
+      const refreshed = refreshFirebaseCliAuth();
+      if (!refreshed) {
+        throw new Error("No se pudo refrescar la sesión de Firebase CLI. Ejecuta 'firebase login --reauth'.");
       }
-    }, (res) => {
-      let body = '';
-      res.on('data', chunk => { body += chunk; });
-      res.on('end', () => {
-        if (res.statusCode >= 200 && res.statusCode < 300) {
-          resolve(JSON.parse(body));
-        } else {
-          reject(new Error(`Error en Firestore (${res.statusCode}): ${body}`));
-        }
-      });
-    });
-
-    req.on('error', reject);
-    req.write(postData);
-    req.end();
-  });
+      return await patchFirestoreDoc(docPath, postData, readFirebaseAccessToken());
+    }
+    throw err;
+  }
 }
 
 async function main() {
   try {
+    const { firestoreOnly, skipBuild, customNotes } = parseCliArgs(process.argv);
+    const GITHUB_TOKEN = resolveGithubToken();
+
+    if (firestoreOnly) {
+      console.log('Modo --firestore-only: actualizando únicamente app_version/android_driver...');
+      const { versionName, buildNumber, fullVersion, tag } = readPubspecVersion();
+      const apkFilename = `heirlog-tms-${tag}.apk`;
+      const releaseNotes = customNotes || `Actualización operativa ${APP_BRAND} ${tag} (Build ${buildNumber}).`;
+      console.log(`   Versión actual en pubspec.yaml: ${fullVersion} (tag: ${tag})`);
+
+      const release = await ghRequest(GITHUB_TOKEN, {
+        path: `/repos/${REPO}/releases/tags/${tag}`,
+        method: 'GET'
+      });
+      const existingAsset = (release.assets || []).find(a => a.name === apkFilename);
+      if (!existingAsset || !existingAsset.browser_download_url) {
+        throw new Error(`No se encontró el asset ${apkFilename} en la Release ${tag} de GitHub.`);
+      }
+      const downloadUrl = existingAsset.browser_download_url;
+      if (!isAllowedOtaUrl(downloadUrl)) {
+        throw new Error(`URL devuelta por GitHub fuera de allowlist HTTPS: ${downloadUrl}`);
+      }
+
+      let sha256 = null;
+      if (fs.existsSync(APK_PATH)) {
+        sha256 = computeFileSha256(APK_PATH);
+        console.log(`   ✓ SHA-256 calculado desde APK local: ${sha256}`);
+      } else {
+        const bodyMatch = String(release.body || '').match(/SHA-256:\s*`?([0-9a-f]{64})`?/i);
+        if (bodyMatch) {
+          sha256 = bodyMatch[1].toLowerCase();
+          console.log(`   ✓ SHA-256 recuperado desde la Release de GitHub: ${sha256}`);
+        }
+      }
+      if (!sha256) {
+        throw new Error('No se pudo determinar la huella SHA-256 (sin APK local ni SHA-256 en la descripción de la Release).');
+      }
+
+      console.log('7. Publicando en Firestore app_version/android_driver...');
+      await updateFirestore(PROJECT_ID, {
+        buildNumber,
+        versionName,
+        downloadUrl,
+        sha256,
+        releaseNotes,
+        mandatory: false
+      });
+      console.log('   ✓ Firestore actualizado con la versión y huella SHA-256 vigentes.');
+      console.log('\n======================================================');
+      console.log(`🎉 FIRESTORE OTA ${APP_BRAND} SINCRONIZADO (--firestore-only)`);
+      console.log(`Versión: ${versionName} (Build ${buildNumber})`);
+      console.log(`SHA-256: ${sha256}`);
+      console.log(`URL APK: ${downloadUrl}`);
+      console.log('======================================================');
+      return;
+    }
+
     console.log('0. Verificando configuración de firma Release (android/key.properties)...');
     validateReleaseSigningConfig();
 
-    const GITHUB_TOKEN = resolveGithubToken();
-
-    console.log('1. Incrementando versión en pubspec.yaml...');
-    const { versionName, buildNumber, fullVersion, tag } = bumpPubspecVersion();
+    let versionInfo;
+    if (skipBuild) {
+      console.log('1. Modo --skip-build: reutilizando versión actual en pubspec.yaml...');
+      versionInfo = readPubspecVersion();
+    } else {
+      console.log('1. Incrementando versión en pubspec.yaml...');
+      versionInfo = bumpPubspecVersion();
+    }
+    const { versionName, buildNumber, fullVersion, tag } = versionInfo;
     const apkFilename = `heirlog-tms-${tag}.apk`;
-    const releaseNotes = process.argv[2] || `Actualización operativa ${APP_BRAND} ${tag} (Build ${buildNumber}).`;
-    console.log(`   Nueva versión: ${fullVersion} (tag: ${tag}, packageId: ${PACKAGE_ID}, asset: ${apkFilename})`);
+    const releaseNotes = customNotes || `Actualización operativa ${APP_BRAND} ${tag} (Build ${buildNumber}).`;
+    console.log(`   Versión objetivo: ${fullVersion} (tag: ${tag}, packageId: ${PACKAGE_ID}, asset: ${apkFilename})`);
 
-    console.log('2. Compilando APK release ofuscado (--obfuscate --split-debug-info)...');
-    execSync(
-      `flutter build apk --release --obfuscate --split-debug-info=${DEBUG_INFO_DIR}`,
-      { cwd: REPO_ROOT, stdio: 'inherit' }
-    );
-    if (!fs.existsSync(APK_PATH)) {
-      throw new Error(`No se generó el APK esperado en ${APK_PATH}`);
+    if (skipBuild) {
+      console.log('2. Omitiendo compilación (--skip-build); verificando APK existente...');
+      if (!fs.existsSync(APK_PATH)) {
+        throw new Error(`Modo --skip-build requiere un APK compilado previamente en ${APK_PATH}`);
+      }
+    } else {
+      console.log('2. Compilando APK release ofuscado (--obfuscate --split-debug-info)...');
+      execSync(
+        `flutter build apk --release --obfuscate --split-debug-info=${DEBUG_INFO_DIR}`,
+        { cwd: REPO_ROOT, stdio: 'inherit' }
+      );
+      if (!fs.existsSync(APK_PATH)) {
+        throw new Error(`No se generó el APK esperado en ${APK_PATH}`);
+      }
     }
 
     const sha256 = computeFileSha256(APK_PATH);
     console.log(`   ✓ SHA-256 APK verificado: ${sha256}`);
 
-    console.log('3. Commit, tag y push en Git...');
-    execSync('git add pubspec.yaml', { cwd: REPO_ROOT, stdio: 'inherit' });
-    execSync(`git commit -m "chore(release): ${tag}+${buildNumber}"`, { cwd: REPO_ROOT, stdio: 'inherit' });
-    execSync(`git tag ${tag}`, { cwd: REPO_ROOT, stdio: 'inherit' });
-    execSync(`git push origin main ${tag}`, { cwd: REPO_ROOT, stdio: 'inherit' });
+    if (!skipBuild) {
+      console.log('3. Commit, tag y push en Git...');
+      execSync('git add pubspec.yaml', { cwd: REPO_ROOT, stdio: 'inherit' });
+      execSync(`git commit -m "chore(release): ${tag}+${buildNumber}"`, { cwd: REPO_ROOT, stdio: 'inherit' });
+      execSync(`git tag ${tag}`, { cwd: REPO_ROOT, stdio: 'inherit' });
+      execSync(`git push origin main ${tag}`, { cwd: REPO_ROOT, stdio: 'inherit' });
+    } else {
+      console.log('3. Modo --skip-build: omitiendo bump/commit automático de pubspec.yaml.');
+    }
 
     console.log(`4. Creando o buscando Release en GitHub (${tag})...`);
     let release;

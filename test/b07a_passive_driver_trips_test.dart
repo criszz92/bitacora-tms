@@ -764,16 +764,19 @@ void main() {
       expect(40 - maxUserCreateKeys, greaterThanOrEqualTo(5));
       expect(50 - maxUserUpdateKeys, greaterThanOrEqualTo(5));
 
-      // 2) Bloque viajes
-      final trpStart = rules.indexOf('match /viajes/{docId}');
+      // 2) Bloque viajes (incluye helpers validViajeBounds / canCreateViaje / canUpdateViaje)
+      final trpStart = rules.indexOf('function validViajeBounds(d)');
       final trpEnd = rules.indexOf('match /puntos/{puntoId}', trpStart);
       expect(trpStart, greaterThan(-1));
       expect(trpEnd, greaterThan(trpStart));
       final trpBlock = rules.substring(trpStart, trpEnd);
 
-      expect(trpBlock, contains('request.resource.data.keys().size() <= 85'));
-      expect(trpBlock, contains("validOptionalString(request.resource.data, 'osNumber', 60)"));
-      expect(trpBlock, contains("validOptionalString(request.resource.data, 'cerradoPorAdminUid', 128)"));
+      expect(trpBlock, contains('match /viajes/{docId}'));
+      expect(trpBlock, contains('canCreateViaje(userData())'));
+      expect(trpBlock, contains('canUpdateViaje(userData())'));
+      expect(trpBlock, contains('d.keys().size() <= 85'));
+      expect(trpBlock, contains("validOptionalString(d, 'osNumber', 60)"));
+      expect(trpBlock, contains("validOptionalString(d, 'cerradoPorAdminUid', 128)"));
       expect(trpBlock, contains("'osNumber'"));
       expect(trpBlock, contains("'cerradoDesdeWeb'"));
       expect(trpBlock, contains("'cerradoPorAdminUid'"));

@@ -231,7 +231,12 @@ void main() {
       expect(exampleContent, contains('keyPassword='));
       expect(exampleContent, contains('keyAlias='));
       expect(exampleContent, contains('storeFile='));
-      expect(File('android/key.properties').existsSync(), isFalse);
+      final gitLsResult = Process.runSync('git', ['ls-files', 'android/key.properties']);
+      expect(gitLsResult.exitCode, equals(0));
+      expect((gitLsResult.stdout as String).trim(), isEmpty,
+          reason: 'android/key.properties nunca debe estar rastreado en Git');
+      final gitignoreContent = File('.gitignore').readAsStringSync();
+      expect(gitignoreContent, contains('android/key.properties'));
 
       final proguard = File('android/app/proguard-rules.pro').readAsStringSync();
       expect(proguard, contains('cl.heirlog.tms.**'));

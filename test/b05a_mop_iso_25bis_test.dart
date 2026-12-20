@@ -1035,7 +1035,9 @@ void main() {
       );
       expect(fullTrip.toMap().length, 56);
       expect(85 - (fullTrip.toMap().length + 10), greaterThanOrEqualTo(5));
-      expect(rules, contains('request.resource.data.keys().size() <= 85'));
+      expect(rules, contains('function validViajeBounds(d)'));
+      expect(rules, contains('d.keys().size() <= 85'));
+      expect(rules, contains('validViajeBounds(d)'));
     });
   });
 }

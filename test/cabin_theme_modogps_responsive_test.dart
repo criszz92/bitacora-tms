@@ -193,6 +193,48 @@ void main() {
       expect(emissions.last.status, GpsTelemetryStatus.noSignal);
       expect(emissions.last.message, contains('Sin señal ModoGPS'));
     });
+
+    test('aisla modogps_host por tenant en configuraciones_empresa / config_empresas sin leer secrets/modogps', () async {
+      final db = FakeFirebaseFirestore();
+      await db.collection('secrets').doc('modogps').set({
+        'host': 'https://global-secret.wialon.test',
+      });
+      await db.collection('config_empresas').doc('emp-legacy-host').set({
+        'modogps_host': 'https://legacy-tenant.wialon.test/',
+      });
+
+      final service = ModoGpsService(firestore: db);
+      addTearDown(service.dispose);
+
+      // 1. saveToken persiste modogps_host normalizado en configuraciones_empresa/{idEmpresa}
+      await service.saveToken(
+        'abcdef1234567890',
+        idEmpresa: 'emp-host',
+        host: 'http://gps.empresa.cl/',
+      );
+      final saved =
+          (await db.collection('configuraciones_empresa').doc('emp-host').get()).data()!;
+      expect(saved['modogps_token'], 'abcdef1234567890');
+      expect(saved['modogps_host'], 'https://gps.empresa.cl');
+
+      // 2. Resuelve host desde configuraciones_empresa sin tocar secrets/modogps
+      expect(
+        await service.resolveHostForTesting(idEmpresa: 'emp-host'),
+        'https://gps.empresa.cl',
+      );
+
+      // 3. Fallback legacy a config_empresas/{idEmpresa}
+      expect(
+        await service.resolveHostForTesting(idEmpresa: 'emp-legacy-host'),
+        'https://legacy-tenant.wialon.test',
+      );
+
+      // 4. Tenant sin host configurado usa default sin caer en secrets/modogps
+      expect(
+        await service.resolveHostForTesting(idEmpresa: 'emp-sin-host'),
+        'https://hst-api.wialon.com',
+      );
+    });
   });
 
   group('DriverDashboardScreen — Tarjeta Unificada, Temas y Cero Overflow Multipantalla', () {
@@ -515,6 +557,7 @@ void main() {
       expect(find.text('Gastos / Más'), findsOneWidget);
       expect(find.text('Contenedor / Guía'), findsNothing);
       expect(find.textContaining('T2:'), findsNothing);
+      expect(find.text('Faena'), findsNothing);
       expect(find.text('Faena / Carga'), findsNothing);
     });
   });

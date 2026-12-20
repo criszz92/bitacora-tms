@@ -946,15 +946,18 @@ void main() {
       expect(maxMsgKeys, equals(13));
       expect(20 - maxMsgKeys, greaterThanOrEqualTo(5));
 
-      // 3) Bloque viajes con ultimoCambioResumen
-      final trpStart = rules.indexOf('match /viajes/{docId}');
+      // 3) Bloque viajes con ultimoCambioResumen (incluye helpers validViajeBounds / canCreateViaje / canUpdateViaje)
+      final trpStart = rules.indexOf('function validViajeBounds(d)');
       final trpEnd = rules.indexOf('match /puntos/{puntoId}', trpStart);
       expect(trpStart, greaterThan(-1));
       expect(trpEnd, greaterThan(trpStart));
       final trpBlock = rules.substring(trpStart, trpEnd);
 
-      expect(trpBlock, contains('request.resource.data.keys().size() <= 85'));
-      expect(trpBlock, contains("validOptionalString(request.resource.data, 'ultimoCambioResumen', 500)"));
+      expect(trpBlock, contains('match /viajes/{docId}'));
+      expect(trpBlock, contains('canCreateViaje(userData())'));
+      expect(trpBlock, contains('canUpdateViaje(userData())'));
+      expect(trpBlock, contains('d.keys().size() <= 85'));
+      expect(trpBlock, contains("validOptionalString(d, 'ultimoCambioResumen', 500)"));
       expect(trpBlock, contains("'ultimoCambioResumen'"));
 
       final fullTrip = TripModel(

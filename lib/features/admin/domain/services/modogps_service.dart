@@ -384,6 +384,7 @@ class ModoGpsService {
   DateTime? _secretsTokenDeniedAt;
   DateTime? _lastLoginTime;
   String? _cachedHost;
+  String? _cachedHostEmpresa;
   DateTime? _cachedHostAt;
 
   ModoGpsService({
@@ -634,6 +635,7 @@ class ModoGpsService {
     _secretsTokenDeniedAt = null;
     _lastLoginTime = null;
     _cachedHost = null;
+    _cachedHostEmpresa = null;
     _cachedHostAt = null;
     _cachedFleet = null;
     _cachedFleetEmpresa = null;
@@ -657,9 +659,10 @@ class ModoGpsService {
     return trimmed;
   }
 
-  /// Guarda el token exclusivamente en `configuraciones_empresa/{idEmpresa}` (`SEC-018`, `ARQ-016`).
+  /// Guarda el token (y host opcional `modogps_host`) exclusivamente en
+  /// `configuraciones_empresa/{idEmpresa}` (`SEC-018`, `ARQ-016`).
   /// Nunca escribe en el documento global `secrets/modogps` ni en la colección legacy `config_empresas`.
-  Future<void> saveToken(String rawInput, {String? idEmpresa}) async {
+  Future<void> saveToken(String rawInput, {String? idEmpresa, String? host}) async {
     final cleanToken = extractToken(rawInput);
     if (cleanToken.isEmpty) {
       throw Exception('El token ingresado no es válido');
@@ -670,10 +673,28 @@ class ModoGpsService {
       throw Exception('No se pudo identificar la empresa para guardar el token de ModoGPS.');
     }
 
-    await _firestore.collection('configuraciones_empresa').doc(normalizedEmpresa).set({
+    final payload = <String, dynamic>{
       'modogps_token': cleanToken,
       'modogps_updated_at': _now().toIso8601String(),
-    }, SetOptions(merge: true));
+    };
+
+    var cleanHost = (host ?? '').trim();
+    if (cleanHost.isNotEmpty) {
+      if (cleanHost.startsWith('http://')) {
+        cleanHost = cleanHost.replaceFirst('http://', 'https://');
+      } else if (!cleanHost.startsWith('https://')) {
+        cleanHost = 'https://$cleanHost';
+      }
+      while (cleanHost.endsWith('/')) {
+        cleanHost = cleanHost.substring(0, cleanHost.length - 1);
+      }
+      payload['modogps_host'] = cleanHost;
+    }
+
+    await _firestore
+        .collection('configuraciones_empresa')
+        .doc(normalizedEmpresa)
+        .set(payload, SetOptions(merge: true));
 
     // Resetear sesión y cachés para forzar re-autenticación inmediata
     resetSession();
@@ -741,9 +762,12 @@ class ModoGpsService {
     return null;
   }
 
-  Future<String> _getHost() async {
+  Future<String> _getHost({String? idEmpresa}) async {
+    final normalizedEmpresa = (idEmpresa ?? '').trim();
     final now = _now();
-    if (_cachedHost != null && _cachedHostAt != null) {
+    if (_cachedHost != null &&
+        _cachedHostEmpresa == normalizedEmpresa &&
+        _cachedHostAt != null) {
       final elapsed = now.difference(_cachedHostAt!);
       if (!elapsed.isNegative && elapsed < hostCacheTtl) {
         return _cachedHost!;
@@ -751,31 +775,73 @@ class ModoGpsService {
     }
 
     String resolvedHost = _defaultHost;
-    try {
-      final doc = await _firestore.collection('secrets').doc('modogps').get();
-      if (doc.exists && doc.data() != null) {
-        final host = doc.data()!['host'] as String?;
-        if (host != null && host.trim().isNotEmpty) {
-          resolvedHost = host.trim();
+    var foundTenantHost = false;
+
+    // 1. Aislamiento por tenant: leer `modogps_host` desde configuraciones_empresa/{idEmpresa}
+    //    y fallback legacy config_empresas/{idEmpresa}. Nunca consultar `secrets/modogps`
+    //    cuando existe `idEmpresa` para evitar lecturas denegadas en sesiones CHOFER.
+    if (normalizedEmpresa.isNotEmpty) {
+      try {
+        final doc = await _firestore
+            .collection('configuraciones_empresa')
+            .doc(normalizedEmpresa)
+            .get();
+        if (doc.exists && doc.data() != null) {
+          final host = doc.data()!['modogps_host'] as String?;
+          if (host != null && host.trim().isNotEmpty) {
+            resolvedHost = host.trim();
+            foundTenantHost = true;
+          }
         }
+      } catch (_) {}
+
+      if (!foundTenantHost) {
+        try {
+          final legacyDoc = await _firestore
+              .collection('config_empresas')
+              .doc(normalizedEmpresa)
+              .get();
+          if (legacyDoc.exists && legacyDoc.data() != null) {
+            final host = legacyDoc.data()!['modogps_host'] as String?;
+            if (host != null && host.trim().isNotEmpty) {
+              resolvedHost = host.trim();
+              foundTenantHost = true;
+            }
+          }
+        } catch (_) {}
       }
-    } catch (e) {
-      // Caché negativo (ej. permission-denied en cuentas chofer):
-      // cachea _defaultHost igualmente por 2 h para evitar lecturas rechazadas en cada tick.
-      AppLogger.d('[ModoGPS] Fallback host en caché negativo (2h)');
+    } else {
+      // Fallback global legacy solo cuando no hay idEmpresa en contexto
+      try {
+        final doc = await _firestore.collection('secrets').doc('modogps').get();
+        if (doc.exists && doc.data() != null) {
+          final host = doc.data()!['host'] as String?;
+          if (host != null && host.trim().isNotEmpty) {
+            resolvedHost = host.trim();
+          }
+        }
+      } catch (e) {
+        // Caché negativo (ej. permission-denied):
+        // cachea _defaultHost igualmente por 2 h para evitar lecturas rechazadas en cada tick.
+        AppLogger.d('[ModoGPS] Fallback host en caché negativo (2h)');
+      }
     }
 
     if (resolvedHost.startsWith('http://')) {
       resolvedHost = resolvedHost.replaceFirst('http://', 'https://');
     }
+    while (resolvedHost.endsWith('/')) {
+      resolvedHost = resolvedHost.substring(0, resolvedHost.length - 1);
+    }
 
     _cachedHost = resolvedHost;
+    _cachedHostEmpresa = normalizedEmpresa;
     _cachedHostAt = now;
     return resolvedHost;
   }
 
   @visibleForTesting
-  Future<String> resolveHostForTesting() => _getHost();
+  Future<String> resolveHostForTesting({String? idEmpresa}) => _getHost(idEmpresa: idEmpresa);
 
   @visibleForTesting
   Future<String?> resolveTokenForTesting({String? idEmpresa}) => _getToken(idEmpresa: idEmpresa);
@@ -796,7 +862,7 @@ class ModoGpsService {
       return null;
     }
 
-    final host = await _getHost();
+    final host = await _getHost(idEmpresa: idEmpresa);
     final loginUrl = '$host/wialon/ajax.html?svc=token/login&params=${Uri.encodeComponent(jsonEncode({'token': token}))}';
 
     final res = await _requestWialon(loginUrl);
@@ -835,7 +901,7 @@ class ModoGpsService {
     }
 
     try {
-      final host = await _getHost();
+      final host = await _getHost(idEmpresa: idEmpresa);
       final eid = await _ensureSession(idEmpresa: idEmpresa);
       if (eid == null) return [];
 
@@ -913,7 +979,7 @@ class ModoGpsService {
     }
 
     try {
-      final host = await _getHost();
+      final host = await _getHost(idEmpresa: idEmpresa);
       String? eid = await _ensureSession(idEmpresa: idEmpresa);
       if (eid == null) return [];
 
@@ -1060,7 +1126,7 @@ class ModoGpsService {
     String? idEmpresa,
   }) async {
     try {
-      final host = await _getHost();
+      final host = await _getHost(idEmpresa: idEmpresa);
       var eid = await _ensureSession(idEmpresa: idEmpresa);
       if (eid == null) return null;
       final cleanTarget = normalizePlate(plate);
