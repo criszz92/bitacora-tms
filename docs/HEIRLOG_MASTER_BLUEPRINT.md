@@ -1,255 +1,242 @@
-# HEIRLOG TMS — Biblia Maestra de Estrategia, Arquitectura y Roadmap (`V1.0` – `V2.0`)
-
-> **Propósito de este documento:** Ser la fuente de verdad estratégica, técnica y operativa de **HEIRLOG TMS**. Plasma el norte de largo plazo del proyecto, las decisiones de arquitectura inquebrantables, el diseño de cada motor del roadmap y las lecciones críticas aprendidas en producción.
->
-> **Cómo usarlo:** Este documento se consulta **por sección** al diseñar o abrir un nuevo módulo. Para las reglas operativas diarias de cada intervención de código, remitirse siempre a `AGENTS.md`.
-
----
-
-## 1. Identidad del Proyecto y Estado Base en Producción
-
-* **Nombre:** HEIRLOG TMS (Transportation Management System especializado en carga pesada y contenedores).
-* **Infraestructura actual:** Multi-tenant sobre Firebase (`bitacora-tms`, plan Spark optimizado), Flutter Web (`https://bitacora-tms.web.app`) y APK Android nativo firmado y ofuscado (`cl.heirlog.tms`).
-* **Ventaja competitiva de origen:** Construido desde la operación real de carga pesada y contenedores en Chile (Biobío / puertos), integrando en un mismo flujo física legal (**MOP D.S. 158**, configuración de ejes, tara, incompatibilidad Reefer/Genset), economía en tiempo real (margen proyectado *antes* de despachar, rango histórico de tarifas) y operación en cabina.
-* **Estado actual:** Operativo en ruta real con aislamiento multi-empresa endurecido en `firestore.rules`, respaldos de keystore (`heirlog-tms-release.jks`) resguardados fuera del repositorio y pruebas automatizadas en emulador oficial de Firestore.
+# HEIRLOG TMS — MASTER BLUEPRINT (v2.0)
+**Arquitectura, Estándares Anti-Regresión y Hoja de Ruta Estratégica (V1.0 → V1.6)**  
+**Última actualización:** 20 de diciembre de 2026  
+**Línea base en producción:** Web (`bitacora-tms.web.app`, commit `ebb13f3`) · Cabina Android (`cl.heirlog.tms`, OTA `v1.1.27+38`, commit `17475eb`)
 
 ---
 
-## 2. Visión Estratégica (`V1.0`): El Futuro del Transporte de Carga en Chile (2027–2036+)
+## 1. Visión y Posicionamiento del Producto
 
-Digitalizar planillas y mostrar camiones en un mapa ya es un *commodity*. El valor en el transporte de carga se está desplazando desde "tener fierros rodando" hacia **controlar los datos físicos, energéticos, financieros y legales de cada movimiento**. HEIRLOG TMS se diseña hoy para posicionarse como una **plataforma de inteligencia operativa y energética**.
+**HEIRLOG TMS** es un sistema de gestión de transporte (TMS) multi-tenant diseñado para flotas de carga pesada y transporte de contenedores en Chile (operaciones de 3 a 50+ camiones).
 
-### 2.1 Horizonte de Evolución del Mercado Chileno
-
-1. **Corto plazo (2027–2028) — Filtro regulatorio e IA administrativa:**
-   * **Ley N° 21.719 (entrada en vigencia: 15 de octubre de 2027):** Exigirá evidencia operativa real (logs auditables, inventario de datos, aviso de brechas en 72 horas, derechos ARSOP). Eliminará del mercado a plataformas informales o desprolijas.
-   * **IA en la oficina (no en el volante):** Automatización de lectura de guías/proformas, cruce contra portales de mandantes, detección de fugas de margen y evaluación de terceros.
-2. **Mediano plazo (2029–2031) — Transición energética, carbono e intermodalidad:**
-   * **Electromovilidad pesada en corredores fijos:** Meta nacional 2035 (livianos/medianos) y 2045 (100% carga pesada cero emisiones). Los primeros tractos eléctricos y a GNL entrarán primero en circuitos repetitivos puerto ↔ planta ↔ centro de distribución.
-   * **Huella de carbono por contenedor (Alcance 3):** Exportadores forestales, acuícolas y frutícolas exigirán certificados auditables de kg de $CO_2$ por flete basados en datos reales de ruta y consumo.
-   * **Intermodalidad y telemetría unificada:** Mayor presión sobre ventanas portuarias, tiempos muertos, sensores ADAS y lectura de bus CAN/J1939.
-3. **Largo plazo (2032–2036+) — Automatización por capas:**
-   * **Oleada 1:** Patios, puertos y minería cerrados (*yard trucks* y grúas automatizadas) exigiendo sincronización al segundo.
-   * **Oleada 2:** Despacho y negociación autónomos (IA ↔ IA) evaluando margen real, disponibilidad legal, autonomía energética y congestión portuaria.
-   * **Oleada 3:** Conducción autónoma *hub-to-hub* en autopistas concesionadas, donde el activo más valioso será el **mapa físico-energético real de cada corredor del país**.
-
-### 2.2 Posicionamiento de HEIRLOG TMS
-* **Dónde NO competir:** Burocracia de ERPs corporativos gigantes ni apps genéricas de última milla urbana.
-* **Dónde ganar:** Inteligencia física, legal y financiera de carga pesada y contenedores. Construir un dataset propietario de tiempos reales de puerto/planta, costos por tramo y perfiles energéticos de rutas que ni los mapas públicos ni los ERP genéricos poseen.
+* **Principio rector:** Antes de escalar ventas o añadir funciones llamativas, HEIRLOG debe ser un **núcleo financiero-operativo (Pre-Contabilidad y Tesorería de Transporte) 100% confiable** cuyos números cuadren peso a peso con el banco, el SII y los mandantes corporativos (ej. Medlog / Ziyu).
+* **Frontera explícita:** HEIRLOG no pretende reemplazar un ERP contable legal (Balance de 8 columnas o declaración F29); produce datos auditables, inmutables y listos para que el contador externo cierre el mes sin fricción.
+* **Estrategia de infraestructura:** Arquitectura **Spark-First** en Firebase/Firestore (bajo costo operativo y consumo controlado) complementada con **Cloudflare R2** para almacenamiento de archivos y **GitHub Releases** para distribución OTA firmada de la APK de cabina.
 
 ---
 
-## 3. Los 5 Pilares de Arquitectura (Reglas de Diseño para Todo lo Nuevo)
+## 2. Línea Base Consolidada en Producción (V1.0)
 
-Todo módulo nuevo —y cada módulo existente cuando toque intervenirlo— debe converger hacia estos cinco pilares:
+Estado verificado y operativo sobre el cual se construyen todas las fases siguientes:
 
-1. **Modelo Energético Agnóstico (no atado solo a Diésel):**
-   * Toda unidad declara su `tipoEnergia` (`DIESEL`, `ELECTRIC`, `GNL`, `HYBRID`) y un auxiliar opcional (`GENSET`).
-   * Los consumos se registran en su unidad energética (`L`, `kWh`, `kg`) junto con un campo derivado `co2KgEstimado`.
-   * *Compatibilidad hacia atrás:* Si un documento histórico no posee `tipoEnergia`, el sistema asume `'DIESEL'` por defecto.
-2. **Viajes como Línea de Tiempo Inmutable (*Event Log*):**
-   * Cada hito relevante (despacho, confirmación de cambio, entrada a geocerca, inicio de carga, desvío, incidente, cierre) se registra como evento fechado con origen (`CHOFER`, `GPS`, `ADMIN`, `API`) y coordenadas.
-   * Un solo historial alimenta: pruebas legales de sobre-estadías (`V1.3`), cumplimiento Ley 21.719 (`V1.1`/`V1.4`), analítica de tiempos muertos y futura coordinación automatizada.
-3. **Cerebro de Datos desacoplado de la UI (*API-First*):**
-   * La lógica de negocio (cálculo MOP D.S. 158, márgenes, scoring de terceros, validación documental) debe vivir en servicios/casos de uso puros separados de las pantallas Flutter, usando contratos JSON limpios.
-   * Permite operar barato en Spark hoy y conectar APIs de mandantes, telemetría CAN o agentes de IA mañana sin reescribir la interfaz.
-4. **Memoria Física de Corredores (Cimiento de `V1.6`):**
-   * Normalizar y acumular datos reales por tramo: corredor, segmentos, desnivel/altimetría, peso bruto transportado, velocidad media real, gasto energético real, peajes y tiempo de espera histórico en destino.
-5. **Confianza Criptográfica y Gobernanza por Diseño:**
-   * Aislamiento multi-tenant estricto (`idEmpresa`), auditoría inmutable, Firebase App Check, 2FA para administradores, soporte *Just-in-Time* autorizado por el cliente, anonimización antes de consultar IA y validación documental estricta en dos capas.
-
----
-
-## 4. Metodología de Evolución Continua
-
-Para evolucionar hacia el norte de `V1.0` sin romper la operación diaria en producción:
-
-1. **Un frente cerrado a la vez:** Atacar un bloque concreto, validar en emulador/pruebas, probar en un turno real arriba del camión, dejar `main` estable y recién abrir el siguiente frente.
-2. **Modernización oportunista:** No reescribir módulos antiguos que funcionan bien solo por estética; alinearlos al norte `V1.0` únicamente cuando corresponda abrirlos por una mejora, corrección o integración.
-3. **Cambios estrictamente aditivos:** Nunca renombrar ni eliminar campos en uso en Firestore. Todo campo nuevo debe ser opcional con valor por defecto seguro para mantener 100% de compatibilidad con registros históricos.
+* **Seguridad y Multi-Tenant (`firestore.rules`):**
+  * Aislamiento estricto por `idEmpresa` en todas las colecciones operativas y administrativas.
+  * Reglas optimizadas con variables `let` respetando el límite de 1.000 expresiones de Firestore (29/29 escenarios de emulador aprobados).
+  * Colección `secrets/*` inaccesible para rol `CHOFER`; `app_version/android_driver` legible por usuarios autenticados y escribible exclusivamente por `SUPER_ADMIN`.
+* **Presupuesto Spark y Batería Móvil:**
+  * Consumo base optimizado (~271 lecturas/hora).
+  * Telemetría **ModoGPS** consolidada en un único stream de polling de `30 s` activo únicamente durante viajes `En Ruta`, aislado por `idEmpresa` y con caché negativo de 2 horas para evitar rechazos repetidos.
+  * Verificador OTA (`AppUpdateService`) con TTL de 6 horas y `LocationService.startKeepAlive` activo únicamente en dispositivo móvil durante jornada abierta (`EN JORNADA`).
+* **Cabina Android (`cl.heirlog.tms` — `v1.1.27+38`):**
+  * Canal OTA firmado con keystore de producción y validación de huella `SHA-256` entre APK, GitHub Releases y Firestore.
+  * Motor de temas integral **Claro / Oscuro / Sistema** (`HeirlogColors` con contraste WCAG AA ≥ 4.5:1) y soporte `SafeArea` / Edge-to-Edge validado en 360x640 (1.2x) y 412x915.
+  * Tarjeta de Viaje Activo unificada con **`TERMINAR VIAJE`** en primera línea, avance manual de hitos como respaldo compacto, adaptación por tipo de movimiento (Comercial vs. Mantenimiento/Retiro), píldora ModoGPS en vivo y cero auto-bloqueo de unidades propias en jornada.
+* **Panel Web (`bitacora-tms.web.app`):**
+  * Despacho Central, Torre de Control, Ziyu/Proformas, Viáticos, Flota, Conductores, Mantenimiento, Liquidaciones, Remuneraciones, Analítica y liberación limpia de unidades al eliminar o anular viajes activos.
 
 ---
 
-## 5. Roadmap de Motores (`V1.1` – `V1.6` y Etapa Final)
+## 3. Estándares Obligatorios y Reglas Anti-Regresión
 
-### `V1.1` — Blindaje, Estabilidad y Rescate del Navegador de Cabina *(Prioridad Inmediata)*
-* **Ciberseguridad y defensa "anti-IA":**
-  * Activar **Firebase App Check** (Play Integrity en APK + reCAPTCHA Enterprise en Web) para bloquear peticiones fuera de los binarios oficiales.
-  * Implementar **2FA obligatorio** para cuentas `ADMIN` y `SUPER_ADMIN`.
-  * Anonimización automática de RUTs, nombres y clientes antes de enviar contexto a IAs externas + sanitización contra *prompt injection*.
-  * Respaldos automáticos versionados y suite de regresión de `firestore.rules`.
-* **Rescate del Navegador de Cabina:**
-  * Implementar **Map-Matching** (proyección del puntero sobre la polilínea cuando el GPS está dentro de 25–35 m) para eliminar el ícono "flotando" fuera de la vía.
-  * Seguimiento fluido con cámara **Heading-Up** (rotación según rumbo) e interpolación suave entre lecturas GPS.
-  * Recálculo automático *off-route* y enfoque en **corredores oficiales de carga pesada** (evitando pasajes residenciales de ruteo de automóvil), manteniendo el botón rápido hacia navegación externa para maniobra urbana fina.
-  * Grabación limpia de trazas GPS acotada a jornada activa (optimizando batería y alimentando `V1.3` y `V1.6`).
+Todo desarrollo, refactorización o agente de IA (ver protocolo operativo en `AGENTS.md`) debe cumplir sin excepciones:
 
-### `V1.2` — Motor de Tercerizados y Despacho Equitativo Auditable
-* Gestión integral de flota mixta (propia + fleteros externos) cruzando en tiempo real:
-  * Tarifa mandante vs. tarifa pactada con fletero (margen de intermediación limpio por OS).
-  * Descuento automático de anticipos y vales de combustible en el estado de pago.
-  * Bloqueo de liquidación si falta evidencia (guía firmada, contenedor o documentación vencida).
-  * Ranking de cumplimiento, puntualidad y facturación alimentando un **Despacho Equitativo Auditable** (recomendación transparente con decisión humana final y registro de cambios).
-
-### `V1.3` — Reloj de Contenedores y Sobre-estadías por GPS
-* Integración de geocercas en puertos/plantas + relojes de tiempo libre de retiro/devolución.
-* Alertas escalonadas preventivas a Despacho (ej. al 70% del tiempo libre consumido).
-* Generación automática de **dossier probatorio** (horas exactas de ingreso/salida GPS, coordenadas y línea de tiempo) listo para respaldar cobros de sobre-estadía ante mandantes.
-
-### `V1.4` — Motor de Soporte `SUPER_ADMIN` y Cumplimiento Ley 21.719
-* **Acceso *Just-in-Time*:** El cliente habilita una ventana temporal de soporte (ej. 2 horas); por defecto el acceso es bloqueado o solo lectura técnica, dejando registro auditable visible para el dueño de la flota.
-* Consola de diagnóstico de salud por tenant (errores de cabina, estado de telemetría, consumo de cuotas) sin exponer tarifas ni sueldos salvo autorización explícita.
-* Cumplimiento Ley 21.719: TTL automático para audios PTT, flujo ARSOP (exportación y anonimización de exconductores sin romper registros tributarios SII) y registro de aceptación de Términos/Privacidad/DPA.
-
-### `V1.5` — Motor de Control Documental Cloud + OCR Estricto
-* **Almacenamiento escalable (no carpetas locales como fuente Web):** Uso de almacenamiento en nube (preferentemente **Cloudflare R2** —10 GB gratis y $0 de *egress*— o **Supabase Storage**) para generar paquetes de documentación por unidad y compartirlos con clientes mediante **enlaces temporales firmados** desde la Web.
-* **Validación OCR estricta en 2 capas:**
-  1. *Extracción:* OCR/Visión (Google ML Kit en móvil o visión multimodal) para leer permisos, revisiones técnicas, seguros y licencias.
-  2. *Validador determinista estricto:* Exige coincidencia exacta con patente/RUT (validando dígito verificador), legibilidad mínima, fecha de vencimiento futura y coherencia de tipo de documento. Si falla cualquier regla o la confianza es baja, **rechaza el guardado automático**.
-* Acreditación portuaria almacenando solo estados de aptitud y fechas (sin diagnósticos médicos sensibles).
-
-### `V1.6` — Motor de Comparativa y Telemetría Energética de Rutas
-* Evolución del módulo actual en Torre de Control hacia un **motor de decisión física y energética** independiente del tipo de motor (diésel, GNL, eléctrico) o tipo de conducción (humana o autónoma).
-* Cruza trazas reales acumuladas desde `V1.1` (GPS + perfil altimétrico + peso MOP + tiempo real + combustible/energía + peajes) para comparar alternativas de corredor con **datos propios del terreno** y no solo estimaciones teóricas.
-* **Extensión de hardware prevista:** Integración futura con lectura pasiva del bus **CAN / J1939** del camión (vía adaptador Bluetooth/telemetría o GPS conectado a CAN) para capturar consumo instantáneo (L/h), carga de motor, RPM y pendiente real metro a metro.
-
-### Etapa de Cierre y Escalado Comercial (`V2.0` / Futuro)
-* **Caja Real y Cruce SII (RCV):** Flujo de caja efectivo integrado con Registro de Compras y Ventas.
-* **Escalado a Plan Blaze (`V2.0`):** Portal externo de clientes, emisión de DTE, soporte multi-GPS y automatizaciones API.
-* **Empresa Demo y Video Showcase *(congelado hasta cerrar los motores)*:** Tenant ficticio aislado (`demo_...`) poblado por script (`seed_demo_company.js`), rol `DEMO` en solo lectura en `firestore.rules`, botón directo en login, cortafuegos para APIs externas y video comercial de ~2:30 min grabado en Modo Oscuro.
-
-### V1.5.2 — Protocolo de Baja, Venta y Retiro Seguro de Unidades (Ciclo de Vida de Flota)
-
-**Propósito:** Eliminar fugas financieras, cobros fantasma y responsabilidad solidaria tras la venta, pérdida total o retiro definitivo de un tracto o rampla. En HEIRLOG **ningún vehículo con historial operativo se elimina físicamente** (`delete` prohibido); las unidades transitan por un ciclo de vida controlado y auditable que preserva el histórico financiero, estadístico y del SII.
-
-#### 1. Estados del Ciclo de Vida de la Unidad
-* `ACTIVO`: Disponible para Despacho Central, Cabina y telemetría.
-* `EN_PROCESO_DE_BAJA`: Se activa al iniciar venta, entrega o retiro definitivo.
-  * Bloqueo inmediato de asignación en Despacho Central y Cabina.
-  * Desvinculación automática de conductor y rampla/tracto acoplado.
-  * Visible únicamente en el panel administrativo de **"Bajas en curso"** hasta completar el checklist.
-* `ARCHIVADO` (Dado de baja): Registro de solo lectura para consultas históricas, auditoría y contabilidad, con **Dossier PDF Consolidado de Baja** generado y almacenado en nube.
-
-#### 2. Checklist Obligatorio de Cierre (Realidad Operativa Chilena)
-Cada ítem registra estado (`PENDIENTE` | `COMPLETADO` | `NO_APLICA`), usuario responsable, fecha/hora exacta, notas y evidencia adjunta (foto o PDF en Cloudflare R2 / Storage).
-
-**A. Peajes y Combustible `[CRÍTICO]`**
-1. **TAG / Televía:** Retiro físico del dispositivo (foto en mano) + comprobante de término de contrato/devolución en concesionaria para bloquear cobros de pórticos al RUT de la empresa.
-2. **Tarjetas de Combustible (TCT Copec, Shell Card, Petrobras Flota):** Bloqueo de tarjeta física y eliminación de la patente en el portal del proveedor.
-3. **Telepeajes / Convenios Interurbanos:** Baja de la patente en cuentas de rutas concesionadas.
-
-**B. Telemetría, GPS y Sistemas `[CRÍTICO]`**
-4. **GPS / ModoGPS:** Confirmación de desinstalación física del dispositivo, corte de mensualidad o registro de traspaso a una unidad nueva.
-5. **Sensores y Cámaras:** Retiro o desvinculación de cámaras ADAS/MDVR, sensores de combustible o corta-corriente.
-
-**C. Puertos, Mandantes e Imagen Corporativa `[CRÍTICO]`**
-6. **Acreditaciones Portuarias y Mandantes:** Solicitud y respaldo de desvinculación de la patente en terminales portuarios, plantas y sistemas de control de acceso (evita responsabilidad solidaria si el nuevo dueño ingresa a faena).
-7. **Gráfica Corporativa:** Confirmación visual de retiro de logos, stickers y número interno de flota antes de la entrega física.
-
-**D. Legal, Seguros y Contabilidad `[CRÍTICO]`**
-8. **Endoso de Exclusión de Seguros:** Baja de la unidad en pólizas de daños propios, responsabilidad civil y carga (habilita recuperación de prima no consumida).
-9. **Transferencia de Dominio:** Comprobante de solicitud de transferencia en Registro Civil / Notaría (blindaje ante multas empadronadas posteriores).
-10. **Factura de Venta (SII) y Certificado de Multas:** Archivo de factura de activo fijo y estado de multas a la fecha de entrega.
-11. **Acta de Entrega:** Documento con fecha, hora exacta, foto del odómetro y firma del comprador fijando el minuto de traspaso de responsabilidad.
-
-**E. Inventario y Equipamiento de Cabina `[OPERATIVO]`**
-12. **Activos Recuperados:** Verificación de retiro de radio VHF/base, cadenas, eslingas/trincas, gata hidráulica, extintores certificados, rueda de repuesto extra, inversor, equipo auxiliar (Genset) y segunda copia de llaves.
-
-#### 3. Alertas, Automatización y Modelo de Datos (Aditivo)
-* **Cruce automático con V1.5 Documental:** Al iniciar una baja, HEIRLOG precarga automáticamente las pólizas, acreditaciones portuarias y GPS que figuran activos en la ficha de esa patente para no omitir ningún proveedor.
-* **Alerta persistente en Dashboard:** Si transcurren **>= 72 horas** desde la `fechaEntrega` registrada y persiste cualquier ítem `[CRÍTICO]` en estado `PENDIENTE`, el Dashboard administrativo mantiene una alerta roja fija hasta su cierre o justificación firmada por un `ADMIN`.
-* **Extensión futura (mismo motor):** Reutilizable en formato reducido para **Baja de Conductor** (revocación inmediata de acceso APK, devolución de TCT, desvinculación portuaria, finiquito y flujo ARSOP Ley 21.719) y **Baja de Tercerizado**.
-* **Estructura aditiva sugerida en Firestore:**
-  * Campo en `vehiculos/{id}`: `estadoCicloVida` (`ACTIVO` | `EN_PROCESO_DE_BAJA` | `ARCHIVADO`, default `ACTIVO` para compatibilidad con documentos existentes) y `bajaId` (referencia opcional).
-  * Subcolección / colección `bajas_flota/{bajaId}` aislada por `idEmpresa`: almacena `vehiculoId`, `patente`, `motivo` (`VENTA` | `PERDIDA_TOTAL` | `RETIRO`), `fechaEntrega`, `odometroEntrega`, `checklist[]`, `dossierPdfUrl` y `cerradoPor`/`cerradoAt`.
+1. **Aislamiento multi-tenant:** Toda nueva colección o consulta filtra obligatoriamente por `idEmpresa`. Prohibido hardcodear empresas, clientes, patentes o colores fuera de `HeirlogColors`.
+2. **Inmutabilidad operativa y contable (`delete` prohibido):** Ningún vehículo con historial, factura, nota de crédito, abono bancario, pago de viático o viaje ya liquidado puede eliminarse físicamente. Toda corrección se resuelve mediante estados de ciclo de vida, reversas o asientos compensatorios con huella en `auditoria`.
+3. **Disciplina Spark y Batería:** Cero listeners globales innecesarios, cero consultas sin límite o rango, cero llamadas de red dentro de `build()`, y reutilización de streams existentes.
+4. **Reglas bajo presupuesto:** Toda modificación a `firestore.rules` debe usar variables `let`, mantenerse bajo el tope de expresiones y aprobar la suite del emulador antes de desplegarse.
+5. **Entorno Windows / Flutter:** Ejecutar comandos Flutter (`analyze`, `test`, `build`) estrictamente de forma secuencial (nunca en paralelo) para evitar bloqueos de *startup lock*.
+6. **Diseño energético agnóstico (aditivo):** Toda evolución de gastos o telemetría de unidades contempla soporte aditivo para matriz energética `DIESEL` | `EV` | `GNL`.
+7. **Radar de Hallazgos obligatorio:** Cada intervención técnica reporta hallazgos en 4 ejes (*Seguridad/Reglas*, *Spark/Batería*, *Deuda Técnica al Paso* y *Alineación con el Norte*) sin tocar código fuera del alcance aprobado.
 
 ---
 
+## 4. Hoja de Ruta Reordenada (Fase 0 → Fase 6)
 
+| Fase | Versión | Módulo Principal | Objetivo Estratégico |
+| :--- | :---: | :--- | :--- |
+| **Fase 0** | V1.0.x | **Higiene Técnica y Deuda del Radar** | Dejar tests 100% en verde, modularizar cabina y automatizar OTA antes de construir finanzas. |
+| **Fase 1** | **V1.1** | **Núcleo Financiero-Tributario: Cobranza (CxC)** | Cuenta corriente por mandante, compensación de NC, parsers SII/BCI, re-liquidación, Factoring y cierre mensual. |
+| **Fase 2** | **V1.2** | **Egresos Transversales, Viáticos Automáticos y CxP** | `RegistrarPagoModal`, Viáticos Automáticos con doble candado, Doble Conformidad en efectivo y Flujo de Caja Real (CxC vs. CxP). *(Hito Beta Comercial)* |
+| **Fase 3** | **V1.3** | **Tercerizados y Subcontratación** | Flotas externas conectadas nativamente a CxP y `RegistrarPagoModal` sin duplicar lógica de pagos. |
+| **Fase 4** | **V1.4** | **Rescate Navegador Cabina + Reloj Contenedor** | Map-Matching, memoria física de corredores, hitos automáticos por geocerca y control de Demurrage/Detention. |
+| **Fase 5** | **V1.5** | **Cloudflare R2 + Control Documental + Ciclo de Vida de Flota** | Enchufe único de R2 comprimido (comprobantes/vales/documentos), OCR de vencimientos y Protocolo de Baja Segura de Unidades. |
+| **Fase 6** | **V1.6+** | **Soporte, Escalabilidad Blaze y Expansión Comercial** | Mesa de soporte, Cloud Functions selectivas bajo demanda, nuevos adaptadores bancarios y BI ejecutivo. |
 
-## 6. Lecciones Críticas de Producción (Memoria Técnica Inamovible)
+---
 
-1. **Límite de 1.000 expresiones en `firestore.rules`:** Evaluar `userData()` o `request.resource.data.diff(resource.data).affectedKeys()` múltiples veces sobre documentos grandes (46+ claves en `viajes`) aborta con `PERMISSION_DENIED`. **Regla:** Usar siempre variables `let` (Rules v2) para calcular `userData()` y `diff().affectedKeys()` una sola vez por evaluación.
-2. **Lecturas de existencia (`BatchGetDocuments` con `resource == null`):** Si el cliente ejecuta `.doc(id).get()` sobre un ID nuevo que aún no existe, evaluar `resource.data.idEmpresa` devuelve `403`. **Regla:** Separar `allow get` (permitiendo `resource == null` para usuarios activos) de `allow list` (manteniendo filtro estricto por empresa).
-3. **Firebase Storage en Spark:** El proyecto `bitacora-tms` no tiene bucket de Firebase Storage inicializado. Desplegar reglas siempre con `firebase deploy --only firestore:rules` (no incluir `,storage` salvo que se active explícitamente).
-4. **Compilación Android Release (R8):** Mantener `-dontwarn com.google.android.play.core.**` en `proguard-rules.pro`.
-5. **Seguridad de credenciales:** `heirlog-tms-release.jks`, `clave_keystore_PRIVADO.txt`, `android/key.properties` y `serviceAccountKey.json` jamás deben entrar a Git.
-6. **Presupuesto Spark y Batería:** Todo stream o consulta debe estar acotado por `idEmpresa`, paginado/limitado y sin reintentos en bucle. El GPS en cabina debe ejecutarse estrictamente durante jornada activa.
+## 5. Especificación Detallada por Fase
 
+### Fase 0 (V1.0.x) — Higiene Técnica y Deuda del Radar *(1 sesión corta)*
 
-### Estándar Transversal (Cruce V1.2 / V1.5) — Respaldo de Pagos, Comprobantes Comprimidos y Filtros de Bandejas
+**Propósito:** Sanear los hallazgos técnicos acumulados para construir el núcleo financiero sobre una base limpia y con menor consumo de contexto en desarrollo.
 
-**Propósito:** Preparar las bandejas de pago (**Viáticos, Remuneraciones, Liquidaciones, Tercerizados, Mantenimiento y Gastos**) para operar con decenas de trabajadores y proveedores simultáneos, garantizando trazabilidad financiera, prevención de pagos duplicados y respaldo bancario auditable sin disparar costos de almacenamiento ni lecturas en Firestore.
+1. **ModoGPS 100% por tenant:** Guardar también `modogps_host` (cuando difiera del estándar) en `configuraciones_empresa/{idEmpresa}` para eliminar incluso el intento residual cada 2 horas contra `secrets/modogps`, validando en onboarding que ninguna empresa activa dependa de `secrets/*`.
+2. **Suite `flutter test` 100% en verde:**
+   * Sincronizar las 5 suites heredadas (`b03b`, `b05a`, `b07a`, `b08a`, `b08b`) con el límite vigente de campos en `firestore.rules` (desfasado del literal antiguo `<= 85`).
+   * Actualizar los 2 checks estáticos de higiene (`b09a`, `b10b`) para auditar archivos rastreados vía `git ls-files` (o soportar `HEIRLOG_KEY_PROPERTIES_PATH`), eliminando falsos positivos locales por `android/key.properties` gitignored.
+3. **Modularización de `driver_dashboard_screen.dart` (~5.400 líneas):** Extraer `_buildActiveTripCard`, `_buildModoGpsStatusPill` y `_showMoreTripActionsSheet` a widgets dedicados en `lib/features/driver/presentation/widgets/`.
+4. **Bloqueo cross-chofer en cambio de rampla:** En `TripRepository.addTrip` / `endTrip`, registrar y liberar `ocupadoPorUid` en el semirremolque cuando el viaje manual utilice una rampla distinta a la del inicio de jornada.
+5. **Hardening de DevOps y micro-pulido Cabina:**
+   * Automatizar pre-check/refresco OAuth (`firebase projects:list`) y agregar banderas `--firestore-only` / `--skip-build` en `scripts/publicar_ota.js`.
+   * Agregar `.gitattributes` para eliminar ruido CRLF en `macos/Flutter/GeneratedPluginRegistrant.swift`.
+   * Acortar etiqueta central del stepper en Cabina de `Faena / Carga` a `Faena` (o `Planta`) para evitar truncamiento en 360dp.
 
-#### 1. Componente Transversal Único (`RegistrarPagoModal`)
-En lugar de duplicar formularios por módulo, todo egreso registrado desde la Web utiliza un único modal reutilizable que guarda un bloque aditivo estándar de respaldo:
+---
 
-* **Campos estructurados en Firestore (compatibles con Spark):**
-  * `estadoPago`: `PENDIENTE` | `PAGADO` | `ANULADO`
-  * `fechaPago` (Timestamp del abono efectivo)
-  * `metodoPago`: `TRANSFERENCIA` | `EFECTIVO` | `CAJA_CHICA` | `CHEQUE`
-  * `bancoOrigen` (opcional en efectivo)
-  * `numeroOperacion` (string normalizado, sin espacios sobrantes)
-  * `pagadoPor` (`uid` / nombre) y `pagadoAt` (Timestamp de registro)
-  * `observacionPago` (texto breve opcional)
-  * **Campos de adjunto (habilitados en Etapa 2 / V1.5):** `comprobanteKey` (ruta en Cloudflare R2), `comprobanteMime`, `comprobanteSizeKb` y `comprobanteSubidoAt`.
-* **Control anti-duplicados:** Antes de confirmar el pago, el sistema valida dentro del tenant (`idEmpresa`) si la combinación `bancoOrigen + numeroOperacion` ya fue registrada en otro egreso y levanta una alerta explícita para evitar dobles imputaciones o pagos repetidos.
-* **Autogestión del beneficiario:** Una vez marcado como `PAGADO`, el conductor (en APK) o el tercerizado (en V1.2) puede ver el `numeroOperacion`, fecha de abono y descargar su comprobante (vía enlace temporal firmado en V1.5), eliminando consultas administrativas repetitivas.
+### Fase 1 (V1.1) — Núcleo Financiero-Tributario: Cobranza (CxC), Cuenta Corriente y Parsers SII/Bancos
 
-#### 2. Política de Compresión y Almacenamiento en Cloudflare R2 (Etapa V1.5)
-Todo comprobante pasa por optimización obligatoria en cliente (Web/APK) **antes** de subir a la nube:
+**Propósito:** Convertir el módulo Ziyu/Proformas y Cobranza en un **Libro Auxiliar de Cuentas por Cobrar (Sub-Ledger Comercial)** capaz de absorber Notas de Crédito sobre facturas ya pagadas, compensaciones bancarias automáticas, folios reclamados en SII, cesión a Factoring y re-liquidaciones de viajes sin descuadres.
 
-* **Imágenes (pantallazos o fotos de transferencia):** Redimensión automática a un máximo de `1200 px` en su lado mayor + compresión a **WebP / JPEG (calidad 65–70%)**, reduciendo archivos de ~2–4 MB a **60–120 KB** con RUT, monto y número de operación 100% nítidos.
-* **PDFs bancarios originales:** Se preservan en formato vectorial sin recodificar, exigiendo validación estricta de tipo MIME (`application/pdf`) y límite máximo de **500 KB**.
-* **Proyección de capacidad:** A un promedio de ~100 KB por comprobante, el nivel gratuito de **Cloudflare R2 (10 GB / $0 egress)** cubre aproximadamente **100.000 comprobantes de pago** antes de generar costo.
-* **Carga diferida permitida:** Si el administrador marca el pago en el momento para agilizar caja, la fila queda marcada con un indicador sutil (`Sin comprobante adjunto`) permitiendo subir el archivo al cierre del día.
+#### 1.1 Cuenta Corriente por Mandante (Neto vs. Bruto)
+Cada mandante opera con un libro auxiliar auditable (`movimientos_cuenta_corriente/{id}`, aislado por `idEmpresa` y `clienteId`) que separa explícitamente los montos **Netos** (liquidaciones Ziyu/OT) de los **Brutos con IVA 19%** (DTE SII y abonos bancarios).
 
-#### 3. Estándar de Filtros y Totales en Bandejas de Pago
-Todas las bandejas de egresos (comenzando por **Bandeja de Viáticos** y extendiéndose a **Liquidaciones** y **Tercerizados**) adoptan la misma barra de control:
+* **Tipos de movimiento:**
+  * `FACTURA_EMITIDA (+)` — folio DTE, fecha emisión, neto, IVA, total, referencia `LIQ`/`OT`, fecha vencimiento pactada.
+  * `NOTA_DEBITO (+)` — recargos, estadías o ajustes tributarios a favor de la empresa.
+  * `NOTA_CREDITO (-)` — anulación total o parcial con referencia obligatoria al folio afectado.
+  * `ABONO_BANCARIO (-)` — dinero ingresado en banco (folio nómina / N° operación / fecha abono).
+  * `COMPENSACION_NC` — asiento de cruce que aplica un saldo a favor del mandante contra una factura posterior.
+  * `DESCUENTO_COMERCIAL (-)` — rebajas o multas aplicadas por mandante en nómina (motivo obligatorio).
+  * `CESION_FACTORING` — registra cesión bajo Ley 19.983 (anticipo recibido, comisión financiera, excedente pendiente y separación del pago final del mandante al cesionario para evitar falsos morosos).
 
-* **Pestañas con contador:** `Pendientes` | `Pagados` | `Todos`.
-* **Filtros combinables (sobre consulta acotada por empresa y rango para cuidar Spark):**
-  * Selector de **Conductor / Proveedor**.
-  * Selector de **Mes o Rango de fechas**.
-  * Buscador rápido por nombre o **`N° de operación`**.
-* **Cinta de totales en vivo:** Dos indicadores claros sobre el listado mostrando **Total por pagar ($)** y **Total pagado en el filtro ($)**.
-* **Resumen de respaldo en cada fila:** Junto al chip `Pagado ✓`, línea secundaria compacta (`Transf. · Op. #XXXXXX · DD/MM`) + acceso a 1 clic al visor emergente del comprobante (o botón rápido de adjuntar).
+#### 1.2 Detección Automática de "Saldo a Favor del Mandante" (NC sobre Factura Pagada)
+* Si se emite una **Nota de Crédito** contra una factura en estado `PAGADA`, el sistema genera automáticamente un **Crédito Abierto a Favor del Mandante** por el total bruto de la NC.
+* **Alerta preventiva en Dashboard:** Advierte explícitamente al administrador antes de la siguiente nómina (*"Mandante [X] tiene un saldo a favor de $X.XXX.XXX por NC sobre Factura #NNN; se espera descuento automático en el próximo pago"*), evitando reclamos innecesarios a tesorería.
 
-#### 4. Despliegue Gradual en 2 Etapas (100% Aditivo)
-* **Etapa 1 (V1.2 o bloque Web corto previo):** Se implementan filtros, cinta de totales y `RegistrarPagoModal` con los datos estructurados en Firestore (`metodoPago`, `bancoOrigen`, `fechaPago`, `numeroOperacion` + alerta anti-duplicados). Costo cero en Spark y sin depender de Storage.
-* **Etapa 2 (V1.5 — Control Documental + Cloudflare R2):** Se enchufa el cargador con compresión automática al mismo `RegistrarPagoModal`, activando simultáneamente los comprobantes bancarios en Viáticos, Remuneraciones, Liquidaciones, Tercerizados y Mantenimiento.
-#### 5. Modalidades Automáticas de Viáticos y Doble Conformidad en Efectivo
+#### 1.3 Conciliación Bancaria Multi-Factura con Imputación Mixta
+* **Parser de Nóminas Bancarias (v1: Banco BCI `pagos@bci.cl`; arquitectura de adaptadores extensible a Santander, Banco de Chile y BancoEstado):** Ingiere el bloque tabular (`Folio | Banco Destino | Número de Documento | Forma de Pago | Monto`) y concilia múltiples facturas en una sola pasada.
+* **Resolución automática de pagos parciales:** Cuando una factura recibe un abono inferior a su total bruto, el motor calcula la diferencia y verifica si calza contra un crédito abierto por NC del mismo mandante:
+  * **Si calza exacto:** propone cerrar la factura como `PAGADA_CON_COMPENSACION_NC`, vincula la NC y extingue el crédito abierto.
+  * **Si no calza:** marca la factura como `PAGO_PARCIAL_EN_DISPUTA` y genera en 1 clic un **Borrador de Reclamo Formal** con la tabla de diferencias y respaldo documental.
 
-##### 5.1 Configuración de Modalidad (Exclusiva de Administrador)
-Cada conductor define su régimen de cobro en `usuarios/{uid}` (campos 100% aditivos; default `MANUAL` para compatibilidad con usuarios existentes):
+#### 1.4 Trazabilidad y Re-liquidación de Viajes (`Viaje ↔ Liquidación ↔ DTE`)
+* Si una liquidación se reversa mediante Nota de Crédito, el sistema permite desvincular el viaje/contenedor afectado y re-asignarlo a una nueva liquidación/DTE sin perder historial.
+* Cada viaje conserva `historialLiquidaciones[]` (`liquidacionId`, `folioDte`, `estado`: `ACTIVA` | `REVERSADA_NC`, `fecha`), calculando automáticamente el saldo pendiente por refacturar y bloqueando cualquier doble facturación accidental.
 
-* **Modalidades permitidas:** `MANUAL` (selección libre por días en APK) | `SEMANAL` | `QUINCENAL` | `MENSUAL`.
-* **Gobierno exclusivo `ADMIN` / `SUPER_ADMIN`:** Solo un administrador desde la Web puede activar o cambiar la modalidad de un conductor. El rol `CHOFER` tiene bloqueada la escritura de estos campos tanto en UI como en `firestore.rules`.
-* **Vigencia desde el siguiente ciclo:** Todo cambio se agenda en `modalidadViaticoPendiente` + `modalidadVigenteDesde` (inicio del próximo período). El ciclo en curso termina con la regla anterior para evitar días huérfanos o traslapes.
-* **Auditoría obligatoria:** Cada habilitación o cambio registra un evento inmutable en `auditoria` con `idUsuario` (admin que ejecutó el cambio), modalidad anterior, modalidad nueva, fecha de vigencia y timestamp exacto.
+#### 1.5 Importador y Validador del CSV del SII (`DTE_EMITIDOS`)
+* **Parser oficial SII (`DTE_EMITIDOS_*.csv`, separado por `;`, 15 columnas):** Cruza `Folio`, `RUT Receptor`, `Monto Neto`, `Monto IVA`, `Monto Total` y `Evento` (`Acuse Recibo` vs. `Reclamado`).
+* **Alertas tributarias preventivas:**
+  * Marca en rojo todo folio `Reclamado` (o duplicado por monto/fecha) indicando el **IVA en Riesgo** hasta vincular su Nota de Crédito anuladora antes del cierre del F29.
+  * **Semáforo de 8 días corridos (Ley 19.983):** Monitorea facturas emitidas sin acuse de recibo hasta cumplir la aceptación tácita legal.
 
-##### 5.2 Generación Automática sin Costo de Servidor (Spark-Ready)
-* Al cerrarse la fecha de corte configurada por la empresa (ej. domingo 23:59 para semanal, día 15 y fin de mes para quincenal, último día del mes para mensual), el primer acceso posterior —ya sea desde la Web del administrador o desde la APK del chofer— consolida automáticamente el período cerrado en estado `PENDIENTE_PAGO`.
-* **Idempotencia anti-duplicados:** El documento se crea con ID determinista (`auto_{idEmpresa}_{idChofer}_{YYYYMMDD_inicio}_{YYYYMMDD_fin}`), imposibilitando generar dos cobros por el mismo período incluso ante accesos simultáneos.
-* **Filtro de períodos sin movimiento:** Si el saldo devengado del ciclo es `$0` (licencia, vacaciones o sin ruta), no se genera solicitud para mantener limpia la Bandeja de Viáticos.
+#### 1.6 Antigüedad de Saldos (Aging), Rentabilidad Real y Cierre Mensual Inmutable
+* **Antigüedad de cartera:** Semáforo por plazo de pago pactado del mandante (`Por vencer`, `Vencida 1–15d`, `16–30d`, `+30d`).
+* **Rentabilidad real por patente y cliente:** Cruce neto de ingresos facturados (descontando NC y descuentos comerciales) contra costos operativos directos (diésel, peajes, viáticos, comisiones y mantenimiento).
+* **Cierre Mensual (`PERIODO_CERRADO`):** Congela períodos validados (bloqueo de edición retroactiva en UI y `firestore.rules`) y exporta un **Paquete Mensual para Contador** consolidado.
 
-##### 5.3 Doble Candado de Seguridad (Bloqueo Total de Selección Manual)
-Cuando `modalidadViatico != 'MANUAL'`:
-1. **Capa UI (APK Conductor):** Se oculta y desmonta completamente el selector/calendario de fechas y el botón de envío manual. La vista se transforma en un **Panel de Consulta en Tiempo Real** que muestra:
-   * Modalidad activa (`Automático Semanal / Quincenal / Mensual`),
-   * Monto acumulado del período actual y días computados,
-   * Fecha exacta del próximo corte automático,
-   * Historial de pagos con `N° de operación` y acceso al comprobante.
-2. **Capa Backend (`firestore.rules`):** Respetando el límite de 1.000 expresiones mediante variables `let`, la regla `viaticos.create` para `CHOFER` exige:
-   * Si es rendición manual: `u.modalidadViatico == 'MANUAL'` (rechazo `403` automático si está en modalidad programada).
-   * Si es consolidación automática de ciclo cerrado: solo permite creación con prefijo determinista `auto_` del período vencido correspondiente al propio `uid`, impidiendo rangos arbitrarios.
+---
 
-##### 5.4 Emisión Correlativa y Doble Conformidad para Pagos en Efectivo
-Todo pago realizado en `EFECTIVO` exige respaldo auditable de entrega real:
+### Fase 2 (V1.2) — Egresos Transversales, Viáticos Automáticos, Doble Conformidad y CxP
 
-* **Folio correlativo único por empresa:** Al registrar un pago en efectivo en `RegistrarPagoModal`, una transacción atómica sobre `contadores` asigna un número correlativo irrepetible (ej. `VE-2026-0042`) con fecha/hora, monto, período/días liquidados, RUT/nombre de pagador y receptor, y código de verificación (*hash*). El estado inicial queda en `ENTREGADO_POR_CONFIRMAR`.
-* **Vía primaria — Confirmación Digital en APK:** El conductor recibe notificación inmediata en la app (*"Confirma recepción de $XX.XXX en efectivo — Folio VE-2026-0042"*). Al presionar **Confirmar Recepción** desde su sesión autenticada, el pago pasa a `CONFIRMADO_APK`, registra log inmutable en `auditoria` (`uid`, timestamp) y habilita el PDF con sello de confirmación digital.
-* **Vía de contingencia — Confirmación Física (teléfono extraviado, sin batería o sin acceso):** El administrador puede cerrar el comprobante por vía física cumpliendo tres requisitos obligatorios:
-  1. Emisión e impresión del **Vale de Caja** con el mismo folio correlativo (`VE-AAAA-NNNN`) y espacio para firma y RUT del receptor.
-  2. Selección obligatoria de **motivo de contingencia** (ej. *Teléfono extraviado*, *Equipo sin acceso/averiado*, *Finiquito presencial*).
-  3. Registro en estado `CONFIRMADO_FISICO` con huella en `auditoria` del administrador responsable y custodia del vale firmado (en **Etapa 2 / V1.5**, se adjunta además la foto comprimida del vale firmado en Cloudflare R2 sobre el mismo folio).
+**Propósito:** Blindar el control de salidas de dinero (trabajadores y proveedores), preparar las bandejas de pago para escalar a decenas de choferes, sumar Cuentas por Pagar (`RCV_COMPRAS`) para proyectar **Flujo de Caja Real**, y habilitar el **Hito de Preparación Comercial (Piloto Beta)**.
+
+*Nota de despliegue por etapas:* Esta fase implementa la **Etapa 1 (100% Firestore/Spark)** dejando reservados los campos de adjunto que se activarán automáticamente al enchufar Cloudflare R2 en **Fase 5 (V1.5)**.
+
+#### 2.1 Componente Transversal Único (`RegistrarPagoModal`)
+Todo egreso desde Web (**Viáticos, Remuneraciones, Liquidaciones, Tercerizados, Mantenimiento y Gastos**) utiliza un único modal reutilizable con bloque aditivo estándar:
+
+* **Campos estructurados en Firestore:** `estadoPago` (`PENDIENTE` | `PAGADO` | `ANULADO`), `fechaPago`, `metodoPago` (`TRANSFERENCIA` | `EFECTIVO` | `CAJA_CHICA` | `CHEQUE`), `bancoOrigen`, `numeroOperacion` (normalizado), `pagadoPor`, `pagadoAt`, `observacionPago`.
+* **Campos reservados para Etapa 2 (V1.5 / R2):** `comprobanteKey`, `comprobanteMime`, `comprobanteSizeKb`, `comprobanteSubidoAt`.
+* **Control anti-duplicados:** Antes de guardar, valida dentro del tenant (`idEmpresa`) si `bancoOrigen + numeroOperacion` ya existe en otro egreso y levanta alerta explícita.
+* **Autogestión del beneficiario:** El conductor (en APK) o tercerizado (en V1.3) visualiza fecha de pago, `N° de operación` y descarga su comprobante sin consultar por WhatsApp.
+
+#### 2.2 Estándar de Filtros y Totales en Bandejas de Pago
+Todas las bandejas de egresos adoptan una barra uniforme sobre consultas acotadas por empresa y período:
+* Pestañas con contador: `Pendientes` | `Pagados` | `Todos`.
+* Filtros combinables: selector de **Conductor / Proveedor**, **Mes / Rango de fechas** y buscador rápido por nombre o **`N° de operación`**.
+* **Cinta de totales en vivo:** `Total por pagar ($)` y `Total pagado en el filtro ($)`.
+* **Resumen por fila:** Junto a `Pagado ✓`, línea secundaria compacta (`Transf. · Op. #XXXXXX · DD/MM`) + acceso directo al comprobante o indicador sutil `Sin comprobante adjunto`.
+
+#### 2.3 Modalidades Automáticas de Viáticos con Doble Candado de Seguridad
+Cada conductor configura su régimen en `usuarios/{uid}` (aditivo; default `MANUAL`):
+
+* **Modalidades:** `MANUAL` | `SEMANAL` | `QUINCENAL` | `MENSUAL`.
+* **Gobierno exclusivo `ADMIN` / `SUPER_ADMIN`:** Solo un administrador desde Web habilita o modifica la modalidad (escritura bloqueada para `CHOFER` en UI y `firestore.rules`). Todo cambio registra evento inmutable en `auditoria` (`adminUid`, modalidad anterior/nueva, fecha vigencia, timestamp).
+* **Vigencia desde el ciclo siguiente:** El cambio se programa en `modalidadViaticoPendiente` + `modalidadVigenteDesde` para no dejar días huérfanos ni traslapes.
+* **Consolidación determinista Spark-Ready (sin Cloud Functions):** Al vencer el corte configurado por la empresa, el primer acceso posterior (Web o APK) consolida el período cerrado con ID determinista `auto_{idEmpresa}_{idChofer}_{YYYYMMDD_inicio}_{YYYYMMDD_fin}` (idempotente ante accesos simultáneos). Si el saldo devengado del ciclo es `$0`, no genera solicitud.
+* **Doble Candado (bloqueo absoluto de selección manual cuando `modalidadViatico != 'MANUAL'`):**
+  1. **Capa UI (APK):** Se desmonta completamente el calendario y el botón de envío manual; la vista pasa a ser un **Panel de Consulta en Tiempo Real** (modalidad activa, acumulado del período, próxima fecha de corte e historial con respaldos).
+  2. **Capa Backend (`firestore.rules`):** Respetando las 1.000 expresiones mediante `let`, `viaticos.create` para `CHOFER` rechaza (`403`) cualquier rendición manual si `u.modalidadViatico != 'MANUAL'`, permitiendo únicamente la consolidación determinista `auto_` del ciclo vencido propio.
+
+#### 2.4 Emisión Correlativa y Doble Conformidad para Pagos en Efectivo
+* **Folio correlativo irrepetible:** Transacción atómica sobre `contadores` asigna `VE-AAAA-NNNN` (ej. `VE-2026-0042`) con monto, desglose de días, RUT/nombre de pagador y receptor y código de verificación (*hash*). Estado inicial: `ENTREGADO_POR_CONFIRMAR`.
+* **Vía primaria — Confirmación Digital en APK:** Notificación inmediata al chofer; al presionar **Confirmar Recepción** desde su sesión autenticada pasa a `CONFIRMADO_APK`, registra huella inmutable en `auditoria` y habilita PDF con sello digital.
+* **Vía de contingencia — Confirmación Física:** Para teléfono extraviado, averiado o finiquito presencial: (1) impresión del **Vale de Caja** con el mismo folio `VE-AAAA-NNNN` y espacio de firma/RUT, (2) selección obligatoria de **motivo de contingencia**, y (3) cierre en `CONFIRMADO_FISICO` con huella en `auditoria` del administrador (en V1.5 se adjunta además foto comprimida del vale firmado en R2).
+
+#### 2.5 Espejo de Cuentas por Pagar (`RCV_COMPRAS`) y Flujo de Caja Real
+* Importación del Registro de Compras del SII (`RCV_COMPRAS` CSV) para consolidar obligaciones de combustible, talleres, neumáticos y servicios junto a cuotas de leasing, viáticos y remuneraciones.
+* Vista de **Flujo de Caja Real (CxC vs. CxP)** e **IVA Neto Estimado (Débito − Crédito)** para anticipar necesidades de liquidez semanal (cifras tributarias referenciales a validar con contador).
+
+---
+
+### Fase 3 (V1.3) — Tercerizados y Subcontratación
+
+**Propósito:** Gestionar camiones y fleteros externos bajo el mismo estándar operativo y financiero que la flota propia, conectados desde el día uno al libro CxP y a `RegistrarPagoModal`.
+
+* Registro de empresas/fleteros tercerizados aislados por `idEmpresa`, con sus tractos, ramplas y conductores asociados.
+* Asignación de viajes en Despacho Central con **tarifa de venta (mandante)** y **tarifa de compra (tercerizado)** para calcular margen neto en tiempo real.
+* Pre-liquidaciones y liquidaciones de tercerizados con control de anticipos, combustible por cuenta, descuentos por estadías/daños y facturación recibida.
+* Pago trazable mediante `RegistrarPagoModal` (transferencia con `N° operación` o efectivo con Doble Conformidad) y consulta de respaldos.
+
+---
+
+### Fase 4 (V1.4) — Rescate del Navegador de Cabina, Automatización de Hitos y Reloj Contenedor
+
+**Propósito:** Reducir al mínimo la fricción manual del chofer en cabina y proteger a la flota contra multas portuarias.
+
+* **Navegador de Cabina y Memoria Física de Corredores:** Map-Matching, almacenamiento de corredores frecuentes y guiado optimizado para transporte pesado.
+* **Línea de Tiempo Inmutable y Hitos Automáticos:** Detección automática de arribo/salida en puertos, depósitos y plantas mediante geocercas y telemetría ModoGPS, consolidando el control manual de hitos como mero respaldo.
+* **Reloj de Contenedor (Demurrage / Detention):** Cuenta regresiva por contenedor ISO (días libres de naviera, fecha límite de devolución de vacío, alertas escalonadas a Despacho y Cabina) para evitar cobros por sobrestadía.
+
+---
+
+### Fase 5 (V1.5) — Cloudflare R2, Control Documental y Ciclo de Vida de Flota
+
+**Propósito:** Centralizar en una sola integración todo el almacenamiento de archivos en la nube con compresión inteligente, activar respaldos visuales en todo el sistema y blindar el ciclo de vida completo de cada unidad (Alta → Acreditación → Vigencia → Baja Segura).
+
+#### 5.1 Integración Única de Cloudflare R2 y Política de Compresión
+Todo archivo se optimiza obligatoriamente en cliente (Web/APK) **antes** de subir a **Cloudflare R2** (10 GB gratuitos / `$0` egress):
+* **Imágenes (comprobantes bancarios, fotos de vales firmados, TAG, documentos):** Redimensión automática a máximo `1200 px` en su lado mayor + compresión **WebP / JPEG (calidad 65–70%)**, bajando de ~2–4 MB a **60–120 KB** con texto 100% legible.
+* **PDFs bancarios / oficiales originales:** Preservados en formato vectorial con validación estricta de MIME (`application/pdf`) y límite máximo de **500 KB**.
+* **Capacidad estimada:** A ~100 KB promedio, los 10 GB gratuitos cubren ~**100.000 respaldos** antes de generar costo.
+* **Activación transversal inmediata:** Enchufar R2 al `RegistrarPagoModal` activa de una sola vez comprobantes en Viáticos, Remuneraciones, Liquidaciones, Tercerizados, Mantenimiento y Gastos (con soporte de carga diferida).
+
+#### 5.2 Control Documental, Vencimientos y Acreditaciones Portuarias
+* Ficha documental por vehículo y conductor: Permiso de Circulación, Revisión Técnica, SOAP, pólizas de seguro (daños propios, RC, carga), licencias profesionales y acreditaciones vigentes en puertos y mandantes.
+* Semáforo preventivo de vencimientos (30 / 15 / 7 días) con bloqueo opcional en Despacho para unidades o choferes con documentación crítica vencida, más extracción asistida por OCR de fechas y folios.
+
+#### 5.3 Protocolo de Baja, Venta y Retiro Seguro de Unidades (Ciclo de Vida de Flota)
+Ningún vehículo con historial se elimina físicamente; transita por 3 estados auditables (`estadoCicloVida` en `vehiculos/{id}`, default `ACTIVO`):
+
+1. `ACTIVO` → disponible para operación normal.
+2. `EN_PROCESO_DE_BAJA` → bloquea de inmediato la asignación en Despacho y Cabina, desvincula conductor/rampla acoplada y abre el panel administrativo **"Bajas en curso"** (`bajas_flota/{bajaId}` por `idEmpresa`).
+3. `ARCHIVADO` → solo lectura histórica/SII con **Dossier PDF Consolidado de Baja** almacenado en R2.
+
+* **Checklist Obligatorio de Cierre (12 puntos — Realidad Chilena):** Cada ítem registra `PENDIENTE` | `COMPLETADO` | `NO_APLICA`, responsable, timestamp, notas y evidencia comprimida en R2.
+  * **A. Peajes y Combustible `[CRÍTICO]`:** (1) Retiro físico de **TAG / Televía** (foto en mano) + comprobante de término de contrato; (2) Bloqueo de **Tarjetas de Combustible** (TCT Copec, Shell Card, Petrobras Flota) y baja de patente en portal; (3) Baja de convenios de telepeaje interurbano.
+  * **B. Telemetría, GPS y Sistemas `[CRÍTICO]`:** (4) Desinstalación física de **GPS / ModoGPS** (corte de mensualidad o traspaso a unidad nueva); (5) Retiro/desvinculación de cámaras ADAS/MDVR, sensores de combustible o corta-corriente.
+  * **C. Puertos, Mandantes e Imagen `[CRÍTICO]`:** (6) Desvinculación de patente en **acreditaciones portuarias y mandantes** (evita responsabilidad solidaria); (7) Retiro verificado de **gráfica corporativa**, logos y número interno.
+  * **D. Legal, Seguros y Contabilidad `[CRÍTICO]`:** (8) **Endoso de exclusión en seguros** (recuperación de prima no consumida); (9) Comprobante de **transferencia de dominio** (Registro Civil / Notaría — blindaje contra multas empadronadas); (10) **Factura de venta SII** y certificado de multas al día; (11) **Acta de entrega** con fecha, hora exacta, foto de odómetro y firma del comprador.
+  * **E. Equipamiento de Cabina `[OPERATIVO]`:** (12) Inventario recuperado (radio VHF/base, cadenas, eslingas/trincas, gata, extintores, rueda de repuesto extra, inversor, Genset y copia de llaves).
+* **Automatización y alertas:** Precarga automática de seguros, puertos y GPS vigentes desde la ficha V1.5; **alerta roja fija en Dashboard** si pasan `>= 72 horas` desde la `fechaEntrega` con cualquier ítem `[CRÍTICO]` pendiente (requiere cierre o justificación firmada por `ADMIN`).
+* **Extensión del mismo motor:** Reutilizable en versión reducida para **Baja de Conductor** (revocación inmediata de acceso APK, devolución TCT, baja portuaria, finiquito y cumplimiento ARSOP Ley 21.719) y **Baja de Tercerizado**.
+
+---
+
+### Fase 6 (V1.6+) — Soporte, Escalabilidad Blaze y Expansión Comercial
+
+* Módulo de tickets / soporte multi-tenant y onboarding guiado para nuevas empresas de transporte.
+* Migración selectiva y justificada a Cloud Functions (plan Blaze) únicamente cuando la cantidad de tenants activos amerite tareas programadas del lado servidor (notificaciones push exactas al cierre de viáticos, sincronizaciones automáticas y alertas masivas).
+* Nuevos adaptadores de conciliación bancaria (Santander, Banco de Chile, BancoEstado) y analítica ejecutiva comparativa.
+
+---
+
+## 6. Criterio de Aceptación por Fase (Definition of Done)
+
+Ninguna fase se considera cerrada sin cumplir estos 6 puntos en orden:
+1. `flutter analyze --no-pub` en **0 issues**.
+2. Suite `flutter test` relevante (y tests de emulador si hubo cambios en `firestore.rules`) **100% en verde**.
+3. Verificación explícita de cero regresiones en consumo Spark, batería móvil y aislamiento por `idEmpresa`.
+4. Commit limpio y sincronizado en `origin/main`.
+5. Despliegue validado en producción (`hosting`, `firestore:rules` solo si aplica, y/o `scripts/publicar_ota.js` tras prueba controlada).
+6. Reporte final con **Radar de Hallazgos** en los 4 ejes documentado para retroalimentar el backlog.
