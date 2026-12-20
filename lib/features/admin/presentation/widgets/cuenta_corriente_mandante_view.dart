@@ -5,13 +5,18 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:intl/intl.dart';
 import 'package:uuid/uuid.dart';
 import 'package:bitacora/core/theme/app_theme.dart';
+import 'package:bitacora/core/utils/file_downloader.dart';
 import 'package:bitacora/core/utils/number_utils.dart';
 import '../../../auth/presentation/providers/auth_provider.dart';
+import '../../../trips/domain/models/expense_model.dart';
+import '../../../trips/domain/models/trip_model.dart';
+import '../../../trips/domain/models/viatico_model.dart';
 import '../../data/repositories/cuenta_corriente_repository.dart';
 import '../../domain/models/client_tariff_model.dart';
 import '../../domain/models/cuenta_corriente_model.dart';
 import '../../domain/services/bank_payroll_parser.dart';
 import '../../domain/services/cuenta_corriente_service.dart';
+import '../../domain/services/reliquidacion_viajes_service.dart';
 import '../../domain/services/sii_dte_csv_parser.dart';
 import '../providers/admin_provider.dart';
 
@@ -30,16 +35,41 @@ class _CuentaCorrienteMandanteViewState
   String? _selectedClientId;
   int? _selectedYear;
   int? _selectedMonth;
+  int _activeTab = 0; // 0: Libro Auxiliar | 1: Rentabilidad Real | 2: Re-liquidación Viajes
   bool _isLoading = false;
+  bool _isLoadingAnalytics = false;
   String? _error;
   List<MovimientoCuentaCorriente> _movimientos = const [];
+  List<MovimientoCuentaCorriente> _movimientosConContextoNc = const [];
   Set<String> _periodosCerrados = const {};
+  List<TripModel> _viajesPeriodo = const [];
+  List<ExpenseModel> _gastosPeriodo = const [];
+  List<ViaticoModel> _viaticosPeriodo = const [];
 
   final _dateFmt = DateFormat('dd/MM/yyyy');
 
   String? get _selectedPeriodoContable {
     if (_selectedYear == null || _selectedMonth == null) return null;
     return '${_selectedYear!.toString().padLeft(4, '0')}-${_selectedMonth!.toString().padLeft(2, '0')}';
+  }
+
+  ({DateTime start, DateTime end, String label}) _resolveAnalyticsRange() {
+    final now = DateTime.now();
+    final year = _selectedYear ?? now.year;
+    if (_selectedMonth != null) {
+      final start = DateTime(year, _selectedMonth!, 1);
+      final end = DateTime(year, _selectedMonth! + 1, 1);
+      return (
+        start: start,
+        end: end,
+        label: '${year.toString().padLeft(4, '0')}-${_selectedMonth!.toString().padLeft(2, '0')}',
+      );
+    }
+    return (
+      start: DateTime(year, 1, 1),
+      end: DateTime(year + 1, 1, 1),
+      label: '$year',
+    );
   }
 
   Future<void> _loadMandanteData({
@@ -53,7 +83,8 @@ class _CuentaCorrienteMandanteViewState
     });
     try {
       final repo = ref.read(cuentaCorrienteRepositoryProvider);
-      final results = await Future.wait([
+      final hasFilter = _selectedPeriodoContable != null || _selectedYear != null;
+      final futures = <Future<dynamic>>[
         repo.fetchMovimientosMandante(
           idEmpresa: idEmpresa,
           clienteId: clienteId,
@@ -62,18 +93,62 @@ class _CuentaCorrienteMandanteViewState
           limit: 200,
         ),
         repo.fetchPeriodosCerrados(idEmpresa),
-      ]);
+        if (hasFilter)
+          repo.fetchContextoCreditosNcCrossMes(
+            idEmpresa: idEmpresa,
+            clienteId: clienteId,
+          ),
+      ];
+      final results = await Future.wait(futures);
       if (!mounted) return;
+      final movs = results[0] as List<MovimientoCuentaCorriente>;
+      final cerrados = results[1] as Set<String>;
+      final crossNc = hasFilter
+          ? results[2] as List<MovimientoCuentaCorriente>
+          : const <MovimientoCuentaCorriente>[];
       setState(() {
-        _movimientos = results[0] as List<MovimientoCuentaCorriente>;
-        _periodosCerrados = results[1] as Set<String>;
+        _movimientos = movs;
+        _movimientosConContextoNc = hasFilter
+            ? CuentaCorrienteService.fusionarMovimientosSinDuplicados(movs, crossNc)
+            : movs;
+        _periodosCerrados = cerrados;
         _isLoading = false;
       });
+      if (_activeTab != 0) {
+        await _loadAnalyticsData(idEmpresa: idEmpresa);
+      }
     } catch (e) {
       if (!mounted) return;
       setState(() {
         _error = 'No se pudo cargar la cuenta corriente: $e';
         _isLoading = false;
+      });
+    }
+  }
+
+  Future<void> _loadAnalyticsData({required String idEmpresa}) async {
+    if (idEmpresa.trim().isEmpty) return;
+    setState(() => _isLoadingAnalytics = true);
+    try {
+      final range = _resolveAnalyticsRange();
+      final repo = ref.read(cuentaCorrienteRepositoryProvider);
+      final results = await Future.wait([
+        repo.fetchViajesPeriodo(idEmpresa: idEmpresa, start: range.start, end: range.end),
+        repo.fetchGastosPeriodo(idEmpresa: idEmpresa, start: range.start, end: range.end),
+        repo.fetchViaticosPeriodo(idEmpresa: idEmpresa, start: range.start, end: range.end),
+      ]);
+      if (!mounted) return;
+      setState(() {
+        _viajesPeriodo = results[0] as List<TripModel>;
+        _gastosPeriodo = results[1] as List<ExpenseModel>;
+        _viaticosPeriodo = results[2] as List<ViaticoModel>;
+        _isLoadingAnalytics = false;
+      });
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _error = 'No se pudieron cargar datos operativos del período: $e';
+        _isLoadingAnalytics = false;
       });
     }
   }
@@ -929,7 +1004,7 @@ class _CuentaCorrienteMandanteViewState
       final notice = adapter.parse(raw);
       final conciliacion = ConciliacionBancariaService.conciliarNomina(
         nomina: notice,
-        movimientosMandante: _movimientos,
+        movimientosMandante: _movimientosConContextoNc,
         idEmpresa: idEmpresa,
         clienteId: client.id,
         clienteNombre: client.razonSocial,
@@ -1409,6 +1484,333 @@ class _CuentaCorrienteMandanteViewState
     }
   }
 
+  Future<void> _confirmarCerrarPeriodo({
+    required String idEmpresa,
+    required String clienteId,
+    required String periodo,
+    required String userUid,
+  }) async {
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) {
+        final colors = ctx.heirlogColors;
+        return AlertDialog(
+          backgroundColor: colors.cardBg,
+          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+          title: Row(
+            children: [
+              Icon(Icons.lock_outline, color: colors.danger, size: 22),
+              const SizedBox(width: 8),
+              Text(
+                'Cerrar Período Contable $periodo',
+                style: TextStyle(
+                  color: colors.textPrimary,
+                  fontSize: 15.5,
+                  fontWeight: FontWeight.w800,
+                ),
+              ),
+            ],
+          ),
+          content: SizedBox(
+            width: 460,
+            child: Text(
+              'Al confirmar, el período $periodo pasará a estado inmutable PERIODO_CERRADO en Firestore '
+              '(cierres_contables/${idEmpresa}_$periodo).\n\n'
+              'No se podrán registrar nuevos movimientos, importar CSV SII ni modificar conciliaciones '
+              'sobre este mes. ¿Deseas congelar el período ahora?',
+              style: TextStyle(color: colors.textPrimary, fontSize: 13),
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(ctx, false),
+              child: Text('Cancelar', style: TextStyle(color: colors.textSecondary)),
+            ),
+            ElevatedButton.icon(
+              style: ElevatedButton.styleFrom(
+                backgroundColor: colors.danger,
+                foregroundColor: Colors.white,
+              ),
+              onPressed: () => Navigator.pop(ctx, true),
+              icon: const Icon(Icons.lock, size: 16),
+              label: const Text('Confirmar Cierre Inmutable', style: TextStyle(fontWeight: FontWeight.w800)),
+            ),
+          ],
+        );
+      },
+    );
+
+    if (confirmed != true || !mounted) return;
+    try {
+      await ref.read(cuentaCorrienteRepositoryProvider).cerrarPeriodoContable(
+            idEmpresa: idEmpresa,
+            periodo: periodo,
+            cerradoPor: userUid,
+          );
+      if (!mounted) return;
+      await _loadMandanteData(idEmpresa: idEmpresa, clienteId: clienteId);
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text('Período $periodo congelado en estado PERIODO_CERRADO.'),
+            backgroundColor: context.heirlogColors.success,
+          ),
+        );
+      }
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('No se pudo cerrar el período: $e'),
+          backgroundColor: context.heirlogColors.danger,
+        ),
+      );
+    }
+  }
+
+  void _exportarPaqueteContador({
+    required ClientTariffModel client,
+  }) {
+    final periodoLabel = _selectedPeriodoContable ??
+        (_selectedYear != null ? '${_selectedYear!}' : 'HISTORICO');
+    final isClosed = _selectedPeriodoContable != null &&
+        _periodosCerrados.contains(_selectedPeriodoContable);
+    final csv = CuentaCorrienteService.generarCsvPaqueteContador(
+      periodo: periodoLabel,
+      clienteNombre: client.razonSocial,
+      movimientos: _movimientos,
+      estadoCerrado: isClosed,
+    );
+    final slug = client.razonSocial
+        .toLowerCase()
+        .replaceAll(RegExp(r'[^a-z0-9]+'), '_')
+        .replaceAll(RegExp(r'^_+|_+$'), '');
+    downloadCsvFile('paquete_contador_${periodoLabel}_$slug.csv', csv);
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text('Paquete Contador ($periodoLabel) generado para Excel Chile (UTF-8 BOM).'),
+        backgroundColor: context.heirlogColors.info,
+      ),
+    );
+  }
+
+  Future<void> _openReversarViajeNcDialog({
+    required TripModel trip,
+    required String idEmpresa,
+  }) async {
+    final ncCtrl = TextEditingController();
+    final motivoCtrl = TextEditingController();
+    String? dlgError;
+    bool saving = false;
+
+    final updated = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setDlgState) {
+          final colors = ctx.heirlogColors;
+          return AlertDialog(
+            backgroundColor: colors.cardBg,
+            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+            title: Text(
+              'Reversar Liquidación por NC · ${trip.containerNumber ?? trip.guideNumber ?? trip.id}',
+              style: TextStyle(color: colors.textPrimary, fontSize: 15, fontWeight: FontWeight.w800),
+            ),
+            content: SizedBox(
+              width: 440,
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  TextField(
+                    controller: ncCtrl,
+                    style: TextStyle(color: colors.textPrimary, fontSize: 13),
+                    decoration: InputDecoration(
+                      labelText: 'Folio Nota de Crédito *',
+                      hintText: 'Ej: 401',
+                      labelStyle: TextStyle(color: colors.textSecondary),
+                      filled: true,
+                      fillColor: colors.inputFill,
+                      border: OutlineInputBorder(borderRadius: BorderRadius.circular(10)),
+                    ),
+                  ),
+                  const SizedBox(height: 10),
+                  TextField(
+                    controller: motivoCtrl,
+                    style: TextStyle(color: colors.textPrimary, fontSize: 13),
+                    decoration: InputDecoration(
+                      labelText: 'Motivo (opcional)',
+                      hintText: 'Ej: Refacturación por cambio de tarifa',
+                      labelStyle: TextStyle(color: colors.textSecondary),
+                      filled: true,
+                      fillColor: colors.inputFill,
+                      border: OutlineInputBorder(borderRadius: BorderRadius.circular(10)),
+                    ),
+                  ),
+                  if (dlgError != null) ...[
+                    const SizedBox(height: 8),
+                    Text(dlgError!, style: TextStyle(color: colors.danger, fontSize: 12)),
+                  ],
+                ],
+              ),
+            ),
+            actions: [
+              TextButton(
+                onPressed: saving ? null : () => Navigator.pop(ctx, false),
+                child: Text('Cancelar', style: TextStyle(color: colors.textSecondary)),
+              ),
+              ElevatedButton(
+                style: ElevatedButton.styleFrom(
+                  backgroundColor: colors.warning,
+                  foregroundColor: Colors.black,
+                ),
+                onPressed: saving
+                    ? null
+                    : () async {
+                        setDlgState(() {
+                          saving = true;
+                          dlgError = null;
+                        });
+                        try {
+                          final reversed = ReliquidacionViajesService.reversarPorNotaCredito(
+                            trip: trip,
+                            folioNc: ncCtrl.text.trim(),
+                            motivo: motivoCtrl.text.trim(),
+                          );
+                          await ref.read(cuentaCorrienteRepositoryProvider).persistirReliquidacionViaje(
+                                updatedTrip: reversed,
+                                idEmpresa: idEmpresa,
+                              );
+                          if (ctx.mounted) Navigator.pop(ctx, true);
+                        } catch (e) {
+                          setDlgState(() {
+                            saving = false;
+                            dlgError = e.toString();
+                          });
+                        }
+                      },
+                child: const Text('Reversar (REVERSADA_NC)', style: TextStyle(fontWeight: FontWeight.w800)),
+              ),
+            ],
+          );
+        },
+      ),
+    );
+
+    ncCtrl.dispose();
+    motivoCtrl.dispose();
+    if (updated == true && mounted) {
+      await _loadAnalyticsData(idEmpresa: idEmpresa);
+    }
+  }
+
+  Future<void> _openReliquidarViajeDialog({
+    required TripModel trip,
+    required String idEmpresa,
+  }) async {
+    final liqCtrl = TextEditingController();
+    final folioCtrl = TextEditingController();
+    String? dlgError;
+    bool saving = false;
+
+    final updated = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setDlgState) {
+          final colors = ctx.heirlogColors;
+          return AlertDialog(
+            backgroundColor: colors.cardBg,
+            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+            title: Text(
+              'Re-liquidar Viaje · ${trip.containerNumber ?? trip.guideNumber ?? trip.id}',
+              style: TextStyle(color: colors.textPrimary, fontSize: 15, fontWeight: FontWeight.w800),
+            ),
+            content: SizedBox(
+              width: 440,
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  TextField(
+                    controller: liqCtrl,
+                    style: TextStyle(color: colors.textPrimary, fontSize: 13),
+                    decoration: InputDecoration(
+                      labelText: 'ID Nueva Liquidación *',
+                      hintText: 'Ej: LIQ-2026-088',
+                      labelStyle: TextStyle(color: colors.textSecondary),
+                      filled: true,
+                      fillColor: colors.inputFill,
+                      border: OutlineInputBorder(borderRadius: BorderRadius.circular(10)),
+                    ),
+                  ),
+                  const SizedBox(height: 10),
+                  TextField(
+                    controller: folioCtrl,
+                    style: TextStyle(color: colors.textPrimary, fontSize: 13),
+                    decoration: InputDecoration(
+                      labelText: 'Nuevo Folio DTE',
+                      hintText: 'Ej: 14250',
+                      labelStyle: TextStyle(color: colors.textSecondary),
+                      filled: true,
+                      fillColor: colors.inputFill,
+                      border: OutlineInputBorder(borderRadius: BorderRadius.circular(10)),
+                    ),
+                  ),
+                  if (dlgError != null) ...[
+                    const SizedBox(height: 8),
+                    Text(dlgError!, style: TextStyle(color: colors.danger, fontSize: 12)),
+                  ],
+                ],
+              ),
+            ),
+            actions: [
+              TextButton(
+                onPressed: saving ? null : () => Navigator.pop(ctx, false),
+                child: Text('Cancelar', style: TextStyle(color: colors.textSecondary)),
+              ),
+              ElevatedButton(
+                style: ElevatedButton.styleFrom(
+                  backgroundColor: colors.accent,
+                  foregroundColor: colors.onAccent,
+                ),
+                onPressed: saving
+                    ? null
+                    : () async {
+                        setDlgState(() {
+                          saving = true;
+                          dlgError = null;
+                        });
+                        try {
+                          final reliquidated = ReliquidacionViajesService.asociarLiquidacionActiva(
+                            trip: trip,
+                            liquidacionId: liqCtrl.text.trim(),
+                            folioDte: folioCtrl.text.trim(),
+                            motivo: 'Re-liquidación tras NC',
+                          );
+                          await ref.read(cuentaCorrienteRepositoryProvider).persistirReliquidacionViaje(
+                                updatedTrip: reliquidated,
+                                idEmpresa: idEmpresa,
+                              );
+                          if (ctx.mounted) Navigator.pop(ctx, true);
+                        } catch (e) {
+                          setDlgState(() {
+                            saving = false;
+                            dlgError = e.toString();
+                          });
+                        }
+                      },
+                child: const Text('Asociar Liquidación ACTIVA', style: TextStyle(fontWeight: FontWeight.w800)),
+              ),
+            ],
+          );
+        },
+      ),
+    );
+
+    liqCtrl.dispose();
+    folioCtrl.dispose();
+    if (updated == true && mounted) {
+      await _loadAnalyticsData(idEmpresa: idEmpresa);
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final colors = context.heirlogColors;
@@ -1445,10 +1847,19 @@ class _CuentaCorrienteMandanteViewState
         }
 
         final resumen = CuentaCorrienteService.calcularResumenMandante(
-          _movimientos,
+          _movimientosConContextoNc,
           clienteId: selectedClient.id,
           clienteNombre: selectedClient.razonSocial,
         );
+        final aging = CuentaCorrienteService.calcularAgingYFactoring(
+          movimientos: _movimientos,
+          plazoPagoDiasDefault: selectedClient.plazoPagoDias,
+        );
+        final isSelectedPeriodClosed = _selectedPeriodoContable != null &&
+            _periodosCerrados.contains(_selectedPeriodoContable);
+        final canClosePeriod =
+            (userProfile?.rol == 'ADMIN' || (userProfile?.isSuperAdmin ?? false)) &&
+                _selectedPeriodoContable != null;
 
         return Column(
           crossAxisAlignment: CrossAxisAlignment.start,
@@ -1570,16 +1981,18 @@ class _CuentaCorrienteMandanteViewState
                     padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 13),
                     shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
                   ),
-                  onPressed: () => _openRegisterModal(
-                    idEmpresa: idEmpresa,
-                    client: selectedClient,
-                    userUid: userProfile?.uid ?? '',
-                  ),
+                  onPressed: isSelectedPeriodClosed
+                      ? null
+                      : () => _openRegisterModal(
+                            idEmpresa: idEmpresa,
+                            client: selectedClient,
+                            userUid: userProfile?.uid ?? '',
+                          ),
                   icon: const Icon(Icons.add_circle_outline, size: 17),
                   label: const Text('Registrar', style: TextStyle(fontWeight: FontWeight.w800)),
                 ),
                 OutlinedButton.icon(
-                  onPressed: _isLoading
+                  onPressed: (_isLoading || isSelectedPeriodClosed)
                       ? null
                       : () => _openImportSiiDialog(
                             idEmpresa: idEmpresa,
@@ -1590,7 +2003,7 @@ class _CuentaCorrienteMandanteViewState
                   label: const Text('Importar CSV SII'),
                 ),
                 OutlinedButton.icon(
-                  onPressed: _isLoading
+                  onPressed: (_isLoading || isSelectedPeriodClosed)
                       ? null
                       : () => _openConciliarBciDialog(
                             idEmpresa: idEmpresa,
@@ -1603,6 +2016,37 @@ class _CuentaCorrienteMandanteViewState
                 OutlinedButton.icon(
                   onPressed: _isLoading
                       ? null
+                      : () => _exportarPaqueteContador(client: selectedClient),
+                  icon: const Icon(Icons.download_outlined, size: 17),
+                  label: const Text('Paquete Contador (CSV)'),
+                ),
+                if (canClosePeriod && !isSelectedPeriodClosed)
+                  OutlinedButton.icon(
+                    style: OutlinedButton.styleFrom(
+                      foregroundColor: colors.danger,
+                      side: BorderSide(color: colors.danger.withValues(alpha: 0.6)),
+                    ),
+                    onPressed: _isLoading
+                        ? null
+                        : () => _confirmarCerrarPeriodo(
+                              idEmpresa: idEmpresa,
+                              clienteId: selectedClient.id,
+                              periodo: _selectedPeriodoContable!,
+                              userUid: userProfile?.uid ?? '',
+                            ),
+                    icon: const Icon(Icons.lock_outline, size: 16),
+                    label: Text('Cerrar Período ${_selectedPeriodoContable!}'),
+                  ),
+                if (isSelectedPeriodClosed)
+                  _buildMiniPill(
+                    colors,
+                    label: 'PERÍODO CERRADO (${_selectedPeriodoContable!})',
+                    fg: colors.danger,
+                    bg: colors.dangerSoft,
+                  ),
+                OutlinedButton.icon(
+                  onPressed: _isLoading
+                      ? null
                       : () => _loadMandanteData(
                             idEmpresa: idEmpresa,
                             clienteId: selectedClient.id,
@@ -1612,7 +2056,49 @@ class _CuentaCorrienteMandanteViewState
                 ),
               ],
             ),
-            const SizedBox(height: 16),
+            const SizedBox(height: 12),
+
+            // Sub-pestañas del módulo financiero Fase 1
+            Wrap(
+              spacing: 8,
+              runSpacing: 8,
+              children: [
+                ChoiceChip(
+                  label: const Text('Libro Auxiliar (CxC)'),
+                  selected: _activeTab == 0,
+                  onSelected: (_) => setState(() => _activeTab = 0),
+                ),
+                ChoiceChip(
+                  label: const Text('Rentabilidad Real'),
+                  selected: _activeTab == 1,
+                  onSelected: (_) {
+                    setState(() => _activeTab = 1);
+                    _loadAnalyticsData(idEmpresa: idEmpresa);
+                  },
+                ),
+                ChoiceChip(
+                  label: const Text('Re-liquidación Viajes'),
+                  selected: _activeTab == 2,
+                  onSelected: (_) {
+                    setState(() => _activeTab = 2);
+                    _loadAnalyticsData(idEmpresa: idEmpresa);
+                  },
+                ),
+              ],
+            ),
+            const SizedBox(height: 12),
+
+            if (_activeTab == 1)
+              Expanded(child: _buildRentabilidadRealView(colors))
+            else if (_activeTab == 2)
+              Expanded(
+                child: _buildReliquidacionViajesView(
+                  colors,
+                  idEmpresa: idEmpresa,
+                  selectedClientName: selectedClient.razonSocial,
+                ),
+              )
+            else ...[
 
             // 3 Tarjetas KPI
             LayoutBuilder(
@@ -1717,7 +2203,57 @@ class _CuentaCorrienteMandanteViewState
               Text(_error!, style: TextStyle(color: colors.danger, fontSize: 12.5)),
             ],
 
-            const SizedBox(height: 16),
+            const SizedBox(height: 12),
+
+            // Bloque visual de Aging (Antigüedad de Saldos) + Factoring
+            Wrap(
+              spacing: 8,
+              runSpacing: 8,
+              children: [
+                _buildAgingChip(
+                  colors,
+                  title: 'Por vencer',
+                  amount: aging.porVencerMonto,
+                  count: aging.porVencerCount,
+                  fg: colors.success,
+                  bg: colors.successSoft,
+                ),
+                _buildAgingChip(
+                  colors,
+                  title: 'Vencida 1–15d',
+                  amount: aging.vencida1a15Monto,
+                  count: aging.vencida1a15Count,
+                  fg: colors.warning,
+                  bg: colors.warningSoft,
+                ),
+                _buildAgingChip(
+                  colors,
+                  title: 'Vencida 16–30d',
+                  amount: aging.vencida16a30Monto,
+                  count: aging.vencida16a30Count,
+                  fg: colors.danger,
+                  bg: colors.dangerSoft,
+                ),
+                _buildAgingChip(
+                  colors,
+                  title: 'Vencida +30d',
+                  amount: aging.vencidaMas30Monto,
+                  count: aging.vencidaMas30Count,
+                  fg: colors.danger,
+                  bg: colors.dangerSoft,
+                ),
+                _buildAgingChip(
+                  colors,
+                  title: 'Cedido a Factoring',
+                  amount: aging.totalCedidoFactoringMonto,
+                  count: aging.totalCedidoFactoringCount,
+                  fg: colors.info,
+                  bg: colors.infoSoft,
+                ),
+              ],
+            ),
+
+            const SizedBox(height: 12),
 
             // Tabla de movimientos (Neto, IVA 19%, Total Bruto, Ref LIQ/OT, Folio, Estado)
             Expanded(
@@ -1766,7 +2302,7 @@ class _CuentaCorrienteMandanteViewState
                                       ? CuentaCorrienteService.evaluarImputacionMixta(
                                           factura: m,
                                           montoAbonado: m.montoAbonado,
-                                          movimientosMandante: _movimientos,
+                                          movimientosMandante: _movimientosConContextoNc,
                                           creadoPor: userProfile?.uid ?? '',
                                         )
                                       : null;
@@ -1871,9 +2407,306 @@ class _CuentaCorrienteMandanteViewState
                           ),
               ),
             ),
+            ],
           ],
         );
       },
+    );
+  }
+
+  Widget _buildAgingChip(
+    HeirlogColors colors, {
+    required String title,
+    required double amount,
+    required int count,
+    required Color fg,
+    required Color bg,
+  }) {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 7),
+      decoration: BoxDecoration(
+        color: bg,
+        borderRadius: BorderRadius.circular(10),
+        border: Border.all(color: fg.withValues(alpha: 0.35)),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Text(
+            '$title: ',
+            style: TextStyle(color: fg, fontSize: 11.5, fontWeight: FontWeight.w700),
+          ),
+          Text(
+            NumberUtils.formatClp(amount.round()),
+            style: TextStyle(color: colors.textPrimary, fontSize: 12, fontWeight: FontWeight.w900),
+          ),
+          Text(
+            ' ($count)',
+            style: TextStyle(color: colors.textSecondary, fontSize: 11),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildRentabilidadRealView(HeirlogColors colors) {
+    if (_isLoadingAnalytics) {
+      return const Center(child: CircularProgressIndicator());
+    }
+    final range = _resolveAnalyticsRange();
+    final rent = CuentaCorrienteService.calcularRentabilidadReal(
+      movimientos: _movimientos,
+      viajes: _viajesPeriodo,
+      gastos: _gastosPeriodo,
+      viaticos: _viaticosPeriodo,
+    );
+
+    Widget buildTable(String title, List<RentabilidadItem> items) {
+      return Container(
+        width: double.infinity,
+        padding: const EdgeInsets.all(12),
+        decoration: BoxDecoration(
+          color: colors.cardBg,
+          borderRadius: BorderRadius.circular(12),
+          border: Border.all(color: colors.border),
+        ),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              title,
+              style: TextStyle(
+                color: colors.textPrimary,
+                fontSize: 13.5,
+                fontWeight: FontWeight.w800,
+              ),
+            ),
+            const SizedBox(height: 8),
+            if (items.isEmpty)
+              Text(
+                'Sin datos para el período ${range.label}.',
+                style: TextStyle(color: colors.textSecondary, fontSize: 12),
+              )
+            else
+              SingleChildScrollView(
+                scrollDirection: Axis.horizontal,
+                child: DataTable(
+                  headingRowHeight: 34,
+                  dataRowMinHeight: 34,
+                  dataRowMaxHeight: 42,
+                  columns: [
+                    DataColumn(label: Text('Unidad / Cliente', style: TextStyle(color: colors.textSecondary, fontSize: 11.5, fontWeight: FontWeight.bold))),
+                    DataColumn(numeric: true, label: Text('Ingresos Netos', style: TextStyle(color: colors.textSecondary, fontSize: 11.5, fontWeight: FontWeight.bold))),
+                    DataColumn(numeric: true, label: Text('Costos Directos', style: TextStyle(color: colors.textSecondary, fontSize: 11.5, fontWeight: FontWeight.bold))),
+                    DataColumn(numeric: true, label: Text('Margen (\$)', style: TextStyle(color: colors.textSecondary, fontSize: 11.5, fontWeight: FontWeight.bold))),
+                    DataColumn(numeric: true, label: Text('Margen (%)', style: TextStyle(color: colors.textSecondary, fontSize: 11.5, fontWeight: FontWeight.bold))),
+                  ],
+                  rows: items.map((item) {
+                    final positive = item.margenNeto >= 0;
+                    return DataRow(
+                      cells: [
+                        DataCell(Text(item.clave, style: TextStyle(color: colors.textPrimary, fontSize: 12, fontWeight: FontWeight.w700))),
+                        DataCell(Text(NumberUtils.formatClp(item.ingresosNetos.round()), style: TextStyle(color: colors.textPrimary, fontSize: 12))),
+                        DataCell(Text(NumberUtils.formatClp(item.costosDirectosTotales.round()), style: TextStyle(color: colors.textSecondary, fontSize: 12))),
+                        DataCell(
+                          Text(
+                            NumberUtils.formatClp(item.margenNeto.round()),
+                            style: TextStyle(
+                              color: positive ? colors.success : colors.danger,
+                              fontSize: 12,
+                              fontWeight: FontWeight.w800,
+                            ),
+                          ),
+                        ),
+                        DataCell(
+                          Text(
+                            '${item.margenPct.toStringAsFixed(1)}%',
+                            style: TextStyle(
+                              color: positive ? colors.success : colors.danger,
+                              fontSize: 12,
+                              fontWeight: FontWeight.w700,
+                            ),
+                          ),
+                        ),
+                      ],
+                    );
+                  }).toList(),
+                ),
+              ),
+          ],
+        ),
+      );
+    }
+
+    return SingleChildScrollView(
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Wrap(
+            spacing: 10,
+            runSpacing: 8,
+            children: [
+              _buildMiniPill(
+                colors,
+                label: 'Período: ${range.label}',
+                fg: colors.info,
+                bg: colors.infoSoft,
+              ),
+              _buildMiniPill(
+                colors,
+                label: 'Ingresos Netos: ${NumberUtils.formatClp(rent.totalIngresosNetos.round())}',
+                fg: colors.textPrimary,
+                bg: colors.surfaceElevated,
+              ),
+              _buildMiniPill(
+                colors,
+                label: 'Costos Directos: ${NumberUtils.formatClp(rent.totalCostosDirectos.round())}',
+                fg: colors.warning,
+                bg: colors.warningSoft,
+              ),
+              _buildMiniPill(
+                colors,
+                label:
+                    'Margen Real: ${NumberUtils.formatClp(rent.margenTotal.round())} (${rent.margenTotalPct.toStringAsFixed(1)}%)',
+                fg: rent.margenTotal >= 0 ? colors.success : colors.danger,
+                bg: rent.margenTotal >= 0 ? colors.successSoft : colors.dangerSoft,
+              ),
+            ],
+          ),
+          const SizedBox(height: 12),
+          buildTable('Rentabilidad Real por Patente', rent.porPatente),
+          const SizedBox(height: 12),
+          buildTable('Rentabilidad Real por Cliente', rent.porCliente),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildReliquidacionViajesView(
+    HeirlogColors colors, {
+    required String idEmpresa,
+    required String selectedClientName,
+  }) {
+    if (_isLoadingAnalytics) {
+      return const Center(child: CircularProgressIndicator());
+    }
+    final range = _resolveAnalyticsRange();
+    final saldoRefacturar =
+        ReliquidacionViajesService.calcularSaldoPorRefacturar(_viajesPeriodo);
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Wrap(
+          spacing: 10,
+          runSpacing: 8,
+          children: [
+            _buildMiniPill(
+              colors,
+              label: 'Viajes período ${range.label}: ${_viajesPeriodo.length}',
+              fg: colors.info,
+              bg: colors.infoSoft,
+            ),
+            _buildMiniPill(
+              colors,
+              label:
+                  'Por Refacturar tras NC: ${saldoRefacturar.cantidadViajesPorRefacturar} viaje(s) · ${NumberUtils.formatClp(saldoRefacturar.montoNetoPorRefacturar.round())}',
+              fg: saldoRefacturar.cantidadViajesPorRefacturar > 0
+                  ? colors.warning
+                  : colors.success,
+              bg: saldoRefacturar.cantidadViajesPorRefacturar > 0
+                  ? colors.warningSoft
+                  : colors.successSoft,
+            ),
+          ],
+        ),
+        const SizedBox(height: 10),
+        Expanded(
+          child: Container(
+            width: double.infinity,
+            decoration: BoxDecoration(
+              color: colors.cardBg,
+              borderRadius: BorderRadius.circular(12),
+              border: Border.all(color: colors.border),
+            ),
+            child: _viajesPeriodo.isEmpty
+                ? Center(
+                    child: Text(
+                      'Sin viajes registrados en el período ${range.label} para $selectedClientName.',
+                      style: TextStyle(color: colors.textSecondary, fontSize: 13),
+                    ),
+                  )
+                : ListView.separated(
+                    itemCount: _viajesPeriodo.length,
+                    separatorBuilder: (_, _) => Divider(height: 1, color: colors.border),
+                    itemBuilder: (_, idx) {
+                      final trip = _viajesPeriodo[idx];
+                      final historial = ReliquidacionViajesService.leerHistorial(trip);
+                      final activa = ReliquidacionViajesService.obtenerEntradaActiva(trip);
+                      final resumenHist = historial.isEmpty
+                          ? 'Sin liquidación registrada'
+                          : historial
+                              .map((h) =>
+                                  '${h.liquidacionId}${h.folioDte.isNotEmpty ? ' (DTE #${h.folioDte})' : ''} [${h.estado}]')
+                              .join(' → ');
+
+                      return ListTile(
+                        dense: true,
+                        title: Text(
+                          '${_dateFmt.format(trip.startDate)} · ${trip.vehicleId ?? 'S/P'} · ${trip.containerNumber ?? trip.guideNumber ?? trip.id} · ${NumberUtils.formatClp(trip.totalFacturableNeto.round())} neto',
+                          style: TextStyle(
+                            color: colors.textPrimary,
+                            fontSize: 12.5,
+                            fontWeight: FontWeight.w700,
+                          ),
+                        ),
+                        subtitle: Text(
+                          '${trip.mandante.isNotEmpty ? trip.mandante : trip.client} · Historial: $resumenHist',
+                          style: TextStyle(color: colors.textSecondary, fontSize: 11.5),
+                        ),
+                        trailing: Wrap(
+                          spacing: 6,
+                          children: [
+                            if (activa != null)
+                              TextButton.icon(
+                                onPressed: () => _openReversarViajeNcDialog(
+                                  trip: trip,
+                                  idEmpresa: idEmpresa,
+                                ),
+                                icon: Icon(Icons.undo, size: 15, color: colors.warning),
+                                label: Text(
+                                  'Reversar NC',
+                                  style: TextStyle(
+                                    color: colors.warning,
+                                    fontSize: 11.5,
+                                    fontWeight: FontWeight.w800,
+                                  ),
+                                ),
+                              )
+                            else
+                              TextButton.icon(
+                                onPressed: () => _openReliquidarViajeDialog(
+                                  trip: trip,
+                                  idEmpresa: idEmpresa,
+                                ),
+                                icon: Icon(Icons.receipt_long_outlined, size: 15, color: colors.accent),
+                                label: Text(
+                                  'Re-liquidar',
+                                  style: TextStyle(
+                                    color: colors.accent,
+                                    fontSize: 11.5,
+                                    fontWeight: FontWeight.w800,
+                                  ),
+                                ),
+                              ),
+                          ],
+                        ),
+                      );
+                    },
+                  ),
+          ),
+        ),
+      ],
     );
   }
 

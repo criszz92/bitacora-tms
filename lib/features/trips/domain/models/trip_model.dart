@@ -63,6 +63,7 @@ class TripModel {
   final bool odometerApplied;
   final double? odometerKmApplied;
   final String? liquidacionId;  // Referencia inversa a `liquidaciones/{docId}` (`CNT-026`)
+  final List<Map<String, dynamic>>? historialLiquidaciones; // Trazabilidad Viaje ↔ Liquidación ↔ DTE (Fase 1C)
   final String? osNumber;       // Número de Orden de Servicio / OS Medlog-Ziyu (`ARQ-010`)
   final bool cerradoDesdeWeb;   // Trazabilidad de cierre ejecutado desde Web (`ARQ-007`)
   final String? cerradoPorAdminUid; // UID del administrador que cerró el viaje desde Web (`ARQ-007`)
@@ -252,6 +253,7 @@ class TripModel {
     this.odometerApplied = false,
     this.odometerKmApplied,
     this.liquidacionId,
+    this.historialLiquidaciones,
     String? osNumber,
     this.cerradoDesdeWeb = false,
     String? cerradoPorAdminUid,
@@ -319,6 +321,8 @@ class TripModel {
       'odometerApplied': odometerApplied,
       if (odometerKmApplied != null) 'odometerKmApplied': odometerKmApplied,
       if (liquidacionId != null && liquidacionId!.trim().isNotEmpty) 'liquidacionId': liquidacionId!.trim(),
+      if (historialLiquidaciones != null && historialLiquidaciones!.isNotEmpty)
+        'historialLiquidaciones': historialLiquidaciones,
       if (osNumber != null && osNumber!.trim().isNotEmpty) 'osNumber': osNumber!.trim(),
       if (cerradoDesdeWeb) 'cerradoDesdeWeb': true,
       if (cerradoPorAdminUid != null && cerradoPorAdminUid!.trim().isNotEmpty)
@@ -411,6 +415,13 @@ class TripModel {
       odometerApplied: map['odometerApplied'] as bool? ?? false,
       odometerKmApplied: (map['odometerKmApplied'] as num?)?.toDouble(),
       liquidacionId: (rawLiqId != null && rawLiqId.isNotEmpty) ? rawLiqId : null,
+      historialLiquidaciones: map['historialLiquidaciones'] is List
+          ? List<Map<String, dynamic>>.from(
+              (map['historialLiquidaciones'] as List)
+                  .whereType<Map>()
+                  .map((m) => Map<String, dynamic>.from(m)),
+            )
+          : null,
       osNumber: normalizeOptionalString(map['osNumber']),
       cerradoDesdeWeb: map['cerradoDesdeWeb'] == true,
       cerradoPorAdminUid: normalizeOptionalString(map['cerradoPorAdminUid']),
@@ -474,6 +485,7 @@ class TripModel {
     double? odometerKmApplied,
     String? liquidacionId,
     bool clearLiquidacionId = false,
+    List<Map<String, dynamic>>? historialLiquidaciones,
     String? osNumber,
     bool clearOsNumber = false,
     bool? cerradoDesdeWeb,
@@ -544,6 +556,7 @@ class TripModel {
       odometerApplied: odometerApplied ?? this.odometerApplied,
       odometerKmApplied: odometerKmApplied ?? this.odometerKmApplied,
       liquidacionId: clearLiquidacionId ? null : (liquidacionId ?? this.liquidacionId),
+      historialLiquidaciones: historialLiquidaciones ?? this.historialLiquidaciones,
       osNumber: clearOsNumber
           ? null
           : (osNumber != null ? normalizeOptionalString(osNumber) : this.osNumber),

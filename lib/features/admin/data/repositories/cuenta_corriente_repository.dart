@@ -1,5 +1,8 @@
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import '../../../trips/domain/models/expense_model.dart';
+import '../../../trips/domain/models/trip_model.dart';
+import '../../../trips/domain/models/viatico_model.dart';
 import '../../domain/models/cuenta_corriente_model.dart';
 import '../../domain/services/bank_payroll_parser.dart';
 import '../../domain/services/cuenta_corriente_service.dart';
@@ -14,6 +17,7 @@ final cuentaCorrienteRepositoryProvider = Provider<CuentaCorrienteRepository>((r
 class CuentaCorrienteRepository {
   static const String movimientosCollection = 'movimientos_cuenta_corriente';
   static const String cierresCollection = 'cierres_contables';
+  static const int maxBatchOps = 400;
 
   final FirebaseFirestore _db;
 
@@ -57,6 +61,65 @@ class CuentaCorrienteRepository {
 
     list.sort((a, b) => b.fechaDocumento.compareTo(a.fechaDocumento));
     return list;
+  }
+
+  /// Fetch ligero complementario cross-mes (sin restricción de `periodoContable`) de
+  /// Notas de Crédito, Compensaciones NC y las facturas referenciadas por dichas NC,
+  /// asegurando que una NC abierta de un mes anterior compense correctamente una nómina actual.
+  Future<List<MovimientoCuentaCorriente>> fetchContextoCreditosNcCrossMes({
+    required String idEmpresa,
+    required String clienteId,
+    int limit = 150,
+  }) async {
+    final emp = idEmpresa.trim();
+    final cli = clienteId.trim();
+    if (emp.isEmpty || cli.isEmpty) return const [];
+
+    final ncSnap = await _db
+        .collection(movimientosCollection)
+        .where('idEmpresa', isEqualTo: emp)
+        .where('clienteId', isEqualTo: cli)
+        .where('tipoMovimiento', isEqualTo: TipoMovimientoCuentaCorriente.notaCredito)
+        .limit(limit)
+        .get();
+
+    if (ncSnap.docs.isEmpty) return const [];
+
+    final result = <MovimientoCuentaCorriente>[
+      ...ncSnap.docs.map((d) => MovimientoCuentaCorriente.fromMap(d.data(), d.id)),
+    ];
+
+    final compSnap = await _db
+        .collection(movimientosCollection)
+        .where('idEmpresa', isEqualTo: emp)
+        .where('clienteId', isEqualTo: cli)
+        .where('tipoMovimiento', isEqualTo: TipoMovimientoCuentaCorriente.compensacionNc)
+        .limit(limit)
+        .get();
+    result.addAll(
+      compSnap.docs.map((d) => MovimientoCuentaCorriente.fromMap(d.data(), d.id)),
+    );
+
+    final refFolios = result
+        .where((m) => m.tipoMovimiento == TipoMovimientoCuentaCorriente.notaCredito)
+        .map((m) => (m.folioReferencia ?? '').trim())
+        .where((f) => f.isNotEmpty)
+        .toSet();
+
+    for (final folio in refFolios) {
+      final facSnap = await _db
+          .collection(movimientosCollection)
+          .where('idEmpresa', isEqualTo: emp)
+          .where('clienteId', isEqualTo: cli)
+          .where('folioDte', isEqualTo: folio)
+          .limit(5)
+          .get();
+      result.addAll(
+        facSnap.docs.map((d) => MovimientoCuentaCorriente.fromMap(d.data(), d.id)),
+      );
+    }
+
+    return CuentaCorrienteService.fusionarMovimientosSinDuplicados(result, const []);
   }
 
   /// Verifica si `cierres_contables/{idEmpresa}_{YYYY-MM}` está en estado `PERIODO_CERRADO`.
@@ -172,7 +235,8 @@ class CuentaCorrienteRepository {
     await _db.collection(cierresCollection).doc(docId).set(cierre.toMap());
   }
 
-  /// Importa un lote de facturas validadas desde CSV SII respetando bloqueo `PERIODO_CERRADO`.
+  /// Importa un lote de facturas validadas desde CSV SII de forma atómica (`WriteBatch`,
+  /// máximo 400 operaciones por lote) respetando el bloqueo `PERIODO_CERRADO`.
   Future<int> importarMovimientosSii(List<MovimientoCuentaCorriente> movimientos) async {
     if (movimientos.isEmpty) return 0;
     final idEmpresa = movimientos.first.idEmpresa.trim();
@@ -180,10 +244,22 @@ class CuentaCorrienteRepository {
     for (final mov in movimientos) {
       CuentaCorrienteService.validarMovimiento(mov, periodosCerrados: cerrados);
     }
+
     int count = 0;
-    for (final mov in movimientos) {
-      await registrarMovimiento(mov);
-      count++;
+    for (int offset = 0; offset < movimientos.length; offset += maxBatchOps) {
+      final end = (offset + maxBatchOps) < movimientos.length
+          ? (offset + maxBatchOps)
+          : movimientos.length;
+      final batch = _db.batch();
+      for (int i = offset; i < end; i++) {
+        final mov = movimientos[i];
+        final docRef = mov.id.trim().isNotEmpty
+            ? _db.collection(movimientosCollection).doc(mov.id.trim())
+            : _db.collection(movimientosCollection).doc();
+        batch.set(docRef, mov.copyWith(id: docRef.id).toMap());
+        count++;
+      }
+      await batch.commit();
     }
     return count;
   }
@@ -198,18 +274,33 @@ class CuentaCorrienteRepository {
       throw StateError('No existe una compensación de NC coincidente para la factura #${factura.folioDte}.');
     }
     final asiento = resultado.asientoCompensacionPropuesto!;
-    await registrarMovimiento(asiento);
-    await actualizarEstadoConciliacion(
-      movId: factura.id,
-      idEmpresa: factura.idEmpresa,
-      estadoDocumento: EstadoDocumentoCuentaCorriente.pagadaConCompensacionNc,
-      updatedBy: updatedBy,
-      montoAbonado: resultado.montoAbonoRecibido,
-      compensadoConFolio: asiento.folioReferencia,
-    );
+    final cerrados = await fetchPeriodosCerrados(factura.idEmpresa);
+    CuentaCorrienteService.validarMovimiento(asiento, periodosCerrados: cerrados);
+    if (cerrados.contains(factura.periodoContable)) {
+      throw PeriodoContableCerradoException(factura.periodoContable);
+    }
+
+    final batch = _db.batch();
+    final asientoRef = asiento.id.trim().isNotEmpty
+        ? _db.collection(movimientosCollection).doc(asiento.id.trim())
+        : _db.collection(movimientosCollection).doc();
+    batch.set(asientoRef, asiento.copyWith(id: asientoRef.id).toMap());
+
+    final facturaRef = _db.collection(movimientosCollection).doc(factura.id.trim());
+    final patch = <String, dynamic>{
+      'estadoDocumento': EstadoDocumentoCuentaCorriente.pagadaConCompensacionNc,
+      'updatedBy': updatedBy.trim(),
+      'updatedAt': DateTime.now().toIso8601String(),
+      'montoAbonado': resultado.montoAbonoRecibido,
+      if (asiento.folioReferencia != null && asiento.folioReferencia!.trim().isNotEmpty)
+        'compensadoConFolio': asiento.folioReferencia!.trim(),
+    };
+    batch.update(facturaRef, patch);
+    await batch.commit();
   }
 
-  /// Aplica una nómina bancaria conciliada (abonos, compensaciones NC y estados de facturas).
+  /// Aplica una nómina bancaria conciliada de forma atómica (`WriteBatch` en chunks
+  /// de máximo 400 operaciones) escribiendo abonos, compensaciones NC y actualizaciones de estado.
   Future<int> aplicarConciliacionNomina({
     required ResultadoConciliacionNomina conciliacion,
     required String idEmpresa,
@@ -218,7 +309,8 @@ class CuentaCorrienteRepository {
     final aplicables = conciliacion.lineasAplicables;
     if (aplicables.isEmpty) return 0;
 
-    final cerrados = await fetchPeriodosCerrados(idEmpresa);
+    final emp = idEmpresa.trim();
+    final cerrados = await fetchPeriodosCerrados(emp);
     for (final item in aplicables) {
       if (item.asientoAbonoPropuesto != null) {
         CuentaCorrienteService.validarMovimiento(
@@ -232,34 +324,150 @@ class CuentaCorrienteRepository {
           periodosCerrados: cerrados,
         );
       }
-      if (item.facturaMatched != null && cerrados.contains(item.facturaMatched!.periodoContable)) {
-        throw PeriodoContableCerradoException(item.facturaMatched!.periodoContable);
+      if (item.facturaMatched != null) {
+        if (item.facturaMatched!.idEmpresa.trim() != emp) {
+          throw StateError('Acceso denegado: la factura pertenece a otra empresa.');
+        }
+        if (cerrados.contains(item.facturaMatched!.periodoContable)) {
+          throw PeriodoContableCerradoException(item.facturaMatched!.periodoContable);
+        }
       }
     }
 
+    WriteBatch batch = _db.batch();
+    int opsInBatch = 0;
     int aplicadas = 0;
+    final nowIso = DateTime.now().toIso8601String();
+
+    Future<void> flushIfNeeded(int incomingOps) async {
+      if (opsInBatch > 0 && (opsInBatch + incomingOps) > maxBatchOps) {
+        await batch.commit();
+        batch = _db.batch();
+        opsInBatch = 0;
+      }
+    }
+
     for (final item in aplicables) {
       final factura = item.facturaMatched;
       if (factura == null || item.nuevoEstadoFactura == null) continue;
 
+      final neededOps = 1 +
+          (item.asientoAbonoPropuesto != null ? 1 : 0) +
+          (item.asientoCompensacionPropuesto != null ? 1 : 0);
+      await flushIfNeeded(neededOps);
+
       if (item.asientoAbonoPropuesto != null) {
-        await registrarMovimiento(item.asientoAbonoPropuesto!);
+        final abono = item.asientoAbonoPropuesto!;
+        final abonoRef = abono.id.trim().isNotEmpty
+            ? _db.collection(movimientosCollection).doc(abono.id.trim())
+            : _db.collection(movimientosCollection).doc();
+        batch.set(abonoRef, abono.copyWith(id: abonoRef.id).toMap());
+        opsInBatch++;
       }
+
       if (item.asientoCompensacionPropuesto != null) {
-        await registrarMovimiento(item.asientoCompensacionPropuesto!);
+        final comp = item.asientoCompensacionPropuesto!;
+        final compRef = comp.id.trim().isNotEmpty
+            ? _db.collection(movimientosCollection).doc(comp.id.trim())
+            : _db.collection(movimientosCollection).doc();
+        batch.set(compRef, comp.copyWith(id: compRef.id).toMap());
+        opsInBatch++;
       }
 
       final nuevoAbonado = factura.montoAbonado + item.montoAbonado;
-      await actualizarEstadoConciliacion(
-        movId: factura.id,
-        idEmpresa: idEmpresa,
-        estadoDocumento: item.nuevoEstadoFactura!,
-        updatedBy: updatedBy,
-        montoAbonado: nuevoAbonado,
-        compensadoConFolio: item.asientoCompensacionPropuesto?.folioReferencia,
-      );
+      final patch = <String, dynamic>{
+        'estadoDocumento': item.nuevoEstadoFactura!,
+        'updatedBy': updatedBy.trim(),
+        'updatedAt': nowIso,
+        'montoAbonado': nuevoAbonado,
+        if (item.asientoCompensacionPropuesto?.folioReferencia != null &&
+            item.asientoCompensacionPropuesto!.folioReferencia!.trim().isNotEmpty)
+          'compensadoConFolio': item.asientoCompensacionPropuesto!.folioReferencia!.trim(),
+      };
+      batch.update(_db.collection(movimientosCollection).doc(factura.id.trim()), patch);
+      opsInBatch++;
       aplicadas++;
     }
+
+    if (opsInBatch > 0) {
+      await batch.commit();
+    }
     return aplicadas;
+  }
+
+  /// Consulta acotada bajo demanda de viajes del período (usa índice existente `idEmpresa + startDate`).
+  Future<List<TripModel>> fetchViajesPeriodo({
+    required String idEmpresa,
+    required DateTime start,
+    required DateTime end,
+    int limit = 300,
+  }) async {
+    final emp = idEmpresa.trim();
+    if (emp.isEmpty) return const [];
+    final snap = await _db
+        .collection('viajes')
+        .where('idEmpresa', isEqualTo: emp)
+        .where('startDate', isGreaterThanOrEqualTo: TripModel.serializeStartDate(start))
+        .where('startDate', isLessThan: TripModel.serializeStartDate(end))
+        .limit(limit)
+        .get();
+    return snap.docs.map((d) => TripModel.fromMap(d.data(), d.id)).toList();
+  }
+
+  /// Consulta acotada bajo demanda de gastos del período (usa índice existente `idEmpresa + date`).
+  Future<List<ExpenseModel>> fetchGastosPeriodo({
+    required String idEmpresa,
+    required DateTime start,
+    required DateTime end,
+    int limit = 400,
+  }) async {
+    final emp = idEmpresa.trim();
+    if (emp.isEmpty) return const [];
+    final snap = await _db
+        .collection('gastos')
+        .where('idEmpresa', isEqualTo: emp)
+        .where('date', isGreaterThanOrEqualTo: start.toIso8601String())
+        .where('date', isLessThan: end.toIso8601String())
+        .limit(limit)
+        .get();
+    return snap.docs.map((d) => ExpenseModel.fromMap(d.data(), d.id)).toList();
+  }
+
+  /// Consulta acotada bajo demanda de viáticos del período (usa índice existente `idEmpresa + creadoEn`).
+  Future<List<ViaticoModel>> fetchViaticosPeriodo({
+    required String idEmpresa,
+    required DateTime start,
+    required DateTime end,
+    int limit = 200,
+  }) async {
+    final emp = idEmpresa.trim();
+    if (emp.isEmpty) return const [];
+    final snap = await _db
+        .collection('viaticos')
+        .where('idEmpresa', isEqualTo: emp)
+        .where('creadoEn', isGreaterThanOrEqualTo: start.toIso8601String())
+        .where('creadoEn', isLessThan: end.toIso8601String())
+        .limit(limit)
+        .get();
+    return snap.docs.map((d) => ViaticoModel.fromMap(d.data(), d.id)).toList();
+  }
+
+  /// Persiste la reversa por NC o re-liquidación de un viaje actualizando `historialLiquidaciones`,
+  /// `liquidacionId` y `status` (respetando aislamiento `idEmpresa` y tope `keys().size() <= 85`).
+  Future<void> persistirReliquidacionViaje({
+    required TripModel updatedTrip,
+    required String idEmpresa,
+  }) async {
+    final emp = idEmpresa.trim();
+    if (updatedTrip.idEmpresa.trim() != emp) {
+      throw StateError('Acceso denegado: el viaje pertenece a otra empresa.');
+    }
+    final docRef = _db.collection('viajes').doc(updatedTrip.id.trim());
+    final patch = <String, dynamic>{
+      'status': updatedTrip.status,
+      'historialLiquidaciones': updatedTrip.historialLiquidaciones ?? const [],
+      'liquidacionId': updatedTrip.liquidacionId,
+    };
+    await docRef.update(patch);
   }
 }

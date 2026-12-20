@@ -332,6 +332,7 @@ void main() {
       expect(movBlock, contains("'compensadoConFolio'"));
       expect(movBlock, contains("'montoAbonado'"));
       expect(movBlock, isNot(contains("'montoTotal',\n")));
+      expect(movBlock, contains("d.periodoContable.matches('^[0-9]{4}-(0[1-9]|1[0-2])\$')"));
       expect(movBlock, contains('cierres_contables/'));
 
       // 3) cierres_contables: solo ADMIN/SUPER_ADMIN del tenant, inmutable tras cierre (update/delete false)
@@ -343,6 +344,7 @@ void main() {
 
       expect(cierreBlock, contains('match /cierres_contables/{cierreId}'));
       expect(cierreBlock, contains('isCompanyAdmin()'));
+      expect(cierreBlock, contains("d.periodo.matches('^[0-9]{4}-(0[1-9]|1[0-2])\$')"));
       expect(cierreBlock, contains("d.get('estado', '') == 'PERIODO_CERRADO'"));
       expect(cierreBlock, contains("cierreId == d.idEmpresa + '_' + d.periodo"));
       expect(cierreBlock, contains('allow update: if false;'));

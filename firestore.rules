@@ -1211,6 +1211,7 @@ service cloud.firestore {
         d.keys().size() <= 10 &&
         validString(d, 'idEmpresa', 128) &&
         validString(d, 'periodo', 7) &&
+        d.periodo.matches('^[0-9]{4}-(0[1-9]|1[0-2])$') &&
         validString(d, 'cerradoPor', 128) &&
         d.get('estado', '') == 'PERIODO_CERRADO' &&
         cierreId == d.idEmpresa + '_' + d.periodo;
