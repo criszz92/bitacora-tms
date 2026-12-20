@@ -79,3 +79,5 @@ scratch/
 assets/clientes_limpio_mayusculas.txt
 assets/distancias_clientes.json
 assets/data/clientes_geocercas.csv
+
+functions/lib/
