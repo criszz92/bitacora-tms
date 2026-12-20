@@ -214,6 +214,15 @@
       });
     };
   </script>
+  <script>
+    window.dartPdfJsBaseUrl = 'pdfjs/';
+  </script>
+  <script src="pdfjs/pdf.min.js"></script>
+  <script>
+    if (typeof pdfjsLib !== 'undefined' && pdfjsLib.GlobalWorkerOptions) {
+      pdfjsLib.GlobalWorkerOptions.workerSrc = 'pdfjs/pdf.worker.min.js';
+    }
+  </script>
   <script src="flutter_bootstrap.js" async></script>
   <script>
     (function() {
