@@ -113,7 +113,8 @@ void main() async {
   _schedulePostFrameServices();
 }
 
-/// Envuelve un subárbol aplicando el clamp defensivo de tipografía accesible (`ARQ-014`).
+/// Envuelve un subárbol aplicando el clamp defensivo de tipografía accesible (`ARQ-014`)
+/// y forzando formato horario de 24 horas (cero AM/PM) en toda la plataforma.
 Widget applyDefensiveTextScaler(BuildContext context, Widget? child) {
   final mediaQuery = MediaQuery.of(context);
   final clampedScaler = MediaQuery.textScalerOf(context).clamp(
@@ -121,7 +122,10 @@ Widget applyDefensiveTextScaler(BuildContext context, Widget? child) {
     maxScaleFactor: 1.25,
   );
   return MediaQuery(
-    data: mediaQuery.copyWith(textScaler: clampedScaler),
+    data: mediaQuery.copyWith(
+      textScaler: clampedScaler,
+      alwaysUse24HourFormat: true,
+    ),
     child: child ?? const SizedBox.shrink(),
   );
 }
