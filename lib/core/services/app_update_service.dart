@@ -308,8 +308,8 @@ class AppUpdateService {
     bool ignorePostponed = false,
     bool force = false,
   }) async {
-    // Solo aplica para Android nativo
-    if (kIsWeb) return null;
+    // Solo aplica para Android nativo (guarda explícita iOS/Web)
+    if (kIsWeb || !Platform.isAndroid) return null;
     if (_isChecking || _isDialogOpen) return null;
     if (!force && _promptShownInSession) return null;
 
@@ -412,6 +412,15 @@ class AppUpdateService {
         progress: '0',
         detailText:
             'Actualización bloqueada: falta huella criptográfica SHA-256 oficial para validar el APK.',
+      );
+      return;
+    }
+
+    if (kIsWeb || !Platform.isAndroid) {
+      yield const UpdateProgress(
+        status: OtaStatus.INTERNAL_ERROR,
+        progress: '0',
+        detailText: 'La actualización OTA de APK está disponible exclusivamente en Android.',
       );
       return;
     }

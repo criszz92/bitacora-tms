@@ -50,7 +50,10 @@
         </activity>
         <meta-data
             android:name="com.google.firebase.messaging.default_notification_channel_id"
-            android:value="bitacora_binaural_v4" />
+            android:value="heirlog_operacion" />
+        <meta-data
+            android:name="com.google.firebase.messaging.default_notification_icon"
+            android:resource="@mipmap/ic_launcher" />
 
         <!-- Proveedor de archivos para instalación segura OTA (Over The Air) -->
         <provider

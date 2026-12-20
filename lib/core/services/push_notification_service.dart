@@ -56,6 +56,12 @@ class PushNotificationService {
 
   static bool _initialized = false;
 
+  /// Canal oficial de alta prioridad para notificaciones push de operación (Cloud Functions v2).
+  static const String operacionChannelId = 'heirlog_operacion';
+
+  /// Tópico OTA exclusivo para dispositivos Android (`cl.heirlog.tms`).
+  static const String otaAndroidTopic = 'heirlog_ota_android';
+
   /// Clave de deduplicación local del token FCM en `SharedPreferences` (`PRF-006`).
   static String syncedTokenPrefsKey(String uid) => 'last_synced_fcm_token_$uid';
 
@@ -75,6 +81,19 @@ class PushNotificationService {
       final androidImplementation = _localNotificationsPlugin
           .resolvePlatformSpecificImplementation<AndroidFlutterLocalNotificationsPlugin>();
       if (androidImplementation != null) {
+        // Canal oficial de alta prioridad para operación (app cerrada / Xiaomi HyperOS)
+        await androidImplementation.createNotificationChannel(
+          const AndroidNotificationChannel(
+            operacionChannelId,
+            'Operación HEIRLOG TMS',
+            description:
+                'Canal de máxima prioridad para viajes asignados, avisos masivos y actualizaciones OTA',
+            importance: Importance.max,
+            playSound: true,
+            enableVibration: true,
+          ),
+        );
+
         await androidImplementation.createNotificationChannel(
           const AndroidNotificationChannel(
             'bitacora_binaural_v4',
@@ -149,6 +168,7 @@ class PushNotificationService {
           if (token != null) {
             await saveTokenToFirestore(token, uid: user.uid);
           }
+          await subscribeToOtaAndroid();
         } catch (e) {
           AppLogger.e('FCM: error al obtener token', e);
         }
@@ -350,6 +370,8 @@ class PushNotificationService {
     } catch (e) {
       AppLogger.e('FCM: error al limpiar token en cierre de sesión', e);
     }
+
+    await unsubscribeFromOtaAndroid();
   }
 
   static void _showLocalNotification(RemoteMessage message) {
@@ -442,6 +464,28 @@ class PushNotificationService {
       AppLogger.d('FCM: desuscrito del tópico de avisos de empresa.');
     } catch (e) {
       AppLogger.e('FCM: error al desuscribir de tópico', e);
+    }
+  }
+
+  /// Suscribe al tópico OTA exclusivamente en Android (`!kIsWeb && TargetPlatform.android`).
+  static Future<void> subscribeToOtaAndroid() async {
+    if (kIsWeb || defaultTargetPlatform != TargetPlatform.android) return;
+    try {
+      await _messaging.subscribeToTopic(otaAndroidTopic);
+      AppLogger.d('FCM: suscrito al tópico OTA Android.');
+    } catch (e) {
+      AppLogger.e('FCM: error al suscribir al tópico OTA Android', e);
+    }
+  }
+
+  /// Desuscribe del tópico OTA Android al cerrar sesión.
+  static Future<void> unsubscribeFromOtaAndroid() async {
+    if (kIsWeb || defaultTargetPlatform != TargetPlatform.android) return;
+    try {
+      await _messaging.unsubscribeFromTopic(otaAndroidTopic);
+      AppLogger.d('FCM: desuscrito del tópico OTA Android.');
+    } catch (e) {
+      AppLogger.e('FCM: error al desuscribir del tópico OTA Android', e);
     }
   }
 }
