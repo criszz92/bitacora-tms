@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">
+  <rect width="1024" height="1024" rx="200" ry="200" fill="#181A1F"/>
+  <!-- Left vertical double rail (white #FFFFFF) -->
+  <rect x="200" y="210" width="66" height="604" rx="20" fill="#FFFFFF"/>
+  <rect x="296" y="210" width="52" height="390" rx="18" fill="#FFFFFF"/>
+  <!-- Right vertical double rail (white #FFFFFF) with gap for amber route arrow -->
+  <rect x="676" y="210" width="52" height="225" rx="18" fill="#FFFFFF"/>
+  <rect x="676" y="592" width="52" height="222" rx="18" fill="#FFFFFF"/>
+  <rect x="758" y="210" width="66" height="225" rx="20" fill="#FFFFFF"/>
+  <rect x="758" y="592" width="66" height="222" rx="20" fill="#FFFFFF"/>
+  <!-- Top crossbar (white #FFFFFF) -->
+  <rect x="296" y="420" width="380" height="50" rx="14" fill="#FFFFFF" opacity="0.22"/>
+  <!-- Ascending diagonal route transforming into solid amber arrow (#F97316) -->
+  <polygon points="296,814 296,650 538,472 686,472 686,408 866,512 686,616 686,552 560,552" fill="#F97316"/>
+</svg>
+

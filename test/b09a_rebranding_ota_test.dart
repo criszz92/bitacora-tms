@@ -293,8 +293,8 @@ void main() {
       final webManifest = jsonDecode(File('web/manifest.json').readAsStringSync()) as Map<String, dynamic>;
       expect(webManifest['name'], equals('HEIRLOG TMS'));
       expect(webManifest['short_name'], equals('HEIRLOG'));
-      expect(webManifest['theme_color'], equals('#0F172A'));
-      expect(webManifest['background_color'], equals('#0F172A'));
+      expect(webManifest['theme_color'], equals('#181A1F'));
+      expect(webManifest['background_color'], equals('#181A1F'));
       expect(webManifest['description'].toString(), isNot(contains('A new Flutter project.')));
 
       final driverScreen =

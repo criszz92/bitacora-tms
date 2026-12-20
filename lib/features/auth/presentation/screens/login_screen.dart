@@ -268,7 +268,22 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
                 mainAxisAlignment: MainAxisAlignment.center,
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
-                  Icon(Icons.local_shipping, size: 80, color: colors.accent),
+                  Center(
+                    child: ClipRRect(
+                      borderRadius: BorderRadius.circular(20),
+                      child: Image.asset(
+                        AppBranding.iconAsset,
+                        width: 88,
+                        height: 88,
+                        fit: BoxFit.contain,
+                        errorBuilder: (_, _, _) => Icon(
+                          Icons.local_shipping,
+                          size: 80,
+                          color: colors.accent,
+                        ),
+                      ),
+                    ),
+                  ),
                   const SizedBox(height: 24),
                   Text(
                     AppBranding.appName,

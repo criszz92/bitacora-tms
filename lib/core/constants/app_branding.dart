@@ -16,6 +16,9 @@ class AppBranding {
 
   static const String androidPackageId = 'cl.heirlog.tms';
   static const String otaApkFilename = 'heirlog-tms.apk';
+  static const String iconAsset = 'assets/branding/heirlog_icon_1024.png';
+  static const String logoHorizontalAsset =
+      'assets/branding/heirlog_logo_horizontal.png';
 
   /// Hosts HTTPS oficiales permitidos para descarga de APKs OTA (`SEC-013`).
   static const Set<String> otaAllowedHosts = <String>{

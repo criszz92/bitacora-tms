@@ -1,0 +1,14 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">
+  <!-- Safe zone 66%: centered transform -->
+  <g transform="translate(512,512) scale(0.64) translate(-512,-512)">
+    <rect x="200" y="210" width="66" height="604" rx="20" fill="#FFFFFF"/>
+    <rect x="296" y="210" width="52" height="390" rx="18" fill="#FFFFFF"/>
+    <rect x="676" y="210" width="52" height="225" rx="18" fill="#FFFFFF"/>
+    <rect x="676" y="592" width="52" height="222" rx="18" fill="#FFFFFF"/>
+    <rect x="758" y="210" width="66" height="225" rx="20" fill="#FFFFFF"/>
+    <rect x="758" y="592" width="66" height="222" rx="20" fill="#FFFFFF"/>
+    <rect x="296" y="420" width="380" height="50" rx="14" fill="#FFFFFF" opacity="0.22"/>
+    <polygon points="296,814 296,650 538,472 686,472 686,408 866,512 686,616 686,552 560,552" fill="#F97316"/>
+  </g>
+</svg>
+

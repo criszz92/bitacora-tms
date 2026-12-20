@@ -330,6 +330,20 @@ class _AdminDashboardScreenState extends ConsumerState<AdminDashboardScreen> {
               ),
               title: Row(
                 children: [
+                  ClipRRect(
+                    borderRadius: BorderRadius.circular(6),
+                    child: Image.asset(
+                      AppBranding.iconAsset,
+                      width: 24,
+                      height: 24,
+                      errorBuilder: (_, _, _) => Icon(
+                        Icons.local_shipping,
+                        size: 20,
+                        color: context.palette.accentText,
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 8),
                   Text(
                     AppBranding.appName,
                     style: TextStyle(
@@ -414,13 +428,79 @@ class _AdminDashboardScreenState extends ConsumerState<AdminDashboardScreen> {
           if (isDrawer)
             Padding(
               padding: const EdgeInsets.fromLTRB(20, 20, 20, 8),
-              child: Text(
-                'MENÚ PRINCIPAL',
-                style: TextStyle(
-                  color: context.palette.textPrimary,
-                  fontWeight: FontWeight.bold,
-                  fontSize: 14,
-                ),
+              child: Row(
+                children: [
+                  ClipRRect(
+                    borderRadius: BorderRadius.circular(8),
+                    child: Image.asset(
+                      AppBranding.iconAsset,
+                      width: 28,
+                      height: 28,
+                      errorBuilder: (_, _, _) => Icon(
+                        Icons.local_shipping,
+                        size: 22,
+                        color: context.palette.accentText,
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 10),
+                  Text(
+                    AppBranding.appShortName,
+                    style: TextStyle(
+                      color: context.palette.textPrimary,
+                      fontWeight: FontWeight.w900,
+                      letterSpacing: 1.0,
+                      fontSize: 14,
+                    ),
+                  ),
+                ],
+              ),
+            )
+          else
+            Padding(
+              padding: const EdgeInsets.fromLTRB(20, 20, 20, 6),
+              child: Row(
+                children: [
+                  ClipRRect(
+                    borderRadius: BorderRadius.circular(8),
+                    child: Image.asset(
+                      AppBranding.iconAsset,
+                      width: 32,
+                      height: 32,
+                      errorBuilder: (_, _, _) => Icon(
+                        Icons.local_shipping,
+                        size: 24,
+                        color: context.palette.accentText,
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          AppBranding.appShortName,
+                          style: TextStyle(
+                            color: context.palette.textPrimary,
+                            fontWeight: FontWeight.w900,
+                            letterSpacing: 1.2,
+                            fontSize: 15,
+                          ),
+                        ),
+                        Text(
+                          'TMS · OPERACIONES',
+                          style: TextStyle(
+                            color: context.palette.accentText,
+                            fontWeight: FontWeight.w700,
+                            letterSpacing: 0.8,
+                            fontSize: 9.5,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
               ),
             ),
           Padding(

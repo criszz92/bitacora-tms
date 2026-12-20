@@ -1,4 +1,5 @@
 import 'dart:typed_data';
+import 'package:flutter/services.dart' show rootBundle;
 import 'package:pdf/pdf.dart';
 import 'package:pdf/widgets.dart' as pw;
 import 'package:intl/intl.dart';
@@ -12,6 +13,21 @@ import 'chilean_financial_calculator.dart';
 import 'number_utils.dart';
 
 class PdfGenerator {
+  static pw.MemoryImage? _cachedLogo;
+  static bool _logoLoadAttempted = false;
+
+  static Future<pw.MemoryImage?> _tryLoadBrandLogo() async {
+    if (_logoLoadAttempted) return _cachedLogo;
+    _logoLoadAttempted = true;
+    try {
+      final data = await rootBundle.load(AppBranding.iconAsset);
+      _cachedLogo = pw.MemoryImage(data.buffer.asUint8List());
+    } catch (_) {
+      _cachedLogo = null;
+    }
+    return _cachedLogo;
+  }
+
   static String _resolveTenantName(CompanyConfigModel? config, CompanyModel? company) {
     if (config != null) return config.resolveEmisorRazonSocial(company);
     if (company != null && company.nombre.trim().isNotEmpty) return company.nombre.trim();
@@ -30,6 +46,7 @@ class PdfGenerator {
     CompanyModel? company,
   }) async {
     final pdf = pw.Document();
+    final brandLogo = await _tryLoadBrandLogo();
     final tenantName = _resolveTenantName(config, company);
     final tenantRut = _resolveTenantRut(config, company);
     final neto = liquidacion.effectiveMontoNeto;
@@ -99,6 +116,14 @@ class PdfGenerator {
             mainAxisAlignment: pw.MainAxisAlignment.spaceBetween,
             crossAxisAlignment: pw.CrossAxisAlignment.start,
             children: [
+              if (brandLogo != null) ...[
+                pw.Container(
+                  width: 38,
+                  height: 38,
+                  margin: const pw.EdgeInsets.only(right: 10),
+                  child: pw.Image(brandLogo),
+                ),
+              ],
               pw.Expanded(
                 child: pw.Column(
                   crossAxisAlignment: pw.CrossAxisAlignment.start,
