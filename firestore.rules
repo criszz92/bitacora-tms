@@ -1149,6 +1149,7 @@ service cloud.firestore {
         validString(d, 'clienteId', 128) &&
         validString(d, 'clienteNombre', 200) &&
         validString(d, 'periodoContable', 7) &&
+        d.periodoContable.matches('^[0-9]{4}-(0[1-9]|1[0-2])$') &&
         validString(d, 'creadoPor', 128) &&
         d.get('tipoMovimiento', '') in [
           'FACTURA_EMITIDA',

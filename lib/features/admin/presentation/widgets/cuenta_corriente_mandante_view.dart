@@ -1,4 +1,6 @@
+import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:intl/intl.dart';
 import 'package:uuid/uuid.dart';
@@ -8,7 +10,9 @@ import '../../../auth/presentation/providers/auth_provider.dart';
 import '../../data/repositories/cuenta_corriente_repository.dart';
 import '../../domain/models/client_tariff_model.dart';
 import '../../domain/models/cuenta_corriente_model.dart';
+import '../../domain/services/bank_payroll_parser.dart';
 import '../../domain/services/cuenta_corriente_service.dart';
+import '../../domain/services/sii_dte_csv_parser.dart';
 import '../providers/admin_provider.dart';
 
 /// Vista Web "Cuenta Corriente por Mandante" (Fase 1 - Bloque 1A).
@@ -24,12 +28,19 @@ class CuentaCorrienteMandanteView extends ConsumerStatefulWidget {
 class _CuentaCorrienteMandanteViewState
     extends ConsumerState<CuentaCorrienteMandanteView> {
   String? _selectedClientId;
+  int? _selectedYear;
+  int? _selectedMonth;
   bool _isLoading = false;
   String? _error;
   List<MovimientoCuentaCorriente> _movimientos = const [];
   Set<String> _periodosCerrados = const {};
 
   final _dateFmt = DateFormat('dd/MM/yyyy');
+
+  String? get _selectedPeriodoContable {
+    if (_selectedYear == null || _selectedMonth == null) return null;
+    return '${_selectedYear!.toString().padLeft(4, '0')}-${_selectedMonth!.toString().padLeft(2, '0')}';
+  }
 
   Future<void> _loadMandanteData({
     required String idEmpresa,
@@ -46,6 +57,8 @@ class _CuentaCorrienteMandanteViewState
         repo.fetchMovimientosMandante(
           idEmpresa: idEmpresa,
           clienteId: clienteId,
+          periodoContable: _selectedPeriodoContable,
+          anio: _selectedYear,
           limit: 200,
         ),
         repo.fetchPeriodosCerrados(idEmpresa),
@@ -490,6 +503,912 @@ class _CuentaCorrienteMandanteViewState
     }
   }
 
+  Future<void> _openImportSiiDialog({
+    required String idEmpresa,
+    required ClientTariffModel client,
+    required String userUid,
+  }) async {
+    final csvCtrl = TextEditingController();
+    DiagnosticoSiiLote? diagnostico;
+    String? fileName;
+    String? dialogError;
+    bool isImporting = false;
+
+    void analyzeCsv(String raw, StateSetter setDlgState) {
+      if (raw.trim().isEmpty) {
+        setDlgState(() {
+          diagnostico = null;
+          dialogError = null;
+        });
+        return;
+      }
+      final result = SiiDteCsvParser.diagnosticarCsv(
+        rawCsv: raw,
+        movimientosExistentes: _movimientos,
+      );
+      setDlgState(() {
+        diagnostico = result;
+        dialogError = null;
+      });
+    }
+
+    final importedCount = await showDialog<int>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setDlgState) {
+          final colors = ctx.heirlogColors;
+          final listos = diagnostico?.listosParaImportar ?? const <SiiHallazgoFolio>[];
+          final periodosBloqueados = listos
+              .map((h) => h.row.periodoContable)
+              .where((p) => _periodosCerrados.contains(p))
+              .toSet();
+          final hasClosedPeriod = periodosBloqueados.isNotEmpty;
+
+          return AlertDialog(
+            backgroundColor: colors.cardBg,
+            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+            title: Row(
+              children: [
+                Icon(Icons.upload_file_outlined, color: colors.accent, size: 22),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Text(
+                    'Importar CSV SII (DTE Emitidos) · ${client.razonSocial}',
+                    style: TextStyle(
+                      color: colors.textPrimary,
+                      fontSize: 15.5,
+                      fontWeight: FontWeight.w800,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+            content: SizedBox(
+              width: 720,
+              child: SingleChildScrollView(
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(
+                      children: [
+                        OutlinedButton.icon(
+                          onPressed: isImporting
+                              ? null
+                              : () async {
+                                  try {
+                                    final picked = await FilePicker.pickFiles(
+                                      type: FileType.custom,
+                                      allowedExtensions: ['csv', 'txt'],
+                                      withData: true,
+                                    );
+                                    if (picked == null || picked.files.isEmpty) return;
+                                    final file = picked.files.first;
+                                    final bytes = file.bytes;
+                                    if (bytes == null) {
+                                      setDlgState(() {
+                                        dialogError = 'No se pudo leer el contenido del archivo.';
+                                      });
+                                      return;
+                                    }
+                                    final decoded = SiiDteCsvParser.decodeBytes(bytes);
+                                    csvCtrl.text = decoded;
+                                    fileName = file.name;
+                                    analyzeCsv(decoded, setDlgState);
+                                  } catch (e) {
+                                    setDlgState(() => dialogError = 'Error al cargar archivo: $e');
+                                  }
+                                },
+                          icon: const Icon(Icons.folder_open_outlined, size: 17),
+                          label: Text(fileName ?? 'Cargar archivo CSV SII'),
+                        ),
+                        const SizedBox(width: 10),
+                        Expanded(
+                          child: Text(
+                            'Formato oficial SII separado por ";" (15 columnas). También puedes pegar el CSV abajo.',
+                            style: TextStyle(color: colors.textMuted, fontSize: 11.5),
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 10),
+                    TextField(
+                      controller: csvCtrl,
+                      maxLines: 5,
+                      style: TextStyle(
+                        color: colors.textPrimary,
+                        fontSize: 11.5,
+                        fontFamily: 'monospace',
+                      ),
+                      decoration: InputDecoration(
+                        labelText: 'Contenido CSV SII (DTE_EMITIDOS)',
+                        hintText: 'Nro.;RUT Receptor;Nombre Empresa;Folio;Fecha Docto.;...',
+                        labelStyle: TextStyle(color: colors.textSecondary),
+                        filled: true,
+                        fillColor: colors.inputFill,
+                        border: OutlineInputBorder(borderRadius: BorderRadius.circular(10)),
+                      ),
+                      onChanged: (v) => analyzeCsv(v, setDlgState),
+                    ),
+                    if (diagnostico != null) ...[
+                      const SizedBox(height: 14),
+                      Wrap(
+                        spacing: 8,
+                        runSpacing: 8,
+                        children: [
+                          _buildMiniPill(
+                            colors,
+                            label: 'Listos (Acuse Recibo): ${diagnostico!.listosParaImportar.length}',
+                            fg: colors.success,
+                            bg: colors.successSoft,
+                          ),
+                          _buildMiniPill(
+                            colors,
+                            label: 'Ya registrados: ${diagnostico!.yaRegistrados.length}',
+                            fg: colors.info,
+                            bg: colors.infoSoft,
+                          ),
+                          _buildMiniPill(
+                            colors,
+                            label:
+                                'IVA en Riesgo: ${NumberUtils.formatClp(diagnostico!.totalIvaEnRiesgo)}',
+                            fg: diagnostico!.totalIvaEnRiesgo > 0 ? colors.danger : colors.textMuted,
+                            bg: diagnostico!.totalIvaEnRiesgo > 0
+                                ? colors.dangerSoft
+                                : colors.surfaceElevated,
+                          ),
+                          _buildMiniPill(
+                            colors,
+                            label: 'Semáforo 8d (Ley 19.983): ${diagnostico!.semaforoLey19983.length}',
+                            fg: colors.warning,
+                            bg: colors.warningSoft,
+                          ),
+                        ],
+                      ),
+                      if (diagnostico!.alertasReclamados.isNotEmpty) ...[
+                        const SizedBox(height: 12),
+                        Container(
+                          width: double.infinity,
+                          padding: const EdgeInsets.all(12),
+                          decoration: BoxDecoration(
+                            color: colors.dangerSoft,
+                            borderRadius: BorderRadius.circular(10),
+                            border: Border.all(color: colors.danger.withValues(alpha: 0.6)),
+                          ),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Row(
+                                children: [
+                                  Icon(Icons.report_problem_outlined, color: colors.danger, size: 18),
+                                  const SizedBox(width: 6),
+                                  Text(
+                                    'Alertas Tributarias — Folios Reclamados / IVA en Riesgo',
+                                    style: TextStyle(
+                                      color: colors.danger,
+                                      fontWeight: FontWeight.w800,
+                                      fontSize: 12.5,
+                                    ),
+                                  ),
+                                ],
+                              ),
+                              const SizedBox(height: 6),
+                              ...diagnostico!.alertasReclamados.map(
+                                (a) => Padding(
+                                  padding: const EdgeInsets.only(top: 3),
+                                  child: Text(
+                                    '• ${a.mensaje}',
+                                    style: TextStyle(color: colors.textPrimary, fontSize: 12),
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ],
+                      if (diagnostico!.semaforoLey19983.isNotEmpty) ...[
+                        const SizedBox(height: 10),
+                        Container(
+                          width: double.infinity,
+                          padding: const EdgeInsets.all(12),
+                          decoration: BoxDecoration(
+                            color: colors.warningSoft,
+                            borderRadius: BorderRadius.circular(10),
+                            border: Border.all(color: colors.warning.withValues(alpha: 0.5)),
+                          ),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                'Semáforo Ley 19.983 (8 días corridos sin Acuse Recibo)',
+                                style: TextStyle(
+                                  color: colors.warning,
+                                  fontWeight: FontWeight.w800,
+                                  fontSize: 12.5,
+                                ),
+                              ),
+                              const SizedBox(height: 6),
+                              ...diagnostico!.semaforoLey19983.map(
+                                (s) => Padding(
+                                  padding: const EdgeInsets.only(top: 3),
+                                  child: Text(
+                                    '• [${s.nivel}] ${s.resumen}',
+                                    style: TextStyle(color: colors.textPrimary, fontSize: 12),
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ],
+                      if (listos.isNotEmpty) ...[
+                        const SizedBox(height: 12),
+                        Text(
+                          'Vista previa de facturas a crear (${listos.length} · Total Bruto: ${NumberUtils.formatClp(diagnostico!.totalBrutoListos)})',
+                          style: TextStyle(
+                            color: colors.textSecondary,
+                            fontSize: 12,
+                            fontWeight: FontWeight.w700,
+                          ),
+                        ),
+                        const SizedBox(height: 6),
+                        Container(
+                          constraints: const BoxConstraints(maxHeight: 190),
+                          decoration: BoxDecoration(
+                            color: colors.surfaceElevated,
+                            borderRadius: BorderRadius.circular(10),
+                            border: Border.all(color: colors.border),
+                          ),
+                          child: ListView.separated(
+                            shrinkWrap: true,
+                            itemCount: listos.length,
+                            separatorBuilder: (_, _) => Divider(height: 1, color: colors.border),
+                            itemBuilder: (_, idx) {
+                              final row = listos[idx].row;
+                              return ListTile(
+                                dense: true,
+                                title: Text(
+                                  'Folio #${row.folio} · ${_dateFmt.format(row.fechaDocto)} (${row.periodoContable})',
+                                  style: TextStyle(
+                                    color: colors.textPrimary,
+                                    fontSize: 12,
+                                    fontWeight: FontWeight.w700,
+                                  ),
+                                ),
+                                subtitle: Text(
+                                  'Neto ${NumberUtils.formatClp(row.montoNeto)} · IVA ${NumberUtils.formatClp(row.montoIva)}',
+                                  style: TextStyle(color: colors.textSecondary, fontSize: 11),
+                                ),
+                                trailing: Text(
+                                  NumberUtils.formatClp(row.montoTotal),
+                                  style: TextStyle(
+                                    color: colors.textPrimary,
+                                    fontWeight: FontWeight.w800,
+                                    fontSize: 12.5,
+                                  ),
+                                ),
+                              );
+                            },
+                          ),
+                        ),
+                      ],
+                      if (hasClosedPeriod) ...[
+                        const SizedBox(height: 10),
+                        Container(
+                          padding: const EdgeInsets.all(10),
+                          decoration: BoxDecoration(
+                            color: colors.dangerSoft,
+                            borderRadius: BorderRadius.circular(10),
+                            border: Border.all(color: colors.danger.withValues(alpha: 0.5)),
+                          ),
+                          child: Row(
+                            children: [
+                              Icon(Icons.lock_outline, color: colors.danger, size: 18),
+                              const SizedBox(width: 8),
+                              Expanded(
+                                child: Text(
+                                  'Importación bloqueada: el período ${periodosBloqueados.join(", ")} se encuentra en PERIODO_CERRADO.',
+                                  style: TextStyle(
+                                    color: colors.danger,
+                                    fontSize: 12,
+                                    fontWeight: FontWeight.w600,
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ],
+                    ],
+                    if (dialogError != null) ...[
+                      const SizedBox(height: 10),
+                      Text(
+                        dialogError!,
+                        style: TextStyle(
+                          color: colors.danger,
+                          fontSize: 12,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                    ],
+                  ],
+                ),
+              ),
+            ),
+            actions: [
+              TextButton(
+                onPressed: isImporting ? null : () => Navigator.pop(ctx),
+                child: Text('Cerrar', style: TextStyle(color: colors.textSecondary)),
+              ),
+              ElevatedButton.icon(
+                style: ElevatedButton.styleFrom(
+                  backgroundColor: colors.accent,
+                  foregroundColor: colors.onAccent,
+                ),
+                onPressed: (isImporting || listos.isEmpty || hasClosedPeriod)
+                    ? null
+                    : () async {
+                        setDlgState(() {
+                          isImporting = true;
+                          dialogError = null;
+                        });
+                        try {
+                          const uuid = Uuid();
+                          final movs = SiiDteCsvParser.construirMovimientosParaImportar(
+                            listos: listos,
+                            idEmpresa: idEmpresa,
+                            clienteId: client.id,
+                            clienteNombre: client.razonSocial,
+                            creadoPor: userUid,
+                            plazoPagoDias: client.plazoPagoDias,
+                            idBuilder: (_) => uuid.v4(),
+                          );
+                          final count = await ref
+                              .read(cuentaCorrienteRepositoryProvider)
+                              .importarMovimientosSii(movs);
+                          if (ctx.mounted) Navigator.pop(ctx, count);
+                        } catch (e) {
+                          setDlgState(() {
+                            isImporting = false;
+                            dialogError = e.toString();
+                          });
+                        }
+                      },
+                icon: isImporting
+                    ? const SizedBox(
+                        width: 15,
+                        height: 15,
+                        child: CircularProgressIndicator(strokeWidth: 2),
+                      )
+                    : const Icon(Icons.check_circle_outline, size: 17),
+                label: Text(
+                  'Confirmar e Importar (${listos.length})',
+                  style: const TextStyle(fontWeight: FontWeight.w800),
+                ),
+              ),
+            ],
+          );
+        },
+      ),
+    );
+
+    csvCtrl.dispose();
+
+    if (importedCount != null && importedCount > 0 && mounted) {
+      await _loadMandanteData(idEmpresa: idEmpresa, clienteId: client.id);
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text('$importedCount factura(s) SII importada(s) en Cuenta Corriente.'),
+            backgroundColor: context.heirlogColors.success,
+          ),
+        );
+      }
+    }
+  }
+
+  Future<void> _openConciliarBciDialog({
+    required String idEmpresa,
+    required ClientTariffModel client,
+    required String userUid,
+  }) async {
+    final textCtrl = TextEditingController();
+    const adapter = BciPaymentNoticeAdapter();
+    ResultadoConciliacionNomina? resultado;
+    String? dialogError;
+    bool isApplying = false;
+
+    void analyzeNotice(String raw, StateSetter setDlgState) {
+      if (raw.trim().isEmpty) {
+        setDlgState(() {
+          resultado = null;
+          dialogError = null;
+        });
+        return;
+      }
+      final notice = adapter.parse(raw);
+      final conciliacion = ConciliacionBancariaService.conciliarNomina(
+        nomina: notice,
+        movimientosMandante: _movimientos,
+        idEmpresa: idEmpresa,
+        clienteId: client.id,
+        clienteNombre: client.razonSocial,
+        creadoPor: userUid,
+      );
+      setDlgState(() {
+        resultado = conciliacion;
+        dialogError = null;
+      });
+    }
+
+    final appliedCount = await showDialog<int>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setDlgState) {
+          final colors = ctx.heirlogColors;
+          final res = resultado;
+          final aplicables = res?.lineasAplicables ?? const <ResultadoConciliacionLinea>[];
+
+          final periodosAfectados = <String>{};
+          if (res != null) {
+            periodosAfectados.add(CuentaCorrienteService.formatPeriodo(res.nomina.fechaPago));
+            for (final item in aplicables) {
+              if (item.facturaMatched != null) {
+                periodosAfectados.add(item.facturaMatched!.periodoContable);
+              }
+            }
+          }
+          final periodosBloqueados =
+              periodosAfectados.where((p) => _periodosCerrados.contains(p)).toSet();
+          final hasClosedPeriod = periodosBloqueados.isNotEmpty;
+
+          return AlertDialog(
+            backgroundColor: colors.cardBg,
+            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+            title: Row(
+              children: [
+                Icon(Icons.account_balance_outlined, color: colors.accent, size: 22),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Text(
+                    'Conciliar Nómina Banco BCI · ${client.razonSocial}',
+                    style: TextStyle(
+                      color: colors.textPrimary,
+                      fontSize: 15.5,
+                      fontWeight: FontWeight.w800,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+            content: SizedBox(
+              width: 780,
+              child: SingleChildScrollView(
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(
+                      children: [
+                        OutlinedButton.icon(
+                          onPressed: isApplying
+                              ? null
+                              : () async {
+                                  try {
+                                    final picked = await FilePicker.pickFiles(
+                                      type: FileType.custom,
+                                      allowedExtensions: ['txt', 'csv'],
+                                      withData: true,
+                                    );
+                                    if (picked == null || picked.files.isEmpty) return;
+                                    final bytes = picked.files.first.bytes;
+                                    if (bytes == null) return;
+                                    final decoded = SiiDteCsvParser.decodeBytes(bytes);
+                                    textCtrl.text = decoded;
+                                    analyzeNotice(decoded, setDlgState);
+                                  } catch (e) {
+                                    setDlgState(() => dialogError = 'Error al leer archivo: $e');
+                                  }
+                                },
+                          icon: const Icon(Icons.attach_file, size: 17),
+                          label: const Text('Cargar .txt / .csv'),
+                        ),
+                        const SizedBox(width: 10),
+                        Expanded(
+                          child: Text(
+                            'Pega el correo completo de pagos@bci.cl o carga un archivo para conciliar y detectar compensaciones NC automáticamente.',
+                            style: TextStyle(color: colors.textMuted, fontSize: 11.5),
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 10),
+                    TextField(
+                      controller: textCtrl,
+                      maxLines: 6,
+                      style: TextStyle(
+                        color: colors.textPrimary,
+                        fontSize: 11.5,
+                        fontFamily: 'monospace',
+                      ),
+                      decoration: InputDecoration(
+                        labelText: 'Texto del Aviso de Pago Banco BCI',
+                        hintText:
+                            'Fecha de Pago: 15/04/2026\nFolio | Banco Destino | Número de Documento | Forma de Pago | Monto',
+                        labelStyle: TextStyle(color: colors.textSecondary),
+                        filled: true,
+                        fillColor: colors.inputFill,
+                        border: OutlineInputBorder(borderRadius: BorderRadius.circular(10)),
+                      ),
+                      onChanged: (v) => analyzeNotice(v, setDlgState),
+                    ),
+                    if (res != null) ...[
+                      const SizedBox(height: 14),
+                      Wrap(
+                        spacing: 8,
+                        runSpacing: 8,
+                        children: [
+                          _buildMiniPill(
+                            colors,
+                            label: 'Fecha Pago: ${_dateFmt.format(res.nomina.fechaPago)}',
+                            fg: colors.info,
+                            bg: colors.infoSoft,
+                          ),
+                          _buildMiniPill(
+                            colors,
+                            label: 'Exactos: ${res.countPagosExactos}',
+                            fg: colors.success,
+                            bg: colors.successSoft,
+                          ),
+                          _buildMiniPill(
+                            colors,
+                            label: 'Compensación NC: ${res.countCompensacionesNc}',
+                            fg: colors.accent,
+                            bg: colors.accentSoft,
+                          ),
+                          _buildMiniPill(
+                            colors,
+                            label: 'En Disputa: ${res.countEnDisputa}',
+                            fg: res.countEnDisputa > 0 ? colors.danger : colors.textMuted,
+                            bg: res.countEnDisputa > 0
+                                ? colors.dangerSoft
+                                : colors.surfaceElevated,
+                          ),
+                          if (res.countNoEncontrados > 0)
+                            _buildMiniPill(
+                              colors,
+                              label: 'No encontrados: ${res.countNoEncontrados}',
+                              fg: colors.warning,
+                              bg: colors.warningSoft,
+                            ),
+                        ],
+                      ),
+                      const SizedBox(height: 8),
+                      Text(
+                        'Saldo a favor NC proyectado tras aplicar: ${NumberUtils.formatClp(res.resumenProyectado.saldoFavorMandante.round())}',
+                        style: TextStyle(
+                          color: colors.textSecondary,
+                          fontSize: 12,
+                          fontWeight: FontWeight.w700,
+                        ),
+                      ),
+                      if (res.resultados.isNotEmpty) ...[
+                        const SizedBox(height: 10),
+                        Container(
+                          constraints: const BoxConstraints(maxHeight: 240),
+                          decoration: BoxDecoration(
+                            color: colors.surfaceElevated,
+                            borderRadius: BorderRadius.circular(10),
+                            border: Border.all(color: colors.border),
+                          ),
+                          child: SingleChildScrollView(
+                            child: SingleChildScrollView(
+                              scrollDirection: Axis.horizontal,
+                              child: DataTable(
+                                headingRowHeight: 36,
+                                dataRowMinHeight: 36,
+                                dataRowMaxHeight: 48,
+                                columns: [
+                                  DataColumn(label: Text('Folio DTE', style: TextStyle(color: colors.textSecondary, fontSize: 11.5, fontWeight: FontWeight.bold))),
+                                  DataColumn(label: Text('Op. Banco', style: TextStyle(color: colors.textSecondary, fontSize: 11.5, fontWeight: FontWeight.bold))),
+                                  DataColumn(numeric: true, label: Text('Facturado', style: TextStyle(color: colors.textSecondary, fontSize: 11.5, fontWeight: FontWeight.bold))),
+                                  DataColumn(numeric: true, label: Text('Abonado', style: TextStyle(color: colors.textSecondary, fontSize: 11.5, fontWeight: FontWeight.bold))),
+                                  DataColumn(numeric: true, label: Text('Diferencia', style: TextStyle(color: colors.textSecondary, fontSize: 11.5, fontWeight: FontWeight.bold))),
+                                  DataColumn(label: Text('Clasificación', style: TextStyle(color: colors.textSecondary, fontSize: 11.5, fontWeight: FontWeight.bold))),
+                                ],
+                                rows: res.resultados.map((r) {
+                                  late final Color badgeFg;
+                                  late final Color badgeBg;
+                                  switch (r.clasificacion) {
+                                    case TipoResultadoConciliacionLinea.pagoExacto:
+                                      badgeFg = colors.success;
+                                      badgeBg = colors.successSoft;
+                                      break;
+                                    case TipoResultadoConciliacionLinea.compensacionNcDetectada:
+                                      badgeFg = colors.accent;
+                                      badgeBg = colors.accentSoft;
+                                      break;
+                                    case TipoResultadoConciliacionLinea.pagoParcialEnDisputa:
+                                      badgeFg = colors.danger;
+                                      badgeBg = colors.dangerSoft;
+                                      break;
+                                    case TipoResultadoConciliacionLinea.folioNoEncontrado:
+                                      badgeFg = colors.warning;
+                                      badgeBg = colors.warningSoft;
+                                      break;
+                                  }
+
+                                  return DataRow(
+                                    cells: [
+                                      DataCell(Text('#${r.lineaBanco.folioDte}', style: TextStyle(color: colors.textPrimary, fontSize: 12, fontWeight: FontWeight.w700))),
+                                      DataCell(Text(r.lineaBanco.folioOperacion, style: TextStyle(color: colors.textSecondary, fontSize: 11.5))),
+                                      DataCell(Text(NumberUtils.formatClp(r.montoFacturadoBruto.round()), style: TextStyle(color: colors.textPrimary, fontSize: 12))),
+                                      DataCell(Text(NumberUtils.formatClp(r.montoAbonado.round()), style: TextStyle(color: colors.textPrimary, fontSize: 12, fontWeight: FontWeight.w700))),
+                                      DataCell(
+                                        Text(
+                                          NumberUtils.formatClp(r.diferencia.round()),
+                                          style: TextStyle(
+                                            color: r.diferencia > 0 ? colors.danger : colors.textSecondary,
+                                            fontSize: 12,
+                                            fontWeight: FontWeight.w700,
+                                          ),
+                                        ),
+                                      ),
+                                      DataCell(
+                                        _buildMiniPill(
+                                          colors,
+                                          label: r.clasificacion ==
+                                                  TipoResultadoConciliacionLinea
+                                                      .compensacionNcDetectada
+                                              ? 'Comp. NC #${r.asientoCompensacionPropuesto?.folioReferencia ?? ''}'
+                                              : r.clasificacion.label,
+                                          fg: badgeFg,
+                                          bg: badgeBg,
+                                        ),
+                                      ),
+                                    ],
+                                  );
+                                }).toList(),
+                              ),
+                            ),
+                          ),
+                        ),
+                      ],
+                      if (res.tieneDisputas) ...[
+                        const SizedBox(height: 12),
+                        Container(
+                          padding: const EdgeInsets.all(10),
+                          decoration: BoxDecoration(
+                            color: colors.dangerSoft,
+                            borderRadius: BorderRadius.circular(10),
+                            border: Border.all(color: colors.danger.withValues(alpha: 0.5)),
+                          ),
+                          child: Row(
+                            children: [
+                              Icon(Icons.mail_outline, color: colors.danger, size: 18),
+                              const SizedBox(width: 8),
+                              Expanded(
+                                child: Text(
+                                  'Se detectaron ${res.countEnDisputa} factura(s) con diferencia sin NC que la cubra.',
+                                  style: TextStyle(
+                                    color: colors.textPrimary,
+                                    fontSize: 12,
+                                    fontWeight: FontWeight.w600,
+                                  ),
+                                ),
+                              ),
+                              OutlinedButton.icon(
+                                onPressed: () async {
+                                  final borrador = ConciliacionBancariaService.generarBorradorReclamo(
+                                    clienteNombre: client.razonSocial,
+                                    fechaNomina: res.nomina.fechaPago,
+                                    lineasEnDisputa: res.lineasEnDisputa,
+                                    bancoNombre: res.nomina.bankName,
+                                  );
+                                  await Clipboard.setData(
+                                    ClipboardData(text: borrador.textoCompleto),
+                                  );
+                                  if (mounted) {
+                                    ScaffoldMessenger.of(context).showSnackBar(
+                                      SnackBar(
+                                        content: Text(
+                                          'Borrador de reclamo copiado (${NumberUtils.formatClp(borrador.saldoPendienteTotal)} pendiente).',
+                                        ),
+                                        backgroundColor: colors.info,
+                                      ),
+                                    );
+                                  }
+                                },
+                                icon: const Icon(Icons.copy_all_outlined, size: 16),
+                                label: const Text('Copiar Borrador de Reclamo'),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ],
+                      if (hasClosedPeriod) ...[
+                        const SizedBox(height: 10),
+                        Container(
+                          padding: const EdgeInsets.all(10),
+                          decoration: BoxDecoration(
+                            color: colors.dangerSoft,
+                            borderRadius: BorderRadius.circular(10),
+                            border: Border.all(color: colors.danger.withValues(alpha: 0.5)),
+                          ),
+                          child: Row(
+                            children: [
+                              Icon(Icons.lock_outline, color: colors.danger, size: 18),
+                              const SizedBox(width: 8),
+                              Expanded(
+                                child: Text(
+                                  'Conciliación bloqueada: el período ${periodosBloqueados.join(", ")} está en PERIODO_CERRADO.',
+                                  style: TextStyle(
+                                    color: colors.danger,
+                                    fontSize: 12,
+                                    fontWeight: FontWeight.w600,
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ],
+                    ],
+                    if (dialogError != null) ...[
+                      const SizedBox(height: 10),
+                      Text(
+                        dialogError!,
+                        style: TextStyle(
+                          color: colors.danger,
+                          fontSize: 12,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                    ],
+                  ],
+                ),
+              ),
+            ),
+            actions: [
+              TextButton(
+                onPressed: isApplying ? null : () => Navigator.pop(ctx),
+                child: Text('Cerrar', style: TextStyle(color: colors.textSecondary)),
+              ),
+              ElevatedButton.icon(
+                style: ElevatedButton.styleFrom(
+                  backgroundColor: colors.accent,
+                  foregroundColor: colors.onAccent,
+                ),
+                onPressed: (isApplying || res == null || aplicables.isEmpty || hasClosedPeriod)
+                    ? null
+                    : () async {
+                        setDlgState(() {
+                          isApplying = true;
+                          dialogError = null;
+                        });
+                        try {
+                          final applied = await ref
+                              .read(cuentaCorrienteRepositoryProvider)
+                              .aplicarConciliacionNomina(
+                                conciliacion: res,
+                                idEmpresa: idEmpresa,
+                                updatedBy: userUid,
+                              );
+                          if (ctx.mounted) Navigator.pop(ctx, applied);
+                        } catch (e) {
+                          setDlgState(() {
+                            isApplying = false;
+                            dialogError = e.toString();
+                          });
+                        }
+                      },
+                icon: isApplying
+                    ? const SizedBox(
+                        width: 15,
+                        height: 15,
+                        child: CircularProgressIndicator(strokeWidth: 2),
+                      )
+                    : const Icon(Icons.done_all_outlined, size: 17),
+                label: Text(
+                  'Confirmar y Aplicar Lote (${aplicables.length})',
+                  style: const TextStyle(fontWeight: FontWeight.w800),
+                ),
+              ),
+            ],
+          );
+        },
+      ),
+    );
+
+    textCtrl.dispose();
+
+    if (appliedCount != null && appliedCount > 0 && mounted) {
+      await _loadMandanteData(idEmpresa: idEmpresa, clienteId: client.id);
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text('Nómina BCI conciliada: $appliedCount factura(s) actualizada(s).'),
+            backgroundColor: context.heirlogColors.success,
+          ),
+        );
+      }
+    }
+  }
+
+  Future<void> _aplicarCompensacionFila({
+    required MovimientoCuentaCorriente factura,
+    required ResultadoImputacionMixta resultado,
+    required String idEmpresa,
+    required String clienteId,
+    required String userUid,
+  }) async {
+    try {
+      await ref.read(cuentaCorrienteRepositoryProvider).aplicarCompensacionNcEnUnClic(
+            factura: factura,
+            resultado: resultado,
+            updatedBy: userUid,
+          );
+      if (!mounted) return;
+      await _loadMandanteData(idEmpresa: idEmpresa, clienteId: clienteId);
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+              'Compensación NC #${resultado.asientoCompensacionPropuesto?.folioReferencia ?? ''} aplicada a Factura #${factura.folioDte}.',
+            ),
+            backgroundColor: context.heirlogColors.success,
+          ),
+        );
+      }
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('No se pudo aplicar compensación: $e'),
+          backgroundColor: context.heirlogColors.danger,
+        ),
+      );
+    }
+  }
+
+  Future<void> _copiarReclamoFila({
+    required MovimientoCuentaCorriente factura,
+    required String clienteNombre,
+  }) async {
+    final diferencia = (factura.montoTotal - factura.montoAbonado).clamp(0.0, double.infinity);
+    final linea = ResultadoConciliacionLinea(
+      lineaBanco: BankPaymentLine(
+        folioOperacion: factura.numeroOperacion ?? 'S/N',
+        bancoDestino: 'Banco',
+        folioDte: factura.folioDte,
+        formaPago: 'Transferencia',
+        montoAbonado: factura.montoAbonado.round(),
+      ),
+      clasificacion: TipoResultadoConciliacionLinea.pagoParcialEnDisputa,
+      facturaMatched: factura,
+      montoFacturadoBruto: factura.montoTotal,
+      montoAbonado: factura.montoAbonado,
+      diferencia: diferencia,
+      detalle: 'Diferencia pendiente en Factura #${factura.folioDte}',
+    );
+    final borrador = ConciliacionBancariaService.generarBorradorReclamo(
+      clienteNombre: clienteNombre,
+      fechaNomina: factura.updatedAt ?? factura.fechaDocumento,
+      lineasEnDisputa: [linea],
+    );
+    await Clipboard.setData(ClipboardData(text: borrador.textoCompleto));
+    if (mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            'Borrador de reclamo copiado para Factura #${factura.folioDte} (${NumberUtils.formatClp(diferencia.round())}).',
+          ),
+          backgroundColor: context.heirlogColors.info,
+        ),
+      );
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final colors = context.heirlogColors;
@@ -534,14 +1453,14 @@ class _CuentaCorrienteMandanteViewState
         return Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            // Barra superior: Selector de Mandante + Botones
+            // Barra superior: Selector de Mandante + Filtro Año/Período + Botones
             Wrap(
-              spacing: 12,
+              spacing: 10,
               runSpacing: 10,
               crossAxisAlignment: WrapCrossAlignment.center,
               children: [
                 SizedBox(
-                  width: 320,
+                  width: 280,
                   child: DropdownButtonFormField<String>(
                     initialValue: selectedClient.id,
                     dropdownColor: colors.cardBg,
@@ -575,11 +1494,80 @@ class _CuentaCorrienteMandanteViewState
                     },
                   ),
                 ),
+                SizedBox(
+                  width: 118,
+                  child: DropdownButtonFormField<int?>(
+                    initialValue: _selectedYear,
+                    dropdownColor: colors.cardBg,
+                    style: TextStyle(color: colors.textPrimary, fontSize: 13),
+                    decoration: InputDecoration(
+                      labelText: 'Año',
+                      labelStyle: TextStyle(color: colors.textSecondary),
+                      filled: true,
+                      fillColor: colors.inputFill,
+                      contentPadding: const EdgeInsets.symmetric(horizontal: 10, vertical: 10),
+                      border: OutlineInputBorder(
+                        borderRadius: BorderRadius.circular(10),
+                        borderSide: BorderSide(color: colors.border),
+                      ),
+                    ),
+                    items: [
+                      const DropdownMenuItem<int?>(value: null, child: Text('Todos')),
+                      ...List.generate(4, (i) => DateTime.now().year - i).map(
+                        (y) => DropdownMenuItem<int?>(value: y, child: Text('$y')),
+                      ),
+                    ],
+                    onChanged: (val) {
+                      setState(() {
+                        _selectedYear = val;
+                        if (val == null) _selectedMonth = null;
+                      });
+                      _loadMandanteData(idEmpresa: idEmpresa, clienteId: selectedClient.id);
+                    },
+                  ),
+                ),
+                SizedBox(
+                  width: 130,
+                  child: DropdownButtonFormField<int?>(
+                    initialValue: _selectedMonth,
+                    dropdownColor: colors.cardBg,
+                    style: TextStyle(color: colors.textPrimary, fontSize: 13),
+                    decoration: InputDecoration(
+                      labelText: 'Período',
+                      labelStyle: TextStyle(color: colors.textSecondary),
+                      filled: true,
+                      fillColor: colors.inputFill,
+                      contentPadding: const EdgeInsets.symmetric(horizontal: 10, vertical: 10),
+                      border: OutlineInputBorder(
+                        borderRadius: BorderRadius.circular(10),
+                        borderSide: BorderSide(color: colors.border),
+                      ),
+                    ),
+                    items: [
+                      const DropdownMenuItem<int?>(value: null, child: Text('Todo el año')),
+                      ...List.generate(12, (i) => i + 1).map(
+                        (m) => DropdownMenuItem<int?>(
+                          value: m,
+                          child: Text(m.toString().padLeft(2, '0')),
+                        ),
+                      ),
+                    ],
+                    onChanged: _selectedYear == null
+                        ? null
+                        : (val) {
+                            setState(() => _selectedMonth = val);
+                            _loadMandanteData(
+                              idEmpresa: idEmpresa,
+                              clienteId: selectedClient.id,
+                            );
+                          },
+                  ),
+                ),
                 ElevatedButton.icon(
                   style: ElevatedButton.styleFrom(
                     backgroundColor: colors.accent,
                     foregroundColor: colors.onAccent,
-                    padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 13),
+                    padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 13),
                     shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
                   ),
                   onPressed: () => _openRegisterModal(
@@ -587,8 +1575,30 @@ class _CuentaCorrienteMandanteViewState
                     client: selectedClient,
                     userUid: userProfile?.uid ?? '',
                   ),
-                  icon: const Icon(Icons.add_circle_outline, size: 18),
-                  label: const Text('Registrar Movimiento', style: TextStyle(fontWeight: FontWeight.w800)),
+                  icon: const Icon(Icons.add_circle_outline, size: 17),
+                  label: const Text('Registrar', style: TextStyle(fontWeight: FontWeight.w800)),
+                ),
+                OutlinedButton.icon(
+                  onPressed: _isLoading
+                      ? null
+                      : () => _openImportSiiDialog(
+                            idEmpresa: idEmpresa,
+                            client: selectedClient,
+                            userUid: userProfile?.uid ?? '',
+                          ),
+                  icon: const Icon(Icons.upload_file_outlined, size: 17),
+                  label: const Text('Importar CSV SII'),
+                ),
+                OutlinedButton.icon(
+                  onPressed: _isLoading
+                      ? null
+                      : () => _openConciliarBciDialog(
+                            idEmpresa: idEmpresa,
+                            client: selectedClient,
+                            userUid: userProfile?.uid ?? '',
+                          ),
+                  icon: const Icon(Icons.account_balance_outlined, size: 17),
+                  label: const Text('Conciliar Nómina BCI'),
                 ),
                 OutlinedButton.icon(
                   onPressed: _isLoading
@@ -741,11 +1751,28 @@ class _CuentaCorrienteMandanteViewState
                                   DataColumn(numeric: true, label: Text('IVA 19%', style: TextStyle(color: colors.textSecondary, fontWeight: FontWeight.bold))),
                                   DataColumn(numeric: true, label: Text('Total Bruto', style: TextStyle(color: colors.textSecondary, fontWeight: FontWeight.bold))),
                                   DataColumn(label: Text('Estado', style: TextStyle(color: colors.textSecondary, fontWeight: FontWeight.bold))),
+                                  DataColumn(label: Text('Acciones', style: TextStyle(color: colors.textSecondary, fontWeight: FontWeight.bold))),
                                 ],
                                 rows: _movimientos.map((m) {
                                   final folioText = m.folioReferencia != null
                                       ? '#${m.folioDte} (Ref #${m.folioReferencia})'
                                       : (m.folioDte.isNotEmpty ? '#${m.folioDte}' : '—');
+                                  final isFacturaAbierta =
+                                      m.tipoMovimiento == TipoMovimientoCuentaCorriente.facturaEmitida &&
+                                          (m.estadoDocumento == EstadoDocumentoCuentaCorriente.pendiente ||
+                                              m.estadoDocumento ==
+                                                  EstadoDocumentoCuentaCorriente.pagoParcialEnDisputa);
+                                  final evalComp = isFacturaAbierta
+                                      ? CuentaCorrienteService.evaluarImputacionMixta(
+                                          factura: m,
+                                          montoAbonado: m.montoAbonado,
+                                          movimientosMandante: _movimientos,
+                                          creadoPor: userProfile?.uid ?? '',
+                                        )
+                                      : null;
+                                  final periodoCerrado =
+                                      _periodosCerrados.contains(m.periodoContable);
+
                                   return DataRow(
                                     cells: [
                                       DataCell(
@@ -779,6 +1806,63 @@ class _CuentaCorrienteMandanteViewState
                                         ),
                                       ),
                                       DataCell(_buildEstadoBadge(colors, m.estadoDocumento)),
+                                      DataCell(
+                                        evalComp != null && evalComp.calzaConNc
+                                            ? TextButton.icon(
+                                                onPressed: periodoCerrado
+                                                    ? null
+                                                    : () => _aplicarCompensacionFila(
+                                                          factura: m,
+                                                          resultado: evalComp,
+                                                          idEmpresa: idEmpresa,
+                                                          clienteId: selectedClient.id,
+                                                          userUid: userProfile?.uid ?? '',
+                                                        ),
+                                                icon: Icon(
+                                                  Icons.swap_horiz,
+                                                  size: 15,
+                                                  color: periodoCerrado
+                                                      ? colors.textMuted
+                                                      : colors.accent,
+                                                ),
+                                                label: Text(
+                                                  'Compensar NC',
+                                                  style: TextStyle(
+                                                    color: periodoCerrado
+                                                        ? colors.textMuted
+                                                        : colors.accent,
+                                                    fontSize: 11.5,
+                                                    fontWeight: FontWeight.w800,
+                                                  ),
+                                                ),
+                                              )
+                                            : (m.estadoDocumento ==
+                                                    EstadoDocumentoCuentaCorriente
+                                                        .pagoParcialEnDisputa
+                                                ? TextButton.icon(
+                                                    onPressed: () => _copiarReclamoFila(
+                                                      factura: m,
+                                                      clienteNombre: selectedClient.razonSocial,
+                                                    ),
+                                                    icon: Icon(
+                                                      Icons.copy_all_outlined,
+                                                      size: 15,
+                                                      color: colors.danger,
+                                                    ),
+                                                    label: Text(
+                                                      'Reclamo',
+                                                      style: TextStyle(
+                                                        color: colors.danger,
+                                                        fontSize: 11.5,
+                                                        fontWeight: FontWeight.w700,
+                                                      ),
+                                                    ),
+                                                  )
+                                                : Text(
+                                                    '—',
+                                                    style: TextStyle(color: colors.textMuted),
+                                                  )),
+                                      ),
                                     ],
                                   );
                                 }).toList(),
@@ -849,6 +1933,29 @@ class _CuentaCorrienteMandanteViewState
             ),
           ),
         ],
+      ),
+    );
+  }
+
+  Widget _buildMiniPill(
+    HeirlogColors colors, {
+    required String label,
+    required Color fg,
+    required Color bg,
+  }) {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4),
+      decoration: BoxDecoration(
+        color: bg,
+        borderRadius: BorderRadius.circular(8),
+      ),
+      child: Text(
+        label,
+        style: TextStyle(
+          color: fg,
+          fontSize: 11.5,
+          fontWeight: FontWeight.w700,
+        ),
       ),
     );
   }

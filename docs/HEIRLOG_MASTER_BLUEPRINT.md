@@ -187,6 +187,8 @@ Cada conductor configura su régimen en `usuarios/{uid}` (aditivo; default `MANU
 * **Navegador de Cabina y Memoria Física de Corredores:** Map-Matching, almacenamiento de corredores frecuentes y guiado optimizado para transporte pesado.
 * **Línea de Tiempo Inmutable y Hitos Automáticos:** Detección automática de arribo/salida en puertos, depósitos y plantas mediante geocercas y telemetría ModoGPS, consolidando el control manual de hitos como mero respaldo.
 * **Reloj de Contenedor (Demurrage / Detention):** Cuenta regresiva por contenedor ISO (días libres de naviera, fecha límite de devolución de vacío, alertas escalonadas a Despacho y Cabina) para evitar cobros por sobrestadía.
+* **Jerarquía operativa de 3 capas con herencia:** (1) *Mandante* (facturación, cuenta corriente, `plazoPagoDias`) → (2) *Recinto / Planta / Puerto* (EPP obligatorio, estándar de unidad/neumáticos, acreditaciones y tiempos históricos de espera) → (3) *Tramo / Tarifa* (modalidad `CONTENEDOR` | `CARGA_SUELTA` | `PALLETIZADO` | `GRANEL`, equipo exigido `4x2`/`6x2`/tipo de rampla, y **3 relojes independientes de espera libre**: `horasLibresRetiroPuerto`, `horasLibresPlanta`, `horasLibresEntregaPuerto`).
+* **Red Nacional de Geocercas en 2 capas:** Capa pública compartida (puertos, depósitos, parques industriales vía OSM con promedios anónimos de espera) + Capa privada aislada por `idEmpresa` (clientes propios y recolección silenciosa de tiempos históricos).
 
 ---
 
@@ -228,6 +230,9 @@ Ningún vehículo con historial se elimina físicamente; transita por 3 estados 
 * Módulo de tickets / soporte multi-tenant y onboarding guiado para nuevas empresas de transporte.
 * Migración selectiva y justificada a Cloud Functions (plan Blaze) únicamente cuando la cantidad de tenants activos amerite tareas programadas del lado servidor (notificaciones push exactas al cierre de viáticos, sincronizaciones automáticas y alertas masivas).
 * Nuevos adaptadores de conciliación bancaria (Santander, Banco de Chile, BancoEstado) y analítica ejecutiva comparativa.
+* **Modo Jefe de Flota en la misma APK (`cl.heirlog.tms`):** Conmutador exclusivo `ADMIN` (invisible para `CHOFER`) para dueños-operadores en terreno (1–10 camiones): despacho exprés en 1 minuto, torre liviana bajo demanda, bandeja rápida de viáticos/pagos con comprobante desde galería, incidencias y pulso financiero solo lectura.
+* **Motor Determinista de Recomendación de Asignación:** Sugiere el camión óptimo (carga suelta o contenedor) combinando hora estimada real de liberación según historial de planta, antigüedad en cola portuaria/sobreestadía, saldo de jornada/descanso, compatibilidad física y km en vacío.
+* **Ingesta Asistida de Solicitudes ("Bandeja de Borradores"):** Nivel 1 (*Pegar y Despachar* desde WhatsApp/correo/PDF en Web y APK) y Nivel 2 (casilla en la nube 24/7 vía Cloudflare Email Workers / WhatsApp Business API hacia bandeja de aprobación, sin PC encendido ni automatismo ciego), acompañado de plantillas base + onboarding asistido.
 
 ---
 
