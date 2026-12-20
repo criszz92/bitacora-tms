@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../../../core/constants/app_branding.dart';
+import '../../../../core/theme/app_theme.dart';
 import '../../../../core/utils/rut_validator.dart';
 import '../../data/repositories/auth_repository.dart';
 import '../../domain/models/invitation_model.dart';
@@ -222,9 +223,10 @@ class _RegisterProfileScreenState
   @override
   Widget build(BuildContext context) {
     final authUser = ref.watch(authStateProvider).value;
+    final colors = context.heirlogColors;
 
     return Scaffold(
-      backgroundColor: const Color(0xFF121212),
+      backgroundColor: colors.scaffoldBg,
       appBar: AppBar(
         title: const Text('Configurar Perfil',
             style: TextStyle(fontWeight: FontWeight.bold)),
@@ -251,18 +253,20 @@ class _RegisterProfileScreenState
           ),
         ],
       ),
-      body: Center(
-        child: SingleChildScrollView(
-          padding: const EdgeInsets.all(32),
-          child: ConstrainedBox(
-            constraints: const BoxConstraints(maxWidth: 420),
-            child: AnimatedSwitcher(
-              duration: const Duration(milliseconds: 300),
-              child: switch (_flow) {
-                _RegistrationFlow.choosingRole => _buildRoleChooser(authUser?.email),
-                _RegistrationFlow.adminFlow => _buildAdminForm(),
-                _RegistrationFlow.choferFlow => _buildChoferForm(),
-              },
+      body: SafeArea(
+        child: Center(
+          child: SingleChildScrollView(
+            padding: const EdgeInsets.all(24),
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 420),
+              child: AnimatedSwitcher(
+                duration: const Duration(milliseconds: 300),
+                child: switch (_flow) {
+                  _RegistrationFlow.choosingRole => _buildRoleChooser(authUser?.email),
+                  _RegistrationFlow.adminFlow => _buildAdminForm(),
+                  _RegistrationFlow.choferFlow => _buildChoferForm(),
+                },
+              ),
             ),
           ),
         ),
@@ -273,35 +277,36 @@ class _RegisterProfileScreenState
   // ─── Vista 1: Elegir rol ─────────────────────────────────────────────────
 
   Widget _buildRoleChooser(String? email) {
+    final colors = context.heirlogColors;
     return Column(
       key: const ValueKey('chooser'),
       mainAxisSize: MainAxisSize.min,
       children: [
-        const Icon(Icons.shield_outlined, size: 80, color: Color(0xFFFFFFFF)),
-        const SizedBox(height: 24),
-        const Text(
+        Icon(Icons.shield_outlined, size: 72, color: colors.accent),
+        const SizedBox(height: 20),
+        Text(
           'Bienvenido a ${AppBranding.appName}',
           textAlign: TextAlign.center,
-          style: TextStyle(fontSize: 26, fontWeight: FontWeight.bold, color: Colors.white),
+          style: TextStyle(fontSize: 24, fontWeight: FontWeight.bold, color: colors.textPrimary),
         ),
         const SizedBox(height: 8),
         Text(
           email ?? '',
           textAlign: TextAlign.center,
-          style: const TextStyle(color: Colors.grey, fontSize: 14),
+          style: TextStyle(color: colors.textSecondary, fontSize: 14),
         ),
         const SizedBox(height: 12),
-        const Text(
+        Text(
           'Tu cuenta está activa. Ahora dinos cómo usarás el sistema:',
           textAlign: TextAlign.center,
-          style: TextStyle(color: Colors.grey, fontSize: 14, height: 1.5),
+          style: TextStyle(color: colors.textSecondary, fontSize: 14, height: 1.5),
         ),
-        const SizedBox(height: 40),
+        const SizedBox(height: 32),
 
         // Tarjeta ADMIN
         _buildRoleCard(
           icon: Icons.admin_panel_settings_outlined,
-          color: const Color(0xFFE0E0E0),
+          color: colors.info,
           title: 'Soy Administrador',
           subtitle: 'Tengo una empresa de transporte y quiero gestionar mi flota, conductores, despachos y finanzas.',
           onTap: () => setState(() { _flow = _RegistrationFlow.adminFlow; _errorMessage = null; }),
@@ -311,7 +316,7 @@ class _RegisterProfileScreenState
         // Tarjeta CHOFER
         _buildRoleCard(
           icon: Icons.local_shipping_outlined,
-          color: const Color(0xFFFFFFFF),
+          color: colors.accent,
           title: 'Soy Conductor',
           subtitle: 'Tengo un código de invitación de mi empleador y quiero registrar mis viajes y gastos.',
           onTap: () => setState(() { _flow = _RegistrationFlow.choferFlow; _errorMessage = null; }),
@@ -327,13 +332,14 @@ class _RegisterProfileScreenState
     required String subtitle,
     required VoidCallback onTap,
   }) {
+    final colors = context.heirlogColors;
     return InkWell(
       onTap: onTap,
       borderRadius: BorderRadius.circular(16),
       child: Container(
-        padding: const EdgeInsets.all(24),
+        padding: const EdgeInsets.all(20),
         decoration: BoxDecoration(
-          color: const Color(0xFF1E1E1E),
+          color: colors.cardBg,
           borderRadius: BorderRadius.circular(16),
           border: Border.all(color: color.withValues(alpha: 0.4), width: 1.5),
         ),
@@ -342,12 +348,12 @@ class _RegisterProfileScreenState
             Container(
               padding: const EdgeInsets.all(12),
               decoration: BoxDecoration(
-                color: color.withValues(alpha: 0.1),
+                color: color.withValues(alpha: 0.12),
                 shape: BoxShape.circle,
               ),
-              child: Icon(icon, size: 32, color: color),
+              child: Icon(icon, size: 30, color: color),
             ),
-            const SizedBox(width: 16),
+            const SizedBox(width: 14),
             Expanded(
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
@@ -356,11 +362,11 @@ class _RegisterProfileScreenState
                       style: TextStyle(
                           fontSize: 16,
                           fontWeight: FontWeight.bold,
-                          color: color)),
+                          color: colors.textPrimary)),
                   const SizedBox(height: 4),
                   Text(subtitle,
-                      style: const TextStyle(
-                          color: Colors.grey, fontSize: 13, height: 1.4)),
+                      style: TextStyle(
+                          color: colors.textSecondary, fontSize: 13, height: 1.4)),
                 ],
               ),
             ),
@@ -374,6 +380,7 @@ class _RegisterProfileScreenState
   // ─── Vista 2: Formulario ADMIN ────────────────────────────────────────────
 
   Widget _buildAdminForm() {
+    final colors = context.heirlogColors;
     return Form(
       key: _formKey,
       child: Column(
@@ -381,18 +388,18 @@ class _RegisterProfileScreenState
         mainAxisSize: MainAxisSize.min,
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          const Icon(Icons.admin_panel_settings, size: 64, color: Color(0xFFE0E0E0)),
-          const SizedBox(height: 20),
-          const Text('Crear Empresa',
+          Icon(Icons.admin_panel_settings, size: 60, color: colors.accent),
+          const SizedBox(height: 16),
+          Text('Crear Empresa',
               textAlign: TextAlign.center,
-              style: TextStyle(fontSize: 24, fontWeight: FontWeight.bold, color: Colors.white)),
+              style: TextStyle(fontSize: 24, fontWeight: FontWeight.bold, color: colors.textPrimary)),
           const SizedBox(height: 8),
-          const Text(
+          Text(
             'Serás el administrador principal. Luego podrás invitar a tus conductores.',
             textAlign: TextAlign.center,
-            style: TextStyle(color: Colors.grey, fontSize: 13, height: 1.5),
+            style: TextStyle(color: colors.textSecondary, fontSize: 13, height: 1.5),
           ),
-          const SizedBox(height: 32),
+          const SizedBox(height: 28),
           _buildTextField(
             controller: _nombreCtrl,
             label: 'Tu nombre completo',
@@ -420,15 +427,19 @@ class _RegisterProfileScreenState
               controller: _rutEmpresaCtrl,
               textCapitalization: TextCapitalization.characters,
               autovalidateMode: AutovalidateMode.onUserInteraction,
+              style: TextStyle(color: colors.textPrimary),
               decoration: InputDecoration(
                 labelText: 'RUT de tu empresa (opcional)',
                 hintText: 'Ej: 76.543.210-3',
                 filled: true,
-                fillColor: const Color(0xFF1E1E1E),
+                fillColor: colors.cardBg,
                 border: OutlineInputBorder(
                     borderRadius: BorderRadius.circular(12),
-                    borderSide: BorderSide.none),
-                prefixIcon: const Icon(Icons.badge_outlined, color: Colors.grey),
+                    borderSide: BorderSide(color: colors.border)),
+                enabledBorder: OutlineInputBorder(
+                    borderRadius: BorderRadius.circular(12),
+                    borderSide: BorderSide(color: colors.border)),
+                prefixIcon: Icon(Icons.badge_outlined, color: colors.textSecondary),
               ),
               validator: (v) => RutValidator.validateField(v, required: false),
             ),
@@ -437,45 +448,56 @@ class _RegisterProfileScreenState
           TextFormField(
             controller: _giroCtrl,
             textCapitalization: TextCapitalization.sentences,
+            style: TextStyle(color: colors.textPrimary),
             decoration: InputDecoration(
               labelText: 'Giro comercial (opcional)',
               hintText: 'Ej: Transporte de carga por carretera',
               filled: true,
-              fillColor: const Color(0xFF1E1E1E),
+              fillColor: colors.cardBg,
               border: OutlineInputBorder(
                   borderRadius: BorderRadius.circular(12),
-                  borderSide: BorderSide.none),
-              prefixIcon: const Icon(Icons.work_outline, color: Colors.grey),
+                  borderSide: BorderSide(color: colors.border)),
+              enabledBorder: OutlineInputBorder(
+                  borderRadius: BorderRadius.circular(12),
+                  borderSide: BorderSide(color: colors.border)),
+              prefixIcon: Icon(Icons.work_outline, color: colors.textSecondary),
             ),
           ),
           const SizedBox(height: 16),
           TextFormField(
             controller: _direccionCtrl,
             textCapitalization: TextCapitalization.sentences,
+            style: TextStyle(color: colors.textPrimary),
             decoration: InputDecoration(
               labelText: 'Dirección / Ciudad base (opcional)',
               hintText: 'Ej: Av. Argentina 1200, Valparaíso',
               filled: true,
-              fillColor: const Color(0xFF1E1E1E),
+              fillColor: colors.cardBg,
               border: OutlineInputBorder(
                   borderRadius: BorderRadius.circular(12),
-                  borderSide: BorderSide.none),
-              prefixIcon: const Icon(Icons.location_on_outlined, color: Colors.grey),
+                  borderSide: BorderSide(color: colors.border)),
+              enabledBorder: OutlineInputBorder(
+                  borderRadius: BorderRadius.circular(12),
+                  borderSide: BorderSide(color: colors.border)),
+              prefixIcon: Icon(Icons.location_on_outlined, color: colors.textSecondary),
             ),
           ),
           const SizedBox(height: 16),
           DropdownButtonFormField<String>(
             initialValue: _tipoOperacion,
-            dropdownColor: const Color(0xFF1E1E1E),
-            style: const TextStyle(color: Colors.white, fontSize: 14),
+            dropdownColor: colors.cardBg,
+            style: TextStyle(color: colors.textPrimary, fontSize: 14),
             decoration: InputDecoration(
               labelText: 'Tipo de operación principal',
               filled: true,
-              fillColor: const Color(0xFF1E1E1E),
+              fillColor: colors.cardBg,
               border: OutlineInputBorder(
                   borderRadius: BorderRadius.circular(12),
-                  borderSide: BorderSide.none),
-              prefixIcon: const Icon(Icons.local_shipping_outlined, color: Colors.grey),
+                  borderSide: BorderSide(color: colors.border)),
+              enabledBorder: OutlineInputBorder(
+                  borderRadius: BorderRadius.circular(12),
+                  borderSide: BorderSide(color: colors.border)),
+              prefixIcon: Icon(Icons.local_shipping_outlined, color: colors.textSecondary),
             ),
             items: const [
               DropdownMenuItem(
@@ -500,19 +522,18 @@ class _RegisterProfileScreenState
             },
           ),
           const SizedBox(height: 8),
-          const Text(
+          Text(
             '💡 Se creará tu empresa y su configuración fiscal inicial chilena en una sola operación.',
-            style: TextStyle(color: Colors.grey, fontSize: 12),
+            style: TextStyle(color: colors.textSecondary, fontSize: 12),
           ),
           if (_errorMessage != null) ...[
             const SizedBox(height: 16),
             _buildErrorBox(_errorMessage!),
           ],
-          const SizedBox(height: 32),
+          const SizedBox(height: 28),
           _buildPrimaryButton(
             label: 'CREAR MI EMPRESA',
             icon: Icons.rocket_launch,
-            color: const Color(0xFFE0E0E0),
             onPressed: _crearPerfilAdmin,
           ),
         ],
@@ -523,6 +544,7 @@ class _RegisterProfileScreenState
   // ─── Vista 3: Formulario CHOFER ───────────────────────────────────────────
 
   Widget _buildChoferForm() {
+    final colors = context.heirlogColors;
     return Form(
       key: _formKey,
       child: Column(
@@ -530,12 +552,12 @@ class _RegisterProfileScreenState
         mainAxisSize: MainAxisSize.min,
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          const Icon(Icons.local_shipping, size: 64, color: Color(0xFFFFFFFF)),
-          const SizedBox(height: 20),
-          const Text('Registro de Conductor',
+          Icon(Icons.local_shipping, size: 60, color: colors.accent),
+          const SizedBox(height: 16),
+          Text('Registro de Conductor',
               textAlign: TextAlign.center,
-              style: TextStyle(fontSize: 24, fontWeight: FontWeight.bold, color: Colors.white)),
-          const SizedBox(height: 32),
+              style: TextStyle(fontSize: 24, fontWeight: FontWeight.bold, color: colors.textPrimary)),
+          const SizedBox(height: 28),
 
           _buildTextField(
             controller: _nombreCtrl,
@@ -554,23 +576,26 @@ class _RegisterProfileScreenState
                   textCapitalization: TextCapitalization.characters,
                   style: TextStyle(
                     fontWeight: FontWeight.bold,
-                    color: _codigoValidado ? const Color(0xFFFFFFFF) : Colors.white,
-                    letterSpacing: 2,
+                    color: _codigoValidado ? colors.success : colors.textPrimary,
+                    letterSpacing: 1.5,
                   ),
                   decoration: InputDecoration(
                     labelText: 'Código de Invitación',
                     hintText: 'BIT-XXXX-XXXX-XXXX',
                     filled: true,
-                    fillColor: const Color(0xFF1E1E1E),
+                    fillColor: colors.cardBg,
                     border: OutlineInputBorder(
                         borderRadius: BorderRadius.circular(12),
-                        borderSide: BorderSide.none),
+                        borderSide: BorderSide(color: colors.border)),
+                    enabledBorder: OutlineInputBorder(
+                        borderRadius: BorderRadius.circular(12),
+                        borderSide: BorderSide(color: colors.border)),
                     prefixIcon: Icon(
                       _codigoValidado ? Icons.check_circle : Icons.qr_code,
-                      color: _codigoValidado ? const Color(0xFFFFFFFF) : Colors.grey,
+                      color: _codigoValidado ? colors.success : colors.textSecondary,
                     ),
                     suffixIcon: _codigoValidado
-                        ? const Icon(Icons.verified, color: Color(0xFFFFFFFF))
+                        ? Icon(Icons.verified, color: colors.success)
                         : null,
                   ),
                   enabled: !_codigoValidado,
@@ -583,19 +608,19 @@ class _RegisterProfileScreenState
                   height: 56,
                   child: ElevatedButton(
                     style: ElevatedButton.styleFrom(
-                      backgroundColor: const Color(0xFF1E1E1E),
-                      foregroundColor: const Color(0xFFFFFFFF),
+                      backgroundColor: colors.cardBg,
+                      foregroundColor: colors.accentDeep,
                       shape: RoundedRectangleBorder(
                           borderRadius: BorderRadius.circular(12)),
-                      side: const BorderSide(color: Color(0xFFFFFFFF)),
+                      side: BorderSide(color: colors.accent),
                     ),
                     onPressed: _isSubmitting ? null : _validarCodigo,
                     child: _isSubmitting
-                        ? const SizedBox(
+                        ? SizedBox(
                             width: 20,
                             height: 20,
                             child: CircularProgressIndicator(
-                                strokeWidth: 2, color: Color(0xFFFFFFFF)),
+                                strokeWidth: 2, color: colors.accent),
                           )
                         : const Text('VALIDAR'),
                   ),
@@ -609,21 +634,21 @@ class _RegisterProfileScreenState
             Container(
               padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
               decoration: BoxDecoration(
-                color: const Color(0xFFFFFFFF).withValues(alpha: 0.1),
+                color: colors.successSoft,
                 borderRadius: BorderRadius.circular(8),
-                border: Border.all(color: const Color(0xFFFFFFFF).withValues(alpha: 0.3)),
+                border: Border.all(color: colors.success.withValues(alpha: 0.45)),
               ),
               child: Row(
                 children: [
-                  const Icon(Icons.verified_user_outlined, size: 16, color: Color(0xFFFFFFFF)),
+                  Icon(Icons.verified_user_outlined, size: 16, color: colors.success),
                   const SizedBox(width: 8),
                   Expanded(
                     child: Text(
                       _empresaDisplayName != null
                           ? 'Invitación confirmada · $_empresaDisplayName'
                           : 'Código de invitación verificado · Listo para vincularte a tu empresa',
-                      style: const TextStyle(
-                          color: Color(0xFFFFFFFF), fontSize: 13),
+                      style: TextStyle(
+                          color: colors.success, fontSize: 13, fontWeight: FontWeight.w600),
                     ),
                   ),
                 ],
@@ -636,20 +661,19 @@ class _RegisterProfileScreenState
             _buildErrorBox(_errorMessage!),
           ],
 
-          const SizedBox(height: 32),
+          const SizedBox(height: 28),
 
           if (_codigoValidado)
             _buildPrimaryButton(
               label: 'UNIRME A LA EMPRESA',
               icon: Icons.how_to_reg,
-              color: const Color(0xFFFFFFFF),
               onPressed: _crearPerfilChofer,
             )
           else
-            const Text(
+            Text(
               'Valida tu código primero para continuar.',
               textAlign: TextAlign.center,
-              style: TextStyle(color: Colors.grey, fontSize: 13),
+              style: TextStyle(color: colors.textSecondary, fontSize: 13),
             ),
         ],
       ),
@@ -665,18 +689,23 @@ class _RegisterProfileScreenState
     String? hint,
     TextCapitalization textCap = TextCapitalization.none,
   }) {
+    final colors = context.heirlogColors;
     return TextFormField(
       controller: controller,
       textCapitalization: textCap,
+      style: TextStyle(color: colors.textPrimary),
       decoration: InputDecoration(
         labelText: label,
         hintText: hint,
         filled: true,
-        fillColor: const Color(0xFF1E1E1E),
+        fillColor: colors.cardBg,
         border: OutlineInputBorder(
             borderRadius: BorderRadius.circular(12),
-            borderSide: BorderSide.none),
-        prefixIcon: Icon(icon, color: Colors.grey),
+            borderSide: BorderSide(color: colors.border)),
+        enabledBorder: OutlineInputBorder(
+            borderRadius: BorderRadius.circular(12),
+            borderSide: BorderSide(color: colors.border)),
+        prefixIcon: Icon(icon, color: colors.textSecondary),
       ),
       validator: (v) => v == null || v.trim().isEmpty ? 'Este campo es obligatorio' : null,
     );
@@ -685,15 +714,15 @@ class _RegisterProfileScreenState
   Widget _buildPrimaryButton({
     required String label,
     required IconData icon,
-    required Color color,
     required VoidCallback onPressed,
   }) {
+    final colors = context.heirlogColors;
     return SizedBox(
       height: 56,
       child: ElevatedButton.icon(
         style: ElevatedButton.styleFrom(
-          backgroundColor: color,
-          foregroundColor: (color == const Color(0xFFFFFFFF) || color == const Color(0xFFE0E0E0)) ? Colors.black : Colors.white,
+          backgroundColor: colors.accent,
+          foregroundColor: colors.onAccent,
           shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
         ),
         onPressed: _isSubmitting ? null : onPressed,
@@ -703,7 +732,7 @@ class _RegisterProfileScreenState
                 height: 20,
                 child: CircularProgressIndicator(
                   strokeWidth: 2,
-                  color: (color == const Color(0xFFFFFFFF) || color == const Color(0xFFE0E0E0)) ? Colors.black : Colors.white,
+                  color: colors.onAccent,
                 ),
               )
             : Icon(icon),
@@ -714,20 +743,21 @@ class _RegisterProfileScreenState
   }
 
   Widget _buildErrorBox(String message) {
+    final colors = context.heirlogColors;
     return Container(
       padding: const EdgeInsets.all(12),
       decoration: BoxDecoration(
-        color: Colors.red.withValues(alpha: 0.1),
+        color: colors.dangerSoft,
         borderRadius: BorderRadius.circular(8),
-        border: Border.all(color: Colors.red.withValues(alpha: 0.4)),
+        border: Border.all(color: colors.danger.withValues(alpha: 0.45)),
       ),
       child: Row(
         children: [
-          const Icon(Icons.error_outline, color: Colors.red, size: 18),
+          Icon(Icons.error_outline, color: colors.danger, size: 18),
           const SizedBox(width: 8),
           Expanded(
               child: Text(message,
-                  style: const TextStyle(color: Colors.red, fontSize: 13))),
+                  style: TextStyle(color: colors.danger, fontSize: 13))),
         ],
       ),
     );

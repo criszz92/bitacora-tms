@@ -145,14 +145,13 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
     await showDialog<void>(
       context: context,
       builder: (dialogCtx) {
-        final isDark = AppTheme.isDark(dialogCtx);
-        final palette = dialogCtx.palette;
+        final colors = dialogCtx.heirlogColors;
         return StatefulBuilder(
           builder: (ctx, setDialogState) => AlertDialog(
-            backgroundColor: isDark ? const Color(0xFF1E1E1E) : palette.bgSurface,
+            backgroundColor: colors.cardBg,
             title: Text(
               'Restablecer contraseña',
-              style: TextStyle(color: palette.textPrimary, fontWeight: FontWeight.bold),
+              style: TextStyle(color: colors.textPrimary, fontWeight: FontWeight.bold),
             ),
             content: Column(
               mainAxisSize: MainAxisSize.min,
@@ -160,22 +159,26 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
               children: [
                 Text(
                   'Ingresa el correo asociado a tu cuenta para enviarte un enlace de recuperación.',
-                  style: TextStyle(color: palette.textSecondary, fontSize: 13),
+                  style: TextStyle(color: colors.textSecondary, fontSize: 13),
                 ),
                 const SizedBox(height: 16),
                 TextField(
                   controller: resetEmailCtrl,
                   keyboardType: TextInputType.emailAddress,
-                  style: TextStyle(color: palette.textPrimary),
+                  style: TextStyle(color: colors.textPrimary),
                   decoration: InputDecoration(
                     hintText: 'correo@empresa.cl',
                     filled: true,
-                    fillColor: isDark ? const Color(0xFF121212) : palette.bgSurfaceElevated,
+                    fillColor: colors.inputFill,
                     border: OutlineInputBorder(
                       borderRadius: BorderRadius.circular(10),
-                      borderSide: isDark ? BorderSide.none : BorderSide(color: palette.borderSubtle),
+                      borderSide: BorderSide(color: colors.border),
                     ),
-                    prefixIcon: Icon(Icons.email_outlined, color: palette.textSecondary),
+                    enabledBorder: OutlineInputBorder(
+                      borderRadius: BorderRadius.circular(10),
+                      borderSide: BorderSide(color: colors.border),
+                    ),
+                    prefixIcon: Icon(Icons.email_outlined, color: colors.textSecondary),
                   ),
                 ),
               ],
@@ -183,12 +186,12 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
             actions: [
               TextButton(
                 onPressed: sending ? null : () => Navigator.pop(dialogCtx),
-                child: Text('Cancelar', style: TextStyle(color: palette.textSecondary)),
+                child: Text('Cancelar', style: TextStyle(color: colors.textSecondary)),
               ),
               ElevatedButton(
                 style: ElevatedButton.styleFrom(
-                  backgroundColor: isDark ? Colors.white : palette.accent,
-                  foregroundColor: isDark ? Colors.black : Colors.white,
+                  backgroundColor: colors.accent,
+                  foregroundColor: colors.onAccent,
                 ),
                 onPressed: sending
                     ? null
@@ -232,7 +235,7 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
                         height: 18,
                         child: CircularProgressIndicator(
                           strokeWidth: 2,
-                          color: isDark ? Colors.black : Colors.white,
+                          color: colors.onAccent,
                         ),
                       )
                     : const Text('ENVIAR ENLACE', style: TextStyle(fontWeight: FontWeight.bold)),
@@ -247,15 +250,14 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
 
   @override
   Widget build(BuildContext context) {
-    final isDark = AppTheme.isDark(context);
-    final palette = context.palette;
-    final fieldFillColor = isDark ? const Color(0xFF1E1E1E) : palette.bgSurface;
+    final colors = context.heirlogColors;
     final fieldBorder = OutlineInputBorder(
       borderRadius: BorderRadius.circular(12),
-      borderSide: isDark ? BorderSide.none : BorderSide(color: palette.borderSubtle),
+      borderSide: BorderSide(color: colors.border),
     );
 
     return Scaffold(
+      backgroundColor: colors.scaffoldBg,
       body: SafeArea(
         child: Center(
           child: SingleChildScrollView(
@@ -266,7 +268,7 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
                 mainAxisAlignment: MainAxisAlignment.center,
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
-                  Icon(Icons.local_shipping, size: 80, color: palette.textPrimary),
+                  Icon(Icons.local_shipping, size: 80, color: colors.accent),
                   const SizedBox(height: 24),
                   Text(
                     AppBranding.appName,
@@ -275,43 +277,43 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
                       fontSize: 32,
                       fontWeight: FontWeight.w900,
                       letterSpacing: 2,
-                      color: palette.textPrimary,
+                      color: colors.textPrimary,
                     ),
                   ),
                   const SizedBox(height: 8),
                   Text(
                     'Acceso a Conductores y Administración',
                     textAlign: TextAlign.center,
-                    style: TextStyle(color: palette.textSecondary),
+                    style: TextStyle(color: colors.textSecondary),
                   ),
                   const SizedBox(height: 48),
                   TextField(
                     controller: _emailCtrl,
                     keyboardType: TextInputType.emailAddress,
-                    style: TextStyle(color: palette.textPrimary),
+                    style: TextStyle(color: colors.textPrimary),
                     decoration: InputDecoration(
                       hintText: 'Correo Electrónico',
                       filled: true,
-                      fillColor: fieldFillColor,
+                      fillColor: colors.cardBg,
                       border: fieldBorder,
                       enabledBorder: fieldBorder,
-                      prefixIcon: Icon(Icons.email, color: palette.textSecondary),
+                      prefixIcon: Icon(Icons.email, color: colors.textSecondary),
                     ),
                   ),
                   const SizedBox(height: 16),
                   TextField(
                     controller: _passCtrl,
                     obscureText: true,
-                    style: TextStyle(color: palette.textPrimary),
+                    style: TextStyle(color: colors.textPrimary),
                     decoration: InputDecoration(
                       hintText: _isLogin
                           ? 'Contraseña'
                           : 'Contraseña (mín. $kMinRegistrationPasswordLength caracteres)',
                       filled: true,
-                      fillColor: fieldFillColor,
+                      fillColor: colors.cardBg,
                       border: fieldBorder,
                       enabledBorder: fieldBorder,
-                      prefixIcon: Icon(Icons.lock, color: palette.textSecondary),
+                      prefixIcon: Icon(Icons.lock, color: colors.textSecondary),
                     ),
                   ),
                   if (_isLogin) ...[
@@ -322,7 +324,7 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
                         onPressed: _isLoading ? null : _showPasswordResetDialog,
                         child: Text(
                           '¿Olvidaste tu contraseña?',
-                          style: TextStyle(color: palette.textSecondary, fontSize: 13),
+                          style: TextStyle(color: colors.textSecondary, fontSize: 13),
                         ),
                       ),
                     ),
@@ -334,12 +336,12 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
                     child: ElevatedButton(
                       onPressed: _isLoading ? null : _submit,
                       style: ElevatedButton.styleFrom(
-                        backgroundColor: isDark ? const Color(0xFFFFFFFF) : palette.accent,
-                        foregroundColor: isDark ? Colors.black : Colors.white,
+                        backgroundColor: colors.accent,
+                        foregroundColor: colors.onAccent,
                       ),
                       child: _isLoading
                           ? CircularProgressIndicator(
-                              color: isDark ? Colors.black : Colors.white,
+                              color: colors.onAccent,
                             )
                           : Text(
                               _isLogin ? 'INICIAR SESIÓN' : 'CREAR CUENTA',
@@ -352,7 +354,7 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
                     onPressed: _isLoading ? null : () => setState(() => _isLogin = !_isLogin),
                     child: Text(
                       _isLogin ? '¿No tienes cuenta? Regístrate aquí' : '¿Ya tienes cuenta? Inicia sesión',
-                      style: TextStyle(color: palette.textSecondary),
+                      style: TextStyle(color: colors.textSecondary),
                     ),
                   ),
                 ],

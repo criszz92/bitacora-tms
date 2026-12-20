@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:intl/intl.dart';
+import '../../../../core/theme/app_theme.dart';
 import '../../../../core/utils/number_utils.dart';
 import '../../../admin/domain/services/modogps_service.dart';
 import '../../../trips/domain/models/shift_model.dart';
@@ -119,10 +120,11 @@ class EndShiftDialogState extends ConsumerState<EndShiftDialog> {
     final durM = safeDurationMin % 60;
 
     final numberFormat = NumberFormat('#,###');
+    final colors = context.heirlogColors;
 
     return AlertDialog(
-      backgroundColor: const Color(0xFF16181F),
-      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20), side: const BorderSide(color: Colors.white12)),
+      backgroundColor: colors.cardBg,
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20), side: BorderSide(color: colors.border)),
       title: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
@@ -131,18 +133,18 @@ class EndShiftDialogState extends ConsumerState<EndShiftDialog> {
               Container(
                 padding: const EdgeInsets.all(8),
                 decoration: BoxDecoration(
-                  color: Colors.redAccent.withValues(alpha: 0.15),
+                  color: colors.dangerSoft,
                   shape: BoxShape.circle,
                 ),
-                child: const Icon(Icons.flag_circle, color: Colors.redAccent, size: 24),
+                child: Icon(Icons.flag_circle, color: colors.danger, size: 24),
               ),
               const SizedBox(width: 12),
-              const Expanded(
+              Expanded(
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    Text('Cierre de Jornada', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 18, color: Colors.white)),
-                    Text('Conciliación de Kilometraje y Odómetro', style: TextStyle(color: Colors.white54, fontSize: 11)),
+                    Text('Cierre de Jornada', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 18, color: colors.textPrimary)),
+                    Text('Conciliación de Kilometraje y Odómetro', style: TextStyle(color: colors.textSecondary, fontSize: 11)),
                   ],
                 ),
               ),
@@ -152,14 +154,17 @@ class EndShiftDialogState extends ConsumerState<EndShiftDialog> {
           Container(
             padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
             decoration: BoxDecoration(
-              color: Colors.white.withValues(alpha: 0.05),
+              color: colors.surfaceElevated,
               borderRadius: BorderRadius.circular(8),
+              border: Border.all(color: colors.border),
             ),
-            child: Row(
-              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+            child: Wrap(
+              alignment: WrapAlignment.spaceBetween,
+              spacing: 8,
+              runSpacing: 4,
               children: [
-                Text('Camión: ${widget.shift.patenteCamion}', style: const TextStyle(fontWeight: FontWeight.bold, color: Colors.white, fontSize: 12)),
-                Text('Inicio: ${DateFormat('HH:mm').format(widget.shift.startTime)} · ${durH}h ${durM}m', style: const TextStyle(color: Colors.white60, fontSize: 11)),
+                Text('Camión: ${widget.shift.patenteCamion}', style: TextStyle(fontWeight: FontWeight.bold, color: colors.textPrimary, fontSize: 12)),
+                Text('Inicio: ${DateFormat('HH:mm').format(widget.shift.startTime)} · ${durH}h ${durM}m', style: TextStyle(color: colors.textSecondary, fontSize: 11)),
               ],
             ),
           ),
@@ -177,22 +182,22 @@ class EndShiftDialogState extends ConsumerState<EndShiftDialog> {
                 Container(
                   padding: const EdgeInsets.all(12),
                   decoration: BoxDecoration(
-                    color: Colors.redAccent.withValues(alpha: 0.16),
+                    color: colors.dangerSoft,
                     borderRadius: BorderRadius.circular(12),
-                    border: Border.all(color: Colors.redAccent.withValues(alpha: 0.6)),
+                    border: Border.all(color: colors.danger.withValues(alpha: 0.55)),
                   ),
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
                       Row(
                         children: [
-                          const Icon(Icons.block, color: Colors.redAccent, size: 18),
+                          Icon(Icons.block, color: colors.danger, size: 18),
                           const SizedBox(width: 8),
                           Expanded(
                             child: Text(
                               'Cierre bloqueado: ${openTrips.length} viaje(s) En Ruta abierto(s)',
-                              style: const TextStyle(
-                                color: Colors.redAccent,
+                              style: TextStyle(
+                                color: colors.danger,
                                 fontWeight: FontWeight.bold,
                                 fontSize: 12.5,
                               ),
@@ -201,15 +206,15 @@ class EndShiftDialogState extends ConsumerState<EndShiftDialog> {
                         ],
                       ),
                       const SizedBox(height: 6),
-                      const Text(
+                      Text(
                         'Debes finalizar todos los viajes activos antes de cerrar tu jornada laboral:',
-                        style: TextStyle(color: Colors.white70, fontSize: 11),
+                        style: TextStyle(color: colors.textSecondary, fontSize: 11),
                       ),
                       const SizedBox(height: 4),
                       ...openTrips.take(3).map(
                             (t) => Text(
                               '• ${t.origin} ➔ ${t.destination}',
-                              style: const TextStyle(color: Colors.white, fontSize: 11, fontWeight: FontWeight.w600),
+                              style: TextStyle(color: colors.textPrimary, fontSize: 11, fontWeight: FontWeight.w600),
                               overflow: TextOverflow.ellipsis,
                             ),
                           ),
@@ -223,22 +228,22 @@ class EndShiftDialogState extends ConsumerState<EndShiftDialog> {
               Container(
                 padding: const EdgeInsets.all(12),
                 decoration: BoxDecoration(
-                  color: const Color(0xFF1E222B),
+                  color: colors.surfaceElevated,
                   borderRadius: BorderRadius.circular(12),
-                  border: Border.all(color: Colors.white10),
+                  border: Border.all(color: colors.border),
                 ),
                 child: Row(
                   children: [
-                    const Icon(Icons.speed, color: Colors.lightBlueAccent, size: 20),
+                    Icon(Icons.speed, color: colors.info, size: 20),
                     const SizedBox(width: 10),
                     Expanded(
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
-                          const Text('Odómetro Inicial (Verificado al inicio)', style: TextStyle(color: Colors.white54, fontSize: 11)),
+                          Text('Odómetro Inicial (Verificado al inicio)', style: TextStyle(color: colors.textSecondary, fontSize: 11)),
                           Text(
                             '${numberFormat.format(widget.shift.startOdometer)} KM',
-                            style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 16, color: Colors.white),
+                            style: TextStyle(fontWeight: FontWeight.bold, fontSize: 16, color: colors.textPrimary),
                           ),
                         ],
                       ),
@@ -253,7 +258,7 @@ class EndShiftDialogState extends ConsumerState<EndShiftDialog> {
                 controller: _ctrl,
                 keyboardType: TextInputType.number,
                 autofocus: true,
-                style: const TextStyle(fontSize: 18, fontWeight: FontWeight.bold, color: Colors.white),
+                style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold, color: colors.textPrimary),
                 decoration: InputDecoration(
                   labelText: 'Odómetro Final (Verificar con Tablero)',
                   hintText: 'Ingresa el kilometraje actual',
@@ -262,15 +267,15 @@ class EndShiftDialogState extends ConsumerState<EndShiftDialog> {
                       : (_gpsTotalKm != null
                           ? 'Ref. GPS: ~${numberFormat.format(widget.shift.startOdometer + _gpsTotalKm!.round())} KM (ingresa la lectura real del tablero)'
                           : null),
-                  helperStyle: const TextStyle(color: Colors.amberAccent, fontSize: 11),
+                  helperStyle: TextStyle(color: colors.accentDeep, fontSize: 11),
                   filled: true,
-                  fillColor: const Color(0xFF222632),
-                  prefixIcon: const Icon(Icons.pin_outlined, color: Colors.white70),
+                  fillColor: colors.inputFill,
+                  prefixIcon: Icon(Icons.pin_outlined, color: colors.textSecondary),
                   suffixText: 'KM',
-                  suffixStyle: const TextStyle(color: Colors.white70, fontWeight: FontWeight.bold),
-                  border: OutlineInputBorder(borderRadius: BorderRadius.circular(12), borderSide: const BorderSide(color: Colors.white24)),
-                  enabledBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(12), borderSide: const BorderSide(color: Colors.white24)),
-                  focusedBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(12), borderSide: const BorderSide(color: Colors.blueAccent, width: 2)),
+                  suffixStyle: TextStyle(color: colors.textSecondary, fontWeight: FontWeight.bold),
+                  border: OutlineInputBorder(borderRadius: BorderRadius.circular(12), borderSide: BorderSide(color: colors.border)),
+                  enabledBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(12), borderSide: BorderSide(color: colors.border)),
+                  focusedBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(12), borderSide: BorderSide(color: colors.accent, width: 2)),
                 ),
               ),
               const SizedBox(height: 16),
@@ -280,17 +285,17 @@ class EndShiftDialogState extends ConsumerState<EndShiftDialog> {
                 Container(
                   padding: const EdgeInsets.all(12),
                   decoration: BoxDecoration(
-                    color: const Color(0xFF1E222B),
+                    color: colors.surfaceElevated,
                     borderRadius: BorderRadius.circular(12),
-                    border: Border.all(color: Colors.white12),
+                    border: Border.all(color: colors.border),
                   ),
                   child: Column(
                     children: [
                       _buildMetricRow('Rodaje Total Tablero (Δ):', '${numberFormat.format(deltaOdo)} KM', isBold: true),
-                      const Divider(color: Colors.white10, height: 16),
-                      _buildMetricRow('Viajes Registrados (GPS):', '${tripsKm.toStringAsFixed(1)} KM (${widget.completedTrips.length} viajes)', color: Colors.greenAccent),
-                      const Divider(color: Colors.white10, height: 16),
-                      _buildMetricRow('Distancia Total Satelital:', _isLoadingGps ? 'Calculando...' : '${_gpsTotalKm?.toStringAsFixed(1) ?? '--'} KM', color: Colors.cyanAccent),
+                      Divider(color: colors.border, height: 16),
+                      _buildMetricRow('Viajes Registrados (GPS):', '${tripsKm.toStringAsFixed(1)} KM (${widget.completedTrips.length} viajes)', color: colors.success),
+                      Divider(color: colors.border, height: 16),
+                      _buildMetricRow('Distancia Total Satelital:', _isLoadingGps ? 'Calculando...' : '${_gpsTotalKm?.toStringAsFixed(1) ?? '--'} KM', color: colors.info),
                     ],
                   ),
                 ),
@@ -301,18 +306,18 @@ class EndShiftDialogState extends ConsumerState<EndShiftDialog> {
                   Container(
                     padding: const EdgeInsets.all(10),
                     decoration: BoxDecoration(
-                      color: Colors.amber.withValues(alpha: 0.12),
+                      color: colors.warningSoft,
                       borderRadius: BorderRadius.circular(10),
-                      border: Border.all(color: Colors.amberAccent.withValues(alpha: 0.5)),
+                      border: Border.all(color: colors.warning.withValues(alpha: 0.5)),
                     ),
                     child: Row(
                       children: [
-                        const Icon(Icons.info_outline, color: Colors.amberAccent, size: 16),
+                        Icon(Icons.info_outline, color: colors.warning, size: 16),
                         const SizedBox(width: 8),
                         Expanded(
                           child: Text(
                             'Los KM de viajes (${tripsKm.toStringAsFixed(1)} KM) superan el delta de tablero ($deltaOdo KM). Verifica el odómetro final.',
-                            style: const TextStyle(color: Colors.amberAccent, fontSize: 11),
+                            style: TextStyle(color: colors.warning, fontSize: 11, fontWeight: FontWeight.w600),
                           ),
                         ),
                       ],
@@ -324,10 +329,10 @@ class EndShiftDialogState extends ConsumerState<EndShiftDialog> {
                   Container(
                     padding: const EdgeInsets.all(12),
                     decoration: BoxDecoration(
-                      color: (unregisteredKm > 50.0 ? Colors.redAccent : Colors.amber).withValues(alpha: 0.12),
+                      color: unregisteredKm > 50.0 ? colors.dangerSoft : colors.warningSoft,
                       borderRadius: BorderRadius.circular(12),
                       border: Border.all(
-                        color: (unregisteredKm > 50.0 ? Colors.redAccent : Colors.amber).withValues(alpha: 0.55),
+                        color: (unregisteredKm > 50.0 ? colors.danger : colors.warning).withValues(alpha: 0.55),
                         width: 1,
                       ),
                     ),
@@ -338,7 +343,7 @@ class EndShiftDialogState extends ConsumerState<EndShiftDialog> {
                           children: [
                             Icon(
                               Icons.alt_route,
-                              color: unregisteredKm > 50.0 ? Colors.redAccent : Colors.amberAccent,
+                              color: unregisteredKm > 50.0 ? colors.danger : colors.warning,
                               size: 18,
                             ),
                             const SizedBox(width: 8),
@@ -347,7 +352,7 @@ class EndShiftDialogState extends ConsumerState<EndShiftDialog> {
                                 '+${unregisteredKm.toStringAsFixed(1)} KM no registrados en viajes',
                                 style: TextStyle(
                                   fontWeight: FontWeight.bold,
-                                  color: unregisteredKm > 50.0 ? Colors.redAccent : Colors.amberAccent,
+                                  color: unregisteredKm > 50.0 ? colors.danger : colors.warning,
                                   fontSize: 13,
                                 ),
                               ),
@@ -359,24 +364,25 @@ class EndShiftDialogState extends ConsumerState<EndShiftDialog> {
                           unregisteredKm > 50.0
                               ? 'Supera 50 KM sin registrar. Selecciona manualmente el motivo correspondiente (obligatorio):'
                               : 'Diferencia entre el rodaje de tablero y los viajes formalizados. Selecciona motivo (opcional):',
-                          style: const TextStyle(color: Colors.white70, fontSize: 11),
+                          style: TextStyle(color: colors.textSecondary, fontSize: 11),
                         ),
                         const SizedBox(height: 8),
                         DropdownButtonFormField<String?>(
+                          isExpanded: true,
                           initialValue: _unregisteredReason,
-                          dropdownColor: const Color(0xFF1E222B),
-                          hint: const Text(
+                          dropdownColor: colors.cardBg,
+                          hint: Text(
                             'Seleccionar motivo manualmente...',
-                            style: TextStyle(color: Colors.white54, fontSize: 12),
+                            style: TextStyle(color: colors.textMuted, fontSize: 12),
                           ),
                           decoration: InputDecoration(
                             isDense: true,
                             contentPadding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
                             filled: true,
-                            fillColor: const Color(0xFF14171F),
-                            border: OutlineInputBorder(borderRadius: BorderRadius.circular(8), borderSide: BorderSide.none),
+                            fillColor: colors.cardBg,
+                            border: OutlineInputBorder(borderRadius: BorderRadius.circular(8), borderSide: BorderSide(color: colors.border)),
                           ),
-                          style: const TextStyle(color: Colors.white, fontSize: 12),
+                          style: TextStyle(color: colors.textPrimary, fontSize: 12),
                           items: _reasonOptions
                               .map((opt) => DropdownMenuItem<String?>(
                                     value: opt,
@@ -384,6 +390,7 @@ class EndShiftDialogState extends ConsumerState<EndShiftDialog> {
                                       opt == EndShiftDialog.noReasonSentinel
                                           ? 'Sin justificación / No especificado'
                                           : opt,
+                                      overflow: TextOverflow.ellipsis,
                                     ),
                                   ))
                               .toList(),
@@ -401,17 +408,14 @@ class EndShiftDialogState extends ConsumerState<EndShiftDialog> {
                     padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
                     decoration: BoxDecoration(
                       color: variationPercent <= 3.0
-                          ? Colors.green.withValues(alpha: 0.15)
-                          : (variationPercent <= 10.0
-                              ? Colors.amber.withValues(alpha: 0.15)
-                              : Colors.red.withValues(alpha: 0.18)),
+                          ? colors.successSoft
+                          : (variationPercent <= 10.0 ? colors.warningSoft : colors.dangerSoft),
                       borderRadius: BorderRadius.circular(10),
                       border: Border.all(
-                        color: variationPercent <= 3.0
-                            ? Colors.greenAccent.withValues(alpha: 0.5)
-                            : (variationPercent <= 10.0
-                                ? Colors.amberAccent.withValues(alpha: 0.5)
-                                : Colors.redAccent.withValues(alpha: 0.6)),
+                        color: (variationPercent <= 3.0
+                                ? colors.success
+                                : (variationPercent <= 10.0 ? colors.warning : colors.danger))
+                            .withValues(alpha: 0.55),
                       ),
                     ),
                     child: Row(
@@ -421,8 +425,8 @@ class EndShiftDialogState extends ConsumerState<EndShiftDialog> {
                               ? Icons.verified
                               : (variationPercent <= 10.0 ? Icons.info_outline : Icons.warning_amber),
                           color: variationPercent <= 3.0
-                              ? Colors.greenAccent
-                              : (variationPercent <= 10.0 ? Colors.amberAccent : Colors.redAccent),
+                              ? colors.success
+                              : (variationPercent <= 10.0 ? colors.warning : colors.danger),
                           size: 18,
                         ),
                         const SizedBox(width: 8),
@@ -435,8 +439,8 @@ class EndShiftDialogState extends ConsumerState<EndShiftDialog> {
                                     : 'Variación alta (${variationPercent.toStringAsFixed(1)}%) • Supera 10% (impacta Road Master Score)'),
                             style: TextStyle(
                               color: variationPercent <= 3.0
-                                  ? Colors.greenAccent
-                                  : (variationPercent <= 10.0 ? Colors.amberAccent : Colors.redAccent),
+                                  ? colors.success
+                                  : (variationPercent <= 10.0 ? colors.warning : colors.danger),
                               fontSize: 11,
                               fontWeight: FontWeight.bold,
                             ),
@@ -450,18 +454,18 @@ class EndShiftDialogState extends ConsumerState<EndShiftDialog> {
                 Container(
                   padding: const EdgeInsets.all(10),
                   decoration: BoxDecoration(
-                    color: Colors.redAccent.withValues(alpha: 0.15),
+                    color: colors.dangerSoft,
                     borderRadius: BorderRadius.circular(10),
-                    border: Border.all(color: Colors.redAccent.withValues(alpha: 0.4)),
+                    border: Border.all(color: colors.danger.withValues(alpha: 0.45)),
                   ),
                   child: Row(
                     children: [
-                      const Icon(Icons.error_outline, color: Colors.redAccent, size: 16),
+                      Icon(Icons.error_outline, color: colors.danger, size: 16),
                       const SizedBox(width: 8),
                       Expanded(
                         child: Text(
                           'El odómetro final debe ser mayor o igual al inicial (${numberFormat.format(widget.shift.startOdometer)} KM)',
-                          style: const TextStyle(color: Colors.redAccent, fontSize: 11),
+                          style: TextStyle(color: colors.danger, fontSize: 11),
                         ),
                       ),
                     ],
@@ -476,11 +480,11 @@ class EndShiftDialogState extends ConsumerState<EndShiftDialog> {
       actions: [
         TextButton(
           onPressed: _isSubmitting ? null : () => Navigator.pop(context),
-          child: const Text('Cancelar', style: TextStyle(color: Colors.white60)),
+          child: Text('Cancelar', style: TextStyle(color: colors.textSecondary)),
         ),
         ElevatedButton(
           style: ElevatedButton.styleFrom(
-            backgroundColor: Colors.redAccent,
+            backgroundColor: colors.danger,
             foregroundColor: Colors.white,
             padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
             shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
@@ -533,14 +537,18 @@ class EndShiftDialogState extends ConsumerState<EndShiftDialog> {
   }
 
   Widget _buildMetricRow(String label, String value, {bool isBold = false, Color? color}) {
+    final colors = context.heirlogColors;
     return Row(
       mainAxisAlignment: MainAxisAlignment.spaceBetween,
       children: [
-        Text(label, style: const TextStyle(color: Colors.white70, fontSize: 12)),
+        Expanded(
+          child: Text(label, style: TextStyle(color: colors.textSecondary, fontSize: 12)),
+        ),
+        const SizedBox(width: 8),
         Text(
           value,
           style: TextStyle(
-            color: color ?? Colors.white,
+            color: color ?? colors.textPrimary,
             fontWeight: isBold ? FontWeight.bold : FontWeight.w600,
             fontSize: isBold ? 14 : 12,
           ),

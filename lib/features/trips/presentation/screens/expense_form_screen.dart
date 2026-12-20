@@ -237,7 +237,7 @@ class _ExpenseFormScreenState extends ConsumerState<ExpenseFormScreen> {
       );
 
       String snackMsg = 'Gasto registrado exitosamente';
-      Color snackColor = AppColors.primary;
+      Color snackColor = context.heirlogColors.accent;
 
       if (_isCombustible) {
         final targetVeh = isAuxFuel ? auxUnit : matchedVehicle;
@@ -358,41 +358,42 @@ class _ExpenseFormScreenState extends ConsumerState<ExpenseFormScreen> {
     }
 
     // Doble candado Fail-Closed: bloquear gastos operativos si la jornada está cerrada
+    final colors = context.heirlogColors;
     if (!ExpenseFuelGuardLogic.canRegisterOperationalExpense(activeShift: shift)) {
       return Scaffold(
-        backgroundColor: AppColors.background,
+        backgroundColor: colors.scaffoldBg,
         appBar: AppBar(
-          title: const Text('Registrar Gasto',
-              style: TextStyle(fontWeight: FontWeight.w700, letterSpacing: 0.3, color: AppColors.textPrimary)),
-          backgroundColor: AppColors.background.withValues(alpha: 0.85),
+          title: Text('Registrar Gasto',
+              style: TextStyle(fontWeight: FontWeight.w700, letterSpacing: 0.3, color: colors.textPrimary)),
+          backgroundColor: colors.cardBg,
           surfaceTintColor: Colors.transparent,
           elevation: 0,
         ),
         body: SafeArea(
           child: Center(
             child: Padding(
-              padding: const EdgeInsets.all(28.0),
+              padding: const EdgeInsets.all(24.0),
               child: Container(
                 padding: const EdgeInsets.all(24),
                 decoration: BoxDecoration(
-                  color: const Color(0xFF161A22),
+                  color: colors.cardBg,
                   borderRadius: BorderRadius.circular(18),
-                  border: Border.all(color: AppColors.primary.withValues(alpha: 0.35)),
+                  border: Border.all(color: colors.accent.withValues(alpha: 0.4)),
                 ),
                 child: Column(
                   mainAxisSize: MainAxisSize.min,
                   children: [
-                    const Icon(Icons.lock_clock_outlined, color: AppColors.primary, size: 48),
+                    Icon(Icons.lock_clock_outlined, color: colors.accent, size: 48),
                     const SizedBox(height: 16),
-                    const Text(
+                    Text(
                       'Jornada Cerrada',
-                      style: TextStyle(color: Colors.white, fontSize: 20, fontWeight: FontWeight.w800),
+                      style: TextStyle(color: colors.textPrimary, fontSize: 20, fontWeight: FontWeight.w800),
                     ),
                     const SizedBox(height: 10),
-                    const Text(
+                    Text(
                       'Debes iniciar tu jornada laboral antes de registrar combustible, peajes o gastos operativos (incluso si vas a cargar petróleo).',
                       textAlign: TextAlign.center,
-                      style: TextStyle(color: Colors.white70, fontSize: 13.5, height: 1.45),
+                      style: TextStyle(color: colors.textSecondary, fontSize: 13.5, height: 1.45),
                     ),
                     const SizedBox(height: 22),
                     SizedBox(
@@ -400,8 +401,8 @@ class _ExpenseFormScreenState extends ConsumerState<ExpenseFormScreen> {
                       height: 50,
                       child: ElevatedButton.icon(
                         style: ElevatedButton.styleFrom(
-                          backgroundColor: AppColors.primary,
-                          foregroundColor: Colors.black,
+                          backgroundColor: colors.accent,
+                          foregroundColor: colors.onAccent,
                           shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
                         ),
                         onPressed: () => context.pop(),
@@ -447,42 +448,44 @@ class _ExpenseFormScreenState extends ConsumerState<ExpenseFormScreen> {
     }
 
     return Scaffold(
-      backgroundColor: AppColors.background,
+      backgroundColor: colors.scaffoldBg,
       appBar: AppBar(
-        title: const Text('Registrar Gasto', style: TextStyle(fontWeight: FontWeight.w700, letterSpacing: 0.3, color: AppColors.textPrimary)),
-        backgroundColor: AppColors.background.withValues(alpha: 0.85),
+        title: Text('Registrar Gasto', style: TextStyle(fontWeight: FontWeight.w700, letterSpacing: 0.3, color: colors.textPrimary)),
+        backgroundColor: colors.cardBg,
         surfaceTintColor: Colors.transparent,
         elevation: 0,
       ),
       body: SafeArea(
+        top: false,
         child: Form(
           key: _formKey,
           child: SingleChildScrollView(
-            padding: const EdgeInsets.all(24.0),
+            padding: EdgeInsets.fromLTRB(20, 20, 20, MediaQuery.viewPaddingOf(context).bottom + 24),
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                const Text(
+                Text(
                   'Tipo de Gasto',
-                  style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold, color: Colors.grey),
+                  style: TextStyle(fontSize: 15, fontWeight: FontWeight.bold, color: colors.textSecondary),
                 ),
-                const SizedBox(height: 12),
+                const SizedBox(height: 10),
                 Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 16),
+                  padding: const EdgeInsets.symmetric(horizontal: 14),
                   decoration: BoxDecoration(
-                    color: const Color(0xFF161A22),
+                    color: colors.cardBg,
                     borderRadius: BorderRadius.circular(12),
-                    border: Border.all(color: Colors.white12),
+                    border: Border.all(color: colors.border),
                   ),
                   child: DropdownButtonHideUnderline(
                     child: DropdownButton<String>(
                       value: _selectedType,
                       isExpanded: true,
-                      dropdownColor: const Color(0xFF161A22),
+                      dropdownColor: colors.cardBg,
+                      style: TextStyle(color: colors.textPrimary, fontSize: 16, fontWeight: FontWeight.w600),
                       items: _expenseTypes.map((String type) {
                         return DropdownMenuItem<String>(
                           value: type,
-                          child: Text(type, style: const TextStyle(fontSize: 18, fontWeight: FontWeight.w500)),
+                          child: Text(type, style: TextStyle(fontSize: 16, fontWeight: FontWeight.w600, color: colors.textPrimary)),
                         );
                       }).toList(),
                       onChanged: (String? newValue) {
@@ -510,9 +513,9 @@ class _ExpenseFormScreenState extends ConsumerState<ExpenseFormScreen> {
                 const SizedBox(height: 16),
 
                 // SELECTOR OBLIGATORIO DE TIPO DE DOCUMENTO TRIBUTARIO (CNT-003)
-                const Text(
+                Text(
                   'Documento Tributario *',
-                  style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold, color: Colors.grey),
+                  style: TextStyle(fontSize: 15, fontWeight: FontWeight.bold, color: colors.textSecondary),
                 ),
                 const SizedBox(height: 10),
                 DropdownButtonFormField<String>(
@@ -521,30 +524,30 @@ class _ExpenseFormScreenState extends ConsumerState<ExpenseFormScreen> {
                       ? ExpenseModel.docComprobantePeaje
                       : _selectedTipoDocumento,
                   isExpanded: true,
-                  dropdownColor: const Color(0xFF161A22),
-                  style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w600, color: Colors.white),
+                  dropdownColor: colors.cardBg,
+                  style: TextStyle(fontSize: 14, fontWeight: FontWeight.w600, color: colors.textPrimary),
                   decoration: InputDecoration(
                     filled: true,
-                    fillColor: const Color(0xFF161A22),
+                    fillColor: colors.cardBg,
                     prefixIcon: Icon(
                       _isExento ? Icons.receipt_long : Icons.verified,
-                      color: _isExento ? Colors.amber : Colors.greenAccent,
+                      color: _isExento ? colors.warning : colors.success,
                     ),
                     helperText: _selectedTipoDocumento == ExpenseModel.docFacturaAfecta
                         ? 'Solo la Factura Afecta recupera IVA crédito fiscal (19%) e IEPD.'
                         : 'Sin crédito fiscal IVA (100% costo puro — Art. 23 D.L. 825).',
                     helperMaxLines: 2,
-                    helperStyle: const TextStyle(color: Colors.grey, fontSize: 11),
+                    helperStyle: TextStyle(color: colors.textMuted, fontSize: 11),
                     border: OutlineInputBorder(
                       borderRadius: BorderRadius.circular(12),
                       borderSide: BorderSide(
-                        color: _isExento ? Colors.blueGrey : Colors.greenAccent.withValues(alpha: 0.5),
+                        color: _isExento ? colors.border : colors.success.withValues(alpha: 0.55),
                       ),
                     ),
                     enabledBorder: OutlineInputBorder(
                       borderRadius: BorderRadius.circular(12),
                       borderSide: BorderSide(
-                        color: _isExento ? Colors.blueGrey : Colors.greenAccent.withValues(alpha: 0.5),
+                        color: _isExento ? colors.border : colors.success.withValues(alpha: 0.55),
                       ),
                     ),
                   ),
@@ -574,15 +577,15 @@ class _ExpenseFormScreenState extends ConsumerState<ExpenseFormScreen> {
                     return null;
                   },
                 ),
-                const SizedBox(height: 24),
+                const SizedBox(height: 22),
 
                 // SI ES COMBUSTIBLE: SELECCIÓN DE ESTANQUE DESTINO & FULL TANK
                 if (_isCombustible) ...[
                   // Selector de Estanque (Solo si la rampla o rígido frigorífico activo tiene equipo auxiliar)
                   if (auxUnit != null) ...[
-                    const Text(
+                    Text(
                       'Estanque Destino',
-                      style: TextStyle(fontSize: 15, fontWeight: FontWeight.bold, color: Colors.grey),
+                      style: TextStyle(fontSize: 15, fontWeight: FontWeight.bold, color: colors.textSecondary),
                     ),
                     const SizedBox(height: 10),
                     Row(
@@ -600,13 +603,13 @@ class _ExpenseFormScreenState extends ConsumerState<ExpenseFormScreen> {
                               padding: const EdgeInsets.symmetric(vertical: 14, horizontal: 8),
                               decoration: BoxDecoration(
                                 color: _destinoCombustible == 'CAMION'
-                                    ? AppColors.primary.withValues(alpha: 0.14)
-                                    : const Color(0xFF161A22),
+                                    ? colors.accentSoft
+                                    : colors.cardBg,
                                 borderRadius: BorderRadius.circular(12),
                                 border: Border.all(
                                   color: _destinoCombustible == 'CAMION'
-                                      ? AppColors.primary
-                                      : Colors.white12,
+                                      ? colors.accent
+                                      : colors.border,
                                   width: _destinoCombustible == 'CAMION' ? 2 : 1,
                                 ),
                               ),
@@ -614,7 +617,7 @@ class _ExpenseFormScreenState extends ConsumerState<ExpenseFormScreen> {
                                 children: [
                                   Icon(
                                     Icons.local_shipping,
-                                    color: _destinoCombustible == 'CAMION' ? AppColors.primary : Colors.grey,
+                                    color: _destinoCombustible == 'CAMION' ? colors.accentDeep : colors.textMuted,
                                   ),
                                   const SizedBox(height: 6),
                                   Text(
@@ -623,7 +626,7 @@ class _ExpenseFormScreenState extends ConsumerState<ExpenseFormScreen> {
                                     style: TextStyle(
                                       fontSize: 12,
                                       fontWeight: FontWeight.bold,
-                                      color: _destinoCombustible == 'CAMION' ? Colors.white : Colors.grey,
+                                      color: _destinoCombustible == 'CAMION' ? colors.textPrimary : colors.textSecondary,
                                     ),
                                   ),
                                 ],
@@ -642,13 +645,13 @@ class _ExpenseFormScreenState extends ConsumerState<ExpenseFormScreen> {
                               padding: const EdgeInsets.symmetric(vertical: 14, horizontal: 8),
                               decoration: BoxDecoration(
                                 color: _destinoCombustible == 'AUXILIAR'
-                                    ? Colors.cyanAccent.withValues(alpha: 0.12)
-                                    : const Color(0xFF161A22),
+                                    ? colors.infoSoft
+                                    : colors.cardBg,
                                 borderRadius: BorderRadius.circular(12),
                                 border: Border.all(
                                   color: _destinoCombustible == 'AUXILIAR'
-                                      ? Colors.cyanAccent
-                                      : Colors.white12,
+                                      ? colors.info
+                                      : colors.border,
                                   width: _destinoCombustible == 'AUXILIAR' ? 2 : 1,
                                 ),
                               ),
@@ -657,8 +660,8 @@ class _ExpenseFormScreenState extends ConsumerState<ExpenseFormScreen> {
                                   Icon(
                                     Icons.ac_unit,
                                     color: _destinoCombustible == 'AUXILIAR'
-                                        ? Colors.cyanAccent
-                                        : Colors.grey,
+                                        ? colors.info
+                                        : colors.textMuted,
                                   ),
                                   const SizedBox(height: 6),
                                   Text(
@@ -667,8 +670,8 @@ class _ExpenseFormScreenState extends ConsumerState<ExpenseFormScreen> {
                                       fontSize: 12,
                                       fontWeight: FontWeight.bold,
                                       color: _destinoCombustible == 'AUXILIAR'
-                                          ? Colors.cyanAccent
-                                          : Colors.grey,
+                                          ? colors.info
+                                          : colors.textSecondary,
                                     ),
                                     textAlign: TextAlign.center,
                                   ),
@@ -683,30 +686,30 @@ class _ExpenseFormScreenState extends ConsumerState<ExpenseFormScreen> {
                   ],
 
                   // RÉGIMEN TRIBUTARIO DE COMBUSTIBLE (CNT-005)
-                  const Text(
+                  Text(
                     'Régimen Tributario Diésel',
-                    style: TextStyle(fontSize: 15, fontWeight: FontWeight.bold, color: Colors.grey),
+                    style: TextStyle(fontSize: 15, fontWeight: FontWeight.bold, color: colors.textSecondary),
                   ),
                   const SizedBox(height: 10),
                   DropdownButtonFormField<String>(
                     key: ValueKey('regimen_$_regimenCombustible'),
                     initialValue: _regimenCombustible,
                     isExpanded: true,
-                    dropdownColor: const Color(0xFF161A22),
-                    style: const TextStyle(fontSize: 13.5, fontWeight: FontWeight.w600, color: Colors.white),
+                    dropdownColor: colors.cardBg,
+                    style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.w600, color: colors.textPrimary),
                     decoration: InputDecoration(
                       filled: true,
-                      fillColor: const Color(0xFF161A22),
-                      prefixIcon: const Icon(Icons.local_gas_station_outlined, color: Colors.cyanAccent),
+                      fillColor: colors.cardBg,
+                      prefixIcon: Icon(Icons.local_gas_station_outlined, color: colors.info),
                       helperText: 'Separa tracto (Ley 19.764), Genset (100% Ley 18.502) y livianos (0%).',
-                      helperStyle: const TextStyle(color: Colors.grey, fontSize: 11),
+                      helperStyle: TextStyle(color: colors.textMuted, fontSize: 11),
                       border: OutlineInputBorder(
                         borderRadius: BorderRadius.circular(12),
-                        borderSide: const BorderSide(color: Colors.white12),
+                        borderSide: BorderSide(color: colors.border),
                       ),
                       enabledBorder: OutlineInputBorder(
                         borderRadius: BorderRadius.circular(12),
-                        borderSide: const BorderSide(color: Colors.white12),
+                        borderSide: BorderSide(color: colors.border),
                       ),
                     ),
                     items: ExpenseModel.regimenesCombustibleValidos
@@ -728,22 +731,22 @@ class _ExpenseFormScreenState extends ConsumerState<ExpenseFormScreen> {
 
                   // SWITCH FULL TANK (LLENADO A TOPE / CALIBRACIÓN)
                   Container(
-                    padding: const EdgeInsets.all(16),
+                    padding: const EdgeInsets.all(14),
                     decoration: BoxDecoration(
-                      color: _isFullTank ? Colors.green.withValues(alpha: 0.12) : const Color(0xFF161A22),
+                      color: _isFullTank ? colors.successSoft : colors.cardBg,
                       borderRadius: BorderRadius.circular(12),
                       border: Border.all(
-                        color: _isFullTank ? Colors.greenAccent : Colors.white12,
+                        color: _isFullTank ? colors.success : colors.border,
                       ),
                     ),
                     child: Row(
                       children: [
                         Icon(
                           Icons.local_gas_station,
-                          color: _isFullTank ? Colors.greenAccent : Colors.grey,
-                          size: 30,
+                          color: _isFullTank ? colors.success : colors.textMuted,
+                          size: 28,
                         ),
-                        const SizedBox(width: 14),
+                        const SizedBox(width: 12),
                         Expanded(
                           child: Column(
                             crossAxisAlignment: CrossAxisAlignment.start,
@@ -756,7 +759,7 @@ class _ExpenseFormScreenState extends ConsumerState<ExpenseFormScreen> {
                                     : (effectiveDestino == 'AUXILIAR'
                                         ? 'Estanque Auxiliar Lleno (Full Tank)'
                                         : 'Estanque Lleno (Full Tank)'),
-                                style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 15),
+                                style: TextStyle(fontWeight: FontWeight.bold, fontSize: 14.5, color: colors.textPrimary),
                               ),
                               const SizedBox(height: 2),
                               Text(
@@ -767,14 +770,14 @@ class _ExpenseFormScreenState extends ConsumerState<ExpenseFormScreen> {
                                     : (effectiveDestino == 'AUXILIAR'
                                         ? 'Calcula consumo real (L/h) y calibra el estanque auxiliar al 100%'
                                         : 'Calcula rendimiento real (km/L) y calibra el estanque al 100%'),
-                                style: const TextStyle(fontSize: 12, color: Colors.grey),
+                                style: TextStyle(fontSize: 12, color: colors.textSecondary),
                               ),
                             ],
                           ),
                         ),
                         Switch(
                           value: _isFullTank,
-                          activeThumbColor: Colors.greenAccent,
+                          activeThumbColor: colors.success,
                           onChanged: (val) {
                             setState(() => _isFullTank = val);
                           },
@@ -782,31 +785,35 @@ class _ExpenseFormScreenState extends ConsumerState<ExpenseFormScreen> {
                       ],
                     ),
                   ),
-                  const SizedBox(height: 24),
+                  const SizedBox(height: 22),
                 ],
 
-                const Text(
+                Text(
                   'Monto Pagado',
-                  style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold, color: Colors.grey),
+                  style: TextStyle(fontSize: 15, fontWeight: FontWeight.bold, color: colors.textSecondary),
                 ),
-                const SizedBox(height: 12),
+                const SizedBox(height: 10),
                 TextFormField(
                   controller: _amountController,
                   keyboardType: const TextInputType.numberWithOptions(decimal: true),
                   inputFormatters: [DecimalTextInputFormatter()],
-                  style: const TextStyle(fontSize: 32, fontWeight: FontWeight.bold, color: Color(0xFFFFFFFF)),
+                  style: TextStyle(fontSize: 30, fontWeight: FontWeight.bold, color: colors.textPrimary),
                   decoration: InputDecoration(
                     prefixText: '\$ ',
-                    prefixStyle: const TextStyle(fontSize: 32, fontWeight: FontWeight.bold, color: Colors.white54),
+                    prefixStyle: TextStyle(fontSize: 30, fontWeight: FontWeight.bold, color: colors.textMuted),
                     filled: true,
-                    fillColor: const Color(0xFF161A22),
+                    fillColor: colors.cardBg,
                     border: OutlineInputBorder(
                       borderRadius: BorderRadius.circular(12),
-                      borderSide: BorderSide.none,
+                      borderSide: BorderSide(color: colors.border),
+                    ),
+                    enabledBorder: OutlineInputBorder(
+                      borderRadius: BorderRadius.circular(12),
+                      borderSide: BorderSide(color: colors.border),
                     ),
                     focusedBorder: OutlineInputBorder(
                       borderRadius: BorderRadius.circular(12),
-                      borderSide: const BorderSide(color: Color(0xFFFFFFFF), width: 2),
+                      borderSide: BorderSide(color: colors.accent, width: 2),
                     ),
                   ),
                   validator: (value) {
@@ -820,33 +827,37 @@ class _ExpenseFormScreenState extends ConsumerState<ExpenseFormScreen> {
                     return null;
                   },
                 ),
-                const SizedBox(height: 24),
+                const SizedBox(height: 22),
 
                 if (_isCombustible) ...[
-                  const Text(
+                  Text(
                     'Litros Cargados',
-                    style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold, color: Colors.grey),
+                    style: TextStyle(fontSize: 15, fontWeight: FontWeight.bold, color: colors.textSecondary),
                   ),
-                  const SizedBox(height: 12),
+                  const SizedBox(height: 10),
                   TextFormField(
                     controller: _litrosController,
                     keyboardType: const TextInputType.numberWithOptions(decimal: true),
                     inputFormatters: [DecimalTextInputFormatter()],
-                    style: const TextStyle(fontSize: 28, fontWeight: FontWeight.bold, color: Color(0xFFE0E0E0)),
+                    style: TextStyle(fontSize: 26, fontWeight: FontWeight.bold, color: colors.textPrimary),
                     decoration: InputDecoration(
                       suffixText: 'L',
-                      suffixStyle: const TextStyle(fontSize: 20, color: Colors.white54),
+                      suffixStyle: TextStyle(fontSize: 20, color: colors.textMuted),
                       hintText: 'Ej: 350.0',
-                      hintStyle: const TextStyle(color: Colors.white30, fontSize: 20),
+                      hintStyle: TextStyle(color: colors.textMuted.withValues(alpha: 0.6), fontSize: 18),
                       filled: true,
-                      fillColor: const Color(0xFF161A22),
+                      fillColor: colors.cardBg,
                       border: OutlineInputBorder(
                         borderRadius: BorderRadius.circular(12),
-                        borderSide: BorderSide.none,
+                        borderSide: BorderSide(color: colors.border),
+                      ),
+                      enabledBorder: OutlineInputBorder(
+                        borderRadius: BorderRadius.circular(12),
+                        borderSide: BorderSide(color: colors.border),
                       ),
                       focusedBorder: OutlineInputBorder(
                         borderRadius: BorderRadius.circular(12),
-                        borderSide: const BorderSide(color: Color(0xFFE0E0E0), width: 2),
+                        borderSide: BorderSide(color: colors.accent, width: 2),
                       ),
                     ),
                     validator: (value) {
@@ -865,30 +876,34 @@ class _ExpenseFormScreenState extends ConsumerState<ExpenseFormScreen> {
                       return null;
                     },
                   ),
-                  const SizedBox(height: 24),
+                  const SizedBox(height: 22),
 
                   // Si carga en camión: Odómetro
                   if (_destinoCombustible == 'CAMION') ...[
-                    const Text(
+                    Text(
                       'Odómetro Tablero (KM)',
-                      style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold, color: Colors.grey),
+                      style: TextStyle(fontSize: 15, fontWeight: FontWeight.bold, color: colors.textSecondary),
                     ),
-                    const SizedBox(height: 12),
+                    const SizedBox(height: 10),
                     TextFormField(
                       controller: _odometerController,
                       keyboardType: const TextInputType.numberWithOptions(decimal: true),
                       inputFormatters: [DecimalTextInputFormatter()],
-                      style: const TextStyle(fontSize: 22, fontWeight: FontWeight.bold, color: Colors.white),
+                      style: TextStyle(fontSize: 22, fontWeight: FontWeight.bold, color: colors.textPrimary),
                       decoration: InputDecoration(
                         suffixText: 'KM',
-                        suffixStyle: const TextStyle(fontSize: 16, color: Colors.white54),
+                        suffixStyle: TextStyle(fontSize: 16, color: colors.textMuted),
                         hintText: 'Ej: 145200',
-                        hintStyle: const TextStyle(color: Colors.white30, fontSize: 18),
+                        hintStyle: TextStyle(color: colors.textMuted.withValues(alpha: 0.6), fontSize: 18),
                         filled: true,
-                        fillColor: const Color(0xFF161A22),
+                        fillColor: colors.cardBg,
                         border: OutlineInputBorder(
                           borderRadius: BorderRadius.circular(12),
-                          borderSide: BorderSide.none,
+                          borderSide: BorderSide(color: colors.border),
+                        ),
+                        enabledBorder: OutlineInputBorder(
+                          borderRadius: BorderRadius.circular(12),
+                          borderSide: BorderSide(color: colors.border),
                         ),
                       ),
                       validator: (value) {
@@ -910,82 +925,89 @@ class _ExpenseFormScreenState extends ConsumerState<ExpenseFormScreen> {
                     Container(
                       padding: const EdgeInsets.all(14),
                       decoration: BoxDecoration(
-                        color: const Color(0xFF161E2E),
+                        color: colors.infoSoft,
                         borderRadius: BorderRadius.circular(12),
-                        border: Border.all(color: const Color(0xFF38BDF8).withValues(alpha: 0.3)),
+                        border: Border.all(color: colors.info.withValues(alpha: 0.4)),
                       ),
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
                           Row(
                             children: [
-                              const Icon(Icons.display_settings, color: Color(0xFF38BDF8), size: 18),
+                              Icon(Icons.display_settings, color: colors.info, size: 18),
                               const SizedBox(width: 8),
-                              const Text(
-                                'Computador a Bordo (Tablero CAN)',
-                                style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13, color: Colors.white),
+                              Expanded(
+                                child: Text(
+                                  'Computador a Bordo (Tablero CAN)',
+                                  style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13, color: colors.textPrimary),
+                                ),
                               ),
-                              const Spacer(),
                               Container(
                                 padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
                                 decoration: BoxDecoration(
-                                  color: Colors.white10,
+                                  color: colors.cardBg,
                                   borderRadius: BorderRadius.circular(4),
+                                  border: Border.all(color: colors.border),
                                 ),
-                                child: const Text('Opcional', style: TextStyle(color: Colors.white60, fontSize: 10)),
+                                child: Text('Opcional', style: TextStyle(color: colors.textSecondary, fontSize: 10)),
                               ),
                             ],
                           ),
                           const SizedBox(height: 6),
-                          const Text(
+                          Text(
                             'Ingresa el consumo promedio que marca el tablero (ej: 34.1 L/100km) para contrastar con la realidad.',
-                            style: TextStyle(color: Colors.white70, fontSize: 11),
+                            style: TextStyle(color: colors.textSecondary, fontSize: 11),
                           ),
                           const SizedBox(height: 10),
                           TextFormField(
                             controller: _onboardComputerController,
                             keyboardType: const TextInputType.numberWithOptions(decimal: true),
                             inputFormatters: [DecimalTextInputFormatter()],
-                            style: const TextStyle(fontSize: 18, fontWeight: FontWeight.bold, color: Colors.cyanAccent),
+                            style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold, color: colors.info),
                             decoration: InputDecoration(
                               suffixText: 'L / 100 km',
-                              suffixStyle: const TextStyle(fontSize: 14, color: Colors.white60),
+                              suffixStyle: TextStyle(fontSize: 14, color: colors.textSecondary),
                               hintText: 'Ej: 34.1',
-                              hintStyle: const TextStyle(color: Colors.white30, fontSize: 16),
+                              hintStyle: TextStyle(color: colors.textMuted.withValues(alpha: 0.6), fontSize: 16),
                               filled: true,
-                              fillColor: const Color(0xFF0F172A),
-                              border: OutlineInputBorder(borderRadius: BorderRadius.circular(8), borderSide: BorderSide.none),
+                              fillColor: colors.cardBg,
+                              border: OutlineInputBorder(borderRadius: BorderRadius.circular(8), borderSide: BorderSide(color: colors.border)),
+                              enabledBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(8), borderSide: BorderSide(color: colors.border)),
                               isDense: true,
                             ),
                           ),
                         ],
                       ),
                     ),
-                    const SizedBox(height: 24),
+                    const SizedBox(height: 22),
                   ],
 
                   // Si carga en generador auxiliar: Horómetro
                   if (_destinoCombustible == 'AUXILIAR') ...[
-                    const Text(
+                    Text(
                       'Horómetro Generador / Frío (Horas)',
-                      style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold, color: Colors.grey),
+                      style: TextStyle(fontSize: 15, fontWeight: FontWeight.bold, color: colors.textSecondary),
                     ),
-                    const SizedBox(height: 12),
+                    const SizedBox(height: 10),
                     TextFormField(
                       controller: _horometroController,
                       keyboardType: const TextInputType.numberWithOptions(decimal: true),
                       inputFormatters: [DecimalTextInputFormatter()],
-                      style: const TextStyle(fontSize: 22, fontWeight: FontWeight.bold, color: Colors.cyanAccent),
+                      style: TextStyle(fontSize: 22, fontWeight: FontWeight.bold, color: colors.info),
                       decoration: InputDecoration(
                         suffixText: 'Horas',
-                        suffixStyle: const TextStyle(fontSize: 16, color: Colors.cyanAccent),
+                        suffixStyle: TextStyle(fontSize: 16, color: colors.info),
                         hintText: 'Ej: 3450.5',
-                        hintStyle: const TextStyle(color: Colors.white30, fontSize: 18),
+                        hintStyle: TextStyle(color: colors.textMuted.withValues(alpha: 0.6), fontSize: 18),
                         filled: true,
-                        fillColor: const Color(0xFF161A22),
+                        fillColor: colors.cardBg,
                         border: OutlineInputBorder(
                           borderRadius: BorderRadius.circular(12),
-                          borderSide: BorderSide.none,
+                          borderSide: BorderSide(color: colors.border),
+                        ),
+                        enabledBorder: OutlineInputBorder(
+                          borderRadius: BorderRadius.circular(12),
+                          borderSide: BorderSide(color: colors.border),
                         ),
                       ),
                       validator: (value) {
@@ -1001,7 +1023,7 @@ class _ExpenseFormScreenState extends ConsumerState<ExpenseFormScreen> {
                         return null;
                       },
                     ),
-                    const SizedBox(height: 24),
+                    const SizedBox(height: 22),
                   ],
                 ],
 
@@ -1009,29 +1031,29 @@ class _ExpenseFormScreenState extends ConsumerState<ExpenseFormScreen> {
                   Container(
                     padding: const EdgeInsets.all(14),
                     decoration: BoxDecoration(
-                      color: const Color(0xFF161A22),
+                      color: colors.cardBg,
                       borderRadius: BorderRadius.circular(12),
-                      border: Border.all(color: Colors.white12),
+                      border: Border.all(color: colors.border),
                     ),
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
                         Row(
                           children: [
-                            const Icon(Icons.receipt_outlined, color: Colors.amber, size: 18),
+                            Icon(Icons.receipt_outlined, color: colors.accent, size: 18),
                             const SizedBox(width: 8),
-                            const Expanded(
+                            Expanded(
                               child: Text(
                                 'Montos Exactos de Factura (Opcional — MEPCO / SII)',
-                                style: TextStyle(fontWeight: FontWeight.bold, fontSize: 12.5, color: Colors.white),
+                                style: TextStyle(fontWeight: FontWeight.bold, fontSize: 12.5, color: colors.textPrimary),
                               ),
                             ),
                           ],
                         ),
                         const SizedBox(height: 6),
-                        const Text(
+                        Text(
                           'Déjalos vacíos para calcular automáticamente. Si los ingresas, se priorizan sobre la estimación UTM.',
-                          style: TextStyle(color: Colors.white60, fontSize: 11),
+                          style: TextStyle(color: colors.textSecondary, fontSize: 11),
                         ),
                         const SizedBox(height: 12),
                         if (_isCombustible) ...[
@@ -1039,13 +1061,14 @@ class _ExpenseFormScreenState extends ConsumerState<ExpenseFormScreen> {
                             controller: _iepdFacturaController,
                             keyboardType: const TextInputType.numberWithOptions(decimal: true),
                             inputFormatters: [DecimalTextInputFormatter()],
-                            style: const TextStyle(fontSize: 16, fontWeight: FontWeight.bold, color: Colors.white),
+                            style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold, color: colors.textPrimary),
                             decoration: InputDecoration(
                               labelText: 'IEPD Exacto Factura (\$ opcional)',
                               prefixText: '\$ ',
                               filled: true,
-                              fillColor: const Color(0xFF0F172A),
-                              border: OutlineInputBorder(borderRadius: BorderRadius.circular(8), borderSide: BorderSide.none),
+                              fillColor: colors.inputFill,
+                              border: OutlineInputBorder(borderRadius: BorderRadius.circular(8), borderSide: BorderSide(color: colors.border)),
+                              enabledBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(8), borderSide: BorderSide(color: colors.border)),
                               isDense: true,
                             ),
                             validator: (v) {
@@ -1061,13 +1084,14 @@ class _ExpenseFormScreenState extends ConsumerState<ExpenseFormScreen> {
                           controller: _customIvaController,
                           keyboardType: const TextInputType.numberWithOptions(decimal: true),
                           inputFormatters: [DecimalTextInputFormatter()],
-                          style: const TextStyle(fontSize: 16, fontWeight: FontWeight.bold, color: Colors.white),
+                          style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold, color: colors.textPrimary),
                           decoration: InputDecoration(
                             labelText: 'IVA Exacto Factura (\$ opcional)',
                             prefixText: '\$ ',
                             filled: true,
-                            fillColor: const Color(0xFF0F172A),
-                            border: OutlineInputBorder(borderRadius: BorderRadius.circular(8), borderSide: BorderSide.none),
+                            fillColor: colors.inputFill,
+                            border: OutlineInputBorder(borderRadius: BorderRadius.circular(8), borderSide: BorderSide(color: colors.border)),
+                            enabledBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(8), borderSide: BorderSide(color: colors.border)),
                             isDense: true,
                           ),
                           validator: (v) {
@@ -1080,58 +1104,56 @@ class _ExpenseFormScreenState extends ConsumerState<ExpenseFormScreen> {
                       ],
                     ),
                   ),
-                  const SizedBox(height: 24),
+                  const SizedBox(height: 22),
                 ],
 
-                const Text(
+                Text(
                   'Descripción (Opcional)',
-                  style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold, color: Colors.grey),
+                  style: TextStyle(fontSize: 15, fontWeight: FontWeight.bold, color: colors.textSecondary),
                 ),
-                const SizedBox(height: 12),
+                const SizedBox(height: 10),
                 TextFormField(
                   controller: _descriptionController,
                   maxLines: 2,
-                  style: const TextStyle(fontSize: 16),
+                  style: TextStyle(fontSize: 15, color: colors.textPrimary),
                   decoration: InputDecoration(
                     hintText: 'Ej: Copec Curicó / Carga completa',
-                    hintStyle: const TextStyle(color: Colors.white30),
+                    hintStyle: TextStyle(color: colors.textMuted),
                     filled: true,
-                    fillColor: const Color(0xFF161A22),
+                    fillColor: colors.cardBg,
                     border: OutlineInputBorder(
                       borderRadius: BorderRadius.circular(12),
-                      borderSide: BorderSide.none,
+                      borderSide: BorderSide(color: colors.border),
+                    ),
+                    enabledBorder: OutlineInputBorder(
+                      borderRadius: BorderRadius.circular(12),
+                      borderSide: BorderSide(color: colors.border),
                     ),
                   ),
                 ),
-                const SizedBox(height: 32),
+                const SizedBox(height: 28),
 
-                SafeArea(
-                  top: false,
-                  child: Padding(
-                    padding: EdgeInsets.only(bottom: MediaQuery.of(context).viewPadding.bottom + 16),
-                    child: SizedBox(
-                      width: double.infinity,
-                      height: 60,
-                      child: ElevatedButton(
-                        onPressed: _isSubmitting ? null : _submit,
-                        style: ElevatedButton.styleFrom(
-                          backgroundColor: AppColors.primary,
-                          foregroundColor: Colors.black,
-                          disabledBackgroundColor: AppColors.primary.withValues(alpha: 0.45),
-                          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
-                        ),
-                        child: _isSubmitting
-                            ? const SizedBox(
-                                width: 22,
-                                height: 22,
-                                child: CircularProgressIndicator(strokeWidth: 2.5, color: Colors.black),
-                              )
-                            : const Text(
-                                'GUARDAR GASTO',
-                                style: TextStyle(fontSize: 17, fontWeight: FontWeight.w900, letterSpacing: 1.2),
-                              ),
-                      ),
+                SizedBox(
+                  width: double.infinity,
+                  height: 56,
+                  child: ElevatedButton(
+                    onPressed: _isSubmitting ? null : _submit,
+                    style: ElevatedButton.styleFrom(
+                      backgroundColor: colors.accent,
+                      foregroundColor: colors.onAccent,
+                      disabledBackgroundColor: colors.accent.withValues(alpha: 0.45),
+                      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
                     ),
+                    child: _isSubmitting
+                        ? SizedBox(
+                            width: 22,
+                            height: 22,
+                            child: CircularProgressIndicator(strokeWidth: 2.5, color: colors.onAccent),
+                          )
+                        : const Text(
+                            'GUARDAR GASTO',
+                            style: TextStyle(fontSize: 16, fontWeight: FontWeight.w900, letterSpacing: 1.0),
+                          ),
                   ),
                 ),
               ],

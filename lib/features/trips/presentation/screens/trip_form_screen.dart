@@ -300,23 +300,33 @@ class _TripFormScreenState extends ConsumerState<TripFormScreen> {
     final isOperativo = _tipoMovimiento == 'operativo';
     final isRetiro = _tipoMovimiento == 'retiro_anticipado';
     final isMantenimiento = _tipoMovimiento == 'traslado_mantenimiento';
+    final colors = context.heirlogColors;
 
     return Scaffold(
+      backgroundColor: colors.scaffoldBg,
       appBar: AppBar(
         title: Text(
-          isRetiro 
-              ? 'Retiro Anticipado' 
+          isRetiro
+              ? 'Retiro Anticipado'
               : (isMantenimiento ? 'Traslado a Mantenimiento' : 'Registrar Viaje'),
-          style: const TextStyle(fontWeight: FontWeight.bold),
+          style: TextStyle(fontWeight: FontWeight.bold, color: colors.textPrimary),
         ),
-        backgroundColor: Colors.transparent,
+        backgroundColor: colors.cardBg,
+        surfaceTintColor: Colors.transparent,
         elevation: 0,
       ),
-      body: Form(
-        key: _formKey,
-        child: ListView(
-          padding: const EdgeInsets.fromLTRB(20, 8, 20, 32),
-          children: [
+      body: SafeArea(
+        top: false,
+        child: Form(
+          key: _formKey,
+          child: ListView(
+            padding: EdgeInsets.fromLTRB(
+              20,
+              14,
+              20,
+              MediaQuery.viewPaddingOf(context).bottom + 24,
+            ),
+            children: [
 
             // ── 0. TIPO DE ACTIVIDAD / MOVIMIENTO ──────────────────────────
             _sectionHeader('Tipo de Movimiento', Icons.alt_route),
@@ -434,7 +444,7 @@ class _TripFormScreenState extends ConsumerState<TripFormScreen> {
                 alignment: Alignment.centerLeft,
                 child: TextButton.icon(
                   style: TextButton.styleFrom(
-                    foregroundColor: Colors.cyanAccent,
+                    foregroundColor: colors.info,
                     padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
                   ),
                   icon: const Icon(Icons.add_circle_outline, size: 18),
@@ -471,18 +481,18 @@ class _TripFormScreenState extends ConsumerState<TripFormScreen> {
               Container(
                 padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
                 decoration: BoxDecoration(
-                  color: Colors.amber.withValues(alpha: 0.08),
+                  color: colors.warningSoft,
                   borderRadius: BorderRadius.circular(12),
-                  border: Border.all(color: Colors.amber.withValues(alpha: 0.3)),
+                  border: Border.all(color: colors.warning.withValues(alpha: 0.4)),
                 ),
-                child: const Row(
+                child: Row(
                   children: [
-                    Icon(Icons.inventory_2_outlined, color: Colors.amberAccent, size: 20),
-                    SizedBox(width: 12),
+                    Icon(Icons.inventory_2_outlined, color: colors.warning, size: 20),
+                    const SizedBox(width: 12),
                     Expanded(
                       child: Text(
                         'Desplazamiento para retiro: El Nº de contenedor podrá ser ingresado al momento de retirarlo en puerto o al finalizar.',
-                        style: TextStyle(color: Colors.white70, fontSize: 12),
+                        style: TextStyle(color: colors.textSecondary, fontSize: 12),
                       ),
                     ),
                   ],
@@ -495,18 +505,18 @@ class _TripFormScreenState extends ConsumerState<TripFormScreen> {
             Container(
               padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
               decoration: BoxDecoration(
-                color: const Color(0xFF161A22),
+                color: colors.cardBg,
                 borderRadius: BorderRadius.circular(12),
-                border: Border.all(color: Colors.white12),
+                border: Border.all(color: colors.border),
               ),
-              child: const Row(
+              child: Row(
                 children: [
-                  Icon(Icons.info_outline, color: Colors.grey, size: 18),
-                  SizedBox(width: 12),
+                  Icon(Icons.info_outline, color: colors.textMuted, size: 18),
+                  const SizedBox(width: 12),
                   Expanded(
                     child: Text(
                       'Los peajes y kilometraje real se detectarán automáticamente y se conciliarán al finalizar.',
-                      style: TextStyle(color: Colors.grey, fontSize: 12),
+                      style: TextStyle(color: colors.textSecondary, fontSize: 12),
                     ),
                   ),
                 ],
@@ -527,7 +537,7 @@ class _TripFormScreenState extends ConsumerState<TripFormScreen> {
               ),
               const SizedBox(height: 14),
               _buildValueField(),
-              const SizedBox(height: 40),
+              const SizedBox(height: 36),
             ] else if (isRetiro) ...[
               // Para retiro anticipado, cliente es opcional
               _sectionHeader('Referencia de Operación (Opcional)', Icons.business_outlined),
@@ -538,7 +548,7 @@ class _TripFormScreenState extends ConsumerState<TripFormScreen> {
                 icon: Icons.business_outlined,
                 isRequired: false,
               ),
-              const SizedBox(height: 40),
+              const SizedBox(height: 36),
             ] else ...[
               const SizedBox(height: 20),
             ],
@@ -546,56 +556,30 @@ class _TripFormScreenState extends ConsumerState<TripFormScreen> {
             // ── BOTÓN INICIAR ─────────────────────────────────────────────
             SizedBox(
               height: 56,
-              child: Container(
-                decoration: BoxDecoration(
-                  borderRadius: BorderRadius.circular(16),
-                  gradient: const LinearGradient(
-                    colors: [AppColors.primary, AppColors.primaryAccent],
-                    begin: Alignment.topLeft,
-                    end: Alignment.bottomRight,
-                  ),
-                  boxShadow: [
-                    BoxShadow(
-                      color: AppColors.primary.withValues(alpha: 0.30),
-                      blurRadius: 16,
-                      offset: const Offset(0, 5),
-                    ),
-                  ],
+              child: ElevatedButton.icon(
+                style: ElevatedButton.styleFrom(
+                  backgroundColor: colors.accent,
+                  foregroundColor: colors.onAccent,
+                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
                 ),
-                child: Material(
-                  color: Colors.transparent,
-                  child: InkWell(
-                    borderRadius: BorderRadius.circular(16),
-                    onTap: _isLoading ? null : _submit,
-                    child: Center(
-                      child: Row(
-                        mainAxisAlignment: MainAxisAlignment.center,
-                        children: [
-                          if (_isLoading)
-                            const SizedBox(
-                              width: 22,
-                              height: 22,
-                              child: CircularProgressIndicator(strokeWidth: 2.5, color: AppColors.background),
-                            )
-                          else
-                            const Icon(Icons.play_circle_fill_rounded, size: 26, color: AppColors.background),
-                          const SizedBox(width: 10),
-                          Text(
-                            _isLoading
-                                ? 'Guardando...'
-                                : (isRetiro
-                                    ? 'INICIAR RETIRO ANTICIPADO'
-                                    : (isMantenimiento ? 'INICIAR MANTENIMIENTO' : 'INICIAR VIAJE')),
-                            style: const TextStyle(
-                              color: AppColors.background,
-                              fontSize: 16,
-                              fontWeight: FontWeight.w800,
-                              letterSpacing: 0.8,
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
+                onPressed: _isLoading ? null : _submit,
+                icon: _isLoading
+                    ? SizedBox(
+                        width: 22,
+                        height: 22,
+                        child: CircularProgressIndicator(strokeWidth: 2.5, color: colors.onAccent),
+                      )
+                    : const Icon(Icons.play_circle_fill_rounded, size: 24),
+                label: Text(
+                  _isLoading
+                      ? 'Guardando...'
+                      : (isRetiro
+                          ? 'INICIAR RETIRO ANTICIPADO'
+                          : (isMantenimiento ? 'INICIAR MANTENIMIENTO' : 'INICIAR VIAJE')),
+                  style: const TextStyle(
+                    fontSize: 15.5,
+                    fontWeight: FontWeight.w800,
+                    letterSpacing: 0.6,
                   ),
                 ),
               ),
@@ -603,10 +587,12 @@ class _TripFormScreenState extends ConsumerState<TripFormScreen> {
           ],
         ),
       ),
+      ),
     );
   }
 
   Widget _buildTipoMovimientoSelector() {
+    final colors = context.heirlogColors;
     final options = [
       {'tipo': 'operativo', 'label': 'Viaje Operativo', 'icon': Icons.local_shipping_outlined},
       {'tipo': 'retiro_anticipado', 'label': 'Retiro Anticipado', 'icon': Icons.inventory_2_outlined},
@@ -626,10 +612,10 @@ class _TripFormScreenState extends ConsumerState<TripFormScreen> {
                 duration: const Duration(milliseconds: 200),
                 padding: const EdgeInsets.symmetric(vertical: 12, horizontal: 4),
                 decoration: BoxDecoration(
-                  color: isSelected ? AppColors.primary : const Color(0xFF161A22),
+                  color: isSelected ? colors.accent : colors.cardBg,
                   borderRadius: BorderRadius.circular(12),
                   border: Border.all(
-                    color: isSelected ? AppColors.primaryWarm : Colors.white12,
+                    color: isSelected ? colors.accentDeep : colors.border,
                     width: isSelected ? 1.5 : 1,
                   ),
                 ),
@@ -638,7 +624,7 @@ class _TripFormScreenState extends ConsumerState<TripFormScreen> {
                   children: [
                     Icon(
                       opt['icon'] as IconData,
-                      color: isSelected ? AppColors.background : AppColors.textSecondary,
+                      color: isSelected ? colors.onAccent : colors.textSecondary,
                       size: 20,
                     ),
                     const SizedBox(height: 6),
@@ -648,9 +634,9 @@ class _TripFormScreenState extends ConsumerState<TripFormScreen> {
                       maxLines: 2,
                       overflow: TextOverflow.ellipsis,
                       style: TextStyle(
-                        color: isSelected ? AppColors.background : AppColors.textSecondary,
+                        color: isSelected ? colors.onAccent : colors.textSecondary,
                         fontSize: 11,
-                        fontWeight: isSelected ? FontWeight.bold : FontWeight.normal,
+                        fontWeight: isSelected ? FontWeight.bold : FontWeight.w500,
                       ),
                     ),
                   ],
@@ -664,22 +650,23 @@ class _TripFormScreenState extends ConsumerState<TripFormScreen> {
   }
 
   Widget _buildTipoMovimientoBanner() {
+    final colors = context.heirlogColors;
     if (_tipoMovimiento == 'retiro_anticipado') {
       return Container(
         padding: const EdgeInsets.all(12),
         decoration: BoxDecoration(
-          color: Colors.amber.withValues(alpha: 0.12),
+          color: colors.warningSoft,
           borderRadius: BorderRadius.circular(12),
-          border: Border.all(color: Colors.amber.withValues(alpha: 0.4), width: 0.8),
+          border: Border.all(color: colors.warning.withValues(alpha: 0.45), width: 0.9),
         ),
-        child: const Row(
+        child: Row(
           children: [
-            Icon(Icons.inventory_2_outlined, color: Colors.amberAccent, size: 20),
-            SizedBox(width: 10),
+            Icon(Icons.inventory_2_outlined, color: colors.warning, size: 20),
+            const SizedBox(width: 10),
             Expanded(
               child: Text(
                 'Retiro Anticipado: Registra el desplazamiento del camión, odómetro y peajes. No suma comisión ni viáticos al chofer (\$0 en liquidación).',
-                style: TextStyle(color: Colors.white70, fontSize: 11.5),
+                style: TextStyle(color: colors.textSecondary, fontSize: 11.5),
               ),
             ),
           ],
@@ -689,18 +676,18 @@ class _TripFormScreenState extends ConsumerState<TripFormScreen> {
       return Container(
         padding: const EdgeInsets.all(12),
         decoration: BoxDecoration(
-          color: Colors.cyan.withValues(alpha: 0.12),
+          color: colors.neutralBadgeSoft,
           borderRadius: BorderRadius.circular(12),
-          border: Border.all(color: Colors.cyan.withValues(alpha: 0.4), width: 0.8),
+          border: Border.all(color: colors.neutralBadge.withValues(alpha: 0.45), width: 0.9),
         ),
-        child: const Row(
+        child: Row(
           children: [
-            Icon(Icons.build_circle_outlined, color: Colors.cyanAccent, size: 20),
-            SizedBox(width: 10),
+            Icon(Icons.build_circle_outlined, color: colors.neutralBadge, size: 20),
+            const SizedBox(width: 10),
             Expanded(
               child: Text(
                 'Traslado a Mantenimiento: Movimiento a taller o revisión técnica. Odómetro y costos registrados sin ganancia de flete ni viático.',
-                style: TextStyle(color: Colors.white70, fontSize: 11.5),
+                style: TextStyle(color: colors.textSecondary, fontSize: 11.5),
               ),
             ),
           ],
@@ -713,35 +700,36 @@ class _TripFormScreenState extends ConsumerState<TripFormScreen> {
   // ─── Toggle Ziyu / OT ─────────────────────────────────────────────────────
 
   Widget _buildZiyuToggle() {
-    final color = _isZiyu ? const Color(0xFFE0E0E0) : Colors.orange;
+    final colors = context.heirlogColors;
+    final color = _isZiyu ? colors.info : colors.accentDeep;
     return GestureDetector(
       onTap: () => setState(() => _isZiyu = !_isZiyu),
       child: AnimatedContainer(
         duration: const Duration(milliseconds: 250),
-        padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 16),
+        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
         decoration: BoxDecoration(
-          color: const Color(0xFF161A22),
+          color: colors.cardBg,
           borderRadius: BorderRadius.circular(14),
           border: Border.all(color: color.withValues(alpha: 0.5), width: 1.5),
         ),
         child: Row(
           children: [
-            Icon(_isZiyu ? Icons.cloud_sync_outlined : Icons.edit_note, color: color, size: 28),
-            const SizedBox(width: 14),
+            Icon(_isZiyu ? Icons.cloud_sync_outlined : Icons.edit_note, color: color, size: 26),
+            const SizedBox(width: 12),
             Expanded(
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   Text(
                     _isZiyu ? 'Viaje Ziyu (OS)' : 'Viaje Manual (OT)',
-                    style: TextStyle(fontSize: 15, fontWeight: FontWeight.bold, color: color),
+                    style: TextStyle(fontSize: 15, fontWeight: FontWeight.bold, color: colors.textPrimary),
                   ),
                   const SizedBox(height: 2),
                   Text(
                     _isZiyu
                         ? 'Aparecerá en la conciliación Ziyu automáticamente'
                         : 'No se espera en Ziyu — registrado como OT manual',
-                    style: const TextStyle(color: Colors.grey, fontSize: 12),
+                    style: TextStyle(color: colors.textSecondary, fontSize: 12),
                   ),
                 ],
               ),
@@ -749,9 +737,9 @@ class _TripFormScreenState extends ConsumerState<TripFormScreen> {
             Switch(
               value: _isZiyu,
               onChanged: (val) => setState(() => _isZiyu = val),
-              activeThumbColor: const Color(0xFFE0E0E0),
-              inactiveThumbColor: Colors.orange,
-              inactiveTrackColor: Colors.orange.withValues(alpha: 0.3),
+              activeThumbColor: colors.info,
+              inactiveThumbColor: colors.accent,
+              inactiveTrackColor: colors.accentSoft,
             ),
           ],
         ),
@@ -762,6 +750,7 @@ class _TripFormScreenState extends ConsumerState<TripFormScreen> {
   // ─── Selector tipo de carga ────────────────────────────────────────────────
 
   Widget _buildCargoTypeSelector() {
+    final colors = context.heirlogColors;
     return Row(
       children: CargoType.values.map((type) {
         final isSelected = _cargoType == type;
@@ -779,14 +768,10 @@ class _TripFormScreenState extends ConsumerState<TripFormScreen> {
               ),
               padding: const EdgeInsets.symmetric(vertical: 14, horizontal: 6),
               decoration: BoxDecoration(
-                color: isSelected
-                    ? const Color(0xFFFFFFFF).withValues(alpha: 0.1)
-                    : const Color(0xFF161A22),
+                color: isSelected ? colors.accentSoft : colors.cardBg,
                 borderRadius: BorderRadius.circular(12),
                 border: Border.all(
-                  color: isSelected
-                      ? const Color(0xFFFFFFFF)
-                      : Colors.grey.withValues(alpha: 0.3),
+                  color: isSelected ? colors.accent : colors.border,
                   width: isSelected ? 1.5 : 1,
                 ),
               ),
@@ -794,23 +779,21 @@ class _TripFormScreenState extends ConsumerState<TripFormScreen> {
                 mainAxisSize: MainAxisSize.min,
                 children: [
                   Icon(type.icon, size: 22,
-                      color: isSelected ? const Color(0xFFFFFFFF) : Colors.grey),
+                      color: isSelected ? colors.accentDeep : colors.textMuted),
                   const SizedBox(height: 6),
                   Text(type.label,
                       textAlign: TextAlign.center,
                       style: TextStyle(
                         fontSize: 11,
-                        fontWeight: isSelected ? FontWeight.bold : FontWeight.normal,
-                        color: isSelected ? Colors.white : Colors.grey,
+                        fontWeight: isSelected ? FontWeight.bold : FontWeight.w500,
+                        color: isSelected ? colors.textPrimary : colors.textSecondary,
                       )),
                   const SizedBox(height: 2),
                   Text(type.description,
                       textAlign: TextAlign.center,
                       style: TextStyle(
-                        fontSize: 9,
-                        color: isSelected
-                            ? const Color(0xFFFFFFFF).withValues(alpha: 0.8)
-                            : Colors.grey.withValues(alpha: 0.5),
+                        fontSize: 9.5,
+                        color: isSelected ? colors.accentDeep : colors.textMuted,
                       )),
                 ],
               ),
@@ -824,6 +807,7 @@ class _TripFormScreenState extends ConsumerState<TripFormScreen> {
   // ─── Campo Selector de Puerto / Depósito de Entrega ──────────────────────
 
   Widget _buildPuntoDescargaField() {
+    final colors = context.heirlogColors;
     final frequentAsync = ref.watch(frequentDestinationsProvider);
     final List<String> frequentDestList = frequentAsync.maybeWhen(
       data: (list) => list.isNotEmpty
@@ -862,26 +846,34 @@ class _TripFormScreenState extends ConsumerState<TripFormScreen> {
           scrollDirection: Axis.horizontal,
           child: Row(
             children: [
-              const Text('Destinos frecuentes: ', style: TextStyle(color: Colors.grey, fontSize: 11)),
+              Text('Destinos frecuentes: ', style: TextStyle(color: colors.textSecondary, fontSize: 11)),
               ...frequentDestList.map(
-                (quickDest) => Padding(
-                  padding: const EdgeInsets.only(right: 6.0),
-                  child: ActionChip(
-                    label: Text(quickDest, style: const TextStyle(fontSize: 11, color: Colors.white)),
-                    backgroundColor: _puntoDescargaCtrl.text == quickDest
-                        ? const Color(0xFF2563EB)
-                        : const Color(0xFF262626),
-                    side: BorderSide(
-                      color: _puntoDescargaCtrl.text == quickDest ? Colors.blueAccent : Colors.white12,
+                (quickDest) {
+                  final isSel = _puntoDescargaCtrl.text == quickDest;
+                  return Padding(
+                    padding: const EdgeInsets.only(right: 6.0),
+                    child: ActionChip(
+                      label: Text(
+                        quickDest,
+                        style: TextStyle(
+                          fontSize: 11,
+                          fontWeight: isSel ? FontWeight.w700 : FontWeight.w500,
+                          color: isSel ? colors.onAccent : colors.textPrimary,
+                        ),
+                      ),
+                      backgroundColor: isSel ? colors.accent : colors.cardBg,
+                      side: BorderSide(
+                        color: isSel ? colors.accent : colors.border,
+                      ),
+                      onPressed: () {
+                        setState(() {
+                          _puntoDescargaCtrl.text = quickDest;
+                          _destCtrl.text = quickDest;
+                        });
+                      },
                     ),
-                    onPressed: () {
-                      setState(() {
-                        _puntoDescargaCtrl.text = quickDest;
-                        _destCtrl.text = quickDest;
-                      });
-                    },
-                  ),
-                ),
+                  );
+                },
               ),
             ],
           ),
@@ -900,6 +892,7 @@ class _TripFormScreenState extends ConsumerState<TripFormScreen> {
     bool alwaysPinMedlog = false,
   }) {
     const medlog = 'MEDLOG TRUCK';
+    final colors = context.heirlogColors;
 
     return Autocomplete<String>(
       initialValue: controller.value,
@@ -927,6 +920,7 @@ class _TripFormScreenState extends ConsumerState<TripFormScreen> {
           controller: innerCtrl,
           focusNode: focusNode,
           textCapitalization: TextCapitalization.characters,
+          style: TextStyle(color: colors.textPrimary),
           onChanged: (val) {
             if (controller.text != val) {
               controller.value = innerCtrl.value;
@@ -935,11 +929,14 @@ class _TripFormScreenState extends ConsumerState<TripFormScreen> {
           decoration: InputDecoration(
             labelText: label,
             filled: true,
-            fillColor: const Color(0xFF161A22),
+            fillColor: colors.cardBg,
             border: OutlineInputBorder(
                 borderRadius: BorderRadius.circular(12),
-                borderSide: BorderSide.none),
-            prefixIcon: Icon(icon, color: const Color(0xFFE0E0E0)),
+                borderSide: BorderSide(color: colors.border)),
+            enabledBorder: OutlineInputBorder(
+                borderRadius: BorderRadius.circular(12),
+                borderSide: BorderSide(color: colors.border)),
+            prefixIcon: Icon(icon, color: colors.textSecondary),
           ),
           validator: isRequired
               ? (v) => (v == null || v.trim().isEmpty) ? 'Campo obligatorio' : null
@@ -952,22 +949,23 @@ class _TripFormScreenState extends ConsumerState<TripFormScreen> {
   // ─── Campo Contenedor ISO 6346 (con validación en tiempo real) ─────────────
 
   Widget _buildContainerField() {
+    final colors = context.heirlogColors;
     final raw = ContainerValidator.clean(_containerCtrl.text);
     final isComplete = raw.length == 11;
     final isValid = isComplete && _containerError == null;
     final isInvalid = isComplete && _containerError != null;
 
-    Color borderColor = Colors.grey.withValues(alpha: 0.3);
-    Color iconColor = Colors.grey;
+    Color borderColor = colors.border;
+    Color iconColor = colors.textSecondary;
     IconData suffixIcon = Icons.inventory;
 
     if (isValid) {
-      borderColor = Colors.white54;
-      iconColor = Colors.white;
+      borderColor = colors.success;
+      iconColor = colors.success;
       suffixIcon = Icons.check_circle_outline;
     } else if (isInvalid) {
-      borderColor = Colors.redAccent.withValues(alpha: 0.7);
-      iconColor = Colors.redAccent;
+      borderColor = colors.danger;
+      iconColor = colors.danger;
       suffixIcon = Icons.error_outline;
     }
 
@@ -980,24 +978,24 @@ class _TripFormScreenState extends ConsumerState<TripFormScreen> {
         _UpperCaseFormatter(),
       ],
       style: TextStyle(
-        color: isValid ? Colors.white : isInvalid ? Colors.redAccent : Colors.white,
+        color: isInvalid ? colors.danger : colors.textPrimary,
         letterSpacing: 1.5,
         fontWeight: FontWeight.bold,
       ),
       decoration: InputDecoration(
         labelText: 'Número de Contenedor (ISO 6346)',
         hintText: 'Ej: MSMU3836691',
-        hintStyle: const TextStyle(color: Colors.white24, letterSpacing: 1),
+        hintStyle: TextStyle(color: colors.textMuted, letterSpacing: 1),
         helperText: isValid
             ? '✓ Válido → ${ContainerValidator.format(_containerCtrl.text)}'
             : !isComplete
                 ? '11 caracteres sin guión (${raw.length}/11)'
                 : null,
-        helperStyle: TextStyle(color: isValid ? Colors.white60 : Colors.grey, fontSize: 11),
+        helperStyle: TextStyle(color: isValid ? colors.success : colors.textMuted, fontSize: 11),
         errorText: isInvalid ? _containerError : null,
-        errorStyle: const TextStyle(color: Colors.redAccent, fontSize: 11),
+        errorStyle: TextStyle(color: colors.danger, fontSize: 11),
         filled: true,
-        fillColor: const Color(0xFF161A22),
+        fillColor: colors.cardBg,
         counterText: '',
         border: OutlineInputBorder(
           borderRadius: BorderRadius.circular(12),
@@ -1009,7 +1007,7 @@ class _TripFormScreenState extends ConsumerState<TripFormScreen> {
         ),
         focusedBorder: OutlineInputBorder(
           borderRadius: BorderRadius.circular(12),
-          borderSide: BorderSide(color: isValid ? Colors.white : borderColor, width: 1.5),
+          borderSide: BorderSide(color: isValid ? colors.success : colors.accent, width: 1.5),
         ),
         prefixIcon: Icon(Icons.inventory, color: iconColor),
         suffixIcon: isComplete ? Icon(suffixIcon, color: iconColor, size: 20) : null,
@@ -1021,9 +1019,10 @@ class _TripFormScreenState extends ConsumerState<TripFormScreen> {
   // ─── Campo valor CLP con Detección Antifraude y Sugerencia Histórica ────────
 
   Widget _buildValueField() {
+    final colors = context.heirlogColors;
     final baseline = ref.watch(driverRouteTariffBaselineProvider).value ?? const {};
-    final destination = _destCtrl.text.isNotEmpty 
-        ? _destCtrl.text 
+    final destination = _destCtrl.text.isNotEmpty
+        ? _destCtrl.text
         : _puntoDescargaCtrl.text;
     final suggestedStats = RouteTariffBaselineService.getSuggestedStats(
       mandante: _mandanteCtrl.text,
@@ -1035,7 +1034,7 @@ class _TripFormScreenState extends ConsumerState<TripFormScreen> {
     final suggested = suggestedStats?.suggestedTariff;
 
     final rawVal = NumberUtils.parseClpInt(_valueCtrl.text)?.toDouble() ?? 0.0;
-    final anomaly = rawVal > 0 
+    final anomaly = rawVal > 0
         ? RouteTariffBaselineService.evaluateTariff(
             mandante: _mandanteCtrl.text,
             origin: _originCtrl.text,
@@ -1052,6 +1051,7 @@ class _TripFormScreenState extends ConsumerState<TripFormScreen> {
         TextFormField(
           controller: _valueCtrl,
           keyboardType: TextInputType.number,
+          style: TextStyle(color: colors.textPrimary, fontWeight: FontWeight.w600),
           inputFormatters: [
             FilteringTextInputFormatter.digitsOnly,
             _ThousandsSeparatorFormatter(),
@@ -1061,11 +1061,14 @@ class _TripFormScreenState extends ConsumerState<TripFormScreen> {
             prefixText: '\$ ',
             hintText: suggested != null ? NumberFormat('#,###', 'es_CL').format(suggested.toInt()) : '1.200.000',
             filled: true,
-            fillColor: const Color(0xFF161A22),
+            fillColor: colors.cardBg,
             border: OutlineInputBorder(
                 borderRadius: BorderRadius.circular(12),
-                borderSide: BorderSide.none),
-            prefixIcon: const Icon(Icons.attach_money, color: Color(0xFFFFFFFF)),
+                borderSide: BorderSide(color: colors.border)),
+            enabledBorder: OutlineInputBorder(
+                borderRadius: BorderRadius.circular(12),
+                borderSide: BorderSide(color: colors.border)),
+            prefixIcon: Icon(Icons.attach_money, color: colors.textPrimary),
             suffixIcon: suggested != null && _valueCtrl.text.isEmpty
                 ? TextButton.icon(
                     style: TextButton.styleFrom(
@@ -1075,12 +1078,12 @@ class _TripFormScreenState extends ConsumerState<TripFormScreen> {
                       _valueCtrl.text = NumberFormat('#,###', 'es_CL').format(suggested.toInt());
                       setState(() {});
                     },
-                    icon: const Icon(Icons.auto_awesome, size: 16, color: Colors.amberAccent),
+                    icon: Icon(Icons.auto_awesome, size: 16, color: colors.accentDeep),
                     label: Text(
                       (suggestedStats != null && suggestedStats.frequencyCount >= 3)
                           ? 'Regla: \$${NumberFormat('#,###', 'es_CL').format(suggested.toInt())} (${suggestedStats.frequencyCount}v)'
                           : 'Sugerir: \$${NumberFormat('#,###', 'es_CL').format(suggested.toInt())}',
-                      style: const TextStyle(color: Colors.amberAccent, fontSize: 11, fontWeight: FontWeight.bold),
+                      style: TextStyle(color: colors.accentDeep, fontSize: 11, fontWeight: FontWeight.bold),
                     ),
                   )
                 : null,
@@ -1092,12 +1095,12 @@ class _TripFormScreenState extends ConsumerState<TripFormScreen> {
           const SizedBox(height: 6),
           Row(
             children: [
-              const Icon(Icons.verified_outlined, size: 14, color: Color(0xFF4CAF50)),
+              Icon(Icons.verified_outlined, size: 14, color: colors.success),
               const SizedBox(width: 6),
               Expanded(
                 child: Text(
                   anomaly.message,
-                  style: const TextStyle(color: Color(0xFF81C784), fontSize: 11),
+                  style: TextStyle(color: colors.success, fontSize: 11),
                 ),
               ),
             ],
@@ -1108,12 +1111,10 @@ class _TripFormScreenState extends ConsumerState<TripFormScreen> {
           Container(
             padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
             decoration: BoxDecoration(
-              color: anomaly.isCritical
-                  ? Colors.redAccent.withValues(alpha: 0.12)
-                  : Colors.amber.withValues(alpha: 0.12),
+              color: anomaly.isCritical ? colors.dangerSoft : colors.warningSoft,
               borderRadius: BorderRadius.circular(8),
               border: Border.all(
-                color: anomaly.isCritical ? Colors.redAccent : Colors.amber,
+                color: anomaly.isCritical ? colors.danger : colors.warning,
                 width: 0.8,
               ),
             ),
@@ -1122,14 +1123,14 @@ class _TripFormScreenState extends ConsumerState<TripFormScreen> {
                 Icon(
                   anomaly.isCritical ? Icons.warning_amber_rounded : Icons.info_outline,
                   size: 16,
-                  color: anomaly.isCritical ? Colors.redAccent : Colors.amber,
+                  color: anomaly.isCritical ? colors.danger : colors.warning,
                 ),
                 const SizedBox(width: 8),
                 Expanded(
                   child: Text(
                     anomaly.message,
                     style: TextStyle(
-                      color: anomaly.isCritical ? Colors.redAccent : Colors.amber,
+                      color: anomaly.isCritical ? colors.danger : colors.warning,
                       fontSize: 11,
                       fontWeight: FontWeight.w600,
                     ),
@@ -1146,21 +1147,22 @@ class _TripFormScreenState extends ConsumerState<TripFormScreen> {
   // ─── Header de sección ─────────────────────────────────────────────────────
 
   Widget _sectionHeader(String title, IconData icon) {
+    final colors = context.heirlogColors;
     return Row(
       children: [
-        Icon(icon, size: 14, color: const Color(0xFFFFFFFF)),
+        Icon(icon, size: 14, color: colors.accentDeep),
         const SizedBox(width: 8),
         Text(
           title.toUpperCase(),
-          style: const TextStyle(
-            fontSize: 10,
+          style: TextStyle(
+            fontSize: 10.5,
             fontWeight: FontWeight.bold,
-            letterSpacing: 1.8,
-            color: Color(0xFFFFFFFF),
+            letterSpacing: 1.5,
+            color: colors.textSecondary,
           ),
         ),
         const SizedBox(width: 10),
-        const Expanded(child: Divider(color: Color(0xFF2A2A2A))),
+        Expanded(child: Divider(color: colors.border)),
       ],
     );
   }

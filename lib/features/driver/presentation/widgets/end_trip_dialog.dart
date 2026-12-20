@@ -4,6 +4,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:intl/intl.dart';
 import 'package:latlong2/latlong.dart' hide Path;
 import '../../../../core/services/location_service.dart';
+import '../../../../core/theme/app_theme.dart';
 import '../../../../core/utils/app_logger.dart';
 import '../../../../core/utils/number_utils.dart';
 import '../../../../core/utils/road_infrastructure_detector.dart';
@@ -227,12 +228,14 @@ class EndTripDialogState extends ConsumerState<EndTripDialog> {
       final matchedVehicle = _resolveCurrentVehicle();
 
       // 3. Consultar intervalo GPS con timeout estricto de 6 s (`PRF-025`) y fallback automático a tabla/manual
+      final resolvedEmpresa =
+          widget.trip.idEmpresa.isNotEmpty ? widget.trip.idEmpresa : activeShift?.idEmpresa;
       final hTrip = await modoGps
           .fetchTripInterval(
             plate: widget.targetPlate,
             startTime: startTime,
             endTime: endTime,
-            idEmpresa: activeShift?.idEmpresa,
+            idEmpresa: resolvedEmpresa,
           )
           .timeout(const Duration(seconds: 6), onTimeout: () => null);
 
@@ -458,101 +461,111 @@ class EndTripDialogState extends ConsumerState<EndTripDialog> {
 
     showDialog(
       context: context,
-      builder: (ctx) => StatefulBuilder(
-        builder: (ctx, setDlgState) => AlertDialog(
-          backgroundColor: const Color(0xFF1E242B),
-          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
-          title: const Row(
-            children: [
-              Icon(Icons.add_road, color: Colors.amberAccent, size: 20),
-              SizedBox(width: 8),
-              Text('Agregar Peaje al Viaje', style: TextStyle(color: Colors.white, fontSize: 16, fontWeight: FontWeight.bold)),
-            ],
-          ),
-          content: SingleChildScrollView(
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.start,
+      builder: (ctx) {
+        final colors = ctx.heirlogColors;
+        return StatefulBuilder(
+          builder: (ctx, setDlgState) => AlertDialog(
+            backgroundColor: colors.cardBg,
+            shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(16),
+              side: BorderSide(color: colors.border),
+            ),
+            title: Row(
               children: [
-                const Text('Seleccionar del Catálogo de Peajes:', style: TextStyle(color: Colors.grey, fontSize: 12)),
-                const SizedBox(height: 6),
-                Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 10),
-                  decoration: BoxDecoration(
-                    color: Colors.black38,
-                    borderRadius: BorderRadius.circular(10),
-                    border: Border.all(color: Colors.white12),
-                  ),
-                  child: DropdownButtonHideUnderline(
-                    child: DropdownButton<PuntoInfraestructuraModel?>(
-                      isExpanded: true,
-                      dropdownColor: const Color(0xFF1E242B),
-                      value: selectedFromCatalog,
-                      hint: const Text('Elegir peaje registrado...', style: TextStyle(color: Colors.white60, fontSize: 13)),
-                      items: [
-                        const DropdownMenuItem(
-                          value: null,
-                          child: Text('Otro (Ingreso manual libre)', style: TextStyle(color: Colors.cyanAccent, fontSize: 13)),
-                        ),
-                        ..._allAvailablePeajes.map((p) => DropdownMenuItem(
-                              value: p,
-                              child: Text(
-                                '${p.nombre} (${p.ruta})',
-                                style: const TextStyle(color: Colors.white, fontSize: 13),
-                                overflow: TextOverflow.ellipsis,
-                              ),
-                            )),
-                      ],
-                      onChanged: (val) {
-                        setDlgState(() {
-                          selectedFromCatalog = val;
-                          if (val != null) {
-                            nameCtrl.text = val.nombre;
-                            final rate = EndTripDialog.resolveTarifaForVehicle(val, _resolveCurrentVehicle());
-                            if (rate > 0) amountCtrl.text = rate.toInt().toString();
-                          }
-                        });
-                      },
-                    ),
-                  ),
-                ),
-                const SizedBox(height: 12),
-                TextField(
-                  controller: nameCtrl,
-                  style: const TextStyle(color: Colors.white, fontSize: 13),
-                  decoration: InputDecoration(
-                    labelText: 'Nombre del Peaje',
-                    labelStyle: const TextStyle(color: Colors.grey, fontSize: 12),
-                    filled: true,
-                    fillColor: Colors.black26,
-                    border: OutlineInputBorder(borderRadius: BorderRadius.circular(8), borderSide: BorderSide.none),
-                  ),
-                ),
-                const SizedBox(height: 12),
-                TextField(
-                  controller: amountCtrl,
-                  keyboardType: TextInputType.number,
-                  style: const TextStyle(color: Colors.white, fontSize: 14, fontWeight: FontWeight.bold),
-                  decoration: InputDecoration(
-                    labelText: 'Monto a Rendir (\$)',
-                    labelStyle: const TextStyle(color: Colors.grey, fontSize: 12),
-                    prefixText: '\$ ',
-                    prefixStyle: const TextStyle(color: Colors.amberAccent),
-                    filled: true,
-                    fillColor: Colors.black26,
-                    border: OutlineInputBorder(borderRadius: BorderRadius.circular(8), borderSide: BorderSide.none),
+                Icon(Icons.add_road, color: colors.accent, size: 20),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Text(
+                    'Agregar Peaje al Viaje',
+                    style: TextStyle(color: colors.textPrimary, fontSize: 16, fontWeight: FontWeight.bold),
                   ),
                 ),
               ],
             ),
-          ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.pop(ctx),
-              child: const Text('Cancelar', style: TextStyle(color: Colors.grey)),
+            content: SingleChildScrollView(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text('Seleccionar del Catálogo de Peajes:', style: TextStyle(color: colors.textSecondary, fontSize: 12)),
+                  const SizedBox(height: 6),
+                  Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 10),
+                    decoration: BoxDecoration(
+                      color: colors.inputFill,
+                      borderRadius: BorderRadius.circular(10),
+                      border: Border.all(color: colors.border),
+                    ),
+                    child: DropdownButtonHideUnderline(
+                      child: DropdownButton<PuntoInfraestructuraModel?>(
+                        isExpanded: true,
+                        dropdownColor: colors.cardBg,
+                        value: selectedFromCatalog,
+                        hint: Text('Elegir peaje registrado...', style: TextStyle(color: colors.textMuted, fontSize: 13)),
+                        items: [
+                          DropdownMenuItem(
+                            value: null,
+                            child: Text('Otro (Ingreso manual libre)', style: TextStyle(color: colors.info, fontSize: 13)),
+                          ),
+                          ..._allAvailablePeajes.map((p) => DropdownMenuItem(
+                                value: p,
+                                child: Text(
+                                  '${p.nombre} (${p.ruta})',
+                                  style: TextStyle(color: colors.textPrimary, fontSize: 13),
+                                  overflow: TextOverflow.ellipsis,
+                                ),
+                              )),
+                        ],
+                        onChanged: (val) {
+                          setDlgState(() {
+                            selectedFromCatalog = val;
+                            if (val != null) {
+                              nameCtrl.text = val.nombre;
+                              final rate = EndTripDialog.resolveTarifaForVehicle(val, _resolveCurrentVehicle());
+                              if (rate > 0) amountCtrl.text = rate.toInt().toString();
+                            }
+                          });
+                        },
+                      ),
+                    ),
+                  ),
+                  const SizedBox(height: 12),
+                  TextField(
+                    controller: nameCtrl,
+                    style: TextStyle(color: colors.textPrimary, fontSize: 13),
+                    decoration: InputDecoration(
+                      labelText: 'Nombre del Peaje',
+                      labelStyle: TextStyle(color: colors.textSecondary, fontSize: 12),
+                      filled: true,
+                      fillColor: colors.inputFill,
+                      border: OutlineInputBorder(borderRadius: BorderRadius.circular(8), borderSide: BorderSide(color: colors.border)),
+                    ),
+                  ),
+                  const SizedBox(height: 12),
+                  TextField(
+                    controller: amountCtrl,
+                    keyboardType: TextInputType.number,
+                    style: TextStyle(color: colors.textPrimary, fontSize: 14, fontWeight: FontWeight.bold),
+                    decoration: InputDecoration(
+                      labelText: 'Monto a Rendir (\$)',
+                      labelStyle: TextStyle(color: colors.textSecondary, fontSize: 12),
+                      prefixText: '\$ ',
+                      prefixStyle: TextStyle(color: colors.accentDeep),
+                      filled: true,
+                      fillColor: colors.inputFill,
+                      border: OutlineInputBorder(borderRadius: BorderRadius.circular(8), borderSide: BorderSide(color: colors.border)),
+                    ),
+                  ),
+                ],
+              ),
             ),
-            ElevatedButton(
-              style: ElevatedButton.styleFrom(backgroundColor: Colors.amberAccent, foregroundColor: Colors.black),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(ctx),
+                child: Text('Cancelar', style: TextStyle(color: colors.textSecondary)),
+              ),
+              ElevatedButton(
+                style: ElevatedButton.styleFrom(backgroundColor: colors.accent, foregroundColor: colors.onAccent),
               onPressed: () {
                 final name = nameCtrl.text.trim();
                 final amount = NumberUtils.parseClpInt(amountCtrl.text)?.toDouble() ?? 0.0;
@@ -625,7 +638,8 @@ class EndTripDialogState extends ConsumerState<EndTripDialog> {
             ),
           ],
         ),
-      ),
+      );
+      },
     ).whenComplete(() {
       nameCtrl.dispose();
       amountCtrl.dispose();
@@ -634,6 +648,7 @@ class EndTripDialogState extends ConsumerState<EndTripDialog> {
 
   Widget _buildTollsSection() {
     final currencyFmt = NumberFormat.currency(locale: 'es_CL', symbol: '\$', decimalDigits: 0);
+    final colors = context.heirlogColors;
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
@@ -643,33 +658,33 @@ class EndTripDialogState extends ConsumerState<EndTripDialog> {
           children: [
             Row(
               children: [
-                const Icon(Icons.toll_outlined, size: 16, color: Colors.amberAccent),
+                Icon(Icons.toll_outlined, size: 16, color: colors.accentDeep),
                 const SizedBox(width: 6),
-                const Text(
+                Text(
                   'Peajes en Ruta',
-                  style: TextStyle(color: Colors.white, fontSize: 13, fontWeight: FontWeight.bold),
+                  style: TextStyle(color: colors.textPrimary, fontSize: 13, fontWeight: FontWeight.bold),
                 ),
                 if (_detectedTolls.isNotEmpty) ...[
                   const SizedBox(width: 6),
                   Container(
                     padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1),
                     decoration: BoxDecoration(
-                      color: Colors.amberAccent.withValues(alpha: 0.2),
+                      color: colors.accentSoft,
                       borderRadius: BorderRadius.circular(10),
                     ),
                     child: Text(
                       '${_detectedTolls.length}',
-                      style: const TextStyle(color: Colors.amberAccent, fontSize: 11, fontWeight: FontWeight.bold),
+                      style: TextStyle(color: colors.accentDeep, fontSize: 11, fontWeight: FontWeight.bold),
                     ),
                   ),
                 ],
               ],
             ),
             if (_isLoadingTolls)
-              const SizedBox(
+              SizedBox(
                 width: 14,
                 height: 14,
-                child: CircularProgressIndicator(strokeWidth: 2, color: Colors.amberAccent),
+                child: CircularProgressIndicator(strokeWidth: 2, color: colors.accent),
               ),
           ],
         ),
@@ -679,18 +694,18 @@ class EndTripDialogState extends ConsumerState<EndTripDialog> {
           Container(
             padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
             decoration: BoxDecoration(
-              color: Colors.amber.withValues(alpha: 0.08),
+              color: colors.warningSoft,
               borderRadius: BorderRadius.circular(8),
-              border: Border.all(color: Colors.amber.withValues(alpha: 0.2)),
+              border: Border.all(color: colors.warning.withValues(alpha: 0.3)),
             ),
-            child: const Row(
+            child: Row(
               children: [
-                Icon(Icons.search, size: 14, color: Colors.amberAccent),
-                SizedBox(width: 8),
+                Icon(Icons.search, size: 14, color: colors.warning),
+                const SizedBox(width: 8),
                 Expanded(
                   child: Text(
                     'Identificando pasadas por peajes...',
-                    style: TextStyle(color: Colors.amberAccent, fontSize: 11),
+                    style: TextStyle(color: colors.warning, fontSize: 11),
                   ),
                 ),
               ],
@@ -700,31 +715,31 @@ class EndTripDialogState extends ConsumerState<EndTripDialog> {
           Container(
             padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
             decoration: BoxDecoration(
-              color: Colors.black26,
+              color: colors.surfaceElevated,
               borderRadius: BorderRadius.circular(8),
-              border: Border.all(color: Colors.white10),
+              border: Border.all(color: colors.border),
             ),
             child: Row(
               children: [
-                const Icon(Icons.toll_outlined, size: 16, color: Colors.grey),
+                Icon(Icons.toll_outlined, size: 16, color: colors.textMuted),
                 const SizedBox(width: 8),
-                const Expanded(
+                Expanded(
                   child: Text(
                     'Sin pasadas por peajes detectadas en este tramo.',
-                    style: TextStyle(color: Colors.grey, fontSize: 11),
+                    style: TextStyle(color: colors.textSecondary, fontSize: 11),
                   ),
                 ),
                 InkWell(
                   onTap: _showAddManualTollDialog,
                   borderRadius: BorderRadius.circular(6),
-                  child: const Padding(
-                    padding: EdgeInsets.symmetric(horizontal: 6, vertical: 4),
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
                     child: Row(
                       mainAxisSize: MainAxisSize.min,
                       children: [
-                        Icon(Icons.add, size: 14, color: Colors.amberAccent),
-                        SizedBox(width: 2),
-                        Text('Agregar', style: TextStyle(color: Colors.amberAccent, fontSize: 11, fontWeight: FontWeight.bold)),
+                        Icon(Icons.add, size: 14, color: colors.accentDeep),
+                        const SizedBox(width: 2),
+                        Text('Agregar', style: TextStyle(color: colors.accentDeep, fontSize: 11, fontWeight: FontWeight.bold)),
                       ],
                     ),
                   ),
@@ -739,21 +754,21 @@ class EndTripDialogState extends ConsumerState<EndTripDialog> {
               padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
               decoration: BoxDecoration(
                 color: toll.isAlreadySaved
-                    ? Colors.white.withValues(alpha: 0.03)
-                    : (toll.isSelected ? const Color(0xFF1E2836) : Colors.black12),
+                    ? colors.successSoft
+                    : (toll.isSelected ? colors.surfaceElevated : colors.inputFill),
                 borderRadius: BorderRadius.circular(8),
                 border: Border.all(
                   color: toll.isAlreadySaved
-                      ? Colors.green.withValues(alpha: 0.3)
-                      : (toll.isSelected ? Colors.amber.withValues(alpha: 0.4) : Colors.white10),
+                      ? colors.success.withValues(alpha: 0.4)
+                      : (toll.isSelected ? colors.accent.withValues(alpha: 0.45) : colors.border),
                 ),
               ),
               child: Row(
                 children: [
                   if (toll.isAlreadySaved)
-                    const Padding(
-                      padding: EdgeInsets.only(right: 6),
-                      child: Icon(Icons.check_circle, size: 18, color: Colors.greenAccent),
+                    Padding(
+                      padding: const EdgeInsets.only(right: 6),
+                      child: Icon(Icons.check_circle, size: 18, color: colors.success),
                     )
                   else
                     SizedBox(
@@ -761,8 +776,8 @@ class EndTripDialogState extends ConsumerState<EndTripDialog> {
                       height: 28,
                       child: Checkbox(
                         value: toll.isSelected,
-                        activeColor: Colors.amberAccent,
-                        checkColor: Colors.black,
+                        activeColor: colors.accent,
+                        checkColor: colors.onAccent,
                         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(4)),
                         visualDensity: VisualDensity.compact,
                         onChanged: (val) {
@@ -783,7 +798,7 @@ class EndTripDialogState extends ConsumerState<EndTripDialog> {
                               child: Text(
                                 toll.peaje.nombre,
                                 style: TextStyle(
-                                  color: toll.isSelected ? Colors.white : Colors.grey,
+                                  color: toll.isSelected ? colors.textPrimary : colors.textMuted,
                                   fontSize: 12,
                                   fontWeight: FontWeight.bold,
                                   decoration: toll.isSelected ? null : TextDecoration.lineThrough,
@@ -795,10 +810,10 @@ class EndTripDialogState extends ConsumerState<EndTripDialog> {
                               Container(
                                 padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1),
                                 decoration: BoxDecoration(
-                                  color: Colors.green.withValues(alpha: 0.2),
+                                  color: colors.successSoft,
                                   borderRadius: BorderRadius.circular(4),
                                 ),
-                                child: const Text('Ya registrado', style: TextStyle(color: Colors.greenAccent, fontSize: 9.5, fontWeight: FontWeight.bold)),
+                                child: Text('Ya registrado', style: TextStyle(color: colors.success, fontSize: 9.5, fontWeight: FontWeight.bold)),
                               ),
                           ],
                         ),
@@ -810,7 +825,7 @@ class EndTripDialogState extends ConsumerState<EndTripDialog> {
                                   ? '${toll.peaje.ruta.isNotEmpty ? "${toll.peaje.ruta} • " : ""}🛰️ ${DateFormat('HH:mm').format(toll.passTime)} hrs (~${toll.distanceMeters.toStringAsFixed(0)}m)'
                                   : '${toll.peaje.ruta.isNotEmpty ? "${toll.peaje.ruta} • " : ""}✍️ Agregado manual'),
                           style: TextStyle(
-                            color: toll.isAlreadySaved ? Colors.greenAccent : Colors.white54,
+                            color: toll.isAlreadySaved ? colors.success : colors.textSecondary,
                             fontSize: 10.5,
                           ),
                         ),
@@ -825,26 +840,26 @@ class EndTripDialogState extends ConsumerState<EndTripDialog> {
                       enabled: toll.isSelected && !toll.isAlreadySaved,
                       keyboardType: TextInputType.number,
                       style: TextStyle(
-                        color: toll.isSelected ? Colors.amberAccent : Colors.grey,
+                        color: toll.isSelected ? colors.accentDeep : colors.textMuted,
                         fontSize: 12.5,
                         fontWeight: FontWeight.bold,
                       ),
                       decoration: InputDecoration(
                         isDense: true,
                         prefixText: '\$ ',
-                        prefixStyle: const TextStyle(color: Colors.white70, fontSize: 11),
+                        prefixStyle: TextStyle(color: colors.textSecondary, fontSize: 11),
                         contentPadding: const EdgeInsets.symmetric(horizontal: 6, vertical: 6),
                         filled: true,
-                        fillColor: Colors.black38,
-                        border: OutlineInputBorder(borderRadius: BorderRadius.circular(6), borderSide: BorderSide.none),
-                        focusedBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(6), borderSide: const BorderSide(color: Colors.amberAccent)),
+                        fillColor: colors.inputFill,
+                        border: OutlineInputBorder(borderRadius: BorderRadius.circular(6), borderSide: BorderSide(color: colors.border)),
+                        focusedBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(6), borderSide: BorderSide(color: colors.accent)),
                       ),
                       onChanged: (_) => setState(() {}),
                     ),
                   ),
                   if (!toll.isFromGps && !toll.isAlreadySaved)
                     IconButton(
-                      icon: const Icon(Icons.close, size: 16, color: Colors.redAccent),
+                      icon: Icon(Icons.close, size: 16, color: colors.danger),
                       padding: const EdgeInsets.only(left: 4),
                       constraints: const BoxConstraints(),
                       tooltip: 'Quitar',
@@ -865,20 +880,20 @@ class EndTripDialogState extends ConsumerState<EndTripDialog> {
               InkWell(
                 onTap: _showAddManualTollDialog,
                 borderRadius: BorderRadius.circular(6),
-                child: const Padding(
-                  padding: EdgeInsets.symmetric(vertical: 4, horizontal: 4),
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(vertical: 4, horizontal: 4),
                   child: Row(
                     children: [
-                      Icon(Icons.add_circle_outline, size: 14, color: Colors.amberAccent),
-                      SizedBox(width: 4),
-                      Text('Agregar otro peaje', style: TextStyle(color: Colors.amberAccent, fontSize: 11)),
+                      Icon(Icons.add_circle_outline, size: 14, color: colors.accentDeep),
+                      const SizedBox(width: 4),
+                      Text('Agregar otro peaje', style: TextStyle(color: colors.accentDeep, fontSize: 11, fontWeight: FontWeight.w600)),
                     ],
                   ),
                 ),
               ),
               Text(
                 'Total: ${currencyFmt.format(_totalValidatedTolls)}',
-                style: const TextStyle(color: Colors.amberAccent, fontWeight: FontWeight.bold, fontSize: 12),
+                style: TextStyle(color: colors.accentDeep, fontWeight: FontWeight.bold, fontSize: 12),
               ),
             ],
           ),
@@ -892,22 +907,28 @@ class EndTripDialogState extends ConsumerState<EndTripDialog> {
     final timeFmt = DateFormat('HH:mm');
     final startTimeStr = timeFmt.format(_effectiveIntervalStart);
     final endTimeStr = timeFmt.format(DateTime.now());
+    final colors = context.heirlogColors;
 
     return AlertDialog(
-      backgroundColor: const Color(0xFF161B22),
-      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+      backgroundColor: colors.cardBg,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(16),
+        side: BorderSide(color: colors.border),
+      ),
       title: Row(
         children: [
           Container(
             padding: const EdgeInsets.all(8),
             decoration: BoxDecoration(
-              color: Colors.white.withValues(alpha: 0.1),
+              color: colors.successSoft,
               borderRadius: BorderRadius.circular(10),
             ),
-            child: const Icon(Icons.check_circle_outline, color: Colors.greenAccent, size: 22),
+            child: Icon(Icons.check_circle_outline, color: colors.success, size: 22),
           ),
           const SizedBox(width: 12),
-          const Text('Finalizar Viaje', style: TextStyle(fontWeight: FontWeight.bold, color: Colors.white, fontSize: 18)),
+          Expanded(
+            child: Text('Finalizar Viaje', style: TextStyle(fontWeight: FontWeight.bold, color: colors.textPrimary, fontSize: 18)),
+          ),
         ],
       ),
       content: Form(
@@ -920,18 +941,18 @@ class EndTripDialogState extends ConsumerState<EndTripDialog> {
               Container(
                 padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
                 decoration: BoxDecoration(
-                  color: Colors.black26,
+                  color: colors.surfaceElevated,
                   borderRadius: BorderRadius.circular(8),
-                  border: Border.all(color: Colors.white10),
+                  border: Border.all(color: colors.border),
                 ),
                 child: Row(
                   children: [
-                    const Icon(Icons.route, size: 14, color: Colors.white60),
+                    Icon(Icons.route, size: 14, color: colors.textSecondary),
                     const SizedBox(width: 6),
                     Expanded(
                       child: Text(
                         '${widget.trip.origin} ➔ ${widget.trip.destination}',
-                        style: const TextStyle(color: Colors.white, fontSize: 12, fontWeight: FontWeight.bold),
+                        style: TextStyle(color: colors.textPrimary, fontSize: 12, fontWeight: FontWeight.bold),
                         overflow: TextOverflow.ellipsis,
                       ),
                     ),
@@ -945,20 +966,20 @@ class EndTripDialogState extends ConsumerState<EndTripDialog> {
                   width: double.infinity,
                   padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
                   decoration: BoxDecoration(
-                    color: const Color(0xFF141820),
+                    color: colors.warningSoft,
                     borderRadius: BorderRadius.circular(8),
-                    border: Border.all(color: const Color(0xFFF59E0B).withValues(alpha: 0.75)),
+                    border: Border.all(color: colors.warning.withValues(alpha: 0.65)),
                   ),
                   child: Row(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      const Icon(Icons.cloud_off_rounded, size: 16, color: Color(0xFFF59E0B)),
+                      Icon(Icons.cloud_off_rounded, size: 16, color: colors.warning),
                       const SizedBox(width: 8),
                       Expanded(
                         child: Text(
                           _offlineRetryMessage!,
-                          style: const TextStyle(
-                            color: Color(0xFFFDE68A),
+                          style: TextStyle(
+                            color: colors.warning,
                             fontSize: 11.5,
                             fontWeight: FontWeight.w600,
                             height: 1.3,
@@ -977,19 +998,19 @@ class EndTripDialogState extends ConsumerState<EndTripDialog> {
                   width: double.infinity,
                   padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
                   decoration: BoxDecoration(
-                    color: Colors.redAccent.withValues(alpha: 0.14),
+                    color: colors.dangerSoft,
                     borderRadius: BorderRadius.circular(8),
-                    border: Border.all(color: Colors.redAccent.withValues(alpha: 0.45)),
+                    border: Border.all(color: colors.danger.withValues(alpha: 0.45)),
                   ),
-                  child: const Row(
+                  child: Row(
                     children: [
-                      Icon(Icons.lock_outline, size: 16, color: Colors.redAccent),
-                      SizedBox(width: 8),
+                      Icon(Icons.lock_outline, size: 16, color: colors.danger),
+                      const SizedBox(width: 8),
                       Expanded(
                         child: Text(
                           'Viaje bloqueado por liquidación/facturación o cancelación. No se puede modificar ni cerrar desde cabina.',
                           style: TextStyle(
-                            color: Colors.redAccent,
+                            color: colors.danger,
                             fontSize: 11.5,
                             fontWeight: FontWeight.w600,
                           ),
@@ -1006,19 +1027,19 @@ class EndTripDialogState extends ConsumerState<EndTripDialog> {
                   width: double.infinity,
                   padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
                   decoration: BoxDecoration(
-                    color: Colors.amber.withValues(alpha: 0.14),
+                    color: colors.warningSoft,
                     borderRadius: BorderRadius.circular(8),
-                    border: Border.all(color: Colors.amberAccent.withValues(alpha: 0.45)),
+                    border: Border.all(color: colors.warning.withValues(alpha: 0.45)),
                   ),
                   child: Row(
                     children: [
-                      const Icon(Icons.swap_horiz_rounded, size: 16, color: Colors.amberAccent),
+                      Icon(Icons.swap_horiz_rounded, size: 16, color: colors.warning),
                       const SizedBox(width: 8),
                       Expanded(
                         child: Text(
                           'Tramo de relevo (Tramo B): se registran únicamente los KM recorridos desde el relevo ($startTimeStr hrs).',
-                          style: const TextStyle(
-                            color: Colors.amberAccent,
+                          style: TextStyle(
+                            color: colors.warning,
                             fontSize: 11.5,
                             fontWeight: FontWeight.w600,
                           ),
@@ -1035,18 +1056,18 @@ class EndTripDialogState extends ConsumerState<EndTripDialog> {
                 Container(
                   padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
                   decoration: BoxDecoration(
-                    color: Colors.blueAccent.withValues(alpha: 0.12),
+                    color: colors.infoSoft,
                     borderRadius: BorderRadius.circular(10),
-                    border: Border.all(color: Colors.blueAccent.withValues(alpha: 0.3)),
+                    border: Border.all(color: colors.info.withValues(alpha: 0.35)),
                   ),
-                  child: const Row(
+                  child: Row(
                     children: [
-                      SizedBox(width: 14, height: 14, child: CircularProgressIndicator(strokeWidth: 2, color: Colors.blueAccent)),
-                      SizedBox(width: 10),
+                      SizedBox(width: 14, height: 14, child: CircularProgressIndicator(strokeWidth: 2, color: colors.info)),
+                      const SizedBox(width: 10),
                       Expanded(
                         child: Text(
                           'Consultando KM reales y peajes capturados por GPS...',
-                          style: TextStyle(color: Colors.lightBlueAccent, fontSize: 11.5),
+                          style: TextStyle(color: colors.info, fontSize: 11.5),
                         ),
                       ),
                     ],
@@ -1056,13 +1077,13 @@ class EndTripDialogState extends ConsumerState<EndTripDialog> {
                 Container(
                   padding: const EdgeInsets.all(10),
                   decoration: BoxDecoration(
-                    color: const Color(0xFF0F5132).withValues(alpha: 0.35),
+                    color: colors.successSoft,
                     borderRadius: BorderRadius.circular(10),
-                    border: Border.all(color: Colors.greenAccent.withValues(alpha: 0.5)),
+                    border: Border.all(color: colors.success.withValues(alpha: 0.5)),
                   ),
                   child: Row(
                     children: [
-                      const Icon(Icons.satellite_alt, color: Colors.greenAccent, size: 22),
+                      Icon(Icons.satellite_alt, color: colors.success, size: 22),
                       const SizedBox(width: 10),
                       Expanded(
                         child: Column(
@@ -1070,17 +1091,17 @@ class EndTripDialogState extends ConsumerState<EndTripDialog> {
                           children: [
                             Text(
                               '🛰️ GPS Detectó: ${_gpsKm!.toStringAsFixed(1)} KM reales',
-                              style: const TextStyle(color: Colors.greenAccent, fontWeight: FontWeight.bold, fontSize: 13),
+                              style: TextStyle(color: colors.success, fontWeight: FontWeight.bold, fontSize: 13),
                             ),
                             Text(
                               'Tramo: $startTimeStr ➔ $endTimeStr (${widget.targetPlate})',
-                              style: const TextStyle(color: Colors.white70, fontSize: 11),
+                              style: TextStyle(color: colors.textSecondary, fontSize: 11),
                             ),
                           ],
                         ),
                       ),
                       IconButton(
-                        icon: const Icon(Icons.refresh, size: 18, color: Colors.greenAccent),
+                        icon: Icon(Icons.refresh, size: 18, color: colors.success),
                         tooltip: 'Recalcular GPS',
                         onPressed: _queryGpsAndTolls,
                       ),
@@ -1091,18 +1112,18 @@ class EndTripDialogState extends ConsumerState<EndTripDialog> {
                 Container(
                   padding: const EdgeInsets.all(10),
                   decoration: BoxDecoration(
-                    color: Colors.purple.withValues(alpha: 0.15),
+                    color: colors.manualBadgeSoft,
                     borderRadius: BorderRadius.circular(10),
-                    border: Border.all(color: Colors.purpleAccent.withValues(alpha: 0.4)),
+                    border: Border.all(color: colors.manualBadge.withValues(alpha: 0.4)),
                   ),
                   child: Row(
                     children: [
-                      const Icon(Icons.auto_awesome, color: Colors.purpleAccent, size: 18),
+                      Icon(Icons.auto_awesome, color: colors.manualBadge, size: 18),
                       const SizedBox(width: 8),
                       Expanded(
                         child: Text(
                           'KM sugerido por tabla: ${_suggestedTheoreticalKm!.toStringAsFixed(0)} KM',
-                          style: const TextStyle(color: Colors.purpleAccent, fontSize: 11),
+                          style: TextStyle(color: colors.manualBadge, fontSize: 11, fontWeight: FontWeight.w600),
                         ),
                       ),
                     ],
@@ -1112,22 +1133,22 @@ class EndTripDialogState extends ConsumerState<EndTripDialog> {
                 Container(
                   padding: const EdgeInsets.all(10),
                   decoration: BoxDecoration(
-                    color: Colors.amber.withValues(alpha: 0.1),
+                    color: colors.warningSoft,
                     borderRadius: BorderRadius.circular(10),
-                    border: Border.all(color: Colors.amber.withValues(alpha: 0.3)),
+                    border: Border.all(color: colors.warning.withValues(alpha: 0.35)),
                   ),
                   child: Row(
                     children: [
-                      const Icon(Icons.info_outline, color: Colors.amber, size: 18),
+                      Icon(Icons.info_outline, color: colors.warning, size: 18),
                       const SizedBox(width: 8),
-                      const Expanded(
+                      Expanded(
                         child: Text(
                           'Sin señal GPS en este tramo. Ingrese los KM manualmente.',
-                          style: TextStyle(color: Colors.amber, fontSize: 11),
+                          style: TextStyle(color: colors.warning, fontSize: 11),
                         ),
                       ),
                       IconButton(
-                        icon: const Icon(Icons.refresh, size: 16, color: Colors.amber),
+                        icon: Icon(Icons.refresh, size: 16, color: colors.warning),
                         onPressed: _queryGpsAndTolls,
                       ),
                     ],
@@ -1149,18 +1170,19 @@ class EndTripDialogState extends ConsumerState<EndTripDialog> {
                   controller: _containerCtrl,
                   textCapitalization: TextCapitalization.characters,
                   autovalidateMode: AutovalidateMode.onUserInteraction,
-                  style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold),
+                  style: TextStyle(color: colors.textPrimary, fontWeight: FontWeight.bold),
                   decoration: InputDecoration(
                     labelText: _isExportacionOperativa
                         ? 'Nº Contenedor ISO 6346 *'
                         : 'Nº Contenedor Asignado (opcional)',
-                    labelStyle: const TextStyle(color: Colors.cyanAccent, fontSize: 13),
+                    labelStyle: TextStyle(color: colors.info, fontSize: 13),
                     hintText: 'Ej: MSMU3836691',
-                    hintStyle: const TextStyle(color: Colors.white30),
-                    prefixIcon: const Icon(Icons.inventory_2_outlined, color: Colors.cyanAccent, size: 20),
+                    hintStyle: TextStyle(color: colors.textMuted),
+                    prefixIcon: Icon(Icons.inventory_2_outlined, color: colors.info, size: 20),
                     filled: true,
-                    fillColor: Colors.black26,
-                    border: OutlineInputBorder(borderRadius: BorderRadius.circular(10), borderSide: BorderSide.none),
+                    fillColor: colors.inputFill,
+                    border: OutlineInputBorder(borderRadius: BorderRadius.circular(10), borderSide: BorderSide(color: colors.border)),
+                    enabledBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(10), borderSide: BorderSide(color: colors.border)),
                   ),
                   validator: (val) => _isExportacionOperativa
                       ? ContainerValidator.validateRequired(val)
@@ -1171,17 +1193,18 @@ class EndTripDialogState extends ConsumerState<EndTripDialog> {
               TextFormField(
                 controller: _guideCtrl,
                 keyboardType: TextInputType.text,
-                style: const TextStyle(color: Colors.white),
+                style: TextStyle(color: colors.textPrimary),
                 decoration: InputDecoration(
                   labelText: _requiresGuideOnClose
                       ? (_isCargaGeneralTrip ? 'Nº Guía / Documento *' : 'Nº Guía de Despacho *')
                       : 'Nº Guía de Despacho (opcional)',
-                  labelStyle: const TextStyle(color: Colors.grey, fontSize: 13),
+                  labelStyle: TextStyle(color: colors.textSecondary, fontSize: 13),
                   hintText: 'Ej: 12345',
-                  hintStyle: const TextStyle(color: Colors.white30),
+                  hintStyle: TextStyle(color: colors.textMuted),
                   filled: true,
-                  fillColor: Colors.black26,
-                  border: OutlineInputBorder(borderRadius: BorderRadius.circular(10), borderSide: BorderSide.none),
+                  fillColor: colors.inputFill,
+                  border: OutlineInputBorder(borderRadius: BorderRadius.circular(10), borderSide: BorderSide(color: colors.border)),
+                  enabledBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(10), borderSide: BorderSide(color: colors.border)),
                 ),
                 validator: (val) {
                   if (_requiresGuideOnClose && (val == null || val.trim().isEmpty)) {
@@ -1194,23 +1217,23 @@ class EndTripDialogState extends ConsumerState<EndTripDialog> {
               TextFormField(
                 controller: _kmCtrl,
                 keyboardType: const TextInputType.numberWithOptions(decimal: true),
-                style: const TextStyle(color: Colors.white, fontSize: 16, fontWeight: FontWeight.bold),
+                style: TextStyle(color: colors.textPrimary, fontSize: 16, fontWeight: FontWeight.bold),
                 decoration: InputDecoration(
                   labelText: _isRelayedTrip
                       ? 'Kilómetros del Tramo B (Relevo)'
                       : 'Kilómetros recorridos',
-                  labelStyle: const TextStyle(color: Colors.grey, fontSize: 13),
+                  labelStyle: TextStyle(color: colors.textSecondary, fontSize: 13),
                   suffixText: 'KM',
-                  suffixStyle: const TextStyle(color: Colors.greenAccent, fontWeight: FontWeight.bold),
+                  suffixStyle: TextStyle(color: colors.success, fontWeight: FontWeight.bold),
                   filled: true,
-                  fillColor: _gpsKm != null ? Colors.green.withValues(alpha: 0.1) : Colors.black26,
+                  fillColor: _gpsKm != null ? colors.successSoft : colors.inputFill,
                   border: OutlineInputBorder(
                     borderRadius: BorderRadius.circular(10),
-                    borderSide: _gpsKm != null ? const BorderSide(color: Colors.greenAccent, width: 1) : BorderSide.none,
+                    borderSide: BorderSide(color: _gpsKm != null ? colors.success : colors.border, width: 1),
                   ),
                   enabledBorder: OutlineInputBorder(
                     borderRadius: BorderRadius.circular(10),
-                    borderSide: _gpsKm != null ? const BorderSide(color: Colors.greenAccent, width: 1) : BorderSide.none,
+                    borderSide: BorderSide(color: _gpsKm != null ? colors.success : colors.border, width: 1),
                   ),
                 ),
                 validator: (val) {
@@ -1231,12 +1254,12 @@ class EndTripDialogState extends ConsumerState<EndTripDialog> {
       actions: [
         TextButton(
           onPressed: _isFinalizing ? null : () => Navigator.pop(context),
-          child: const Text('Cancelar', style: TextStyle(color: Colors.grey)),
+          child: Text('Cancelar', style: TextStyle(color: colors.textSecondary)),
         ),
         ElevatedButton(
           style: ElevatedButton.styleFrom(
-            backgroundColor: const Color(0xFFFFFFFF),
-            foregroundColor: Colors.black,
+            backgroundColor: colors.accent,
+            foregroundColor: colors.onAccent,
             shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
           ),
           onPressed: (_isFinalizing ||
@@ -1370,7 +1393,7 @@ class EndTripDialogState extends ConsumerState<EndTripDialog> {
                   }
                 },
           child: _isFinalizing
-              ? const SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2, color: Colors.black))
+              ? SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2, color: colors.onAccent))
               : const Text('FINALIZAR', style: TextStyle(fontWeight: FontWeight.bold)),
         ),
       ],

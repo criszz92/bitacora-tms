@@ -92,7 +92,7 @@ class _MonthlySummaryScreenState extends ConsumerState<MonthlySummaryScreen> {
           child: Column(
             mainAxisSize: MainAxisSize.min,
             children: [
-              const Icon(Icons.cloud_off_rounded, color: AppColors.error, size: 42),
+              Icon(Icons.cloud_off_rounded, color: context.heirlogColors.danger, size: 42),
               const SizedBox(height: 12),
               Text(
                 'No se pudo cargar tu perfil.',
@@ -123,12 +123,13 @@ class _MonthlySummaryScreenState extends ConsumerState<MonthlySummaryScreen> {
     final configAsync = ref.watch(driverCompanyConfigProvider);
     final vehicles = ref.watch(vehiclesProvider).value ?? const <VehicleModel>[];
     final targetDriverFuture = _getOrCreateTargetDriverFuture(currentUser, targetUid);
+    final colors = context.heirlogColors;
 
     return Scaffold(
-      backgroundColor: AppColors.background,
+      backgroundColor: colors.scaffoldBg,
       appBar: AppBar(
-        title: const Text('Resumen del Mes', style: TextStyle(fontWeight: FontWeight.w700, letterSpacing: 0.3, color: AppColors.textPrimary)),
-        backgroundColor: AppColors.background.withValues(alpha: 0.85),
+        title: Text('Resumen del Mes', style: TextStyle(fontWeight: FontWeight.w700, letterSpacing: 0.3, color: colors.textPrimary)),
+        backgroundColor: colors.cardBg,
         surfaceTintColor: Colors.transparent,
         elevation: 0,
         actions: [
@@ -138,20 +139,22 @@ class _MonthlySummaryScreenState extends ConsumerState<MonthlySummaryScreen> {
           )
         ],
       ),
-      body: configAsync.when(
-        loading: () => const Center(child: CircularProgressIndicator(color: AppColors.primary)),
-        error: (e, s) => const Center(
-          child: Text('Error cargando configuración de empresa.', style: TextStyle(color: Colors.red)),
+      body: SafeArea(
+        top: false,
+        child: configAsync.when(
+        loading: () => Center(child: CircularProgressIndicator(color: colors.accent)),
+        error: (e, s) => Center(
+          child: Text('Error cargando configuración de empresa.', style: TextStyle(color: colors.danger)),
         ),
         data: (config) => FutureBuilder<UserModel?>(
           future: targetDriverFuture,
           builder: (context, driverSnap) {
             if (driverSnap.connectionState == ConnectionState.waiting && !driverSnap.hasData) {
-              return const Center(child: CircularProgressIndicator(color: AppColors.primary));
+              return Center(child: CircularProgressIndicator(color: colors.accent));
             }
             if (driverSnap.hasError) {
-              return const Center(
-                child: Text('No se pudo cargar el perfil del conductor.', style: TextStyle(color: Colors.red)),
+              return Center(
+                child: Text('No se pudo cargar el perfil del conductor.', style: TextStyle(color: colors.danger)),
               );
             }
             final driver = driverSnap.data ??
@@ -164,11 +167,11 @@ class _MonthlySummaryScreenState extends ConsumerState<MonthlySummaryScreen> {
               future: monthlyTripsFuture,
               builder: (context, snapshot) {
                 if (snapshot.connectionState == ConnectionState.waiting && !snapshot.hasData) {
-                  return const Center(child: CircularProgressIndicator(color: AppColors.primary));
+                  return Center(child: CircularProgressIndicator(color: colors.accent));
                 }
                 if (snapshot.hasError) {
-                  return const Center(
-                    child: Text('Error al cargar los viajes del mes.', style: TextStyle(color: Colors.red)),
+                  return Center(
+                    child: Text('Error al cargar los viajes del mes.', style: TextStyle(color: colors.danger)),
                   );
                 }
 
@@ -261,24 +264,29 @@ class _MonthlySummaryScreenState extends ConsumerState<MonthlySummaryScreen> {
                 final int totalKmRounded = totalKm.round();
 
                 return SingleChildScrollView(
-                  padding: const EdgeInsets.all(20),
+                  padding: EdgeInsets.fromLTRB(
+                    20,
+                    20,
+                    20,
+                    MediaQuery.viewPaddingOf(context).bottom + 20,
+                  ),
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
                       _buildMonthHeader(),
-                      const SizedBox(height: 24),
-                      
+                      const SizedBox(height: 20),
+
                       // Tarjetas de Resumen
                       Row(
                         children: [
-                          Expanded(child: _summaryCard('Viajes', '${trips.length}', Icons.local_shipping, Colors.blueAccent)),
+                          Expanded(child: _summaryCard('Viajes', '${trips.length}', Icons.local_shipping, colors.info)),
                           const SizedBox(width: 12),
                           Expanded(
                             child: _summaryCard(
                               'Total KM',
                               NumberFormat('#,##0', 'es_CL').format(totalKmRounded),
                               Icons.route,
-                              Colors.purpleAccent,
+                              colors.manualBadge,
                               unit: 'km',
                             ),
                           ),
@@ -287,9 +295,9 @@ class _MonthlySummaryScreenState extends ConsumerState<MonthlySummaryScreen> {
                       const SizedBox(height: 12),
                       Row(
                         children: [
-                          Expanded(child: _summaryCard('Viáticos', _fmt(viaticos), Icons.payments_outlined, Colors.greenAccent)),
+                          Expanded(child: _summaryCard('Viáticos', _fmt(viaticos), Icons.payments_outlined, colors.success)),
                           const SizedBox(width: 12),
-                          Expanded(child: _summaryCard(comisionLabel, _fmt(comision), Icons.trending_up, Colors.orangeAccent)),
+                          Expanded(child: _summaryCard(comisionLabel, _fmt(comision), Icons.trending_up, colors.warning)),
                         ],
                       ),
                       const SizedBox(height: 12),
@@ -297,25 +305,25 @@ class _MonthlySummaryScreenState extends ConsumerState<MonthlySummaryScreen> {
                         'Facturación Camión',
                         _fmt(totalFacturacion),
                         Icons.monetization_on,
-                        Colors.amber,
-                        valueColor: const Color(0xFFFBBF24),
+                        colors.accent,
+                        valueColor: colors.accentDeep,
                         valueFontSize: 26,
                       ),
-                      
+
                       if (facturacionPorCliente.isNotEmpty) ...[
                         const SizedBox(height: 24),
-                        const Text('Desglose por Cliente', style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold, color: Colors.white)),
+                        Text('Desglose por Cliente', style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold, color: colors.textPrimary)),
                         const SizedBox(height: 12),
                         Container(
                           decoration: BoxDecoration(
-                            color: const Color(0xFF161A22),
+                            color: colors.cardBg,
                             borderRadius: BorderRadius.circular(16),
-                            border: Border.all(color: Colors.white10),
+                            border: Border.all(color: colors.border),
                           ),
                           child: Column(
                             children: [
                               for (int i = 0; i < facturacionPorCliente.entries.length; i++) ...[
-                                if (i > 0) const Divider(height: 1, color: Colors.white10, indent: 16, endIndent: 16),
+                                if (i > 0) Divider(height: 1, color: colors.border, indent: 16, endIndent: 16),
                                 _clientBreakdownRow(
                                   facturacionPorCliente.entries.elementAt(i).key,
                                   facturacionPorCliente.entries.elementAt(i).value,
@@ -326,11 +334,11 @@ class _MonthlySummaryScreenState extends ConsumerState<MonthlySummaryScreen> {
                           ),
                         ),
                       ],
-                      
-                      const SizedBox(height: 32),
-                      const Text('Detalle de Viajes', style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold, color: Colors.white)),
-                      const SizedBox(height: 16),
-                      
+
+                      const SizedBox(height: 28),
+                      Text('Detalle de Viajes', style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold, color: colors.textPrimary)),
+                      const SizedBox(height: 14),
+
                       ...trips.map((t) {
                         final isPrimary = primaryTripIds.contains(t.id);
                         final dayKey = "${t.startDate.year}-${t.startDate.month}-${t.startDate.day}";
@@ -346,18 +354,18 @@ class _MonthlySummaryScreenState extends ConsumerState<MonthlySummaryScreen> {
                           viaticoDisplayAmount: displayViatico,
                         );
                       }),
-                      
-                      const SizedBox(height: 40),
-                      
+
+                      const SizedBox(height: 28),
+
                       // Botones de Acción
                       Row(
                         children: [
                           Expanded(
                             child: SizedBox(
-                              height: 55,
+                              height: 54,
                               child: ElevatedButton.icon(
                                 style: ElevatedButton.styleFrom(
-                                  backgroundColor: const Color(0xFF25D366), // WhatsApp Green
+                                  backgroundColor: const Color(0xFF16A34A),
                                   foregroundColor: Colors.white,
                                   shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
                                 ),
@@ -370,19 +378,22 @@ class _MonthlySummaryScreenState extends ConsumerState<MonthlySummaryScreen> {
                                   totalFacturacion,
                                   effectiveConfig,
                                 ),
-                                icon: const Icon(Icons.share),
-                                label: const Text('WhatsApp', style: TextStyle(fontWeight: FontWeight.bold)),
+                                icon: const Icon(Icons.share, size: 18),
+                                label: const FittedBox(
+                                  fit: BoxFit.scaleDown,
+                                  child: Text('WhatsApp', style: TextStyle(fontWeight: FontWeight.bold)),
+                                ),
                               ),
                             ),
                           ),
                           const SizedBox(width: 12),
                           Expanded(
                             child: SizedBox(
-                              height: 55,
+                              height: 54,
                               child: ElevatedButton.icon(
                                 style: ElevatedButton.styleFrom(
-                                  backgroundColor: const Color(0xFFE0E0E0),
-                                  foregroundColor: Colors.black,
+                                  backgroundColor: colors.accent,
+                                  foregroundColor: colors.onAccent,
                                   shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
                                 ),
                                 onPressed: () => _generateAndSharePdf(
@@ -395,14 +406,16 @@ class _MonthlySummaryScreenState extends ConsumerState<MonthlySummaryScreen> {
                                   facturacionPorCliente: facturacionPorCliente,
                                   config: effectiveConfig,
                                 ),
-                                icon: const Icon(Icons.picture_as_pdf),
-                                label: const Text('Generar PDF', style: TextStyle(fontWeight: FontWeight.bold)),
+                                icon: const Icon(Icons.picture_as_pdf, size: 18),
+                                label: const FittedBox(
+                                  fit: BoxFit.scaleDown,
+                                  child: Text('Generar PDF', style: TextStyle(fontWeight: FontWeight.bold)),
+                                ),
                               ),
                             ),
                           ),
                         ],
                       ),
-                      const SizedBox(height: 20),
                     ],
                   ),
                 );
@@ -410,6 +423,7 @@ class _MonthlySummaryScreenState extends ConsumerState<MonthlySummaryScreen> {
             );
           },
         ),
+      ),
       ),
     );
   }
@@ -421,6 +435,7 @@ class _MonthlySummaryScreenState extends ConsumerState<MonthlySummaryScreen> {
   }
 
   Widget _buildMonthHeader() {
+    final colors = context.heirlogColors;
     final months = ['', 'Enero', 'Febrero', 'Marzo', 'Abril', 'Mayo', 'Junio', 'Julio', 'Agosto', 'Septiembre', 'Octubre', 'Noviembre', 'Diciembre'];
     return InkWell(
       onTap: () => _selectMonth(context),
@@ -428,16 +443,16 @@ class _MonthlySummaryScreenState extends ConsumerState<MonthlySummaryScreen> {
       child: Container(
         padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
         decoration: BoxDecoration(
-          color: const Color(0xFF161A22),
+          color: colors.cardBg,
           borderRadius: BorderRadius.circular(12),
-          border: Border.all(color: Colors.white10),
+          border: Border.all(color: colors.border),
         ),
         child: Row(
           mainAxisAlignment: MainAxisAlignment.spaceBetween,
           children: [
             Text('${months[_selectedMonth.month]} ${_selectedMonth.year}',
-                 style: const TextStyle(color: Colors.white, fontSize: 18, fontWeight: FontWeight.bold)),
-            const Icon(Icons.calendar_month, color: AppColors.primary, size: 18),
+                 style: TextStyle(color: colors.textPrimary, fontSize: 18, fontWeight: FontWeight.bold)),
+            Icon(Icons.calendar_month, color: colors.accent, size: 18),
           ],
         ),
       ),
@@ -451,56 +466,61 @@ class _MonthlySummaryScreenState extends ConsumerState<MonthlySummaryScreen> {
     Color color, {
     String? unit,
     Color? valueColor,
-    double valueFontSize = 22,
+    double valueFontSize = 20,
   }) {
+    final colors = context.heirlogColors;
     return Container(
-      padding: const EdgeInsets.all(16),
+      padding: const EdgeInsets.all(14),
       decoration: BoxDecoration(
-        color: const Color(0xFF161A22),
-        borderRadius: BorderRadius.circular(16),
-        border: Border.all(color: Colors.white10),
+        color: colors.cardBg,
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(color: colors.border),
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Row(
             children: [
-              Icon(icon, color: color, size: 18),
-              const SizedBox(width: 8),
+              Icon(icon, color: color, size: 17),
+              const SizedBox(width: 6),
               Expanded(
                 child: Text(
                   title,
-                  style: const TextStyle(color: Colors.white54, fontSize: 12),
+                  style: TextStyle(color: colors.textSecondary, fontSize: 12),
                   overflow: TextOverflow.ellipsis,
                 ),
               ),
             ],
           ),
-          const SizedBox(height: 12),
-          Row(
-            crossAxisAlignment: CrossAxisAlignment.baseline,
-            textBaseline: TextBaseline.alphabetic,
-            children: [
-              Text(
-                value,
-                style: TextStyle(
-                  color: valueColor ?? Colors.white,
-                  fontSize: valueFontSize,
-                  fontWeight: FontWeight.bold,
-                ),
-              ),
-              if (unit != null) ...[
-                const SizedBox(width: 5),
+          const SizedBox(height: 10),
+          FittedBox(
+            fit: BoxFit.scaleDown,
+            alignment: Alignment.centerLeft,
+            child: Row(
+              crossAxisAlignment: CrossAxisAlignment.baseline,
+              textBaseline: TextBaseline.alphabetic,
+              children: [
                 Text(
-                  unit,
-                  style: const TextStyle(
-                    color: Colors.white54,
-                    fontSize: 13,
-                    fontWeight: FontWeight.w500,
+                  value,
+                  style: TextStyle(
+                    color: valueColor ?? colors.textPrimary,
+                    fontSize: valueFontSize,
+                    fontWeight: FontWeight.bold,
                   ),
                 ),
+                if (unit != null) ...[
+                  const SizedBox(width: 4),
+                  Text(
+                    unit,
+                    style: TextStyle(
+                      color: colors.textSecondary,
+                      fontSize: 13,
+                      fontWeight: FontWeight.w500,
+                    ),
+                  ),
+                ],
               ],
-            ],
+            ),
           ),
         ],
       ),
@@ -508,13 +528,14 @@ class _MonthlySummaryScreenState extends ConsumerState<MonthlySummaryScreen> {
   }
 
   Widget _clientBreakdownRow(String clientName, double amount, int index) {
-    const palette = [
-      Colors.blueAccent,
-      Colors.purpleAccent,
-      Colors.tealAccent,
-      Colors.orangeAccent,
-      Colors.pinkAccent,
-      Colors.cyanAccent,
+    final colors = context.heirlogColors;
+    final palette = [
+      colors.info,
+      colors.manualBadge,
+      colors.neutralBadge,
+      colors.warning,
+      colors.danger,
+      colors.success,
     ];
     final dotColor = palette[index % palette.length];
     final initial = clientName.trim().isNotEmpty ? clientName.trim()[0].toUpperCase() : '?';
@@ -527,7 +548,7 @@ class _MonthlySummaryScreenState extends ConsumerState<MonthlySummaryScreen> {
             width: 26,
             height: 26,
             decoration: BoxDecoration(
-              color: dotColor.withValues(alpha: 0.16),
+              color: dotColor.withValues(alpha: 0.14),
               shape: BoxShape.circle,
               border: Border.all(color: dotColor.withValues(alpha: 0.45)),
             ),
@@ -545,8 +566,8 @@ class _MonthlySummaryScreenState extends ConsumerState<MonthlySummaryScreen> {
           Expanded(
             child: Text(
               clientName,
-              style: const TextStyle(
-                color: Colors.white70,
+              style: TextStyle(
+                color: colors.textPrimary,
                 fontSize: 13,
                 height: 1.25,
               ),
@@ -557,10 +578,10 @@ class _MonthlySummaryScreenState extends ConsumerState<MonthlySummaryScreen> {
           const SizedBox(width: 12),
           Text(
             _fmt(amount),
-            style: const TextStyle(
-              color: Color(0xFF4ADE80),
+            style: TextStyle(
+              color: colors.success,
               fontSize: 14,
-              fontWeight: FontWeight.w600,
+              fontWeight: FontWeight.w700,
             ),
           ),
         ],
@@ -576,6 +597,7 @@ class _MonthlySummaryScreenState extends ConsumerState<MonthlySummaryScreen> {
     bool isPrimary = true,
     double viaticoDisplayAmount = 0.0,
   }) {
+    final colors = context.heirlogColors;
     final km = ChileanFinancialCalculator.resolveDriverTripKm(t, driver.uid);
     final isLong = (t.totalKm ?? 0) >= config.umbralKilometrosViatico;
     final isNoRevenue = !t.isRealizadoOperativo;
@@ -594,23 +616,16 @@ class _MonthlySummaryScreenState extends ConsumerState<MonthlySummaryScreen> {
     return Container(
       margin: const EdgeInsets.only(bottom: 14),
       decoration: BoxDecoration(
-        color: const Color(0xFF161A22),
+        color: colors.cardBg,
         borderRadius: BorderRadius.circular(14),
         border: Border.all(
           color: t.isRetiroAnticipado
-              ? Colors.amber.withValues(alpha: 0.35)
+              ? colors.warning.withValues(alpha: 0.45)
               : (t.isMantenimiento
-                  ? Colors.cyan.withValues(alpha: 0.35)
-                  : (isPrimary ? Colors.white24 : Colors.white10)),
+                  ? colors.neutralBadge.withValues(alpha: 0.45)
+                  : colors.border),
           width: 1.0,
         ),
-        boxShadow: [
-          BoxShadow(
-            color: Colors.black.withValues(alpha: 0.3),
-            blurRadius: 8,
-            offset: const Offset(0, 3),
-          ),
-        ],
       ),
       child: InkWell(
         borderRadius: BorderRadius.circular(14),
@@ -628,98 +643,104 @@ class _MonthlySummaryScreenState extends ConsumerState<MonthlySummaryScreen> {
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               // 1. HEADER ROW: FECHA + BADGE TIPO + VIÁTICO
-              Row(
+              Wrap(
+                spacing: 8,
+                runSpacing: 6,
+                alignment: WrapAlignment.spaceBetween,
+                crossAxisAlignment: WrapCrossAlignment.center,
                 children: [
-                  Container(
-                    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-                    decoration: BoxDecoration(
-                      color: Colors.white.withValues(alpha: 0.08),
-                      borderRadius: BorderRadius.circular(6),
-                    ),
-                    child: Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        const Icon(Icons.event_outlined, size: 12, color: Colors.white70),
-                        const SizedBox(width: 4),
-                        Text(
-                          dateFormatted.toUpperCase(),
-                          style: const TextStyle(color: Colors.white, fontSize: 11, fontWeight: FontWeight.bold),
+                  Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Container(
+                        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                        decoration: BoxDecoration(
+                          color: colors.surfaceElevated,
+                          borderRadius: BorderRadius.circular(6),
+                          border: Border.all(color: colors.border),
                         ),
-                      ],
-                    ),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Icon(Icons.event_outlined, size: 12, color: colors.textSecondary),
+                            const SizedBox(width: 4),
+                            Text(
+                              dateFormatted.toUpperCase(),
+                              style: TextStyle(color: colors.textPrimary, fontSize: 11, fontWeight: FontWeight.bold),
+                            ),
+                          ],
+                        ),
+                      ),
+                      const SizedBox(width: 6),
+                      if (t.isRetiroAnticipado)
+                        Container(
+                          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                          decoration: BoxDecoration(
+                            color: colors.warningSoft,
+                            borderRadius: BorderRadius.circular(6),
+                            border: Border.all(color: colors.warning.withValues(alpha: 0.5), width: 0.8),
+                          ),
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Icon(Icons.inventory_2_outlined, size: 11, color: colors.warning),
+                              const SizedBox(width: 4),
+                              Text('RETIRO VACÍO', style: TextStyle(color: colors.warning, fontSize: 10, fontWeight: FontWeight.bold)),
+                            ],
+                          ),
+                        )
+                      else if (t.isMantenimiento)
+                        Container(
+                          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                          decoration: BoxDecoration(
+                            color: colors.neutralBadgeSoft,
+                            borderRadius: BorderRadius.circular(6),
+                            border: Border.all(color: colors.neutralBadge.withValues(alpha: 0.5), width: 0.8),
+                          ),
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Icon(Icons.build_circle_outlined, size: 11, color: colors.neutralBadge),
+                              const SizedBox(width: 4),
+                              Text('MANTENCIÓN', style: TextStyle(color: colors.neutralBadge, fontSize: 10, fontWeight: FontWeight.bold)),
+                            ],
+                          ),
+                        )
+                      else
+                        Container(
+                          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                          decoration: BoxDecoration(
+                            color: colors.successSoft,
+                            borderRadius: BorderRadius.circular(6),
+                            border: Border.all(color: colors.success.withValues(alpha: 0.4), width: 0.8),
+                          ),
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Icon(Icons.local_shipping_outlined, size: 11, color: colors.success),
+                              const SizedBox(width: 4),
+                              Text('OPERATIVO', style: TextStyle(color: colors.success, fontSize: 10, fontWeight: FontWeight.bold)),
+                            ],
+                          ),
+                        ),
+                    ],
                   ),
-                  const SizedBox(width: 8),
-
-                  if (t.isRetiroAnticipado)
-                    Container(
-                      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-                      decoration: BoxDecoration(
-                        color: Colors.amber.withValues(alpha: 0.15),
-                        borderRadius: BorderRadius.circular(6),
-                        border: Border.all(color: Colors.amber.withValues(alpha: 0.5), width: 0.8),
-                      ),
-                      child: const Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          Icon(Icons.inventory_2_outlined, size: 11, color: Colors.amberAccent),
-                          SizedBox(width: 4),
-                          Text('RETIRO VACÍO', style: TextStyle(color: Colors.amberAccent, fontSize: 10, fontWeight: FontWeight.bold)),
-                        ],
-                      ),
-                    )
-                  else if (t.isMantenimiento)
-                    Container(
-                      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-                      decoration: BoxDecoration(
-                        color: Colors.cyan.withValues(alpha: 0.15),
-                        borderRadius: BorderRadius.circular(6),
-                        border: Border.all(color: Colors.cyan.withValues(alpha: 0.5), width: 0.8),
-                      ),
-                      child: const Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          Icon(Icons.build_circle_outlined, size: 11, color: Colors.cyanAccent),
-                          SizedBox(width: 4),
-                          Text('MANTENCIÓN', style: TextStyle(color: Colors.cyanAccent, fontSize: 10, fontWeight: FontWeight.bold)),
-                        ],
-                      ),
-                    )
-                  else
-                    Container(
-                      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-                      decoration: BoxDecoration(
-                        color: Colors.green.withValues(alpha: 0.12),
-                        borderRadius: BorderRadius.circular(6),
-                        border: Border.all(color: Colors.greenAccent.withValues(alpha: 0.35), width: 0.8),
-                      ),
-                      child: const Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          Icon(Icons.local_shipping_outlined, size: 11, color: Colors.greenAccent),
-                          SizedBox(width: 4),
-                          Text('OPERATIVO', style: TextStyle(color: Colors.greenAccent, fontSize: 10, fontWeight: FontWeight.bold)),
-                        ],
-                      ),
-                    ),
-
-                  const Spacer(),
-
                   if (isNoRevenue)
-                    const Text('Sin Viático (\$0)', style: TextStyle(color: Colors.white38, fontSize: 11, fontStyle: FontStyle.italic))
+                    Text('Sin Viático (\$0)', style: TextStyle(color: colors.textMuted, fontSize: 11, fontStyle: FontStyle.italic))
                   else if (config.tipoViatico == 'POR_VIAJE' || isPrimary)
                     Container(
                       padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
                       decoration: BoxDecoration(
-                        color: Colors.green.withValues(alpha: 0.15),
+                        color: colors.successSoft,
                         borderRadius: BorderRadius.circular(6),
                       ),
                       child: Text(
                         'Viático: ${_fmt(viaticoDisplayAmount)}',
-                        style: const TextStyle(color: Colors.greenAccent, fontSize: 12, fontWeight: FontWeight.bold),
+                        style: TextStyle(color: colors.success, fontSize: 12, fontWeight: FontWeight.bold),
                       ),
                     )
                   else
-                    const Text('Incluido en Jornada', style: TextStyle(color: Colors.white54, fontSize: 11, fontStyle: FontStyle.italic)),
+                    Text('Incluido en Jornada', style: TextStyle(color: colors.textSecondary, fontSize: 11, fontStyle: FontStyle.italic)),
                 ],
               ),
 
@@ -729,12 +750,12 @@ class _MonthlySummaryScreenState extends ConsumerState<MonthlySummaryScreen> {
               if (t.client.isNotEmpty && t.client.toUpperCase() != 'RETIRO ANTICIPADO' && t.client.toUpperCase() != 'MANTENIMIENTO') ...[
                 Row(
                   children: [
-                    const Icon(Icons.business_rounded, color: Colors.amber, size: 16),
+                    Icon(Icons.business_rounded, color: colors.accent, size: 16),
                     const SizedBox(width: 6),
                     Expanded(
                       child: Text(
                         t.client.toUpperCase(),
-                        style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 14),
+                        style: TextStyle(color: colors.textPrimary, fontWeight: FontWeight.bold, fontSize: 14),
                         overflow: TextOverflow.ellipsis,
                       ),
                     ),
@@ -748,9 +769,9 @@ class _MonthlySummaryScreenState extends ConsumerState<MonthlySummaryScreen> {
                 width: double.infinity,
                 padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
                 decoration: BoxDecoration(
-                  color: Colors.black.withValues(alpha: 0.25),
+                  color: colors.surfaceElevated,
                   borderRadius: BorderRadius.circular(8),
-                  border: Border.all(color: Colors.white.withValues(alpha: 0.06)),
+                  border: Border.all(color: colors.border),
                 ),
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
@@ -762,7 +783,7 @@ class _MonthlySummaryScreenState extends ConsumerState<MonthlySummaryScreen> {
                         Expanded(
                           child: Text(
                             t.origin.trim().isNotEmpty ? t.origin.trim() : 'ORIGEN',
-                            style: const TextStyle(color: Colors.white70, fontSize: 12, fontWeight: FontWeight.w600),
+                            style: TextStyle(color: colors.textSecondary, fontSize: 12, fontWeight: FontWeight.w600),
                           ),
                         ),
                       ],
@@ -778,7 +799,7 @@ class _MonthlySummaryScreenState extends ConsumerState<MonthlySummaryScreen> {
                               Expanded(
                                 child: Text(
                                   p.trim(),
-                                  style: const TextStyle(color: Colors.amberAccent, fontSize: 12, fontWeight: FontWeight.w500),
+                                  style: TextStyle(color: colors.accentDeep, fontSize: 12, fontWeight: FontWeight.w600),
                                 ),
                               ),
                             ],
@@ -795,7 +816,7 @@ class _MonthlySummaryScreenState extends ConsumerState<MonthlySummaryScreen> {
                               (t.puntoDescarga != null && t.puntoDescarga!.trim().isNotEmpty)
                                   ? t.puntoDescarga!.trim()
                                   : (t.destination.trim().isNotEmpty ? t.destination.trim() : 'DESTINO'),
-                              style: const TextStyle(color: Colors.white, fontSize: 12, fontWeight: FontWeight.bold),
+                              style: TextStyle(color: colors.textPrimary, fontSize: 12, fontWeight: FontWeight.bold),
                             ),
                           ),
                         ],
@@ -813,91 +834,100 @@ class _MonthlySummaryScreenState extends ConsumerState<MonthlySummaryScreen> {
                 runSpacing: 6,
                 children: [
                   if (t.guideNumber != null && t.guideNumber!.isNotEmpty)
-                    _buildChip(Icons.description_outlined, 'Guía: ${t.guideNumber}', Colors.white70),
+                    _buildChip(Icons.description_outlined, 'Guía: ${t.guideNumber}', colors.textSecondary),
                   if (t.containerNumber != null && t.containerNumber!.isNotEmpty)
-                    _buildChip(Icons.crop_square_rounded, 'Cont: ${t.containerNumber}', Colors.cyanAccent),
+                    _buildChip(Icons.crop_square_rounded, 'Cont: ${t.containerNumber}', colors.info),
                   if (t.bookingNumber != null && t.bookingNumber!.isNotEmpty)
-                    _buildChip(Icons.bookmark_outline_rounded, 'Bkg: ${t.bookingNumber}', Colors.purpleAccent),
+                    _buildChip(Icons.bookmark_outline_rounded, 'Bkg: ${t.bookingNumber}', colors.manualBadge),
                   if (displayPlate.isNotEmpty)
-                    _buildChip(Icons.local_shipping_outlined, displayPlate, Colors.orangeAccent),
+                    _buildChip(Icons.local_shipping_outlined, displayPlate, colors.accentDeep),
                 ],
               ),
 
               const SizedBox(height: 10),
 
               // 5. FOOTER: KILOMETRAJE + FLETE + BOTONES
-              Divider(color: Colors.white.withValues(alpha: 0.08), height: 1),
+              Divider(color: colors.border, height: 1),
               const SizedBox(height: 8),
-              Row(
+              Wrap(
+                spacing: 8,
+                runSpacing: 6,
+                alignment: WrapAlignment.spaceBetween,
+                crossAxisAlignment: WrapCrossAlignment.center,
                 children: [
-                  Container(
-                    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-                    decoration: BoxDecoration(
-                      color: (isLong ? Colors.orange : Colors.blue).withValues(alpha: 0.15),
-                      borderRadius: BorderRadius.circular(6),
-                      border: Border.all(
-                        color: (isLong ? Colors.orangeAccent : Colors.blueAccent).withValues(alpha: 0.4),
-                        width: 0.8,
-                      ),
-                    ),
-                    child: Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        Icon(Icons.route, size: 12, color: isLong ? Colors.orangeAccent : Colors.blueAccent),
-                        const SizedBox(width: 4),
-                        Text(
-                          '${km.toStringAsFixed(1)} KM',
-                          style: TextStyle(
-                            color: isLong ? Colors.orangeAccent : Colors.blueAccent,
-                            fontSize: 11,
-                            fontWeight: FontWeight.bold,
+                  Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Container(
+                        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                        decoration: BoxDecoration(
+                          color: isLong ? colors.warningSoft : colors.infoSoft,
+                          borderRadius: BorderRadius.circular(6),
+                          border: Border.all(
+                            color: (isLong ? colors.warning : colors.info).withValues(alpha: 0.45),
+                            width: 0.8,
                           ),
                         ),
-                      ],
-                    ),
-                  ),
-
-                  const SizedBox(width: 8),
-
-                  if (hasFreight)
-                    Text(
-                      'Flete: ${_fmt(t.value)}',
-                      style: const TextStyle(color: Colors.amberAccent, fontSize: 12, fontWeight: FontWeight.bold),
-                    ),
-
-                  const Spacer(),
-
-                  if (isEditLocked)
-                    const Padding(
-                      padding: EdgeInsets.symmetric(horizontal: 6, vertical: 4),
-                      child: Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          Icon(Icons.lock_outline, size: 13, color: Colors.amber),
-                          SizedBox(width: 4),
-                          Text('Bloqueado', style: TextStyle(color: Colors.amber, fontSize: 11, fontWeight: FontWeight.w600)),
-                        ],
-                      ),
-                    )
-                  else
-                    InkWell(
-                      onTap: () => _showEditTripDriverDialog(context, t),
-                      borderRadius: BorderRadius.circular(6),
-                      child: const Padding(
-                        padding: EdgeInsets.symmetric(horizontal: 6, vertical: 4),
                         child: Row(
                           mainAxisSize: MainAxisSize.min,
                           children: [
-                            Icon(Icons.edit_outlined, size: 14, color: Colors.white70),
-                            SizedBox(width: 4),
-                            Text('Editar', style: TextStyle(color: Colors.white70, fontSize: 11, fontWeight: FontWeight.w600)),
+                            Icon(Icons.route, size: 12, color: isLong ? colors.warning : colors.info),
+                            const SizedBox(width: 4),
+                            Text(
+                              '${km.toStringAsFixed(1)} KM',
+                              style: TextStyle(
+                                color: isLong ? colors.warning : colors.info,
+                                fontSize: 11,
+                                fontWeight: FontWeight.bold,
+                              ),
+                            ),
                           ],
                         ),
                       ),
-                    ),
-
-                  const SizedBox(width: 6),
-                  const Icon(Icons.arrow_forward_ios, size: 11, color: Colors.white38),
+                      if (hasFreight) ...[
+                        const SizedBox(width: 8),
+                        Text(
+                          'Flete: ${_fmt(t.value)}',
+                          style: TextStyle(color: colors.accentDeep, fontSize: 12, fontWeight: FontWeight.bold),
+                        ),
+                      ],
+                    ],
+                  ),
+                  Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      if (isEditLocked)
+                        Padding(
+                          padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Icon(Icons.lock_outline, size: 13, color: colors.warning),
+                              const SizedBox(width: 4),
+                              Text('Bloqueado', style: TextStyle(color: colors.warning, fontSize: 11, fontWeight: FontWeight.w600)),
+                            ],
+                          ),
+                        )
+                      else
+                        InkWell(
+                          onTap: () => _showEditTripDriverDialog(context, t),
+                          borderRadius: BorderRadius.circular(6),
+                          child: Padding(
+                            padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
+                            child: Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                Icon(Icons.edit_outlined, size: 14, color: colors.textSecondary),
+                                const SizedBox(width: 4),
+                                Text('Editar', style: TextStyle(color: colors.textSecondary, fontSize: 11, fontWeight: FontWeight.w600)),
+                              ],
+                            ),
+                          ),
+                        ),
+                      const SizedBox(width: 4),
+                      Icon(Icons.arrow_forward_ios, size: 11, color: colors.textMuted),
+                    ],
+                  ),
                 ],
               ),
             ],
@@ -908,19 +938,20 @@ class _MonthlySummaryScreenState extends ConsumerState<MonthlySummaryScreen> {
   }
 
   Widget _buildChip(IconData icon, String text, Color color) {
+    final colors = context.heirlogColors;
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
       decoration: BoxDecoration(
-        color: Colors.white.withValues(alpha: 0.05),
+        color: colors.surfaceElevated,
         borderRadius: BorderRadius.circular(6),
-        border: Border.all(color: Colors.white12, width: 0.6),
+        border: Border.all(color: colors.border, width: 0.7),
       ),
       child: Row(
         mainAxisSize: MainAxisSize.min,
         children: [
           Icon(icon, size: 11, color: color),
           const SizedBox(width: 4),
-          Text(text, style: TextStyle(color: color, fontSize: 11, fontWeight: FontWeight.w500)),
+          Text(text, style: TextStyle(color: color, fontSize: 11, fontWeight: FontWeight.w600)),
         ],
       ),
     );
@@ -943,178 +974,192 @@ class _MonthlySummaryScreenState extends ConsumerState<MonthlySummaryScreen> {
     showModalBottomSheet(
       context: context,
       isScrollControlled: true,
+      useSafeArea: true,
       backgroundColor: Colors.transparent,
-      builder: (ctx) => Container(
-        padding: const EdgeInsets.all(20),
-        decoration: const BoxDecoration(
-          color: Color(0xFF161A22),
-          borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
-          border: Border(top: BorderSide(color: Colors.white24, width: 1)),
-        ),
-        child: SingleChildScrollView(
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Center(
-                child: Container(
-                  width: 40,
-                  height: 4,
-                  decoration: BoxDecoration(color: Colors.white24, borderRadius: BorderRadius.circular(2)),
-                ),
+      builder: (ctx) {
+        final colors = ctx.heirlogColors;
+        return Container(
+          decoration: BoxDecoration(
+            color: colors.cardBg,
+            borderRadius: const BorderRadius.vertical(top: Radius.circular(24)),
+            border: Border(top: BorderSide(color: colors.border, width: 1)),
+          ),
+          child: SafeArea(
+            top: false,
+            child: SingleChildScrollView(
+              padding: EdgeInsets.fromLTRB(
+                20,
+                16,
+                20,
+                MediaQuery.viewPaddingOf(ctx).bottom + 16,
               ),
-              const SizedBox(height: 16),
-              Row(
-                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  const Text('Ficha Detallada del Viaje', style: TextStyle(color: Colors.white, fontSize: 18, fontWeight: FontWeight.bold)),
-                  IconButton(
-                    icon: const Icon(Icons.close, color: Colors.white54),
-                    onPressed: () => Navigator.pop(ctx),
-                  ),
-                ],
-              ),
-              Text(dateStr[0].toUpperCase() + dateStr.substring(1), style: const TextStyle(color: Colors.white54, fontSize: 13)),
-              const SizedBox(height: 16),
-
-              _detailRow('Cliente / Mandante', t.client.isNotEmpty ? t.client : 'Sin cliente asignado', Icons.business_rounded, Colors.amber),
-              _detailRow('Tipo Movimiento', t.isRetiroAnticipado ? 'Retiro Anticipado (Vacío)' : (t.isMantenimiento ? 'Mantenimiento / Taller' : 'Operativo (Flete Comercial)'), Icons.local_shipping_outlined, Colors.greenAccent),
-              if (t.status.isNotEmpty)
-                _detailRow('Estado Operativo', t.status, Icons.verified_outlined, Colors.blueAccent),
-
-              const Divider(color: Colors.white12, height: 24),
-
-              _detailRow('Nº Guía de Despacho', (t.guideNumber != null && t.guideNumber!.isNotEmpty) ? t.guideNumber! : 'Pendiente / No registrada', Icons.description_outlined, Colors.white70),
-              if (t.containerNumber != null && t.containerNumber!.isNotEmpty)
-                _detailRow('Contenedor (ISO 6346)', t.containerNumber!, Icons.crop_square_rounded, Colors.cyanAccent),
-              if (t.bookingNumber != null && t.bookingNumber!.isNotEmpty)
-                _detailRow('Booking', t.bookingNumber!, Icons.bookmark_border_rounded, Colors.purpleAccent),
-              if (t.vehicleId != null && t.vehicleId!.isNotEmpty) ...[
-                Builder(builder: (context) {
-                  final vehicles = ref.read(vehiclesProvider).value ?? [];
-                  final rawVid = t.vehicleId!.trim();
-                  final match = vehicles.where((v) => v.id == rawVid || v.patente.toUpperCase() == rawVid.toUpperCase()).firstOrNull;
-                  final plate = match != null ? '${match.patente} (${match.marca} ${match.modelo})' : (driver.patenteAsignada ?? rawVid);
-                  return _detailRow('Patente Camión', plate, Icons.local_shipping_outlined, Colors.orangeAccent);
-                }),
-              ],
-
-              const Divider(color: Colors.white12, height: 24),
-
-              const Text('Ruta Registrada', style: TextStyle(color: Colors.white70, fontSize: 12, fontWeight: FontWeight.bold)),
-              const SizedBox(height: 8),
-              Container(
-                width: double.infinity,
-                padding: const EdgeInsets.all(12),
-                decoration: BoxDecoration(
-                  color: Colors.black26,
-                  borderRadius: BorderRadius.circular(10),
-                  border: Border.all(color: Colors.white10),
-                ),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text('🟢 Origen: ${t.origin.isNotEmpty ? t.origin : "Base/Casa"}', style: const TextStyle(color: Colors.white, fontSize: 13, fontWeight: FontWeight.w600)),
-                    if (t.paradasIntermedias != null && t.paradasIntermedias!.isNotEmpty)
-                      for (final p in t.paradasIntermedias!)
-                        Padding(
-                          padding: const EdgeInsets.only(top: 4),
-                          child: Text('  ↳ 🏢 Parada: $p', style: const TextStyle(color: Colors.amberAccent, fontSize: 13)),
-                        ),
-                    const SizedBox(height: 4),
-                    Text('🏁 Destino / Descarga: ${(t.puntoDescarga != null && t.puntoDescarga!.isNotEmpty) ? t.puntoDescarga! : t.destination}', style: const TextStyle(color: Colors.greenAccent, fontSize: 13, fontWeight: FontWeight.w600)),
-                  ],
-                ),
-              ),
-
-              const Divider(color: Colors.white12, height: 24),
-
-              Row(
-                children: [
-                  Expanded(
-                    child: _detailMetricCard(
-                      'Distancia',
-                      '${km.toStringAsFixed(1)} KM',
-                      isLong ? 'Ruta Larga (≥ ${config.umbralKilometrosViatico} KM)' : 'Ruta Local',
-                      isLong ? Colors.orangeAccent : Colors.blueAccent,
+                  Center(
+                    child: Container(
+                      width: 40,
+                      height: 4,
+                      decoration: BoxDecoration(color: colors.borderStrong, borderRadius: BorderRadius.circular(2)),
                     ),
                   ),
-                  const SizedBox(width: 12),
-                  Expanded(
-                    child: _detailMetricCard(
-                      'Viático Conductor',
-                      isNoRevenue ? '\$0' : _fmt(viaticoDisplayAmount),
-                      isNoRevenue
-                          ? 'Sin viático comercial'
-                          : (config.tipoViatico == 'POR_VIAJE'
-                              ? 'Por viaje'
-                              : (isPrimary ? 'Asignado a esta jornada' : 'Incluido en jornada')),
-                      Colors.greenAccent,
-                    ),
-                  ),
-                ],
-              ),
-              if (t.isRealizadoOperativo && t.value > 0) ...[
-                const SizedBox(height: 12),
-                _detailMetricCard(
-                  'Valor Facturación Flete',
-                  _fmt(t.value),
-                  'Tarifa del servicio de transporte',
-                  Colors.amberAccent,
-                ),
-              ],
-
-              const SizedBox(height: 24),
-
-              if (isEditLocked)
-                Container(
-                  width: double.infinity,
-                  padding: const EdgeInsets.all(12),
-                  decoration: BoxDecoration(
-                    color: Colors.amber.withValues(alpha: 0.12),
-                    borderRadius: BorderRadius.circular(12),
-                    border: Border.all(color: Colors.amber.withValues(alpha: 0.4)),
-                  ),
-                  child: Row(
+                  const SizedBox(height: 16),
+                  Row(
+                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
                     children: [
-                      const Icon(Icons.lock_outline, color: Colors.amber, size: 18),
-                      const SizedBox(width: 10),
                       Expanded(
-                        child: Text(
-                          'Edición de KM/Guía bloqueada (${t.status}).',
-                          style: const TextStyle(color: Colors.amber, fontSize: 12, fontWeight: FontWeight.w600),
+                        child: Text('Ficha Detallada del Viaje', style: TextStyle(color: colors.textPrimary, fontSize: 18, fontWeight: FontWeight.bold)),
+                      ),
+                      IconButton(
+                        icon: Icon(Icons.close, color: colors.textSecondary),
+                        onPressed: () => Navigator.pop(ctx),
+                      ),
+                    ],
+                  ),
+                  Text(dateStr[0].toUpperCase() + dateStr.substring(1), style: TextStyle(color: colors.textSecondary, fontSize: 13)),
+                  const SizedBox(height: 16),
+
+                  _detailRow('Cliente / Mandante', t.client.isNotEmpty ? t.client : 'Sin cliente asignado', Icons.business_rounded, colors.accent),
+                  _detailRow('Tipo Movimiento', t.isRetiroAnticipado ? 'Retiro Anticipado (Vacío)' : (t.isMantenimiento ? 'Mantenimiento / Taller' : 'Operativo (Flete Comercial)'), Icons.local_shipping_outlined, colors.success),
+                  if (t.status.isNotEmpty)
+                    _detailRow('Estado Operativo', t.status, Icons.verified_outlined, colors.info),
+
+                  Divider(color: colors.border, height: 24),
+
+                  _detailRow('Nº Guía de Despacho', (t.guideNumber != null && t.guideNumber!.isNotEmpty) ? t.guideNumber! : 'Pendiente / No registrada', Icons.description_outlined, colors.textSecondary),
+                  if (t.containerNumber != null && t.containerNumber!.isNotEmpty)
+                    _detailRow('Contenedor (ISO 6346)', t.containerNumber!, Icons.crop_square_rounded, colors.info),
+                  if (t.bookingNumber != null && t.bookingNumber!.isNotEmpty)
+                    _detailRow('Booking', t.bookingNumber!, Icons.bookmark_border_rounded, colors.manualBadge),
+                  if (t.vehicleId != null && t.vehicleId!.isNotEmpty) ...[
+                    Builder(builder: (context) {
+                      final vehicles = ref.read(vehiclesProvider).value ?? [];
+                      final rawVid = t.vehicleId!.trim();
+                      final match = vehicles.where((v) => v.id == rawVid || v.patente.toUpperCase() == rawVid.toUpperCase()).firstOrNull;
+                      final plate = match != null ? '${match.patente} (${match.marca} ${match.modelo})' : (driver.patenteAsignada ?? rawVid);
+                      return _detailRow('Patente Camión', plate, Icons.local_shipping_outlined, colors.accentDeep);
+                    }),
+                  ],
+
+                  Divider(color: colors.border, height: 24),
+
+                  Text('Ruta Registrada', style: TextStyle(color: colors.textSecondary, fontSize: 12, fontWeight: FontWeight.bold)),
+                  const SizedBox(height: 8),
+                  Container(
+                    width: double.infinity,
+                    padding: const EdgeInsets.all(12),
+                    decoration: BoxDecoration(
+                      color: colors.surfaceElevated,
+                      borderRadius: BorderRadius.circular(10),
+                      border: Border.all(color: colors.border),
+                    ),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text('🟢 Origen: ${t.origin.isNotEmpty ? t.origin : "Base/Casa"}', style: TextStyle(color: colors.textPrimary, fontSize: 13, fontWeight: FontWeight.w600)),
+                        if (t.paradasIntermedias != null && t.paradasIntermedias!.isNotEmpty)
+                          for (final p in t.paradasIntermedias!)
+                            Padding(
+                              padding: const EdgeInsets.only(top: 4),
+                              child: Text('  ↳ 🏢 Parada: $p', style: TextStyle(color: colors.accentDeep, fontSize: 13)),
+                            ),
+                        const SizedBox(height: 4),
+                        Text('🏁 Destino / Descarga: ${(t.puntoDescarga != null && t.puntoDescarga!.isNotEmpty) ? t.puntoDescarga! : t.destination}', style: TextStyle(color: colors.success, fontSize: 13, fontWeight: FontWeight.w600)),
+                      ],
+                    ),
+                  ),
+
+                  Divider(color: colors.border, height: 24),
+
+                  Row(
+                    children: [
+                      Expanded(
+                        child: _detailMetricCard(
+                          'Distancia',
+                          '${km.toStringAsFixed(1)} KM',
+                          isLong ? 'Ruta Larga (≥ ${config.umbralKilometrosViatico} KM)' : 'Ruta Local',
+                          isLong ? colors.warning : colors.info,
+                        ),
+                      ),
+                      const SizedBox(width: 12),
+                      Expanded(
+                        child: _detailMetricCard(
+                          'Viático Conductor',
+                          isNoRevenue ? '\$0' : _fmt(viaticoDisplayAmount),
+                          isNoRevenue
+                              ? 'Sin viático comercial'
+                              : (config.tipoViatico == 'POR_VIAJE'
+                                  ? 'Por viaje'
+                                  : (isPrimary ? 'Asignado a esta jornada' : 'Incluido en jornada')),
+                          colors.success,
                         ),
                       ),
                     ],
                   ),
-                )
-              else
-                SizedBox(
-                  width: double.infinity,
-                  height: 50,
-                  child: ElevatedButton.icon(
-                    style: ElevatedButton.styleFrom(
-                      backgroundColor: Colors.white,
-                      foregroundColor: Colors.black,
-                      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                  if (t.isRealizadoOperativo && t.value > 0) ...[
+                    const SizedBox(height: 12),
+                    _detailMetricCard(
+                      'Valor Facturación Flete',
+                      _fmt(t.value),
+                      'Tarifa del servicio de transporte',
+                      colors.accentDeep,
                     ),
-                    icon: const Icon(Icons.edit, size: 18),
-                    label: const Text('EDITAR KILOMETRAJE / GUÍA', style: TextStyle(fontWeight: FontWeight.bold)),
-                    onPressed: () {
-                      Navigator.pop(ctx);
-                      _showEditTripDriverDialog(context, t);
-                    },
-                  ),
-                ),
-              const SizedBox(height: 12),
-            ],
+                  ],
+
+                  const SizedBox(height: 22),
+
+                  if (isEditLocked)
+                    Container(
+                      width: double.infinity,
+                      padding: const EdgeInsets.all(12),
+                      decoration: BoxDecoration(
+                        color: colors.warningSoft,
+                        borderRadius: BorderRadius.circular(12),
+                        border: Border.all(color: colors.warning.withValues(alpha: 0.45)),
+                      ),
+                      child: Row(
+                        children: [
+                          Icon(Icons.lock_outline, color: colors.warning, size: 18),
+                          const SizedBox(width: 10),
+                          Expanded(
+                            child: Text(
+                              'Edición de KM/Guía bloqueada (${t.status}).',
+                              style: TextStyle(color: colors.warning, fontSize: 12, fontWeight: FontWeight.w600),
+                            ),
+                          ),
+                        ],
+                      ),
+                    )
+                  else
+                    SizedBox(
+                      width: double.infinity,
+                      height: 50,
+                      child: ElevatedButton.icon(
+                        style: ElevatedButton.styleFrom(
+                          backgroundColor: colors.accent,
+                          foregroundColor: colors.onAccent,
+                          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                        ),
+                        icon: const Icon(Icons.edit, size: 18),
+                        label: const Text('EDITAR KILOMETRAJE / GUÍA', style: TextStyle(fontWeight: FontWeight.bold)),
+                        onPressed: () {
+                          Navigator.pop(ctx);
+                          _showEditTripDriverDialog(context, t);
+                        },
+                      ),
+                    ),
+                ],
+              ),
+            ),
           ),
-        ),
-      ),
+        );
+      },
     );
   }
 
   Widget _detailRow(String label, String value, IconData icon, Color iconColor) {
+    final colors = context.heirlogColors;
     return Padding(
       padding: const EdgeInsets.only(bottom: 10),
       child: Row(
@@ -1122,11 +1167,11 @@ class _MonthlySummaryScreenState extends ConsumerState<MonthlySummaryScreen> {
         children: [
           Icon(icon, size: 16, color: iconColor),
           const SizedBox(width: 10),
-          Text('$label: ', style: const TextStyle(color: Colors.white54, fontSize: 13)),
+          Text('$label: ', style: TextStyle(color: colors.textSecondary, fontSize: 13)),
           Expanded(
             child: Text(
               value,
-              style: const TextStyle(color: Colors.white, fontSize: 13, fontWeight: FontWeight.bold),
+              style: TextStyle(color: colors.textPrimary, fontSize: 13, fontWeight: FontWeight.bold),
             ),
           ),
         ],
@@ -1135,21 +1180,26 @@ class _MonthlySummaryScreenState extends ConsumerState<MonthlySummaryScreen> {
   }
 
   Widget _detailMetricCard(String title, String value, String subtitle, Color color) {
+    final colors = context.heirlogColors;
     return Container(
       padding: const EdgeInsets.all(12),
       decoration: BoxDecoration(
-        color: Colors.white.withValues(alpha: 0.04),
+        color: colors.surfaceElevated,
         borderRadius: BorderRadius.circular(12),
-        border: Border.all(color: color.withValues(alpha: 0.25)),
+        border: Border.all(color: color.withValues(alpha: 0.3)),
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Text(title, style: const TextStyle(color: Colors.white54, fontSize: 11)),
+          Text(title, style: TextStyle(color: colors.textSecondary, fontSize: 11)),
           const SizedBox(height: 4),
-          Text(value, style: TextStyle(color: color, fontSize: 18, fontWeight: FontWeight.bold)),
+          FittedBox(
+            fit: BoxFit.scaleDown,
+            alignment: Alignment.centerLeft,
+            child: Text(value, style: TextStyle(color: color, fontSize: 18, fontWeight: FontWeight.bold)),
+          ),
           const SizedBox(height: 2),
-          Text(subtitle, style: const TextStyle(color: Colors.white38, fontSize: 10)),
+          Text(subtitle, style: TextStyle(color: colors.textMuted, fontSize: 10)),
         ],
       ),
     );
@@ -1165,63 +1215,68 @@ class _MonthlySummaryScreenState extends ConsumerState<MonthlySummaryScreen> {
     try {
       await showDialog(
         context: context,
-        builder: (ctx) => AlertDialog(
-        backgroundColor: const Color(0xFF161A22),
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
-        title: const Text('Editar Kilometraje / Guía', style: TextStyle(fontWeight: FontWeight.bold, color: Colors.white)),
-        content: Form(
-          key: formKey,
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text(trip.displayRoute3Steps, style: const TextStyle(color: Colors.grey, fontSize: 13)),
-              const SizedBox(height: 16),
-              TextFormField(
-                controller: guideCtrl,
-                keyboardType: TextInputType.text,
-                style: const TextStyle(color: Colors.white),
-                decoration: InputDecoration(
-                  labelText: 'Nº Guía de Despacho',
-                  filled: true,
-                  fillColor: Colors.black26,
-                  border: OutlineInputBorder(borderRadius: BorderRadius.circular(10), borderSide: BorderSide.none),
-                ),
+        builder: (ctx) {
+          final colors = ctx.heirlogColors;
+          return AlertDialog(
+            backgroundColor: colors.cardBg,
+            shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(16),
+              side: BorderSide(color: colors.border),
+            ),
+            title: Text('Editar Kilometraje / Guía', style: TextStyle(fontWeight: FontWeight.bold, color: colors.textPrimary)),
+            content: Form(
+              key: formKey,
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(trip.displayRoute3Steps, style: TextStyle(color: colors.textSecondary, fontSize: 13)),
+                  const SizedBox(height: 16),
+                  TextFormField(
+                    controller: guideCtrl,
+                    keyboardType: TextInputType.text,
+                    style: TextStyle(color: colors.textPrimary),
+                    decoration: InputDecoration(
+                      labelText: 'Nº Guía de Despacho',
+                      filled: true,
+                      fillColor: colors.inputFill,
+                      border: OutlineInputBorder(borderRadius: BorderRadius.circular(10), borderSide: BorderSide(color: colors.border)),
+                    ),
+                  ),
+                  const SizedBox(height: 16),
+                  TextFormField(
+                    controller: kmCtrl,
+                    keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                    style: TextStyle(color: colors.textPrimary),
+                    decoration: InputDecoration(
+                      labelText: 'Kilómetros aprox. recorridos',
+                      suffixText: 'KM',
+                      suffixStyle: TextStyle(color: colors.textSecondary),
+                      filled: true,
+                      fillColor: colors.inputFill,
+                      border: OutlineInputBorder(borderRadius: BorderRadius.circular(10), borderSide: BorderSide(color: colors.border)),
+                    ),
+                    validator: (val) {
+                      if (val == null || val.trim().isEmpty) {
+                        return 'Ingresa los kilómetros aproximados';
+                      }
+                      final parsed = double.tryParse(val.replaceAll(',', '.').trim());
+                      if (parsed == null || parsed < 0) {
+                        return 'Ingresa un valor numérico válido';
+                      }
+                      return null;
+                    },
+                  ),
+                ],
               ),
-              const SizedBox(height: 16),
-              TextFormField(
-                controller: kmCtrl,
-                keyboardType: const TextInputType.numberWithOptions(decimal: true),
-                style: const TextStyle(color: Colors.white),
-                decoration: InputDecoration(
-                  labelText: 'Kilómetros aprox. recorridos',
-                  suffixText: 'KM',
-                  suffixStyle: const TextStyle(color: Colors.white70),
-                  filled: true,
-                  fillColor: Colors.black26,
-                  border: OutlineInputBorder(borderRadius: BorderRadius.circular(10), borderSide: BorderSide.none),
-                ),
-                validator: (val) {
-                  if (val == null || val.trim().isEmpty) {
-                    return 'Ingresa los kilómetros aproximados';
-                  }
-                  final parsed = double.tryParse(val.replaceAll(',', '.').trim());
-                  if (parsed == null || parsed < 0) {
-                    return 'Ingresa un valor numérico válido';
-                  }
-                  return null;
-                },
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(ctx),
+                child: Text('Cancelar', style: TextStyle(color: colors.textSecondary)),
               ),
-            ],
-          ),
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(ctx),
-            child: const Text('Cancelar', style: TextStyle(color: Colors.grey)),
-          ),
-          ElevatedButton(
-            style: ElevatedButton.styleFrom(backgroundColor: const Color(0xFFFFFFFF), foregroundColor: Colors.black),
+              ElevatedButton(
+                style: ElevatedButton.styleFrom(backgroundColor: colors.accent, foregroundColor: colors.onAccent),
             onPressed: () async {
               if (!formKey.currentState!.validate()) return;
 
@@ -1260,7 +1315,8 @@ class _MonthlySummaryScreenState extends ConsumerState<MonthlySummaryScreen> {
             child: const Text('GUARDAR', style: TextStyle(fontWeight: FontWeight.bold)),
           ),
         ],
-      ),
+      );
+      },
     );
     } finally {
       guideCtrl.dispose();

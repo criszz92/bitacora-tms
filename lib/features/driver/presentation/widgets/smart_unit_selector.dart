@@ -224,6 +224,7 @@ class SmartUnitSelector extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final colors = context.heirlogColors;
     final options = SmartUnitSelectorLogic.sortMotorizedUnits(
       vehicles: vehicles,
       habitualPlate: habitualPlate,
@@ -265,22 +266,28 @@ class SmartUnitSelector extends StatelessWidget {
         Row(
           mainAxisAlignment: MainAxisAlignment.spaceBetween,
           children: [
-            const Text(
-              'UNIDAD MOTORIZADA',
-              style: TextStyle(
-                color: AppColors.textMuted,
-                fontSize: 11,
-                fontWeight: FontWeight.w700,
-                letterSpacing: 1.0,
+            Flexible(
+              child: Text(
+                'UNIDAD MOTORIZADA',
+                style: TextStyle(
+                  color: colors.textMuted,
+                  fontSize: 11,
+                  fontWeight: FontWeight.w700,
+                  letterSpacing: 1.0,
+                ),
+                overflow: TextOverflow.ellipsis,
               ),
             ),
             if (options.length > 1)
-              Text(
-                'Cambiar unidad ($availableCount disponibles)',
-                style: const TextStyle(
-                  color: AppColors.primary,
-                  fontSize: 11,
-                  fontWeight: FontWeight.w600,
+              Flexible(
+                child: Text(
+                  'Cambiar unidad ($availableCount disponibles)',
+                  style: TextStyle(
+                    color: colors.accentDeep,
+                    fontSize: 11,
+                    fontWeight: FontWeight.w600,
+                  ),
+                  overflow: TextOverflow.ellipsis,
                 ),
               ),
           ],
@@ -291,13 +298,13 @@ class SmartUnitSelector extends StatelessWidget {
             width: double.infinity,
             padding: const EdgeInsets.all(14),
             decoration: BoxDecoration(
-              color: const Color(0xFF161A22),
+              color: colors.warningSoft,
               borderRadius: BorderRadius.circular(12),
-              border: Border.all(color: Colors.amber.withValues(alpha: 0.35)),
+              border: Border.all(color: colors.warning.withValues(alpha: 0.45)),
             ),
-            child: const Text(
+            child: Text(
               'No hay tractocamiones registrados para tu empresa. Solicita al administrador cargar la flota.',
-              style: TextStyle(color: Colors.amberAccent, fontSize: 12.5),
+              style: TextStyle(color: colors.warning, fontSize: 12.5, fontWeight: FontWeight.w600),
             ),
           )
         else
@@ -312,15 +319,15 @@ class SmartUnitSelector extends StatelessWidget {
               margin: const EdgeInsets.only(bottom: 8),
               decoration: BoxDecoration(
                 color: isSelected
-                    ? AppColors.primary.withValues(alpha: 0.14)
-                    : (opt.isAvailable ? const Color(0xFF161A22) : const Color(0xFF12141A)),
+                    ? colors.accentSoft
+                    : (opt.isAvailable ? colors.surfaceElevated : colors.inputFill),
                 borderRadius: BorderRadius.circular(12),
                 border: Border.all(
                   color: isSelected
-                      ? AppColors.primary
+                      ? colors.accent
                       : (opt.isAvailable
-                          ? Colors.white.withValues(alpha: 0.08)
-                          : Colors.redAccent.withValues(alpha: 0.30)),
+                          ? colors.border
+                          : colors.danger.withValues(alpha: 0.35)),
                   width: isSelected ? 1.5 : 1,
                 ),
               ),
@@ -348,7 +355,10 @@ class SmartUnitSelector extends StatelessWidget {
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      Row(
+                      Wrap(
+                        spacing: 8,
+                        runSpacing: 6,
+                        crossAxisAlignment: WrapCrossAlignment.center,
                         children: [
                           Icon(
                             opt.isAvailable
@@ -356,43 +366,42 @@ class SmartUnitSelector extends StatelessWidget {
                                 : Icons.lock_outline_rounded,
                             size: 18,
                             color: opt.isAvailable
-                                ? (isSelected ? AppColors.primary : Colors.white54)
-                                : Colors.redAccent,
+                                ? (isSelected ? colors.accent : colors.textMuted)
+                                : colors.danger,
                           ),
-                          const SizedBox(width: 8),
                           Container(
                             padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
                             decoration: BoxDecoration(
                               color: isSelected
-                                  ? AppColors.primary
-                                  : Colors.white.withValues(alpha: 0.10),
+                                  ? colors.accent
+                                  : colors.inputFill,
                               borderRadius: BorderRadius.circular(6),
+                              border: isSelected ? null : Border.all(color: colors.border),
                             ),
                             child: Text(
                               v.patente.toUpperCase(),
                               style: TextStyle(
                                 color: isSelected
-                                    ? Colors.black
-                                    : (opt.isAvailable ? Colors.white : Colors.white54),
+                                    ? colors.onAccent
+                                    : (opt.isAvailable ? colors.textPrimary : colors.textMuted),
                                 fontSize: 13,
                                 fontWeight: FontWeight.w900,
                                 letterSpacing: 0.8,
                               ),
                             ),
                           ),
-                          const SizedBox(width: 8),
                           if (opt.isHabitual)
                             Container(
                               padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
                               decoration: BoxDecoration(
-                                color: AppColors.primary.withValues(alpha: 0.2),
+                                color: colors.accentSoft,
                                 borderRadius: BorderRadius.circular(6),
-                                border: Border.all(color: AppColors.primary.withValues(alpha: 0.5)),
+                                border: Border.all(color: colors.accent.withValues(alpha: 0.5)),
                               ),
-                              child: const Text(
+                              child: Text(
                                 'Unidad habitual',
                                 style: TextStyle(
-                                  color: AppColors.primary,
+                                  color: colors.accentDeep,
                                   fontSize: 10,
                                   fontWeight: FontWeight.w700,
                                 ),
@@ -407,7 +416,7 @@ class SmartUnitSelector extends StatelessWidget {
                           child: Text(
                             brandModel,
                             style: TextStyle(
-                              color: opt.isAvailable ? Colors.white70 : Colors.white38,
+                              color: opt.isAvailable ? colors.textSecondary : colors.textMuted,
                               fontSize: 12.5,
                               fontWeight: FontWeight.w600,
                             ),
@@ -420,13 +429,13 @@ class SmartUnitSelector extends StatelessWidget {
                         const SizedBox(height: 6),
                         Row(
                           children: [
-                            const Icon(Icons.warning_amber_rounded, size: 13, color: Colors.redAccent),
+                            Icon(Icons.warning_amber_rounded, size: 13, color: colors.danger),
                             const SizedBox(width: 5),
                             Expanded(
                               child: Text(
                                 'Bloqueada · ${opt.blockReason}',
-                                style: const TextStyle(
-                                  color: Colors.redAccent,
+                                style: TextStyle(
+                                  color: colors.danger,
                                   fontSize: 11.5,
                                   fontWeight: FontWeight.w600,
                                 ),
@@ -445,14 +454,14 @@ class SmartUnitSelector extends StatelessWidget {
                                 (b) => Container(
                                   padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2.5),
                                   decoration: BoxDecoration(
-                                    color: Colors.white.withValues(alpha: 0.06),
+                                    color: colors.inputFill,
                                     borderRadius: BorderRadius.circular(6),
-                                    border: Border.all(color: Colors.white.withValues(alpha: 0.10)),
+                                    border: Border.all(color: colors.border),
                                   ),
                                   child: Text(
                                     b,
-                                    style: const TextStyle(
-                                      color: Colors.white70,
+                                    style: TextStyle(
+                                      color: colors.textSecondary,
                                       fontSize: 10.5,
                                       fontWeight: FontWeight.w500,
                                     ),
@@ -470,21 +479,21 @@ class SmartUnitSelector extends StatelessWidget {
           }),
 
         if (options.length == 1)
-          const Padding(
-            padding: EdgeInsets.only(top: 2, bottom: 4),
+          Padding(
+            padding: const EdgeInsets.only(top: 2, bottom: 4),
             child: Text(
               '1 unidad motorizada registrada en la flota',
-              style: TextStyle(color: Colors.white54, fontSize: 11),
+              style: TextStyle(color: colors.textMuted, fontSize: 11),
             ),
           ),
 
         // ── SELECTOR OPCIONAL DE SEMIRREMOLQUE / RAMPLA ──
         if (showTrailerSelector) ...[
           const SizedBox(height: 12),
-          const Text(
+          Text(
             'SEMIRREMOLQUE / RAMPLA (OPCIONAL)',
             style: TextStyle(
-              color: AppColors.textMuted,
+              color: colors.textMuted,
               fontSize: 11,
               fontWeight: FontWeight.w700,
               letterSpacing: 1.0,
@@ -494,27 +503,27 @@ class SmartUnitSelector extends StatelessWidget {
           DropdownButtonFormField<String?>(
             isExpanded: true,
             initialValue: selectedTrailer?.patente,
-            dropdownColor: const Color(0xFF1A1F2B),
-            style: const TextStyle(color: Colors.white, fontSize: 13),
+            dropdownColor: colors.cardBg,
+            style: TextStyle(color: colors.textPrimary, fontSize: 13),
             decoration: InputDecoration(
               filled: true,
-              fillColor: const Color(0xFF161A22),
+              fillColor: colors.inputFill,
               contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
               border: OutlineInputBorder(
                 borderRadius: BorderRadius.circular(10),
-                borderSide: BorderSide(color: Colors.white.withValues(alpha: 0.12)),
+                borderSide: BorderSide(color: colors.border),
               ),
               enabledBorder: OutlineInputBorder(
                 borderRadius: BorderRadius.circular(10),
-                borderSide: BorderSide(color: Colors.white.withValues(alpha: 0.12)),
+                borderSide: BorderSide(color: colors.border),
               ),
             ),
             items: [
-              const DropdownMenuItem<String?>(
+              DropdownMenuItem<String?>(
                 value: null,
                 child: Text(
                   'Sin semirremolque (Solo tracto / Tránsito)',
-                  style: TextStyle(color: Colors.white70),
+                  style: TextStyle(color: colors.textSecondary),
                   overflow: TextOverflow.ellipsis,
                 ),
               ),
@@ -534,7 +543,7 @@ class SmartUnitSelector extends StatelessWidget {
                   child: Text(
                     '${t.patente} · $sub ($tag)',
                     style: TextStyle(
-                      color: opt.isAvailable ? Colors.white : Colors.redAccent.withValues(alpha: 0.75),
+                      color: opt.isAvailable ? colors.textPrimary : colors.danger.withValues(alpha: 0.8),
                     ),
                     overflow: TextOverflow.ellipsis,
                   ),
@@ -557,14 +566,14 @@ class SmartUnitSelector extends StatelessWidget {
                     (b) => Container(
                       padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2.5),
                       decoration: BoxDecoration(
-                        color: AppColors.primary.withValues(alpha: 0.12),
+                        color: colors.accentSoft,
                         borderRadius: BorderRadius.circular(6),
-                        border: Border.all(color: AppColors.primary.withValues(alpha: 0.35)),
+                        border: Border.all(color: colors.accent.withValues(alpha: 0.35)),
                       ),
                       child: Text(
                         b,
-                        style: const TextStyle(
-                          color: AppColors.primary,
+                        style: TextStyle(
+                          color: colors.accentDeep,
                           fontSize: 10.5,
                           fontWeight: FontWeight.w600,
                         ),

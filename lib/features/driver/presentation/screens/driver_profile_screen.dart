@@ -81,71 +81,135 @@ class _DriverProfileScreenState extends ConsumerState<DriverProfileScreen> {
     final userAsync = ref.watch(currentUserProfileProvider);
     final roadMasterAsync = ref.watch(driverRoadMasterBundleProvider);
     final user = userAsync.value;
+    final colors = context.heirlogColors;
 
     return Scaffold(
-      backgroundColor: AppColors.background,
+      backgroundColor: colors.scaffoldBg,
       appBar: AppBar(
-        backgroundColor: Colors.transparent,
+        backgroundColor: colors.cardBg,
+        surfaceTintColor: Colors.transparent,
         elevation: 0,
-        title: const Text(
+        title: Text(
           'FICHA DEL CONDUCTOR',
           style: TextStyle(
-            color: Colors.white,
+            color: colors.textPrimary,
             fontSize: 14,
             fontWeight: FontWeight.w900,
-            letterSpacing: 2,
+            letterSpacing: 1.8,
           ),
         ),
         centerTitle: true,
         leading: IconButton(
-          icon: const Icon(Icons.arrow_back_ios_new, color: Colors.white70, size: 18),
+          icon: Icon(Icons.arrow_back_ios_new, color: colors.textSecondary, size: 18),
           onPressed: () => Navigator.of(context).pop(),
         ),
       ),
-      body: userAsync.hasError && user == null
-          ? Center(
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  const Icon(Icons.cloud_off_rounded, color: AppColors.error, size: 42),
-                  const SizedBox(height: 12),
-                  const Text(
-                    'No se pudo cargar tu ficha de conductor.',
-                    style: TextStyle(color: AppColors.textPrimary, fontWeight: FontWeight.w600),
+      body: SafeArea(
+        top: false,
+        child: userAsync.hasError && user == null
+            ? Center(
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Icon(Icons.cloud_off_rounded, color: colors.danger, size: 42),
+                    const SizedBox(height: 12),
+                    Text(
+                      'No se pudo cargar tu ficha de conductor.',
+                      style: TextStyle(color: colors.textPrimary, fontWeight: FontWeight.w600),
+                    ),
+                    const SizedBox(height: 12),
+                    ElevatedButton.icon(
+                      onPressed: () => ref.invalidate(currentUserProfileProvider),
+                      icon: const Icon(Icons.refresh),
+                      label: const Text('Reintentar'),
+                    ),
+                  ],
+                ),
+              )
+            : user == null
+                ? Center(child: CircularProgressIndicator(color: colors.accent))
+                : SingleChildScrollView(
+                    padding: EdgeInsets.fromLTRB(
+                      20,
+                      16,
+                      20,
+                      MediaQuery.viewPaddingOf(context).bottom + 24,
+                    ),
+                    physics: const BouncingScrollPhysics(),
+                    child: Column(
+                      children: [
+                        _buildHeaderAvatar(user),
+                        const SizedBox(height: 20),
+                        _buildThemeCard(),
+                        const SizedBox(height: 16),
+                        _buildDocumentAlertsBanner(user),
+                        const SizedBox(height: 16),
+                        _buildInfoCard(user),
+                        const SizedBox(height: 16),
+                        _buildRoadMasterScoreCard(user, roadMasterAsync),
+                      ],
+                    ),
                   ),
-                  const SizedBox(height: 12),
-                  ElevatedButton.icon(
-                    onPressed: () => ref.invalidate(currentUserProfileProvider),
-                    icon: const Icon(Icons.refresh),
-                    label: const Text('Reintentar'),
-                  ),
-                ],
+      ),
+    );
+  }
+
+  Widget _buildThemeCard() {
+    final colors = context.heirlogColors;
+    return Container(
+      padding: const EdgeInsets.all(16),
+      decoration: BoxDecoration(
+        color: colors.cardBg,
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(color: colors.border),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Container(
+                padding: const EdgeInsets.all(7),
+                decoration: BoxDecoration(
+                  color: colors.accentSoft,
+                  borderRadius: BorderRadius.circular(9),
+                ),
+                child: Icon(Icons.contrast_rounded, color: colors.accentDeep, size: 18),
               ),
-            )
-          : user == null
-          ? const Center(child: CircularProgressIndicator(color: AppColors.primary))
-          : SingleChildScrollView(
-              padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 16),
-              physics: const BouncingScrollPhysics(),
-              child: Column(
-                children: [
-                  _buildHeaderAvatar(user),
-                  const SizedBox(height: 20),
-                  _buildDocumentAlertsBanner(user),
-                  const SizedBox(height: 16),
-                  _buildInfoCard(user),
-                  const SizedBox(height: 16),
-                  _buildRoadMasterScoreCard(user, roadMasterAsync),
-                  const SizedBox(height: 32),
-                ],
+              const SizedBox(width: 10),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      'APARIENCIA DE CABINA',
+                      style: TextStyle(
+                        color: colors.textPrimary,
+                        fontSize: 12.5,
+                        fontWeight: FontWeight.w800,
+                        letterSpacing: 0.9,
+                      ),
+                    ),
+                    Text(
+                      'Claro para día soleado · Oscuro para noche',
+                      style: TextStyle(color: colors.textSecondary, fontSize: 11),
+                    ),
+                  ],
+                ),
               ),
-            ),
+            ],
+          ),
+          const SizedBox(height: 12),
+          const HeirlogThemeModeSelector(),
+        ],
+      ),
     );
   }
 
   // ── 1. AVATAR & IDENTIFICACIÓN ──────────────────────────────────────────────
 
   Widget _buildHeaderAvatar(UserModel user) {
+    final colors = context.heirlogColors;
     ImageProvider? imageProvider;
     if (_localPhotoPath != null && File(_localPhotoPath!).existsSync()) {
       imageProvider = FileImage(File(_localPhotoPath!));
@@ -162,25 +226,25 @@ class _DriverProfileScreenState extends ConsumerState<DriverProfileScreen> {
               padding: const EdgeInsets.all(4),
               decoration: BoxDecoration(
                 shape: BoxShape.circle,
-                gradient: const LinearGradient(
-                  colors: [AppColors.primary, Color(0xFFD97706), AppColors.surfaceElevated],
+                gradient: LinearGradient(
+                  colors: [colors.accent, colors.accentDeep, colors.surfaceElevated],
                   begin: Alignment.topLeft,
                   end: Alignment.bottomRight,
                 ),
                 boxShadow: [
                   BoxShadow(
-                    color: AppColors.primary.withValues(alpha: 0.3),
-                    blurRadius: 18,
-                    spreadRadius: 2,
+                    color: colors.accent.withValues(alpha: 0.25),
+                    blurRadius: 16,
+                    spreadRadius: 1,
                   ),
                 ],
               ),
               child: CircleAvatar(
                 radius: 54,
-                backgroundColor: AppColors.surface,
+                backgroundColor: colors.cardBg,
                 backgroundImage: imageProvider,
                 child: imageProvider == null
-                    ? const Icon(Icons.person, size: 58, color: Colors.white38)
+                    ? Icon(Icons.person, size: 58, color: colors.textMuted)
                     : null,
               ),
             ),
@@ -189,11 +253,11 @@ class _DriverProfileScreenState extends ConsumerState<DriverProfileScreen> {
               child: Container(
                 padding: const EdgeInsets.all(8),
                 decoration: BoxDecoration(
-                  color: AppColors.primary,
+                  color: colors.accent,
                   shape: BoxShape.circle,
-                  border: Border.all(color: AppColors.background, width: 2),
+                  border: Border.all(color: colors.scaffoldBg, width: 2),
                 ),
-                child: const Icon(Icons.camera_alt, color: AppColors.background, size: 16),
+                child: Icon(Icons.camera_alt, color: colors.onAccent, size: 16),
               ),
             ),
           ],
@@ -202,8 +266,8 @@ class _DriverProfileScreenState extends ConsumerState<DriverProfileScreen> {
         Text(
           user.nombre.toUpperCase(),
           textAlign: TextAlign.center,
-          style: const TextStyle(
-            color: Colors.white,
+          style: TextStyle(
+            color: colors.textPrimary,
             fontSize: 18,
             fontWeight: FontWeight.w900,
             letterSpacing: 1.1,
@@ -212,8 +276,8 @@ class _DriverProfileScreenState extends ConsumerState<DriverProfileScreen> {
         const SizedBox(height: 4),
         Text(
           user.rut ?? 'RUT No Registrado',
-          style: const TextStyle(
-            color: AppColors.textSecondary,
+          style: TextStyle(
+            color: colors.textSecondary,
             fontSize: 13,
             fontWeight: FontWeight.w600,
           ),
@@ -222,14 +286,14 @@ class _DriverProfileScreenState extends ConsumerState<DriverProfileScreen> {
         Container(
           padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
           decoration: BoxDecoration(
-            color: AppColors.surfaceElevated,
+            color: colors.surfaceElevated,
             borderRadius: BorderRadius.circular(20),
-            border: Border.all(color: Colors.white12),
+            border: Border.all(color: colors.border),
           ),
           child: Text(
             'EMPRESA: ${user.idEmpresa.toUpperCase()}',
-            style: const TextStyle(
-              color: AppColors.textMuted,
+            style: TextStyle(
+              color: colors.textMuted,
               fontSize: 10,
               fontWeight: FontWeight.w800,
               letterSpacing: 1.2,
@@ -243,8 +307,9 @@ class _DriverProfileScreenState extends ConsumerState<DriverProfileScreen> {
   // ── 2. ALERTAS PREVENTIVAS DE DOCUMENTACIÓN ─────────────────────────────────
 
   Widget _buildDocumentAlertsBanner(UserModel user) {
-    final licAlert = _evaluateDocDate(user.fechaVencimientoLicencia, 'Licencia de Conducir');
-    final ciAlert = _evaluateDocDate(user.fechaVencimientoCedula, 'Cédula de Identidad');
+    final colors = context.heirlogColors;
+    final licAlert = _evaluateDocDate(user.fechaVencimientoLicencia, 'Licencia de Conducir', colors);
+    final ciAlert = _evaluateDocDate(user.fechaVencimientoCedula, 'Cédula de Identidad', colors);
 
     final alerts = [licAlert, ciAlert].where((a) => a != null).cast<_DocStatus>().toList();
 
@@ -252,18 +317,18 @@ class _DriverProfileScreenState extends ConsumerState<DriverProfileScreen> {
       return Container(
         padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
         decoration: BoxDecoration(
-          color: const Color(0xFF10B981).withValues(alpha: 0.1),
+          color: colors.successSoft,
           borderRadius: BorderRadius.circular(12),
-          border: Border.all(color: const Color(0xFF10B981).withValues(alpha: 0.3)),
+          border: Border.all(color: colors.success.withValues(alpha: 0.4)),
         ),
-        child: const Row(
+        child: Row(
           children: [
-            Icon(Icons.verified_user_outlined, color: Color(0xFF10B981), size: 18),
-            SizedBox(width: 10),
+            Icon(Icons.verified_user_outlined, color: colors.success, size: 18),
+            const SizedBox(width: 10),
             Expanded(
               child: Text(
                 'Documentación legal al día y verificada.',
-                style: TextStyle(color: Color(0xFF10B981), fontSize: 11, fontWeight: FontWeight.bold),
+                style: TextStyle(color: colors.success, fontSize: 11.5, fontWeight: FontWeight.bold),
               ),
             ),
           ],
@@ -279,7 +344,7 @@ class _DriverProfileScreenState extends ConsumerState<DriverProfileScreen> {
           decoration: BoxDecoration(
             color: alert.color.withValues(alpha: 0.12),
             borderRadius: BorderRadius.circular(12),
-            border: Border.all(color: alert.color.withValues(alpha: 0.4)),
+            border: Border.all(color: alert.color.withValues(alpha: 0.45)),
           ),
           child: Row(
             children: [
@@ -301,7 +366,7 @@ class _DriverProfileScreenState extends ConsumerState<DriverProfileScreen> {
                     const SizedBox(height: 2),
                     Text(
                       alert.message,
-                      style: const TextStyle(color: Colors.white70, fontSize: 11),
+                      style: TextStyle(color: colors.textSecondary, fontSize: 11),
                     ),
                   ],
                 ),
@@ -313,7 +378,7 @@ class _DriverProfileScreenState extends ConsumerState<DriverProfileScreen> {
     );
   }
 
-  _DocStatus? _evaluateDocDate(DateTime? date, String docName) {
+  _DocStatus? _evaluateDocDate(DateTime? date, String docName, HeirlogColors colors) {
     if (date == null) return null;
     final now = DateTime.now();
     final diff = date.difference(now).inDays;
@@ -323,14 +388,14 @@ class _DriverProfileScreenState extends ConsumerState<DriverProfileScreen> {
       return _DocStatus(
         title: '$docName Vencida',
         message: 'Expiró el $formatted. Notifica de urgencia a administración.',
-        color: Colors.redAccent,
+        color: colors.danger,
         icon: Icons.dangerous_outlined,
       );
     } else if (diff <= 30) {
       return _DocStatus(
         title: 'Atención: $docName por vencer',
         message: 'Vence en $diff días ($formatted). Gestiona la renovación preventiva.',
-        color: AppColors.primary,
+        color: colors.warning,
         icon: Icons.warning_amber_rounded,
       );
     }
@@ -340,6 +405,7 @@ class _DriverProfileScreenState extends ConsumerState<DriverProfileScreen> {
   // ── 3. DATOS DE OPERACIÓN (TARJETA ESPACIOSA Y CLARA) ───────────────────────────
 
   Widget _buildInfoCard(UserModel user) {
+    final colors = context.heirlogColors;
     final licText = (user.licencias != null && user.licencias!.isNotEmpty)
         ? user.licencias!.join(', ')
         : 'No Registrada';
@@ -353,18 +419,11 @@ class _DriverProfileScreenState extends ConsumerState<DriverProfileScreen> {
         : 'Sin fecha asignada';
 
     return Container(
-      padding: const EdgeInsets.all(20),
+      padding: const EdgeInsets.all(18),
       decoration: BoxDecoration(
-        color: const Color(0xFF161A22),
+        color: colors.cardBg,
         borderRadius: BorderRadius.circular(18),
-        border: Border.all(color: Colors.white.withValues(alpha: 0.10)),
-        boxShadow: [
-          BoxShadow(
-            color: Colors.black.withValues(alpha: 0.35),
-            blurRadius: 12,
-            offset: const Offset(0, 4),
-          ),
-        ],
+        border: Border.all(color: colors.border),
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -374,60 +433,63 @@ class _DriverProfileScreenState extends ConsumerState<DriverProfileScreen> {
               Container(
                 padding: const EdgeInsets.all(8),
                 decoration: BoxDecoration(
-                  color: AppColors.primary.withValues(alpha: 0.15),
+                  color: colors.accentSoft,
                   borderRadius: BorderRadius.circular(10),
                 ),
-                child: const Icon(Icons.badge_outlined, color: AppColors.primary, size: 20),
+                child: Icon(Icons.badge_outlined, color: colors.accentDeep, size: 20),
               ),
               const SizedBox(width: 12),
-              const Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    'DATOS DE HABILITACIÓN',
-                    style: TextStyle(
-                      color: Colors.white,
-                      fontSize: 13,
-                      fontWeight: FontWeight.w900,
-                      letterSpacing: 1.1,
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      'DATOS DE HABILITACIÓN',
+                      style: TextStyle(
+                        color: colors.textPrimary,
+                        fontSize: 13,
+                        fontWeight: FontWeight.w900,
+                        letterSpacing: 1.0,
+                      ),
                     ),
-                  ),
-                  Text(
-                    'Registro oficial del conductor',
-                    style: TextStyle(color: Colors.white54, fontSize: 11),
-                  ),
-                ],
+                    Text(
+                      'Registro oficial del conductor',
+                      style: TextStyle(color: colors.textSecondary, fontSize: 11),
+                    ),
+                  ],
+                ),
               ),
-              const Spacer(),
               Container(
                 padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
                 decoration: BoxDecoration(
-                  color: Colors.white.withValues(alpha: 0.08),
+                  color: colors.surfaceElevated,
                   borderRadius: BorderRadius.circular(6),
+                  border: Border.all(color: colors.border),
                 ),
-                child: const Text(
+                child: Text(
                   'OFICIAL',
-                  style: TextStyle(color: Colors.white60, fontSize: 9, fontWeight: FontWeight.bold),
+                  style: TextStyle(color: colors.textMuted, fontSize: 9, fontWeight: FontWeight.bold),
                 ),
               ),
             ],
           ),
-          const SizedBox(height: 20),
-          _infoRow('Clase de Licencia', licText, Icons.drive_eta_outlined, Colors.amberAccent),
-          const Divider(color: Colors.white12, height: 26),
-          _infoRow('Vencimiento Licencia', fLic, Icons.calendar_month_outlined, Colors.blueAccent),
-          const Divider(color: Colors.white12, height: 26),
-          _infoRow('Vencimiento Cédula', fCI, Icons.credit_card_outlined, Colors.purpleAccent),
-          const Divider(color: Colors.white12, height: 26),
-          _infoRow('Tracto Habitual', user.patenteAsignada ?? 'Por asignar', Icons.local_shipping_outlined, Colors.orangeAccent),
-          const Divider(color: Colors.white12, height: 26),
-          _infoRow('Tipo de Contrato', user.tipoContrato ?? 'Indefinido', Icons.description_outlined, Colors.greenAccent),
+          const SizedBox(height: 18),
+          _infoRow('Clase de Licencia', licText, Icons.drive_eta_outlined, colors.accent),
+          Divider(color: colors.border, height: 24),
+          _infoRow('Vencimiento Licencia', fLic, Icons.calendar_month_outlined, colors.info),
+          Divider(color: colors.border, height: 24),
+          _infoRow('Vencimiento Cédula', fCI, Icons.credit_card_outlined, colors.manualBadge),
+          Divider(color: colors.border, height: 24),
+          _infoRow('Tracto Habitual', user.patenteAsignada ?? 'Por asignar', Icons.local_shipping_outlined, colors.warning),
+          Divider(color: colors.border, height: 24),
+          _infoRow('Tipo de Contrato', user.tipoContrato ?? 'Indefinido', Icons.description_outlined, colors.success),
         ],
       ),
     );
   }
 
   Widget _infoRow(String label, String value, IconData icon, Color iconColor) {
+    final colors = context.heirlogColors;
     return Padding(
       padding: const EdgeInsets.symmetric(vertical: 2),
       child: Row(
@@ -440,20 +502,25 @@ class _DriverProfileScreenState extends ConsumerState<DriverProfileScreen> {
             ),
             child: Icon(icon, size: 18, color: iconColor),
           ),
-          const SizedBox(width: 14),
+          const SizedBox(width: 12),
           Expanded(
             child: Text(
               label,
-              style: const TextStyle(color: Colors.white70, fontSize: 13, fontWeight: FontWeight.w500),
+              style: TextStyle(color: colors.textSecondary, fontSize: 13, fontWeight: FontWeight.w500),
             ),
           ),
-          Text(
-            value,
-            style: const TextStyle(
-              color: Colors.white,
-              fontSize: 14,
-              fontWeight: FontWeight.bold,
-              letterSpacing: 0.3,
+          const SizedBox(width: 8),
+          Flexible(
+            child: Text(
+              value,
+              textAlign: TextAlign.end,
+              style: TextStyle(
+                color: colors.textPrimary,
+                fontSize: 13.5,
+                fontWeight: FontWeight.bold,
+                letterSpacing: 0.2,
+              ),
+              overflow: TextOverflow.ellipsis,
             ),
           ),
         ],
@@ -464,26 +531,27 @@ class _DriverProfileScreenState extends ConsumerState<DriverProfileScreen> {
   // ── 4. ROAD MASTER SCORE (AMPLIO Y LEGIBLE) ───────────────────────────────
 
   Widget _buildRoadMasterScoreCard(UserModel user, AsyncValue<DriverRoadMasterBundle> bundleAsync) {
+    final colors = context.heirlogColors;
     if (bundleAsync.isLoading && !bundleAsync.hasValue) {
       return Container(
         padding: const EdgeInsets.all(20),
         decoration: BoxDecoration(
-          color: const Color(0xFF161A22),
+          color: colors.cardBg,
           borderRadius: BorderRadius.circular(18),
-          border: Border.all(color: Colors.white.withValues(alpha: 0.12)),
+          border: Border.all(color: colors.border),
         ),
-        child: const Row(
+        child: Row(
           children: [
             SizedBox(
               width: 18,
               height: 18,
-              child: CircularProgressIndicator(strokeWidth: 2, color: AppColors.primary),
+              child: CircularProgressIndicator(strokeWidth: 2, color: colors.accent),
             ),
-            SizedBox(width: 12),
+            const SizedBox(width: 12),
             Expanded(
               child: Text(
                 'Calculando historial operacional del mes...',
-                style: TextStyle(color: Colors.white70, fontSize: 12),
+                style: TextStyle(color: colors.textSecondary, fontSize: 12),
               ),
             ),
           ],
@@ -495,18 +563,18 @@ class _DriverProfileScreenState extends ConsumerState<DriverProfileScreen> {
       return Container(
         padding: const EdgeInsets.all(20),
         decoration: BoxDecoration(
-          color: const Color(0xFF161A22),
+          color: colors.cardBg,
           borderRadius: BorderRadius.circular(18),
-          border: Border.all(color: AppColors.error.withValues(alpha: 0.35)),
+          border: Border.all(color: colors.danger.withValues(alpha: 0.4)),
         ),
         child: Row(
           children: [
-            const Icon(Icons.cloud_off_rounded, color: AppColors.error, size: 22),
+            Icon(Icons.cloud_off_rounded, color: colors.danger, size: 22),
             const SizedBox(width: 12),
-            const Expanded(
+            Expanded(
               child: Text(
                 'No se pudo cargar tu Road Master Score.',
-                style: TextStyle(color: Colors.white70, fontSize: 12),
+                style: TextStyle(color: colors.textSecondary, fontSize: 12),
               ),
             ),
             TextButton(
@@ -540,69 +608,68 @@ class _DriverProfileScreenState extends ConsumerState<DriverProfileScreen> {
 
     if (finishedPeriodTrips.isEmpty) {
       return Container(
-        padding: const EdgeInsets.all(20),
+        padding: const EdgeInsets.all(18),
         decoration: BoxDecoration(
-          color: const Color(0xFF161A22),
+          color: colors.cardBg,
           borderRadius: BorderRadius.circular(18),
-          border: Border.all(color: Colors.white.withValues(alpha: 0.14)),
+          border: Border.all(color: colors.border),
         ),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Row(
-              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+            Wrap(
+              alignment: WrapAlignment.spaceBetween,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              spacing: 10,
+              runSpacing: 8,
               children: [
-                Expanded(
-                  child: Row(
-                    children: [
-                      Container(
-                        padding: const EdgeInsets.all(8),
-                        decoration: BoxDecoration(
-                          color: Colors.white.withValues(alpha: 0.08),
-                          borderRadius: BorderRadius.circular(10),
-                        ),
-                        child: const Icon(
-                          Icons.workspace_premium_outlined,
-                          color: Colors.white54,
-                          size: 22,
-                        ),
+                Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Container(
+                      padding: const EdgeInsets.all(8),
+                      decoration: BoxDecoration(
+                        color: colors.surfaceElevated,
+                        borderRadius: BorderRadius.circular(10),
                       ),
-                      const SizedBox(width: 12),
-                      const Expanded(
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Text(
-                              'ROAD MASTER SCORE',
-                              style: TextStyle(
-                                color: Colors.white,
-                                fontSize: 13,
-                                fontWeight: FontWeight.w900,
-                                letterSpacing: 1.2,
-                              ),
-                            ),
-                            Text(
-                              'Desempeño y cuidado operacional',
-                              style: TextStyle(color: Colors.white54, fontSize: 11),
-                            ),
-                          ],
-                        ),
+                      child: Icon(
+                        Icons.workspace_premium_outlined,
+                        color: colors.textMuted,
+                        size: 22,
                       ),
-                    ],
-                  ),
+                    ),
+                    const SizedBox(width: 10),
+                    Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          'ROAD MASTER SCORE',
+                          style: TextStyle(
+                            color: colors.textPrimary,
+                            fontSize: 13,
+                            fontWeight: FontWeight.w900,
+                            letterSpacing: 1.0,
+                          ),
+                        ),
+                        Text(
+                          'Desempeño y cuidado operacional',
+                          style: TextStyle(color: colors.textSecondary, fontSize: 11),
+                        ),
+                      ],
+                    ),
+                  ],
                 ),
-                const SizedBox(width: 8),
                 Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
                   decoration: BoxDecoration(
-                    color: Colors.white.withValues(alpha: 0.08),
+                    color: colors.surfaceElevated,
                     borderRadius: BorderRadius.circular(12),
-                    border: Border.all(color: Colors.white24),
+                    border: Border.all(color: colors.border),
                   ),
-                  child: const Text(
+                  child: Text(
                     'Sin historial suficiente',
                     style: TextStyle(
-                      color: Colors.white70,
+                      color: colors.textSecondary,
                       fontWeight: FontWeight.w700,
                       fontSize: 11,
                     ),
@@ -610,24 +677,24 @@ class _DriverProfileScreenState extends ConsumerState<DriverProfileScreen> {
                 ),
               ],
             ),
-            const SizedBox(height: 16),
+            const SizedBox(height: 14),
             Container(
               width: double.infinity,
-              padding: const EdgeInsets.all(14),
+              padding: const EdgeInsets.all(12),
               decoration: BoxDecoration(
-                color: Colors.white.withValues(alpha: 0.04),
+                color: colors.surfaceElevated,
                 borderRadius: BorderRadius.circular(12),
-                border: Border.all(color: Colors.white10),
+                border: Border.all(color: colors.border),
               ),
-              child: const Row(
+              child: Row(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  Icon(Icons.info_outline_rounded, color: Colors.white54, size: 18),
-                  SizedBox(width: 10),
+                  Icon(Icons.info_outline_rounded, color: colors.textMuted, size: 18),
+                  const SizedBox(width: 10),
                   Expanded(
                     child: Text(
                       'Aún no registras viajes operativos finalizados este mes. Tu puntaje Road Master aparecerá automáticamente al completar tu primer viaje del período.',
-                      style: TextStyle(color: Colors.white70, fontSize: 12, height: 1.4),
+                      style: TextStyle(color: colors.textSecondary, fontSize: 12, height: 1.4),
                     ),
                   ),
                 ],
@@ -675,51 +742,48 @@ class _DriverProfileScreenState extends ConsumerState<DriverProfileScreen> {
     final int jornadaScore = (30 - (badOdoShifts * 4) - (unregKmShifts * 2)).clamp(0, 30);
 
     return Container(
-      padding: const EdgeInsets.all(20),
+      padding: const EdgeInsets.all(18),
       decoration: BoxDecoration(
-        color: const Color(0xFF161A22),
+        color: colors.cardBg,
         borderRadius: BorderRadius.circular(18),
-        border: Border.all(color: AppColors.primary.withValues(alpha: 0.40)),
-        boxShadow: [
-          BoxShadow(
-            color: AppColors.primary.withValues(alpha: 0.12),
-            blurRadius: 16,
-            offset: const Offset(0, 4),
-          ),
-        ],
+        border: Border.all(color: colors.accent.withValues(alpha: 0.45)),
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Row(
-            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+          Wrap(
+            alignment: WrapAlignment.spaceBetween,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            spacing: 10,
+            runSpacing: 8,
             children: [
               Row(
+                mainAxisSize: MainAxisSize.min,
                 children: [
                   Container(
                     padding: const EdgeInsets.all(8),
                     decoration: BoxDecoration(
-                      color: AppColors.primary.withValues(alpha: 0.15),
+                      color: colors.accentSoft,
                       borderRadius: BorderRadius.circular(10),
                     ),
-                    child: const Icon(Icons.workspace_premium_rounded, color: AppColors.primary, size: 22),
+                    child: Icon(Icons.workspace_premium_rounded, color: colors.accentDeep, size: 22),
                   ),
-                  const SizedBox(width: 12),
-                  const Column(
+                  const SizedBox(width: 10),
+                  Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
                       Text(
                         'ROAD MASTER SCORE',
                         style: TextStyle(
-                          color: Colors.white,
+                          color: colors.textPrimary,
                           fontSize: 13,
                           fontWeight: FontWeight.w900,
-                          letterSpacing: 1.2,
+                          letterSpacing: 1.0,
                         ),
                       ),
                       Text(
                         'Desempeño y cuidado operacional',
-                        style: TextStyle(color: Colors.white54, fontSize: 11),
+                        style: TextStyle(color: colors.textSecondary, fontSize: 11),
                       ),
                     ],
                   ),
@@ -728,14 +792,14 @@ class _DriverProfileScreenState extends ConsumerState<DriverProfileScreen> {
               Container(
                 padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
                 decoration: BoxDecoration(
-                  color: AppColors.primary.withValues(alpha: 0.20),
+                  color: colors.accentSoft,
                   borderRadius: BorderRadius.circular(12),
-                  border: Border.all(color: AppColors.primary),
+                  border: Border.all(color: colors.accent),
                 ),
                 child: Text(
                   '$totalScore / 100 PTS',
-                  style: const TextStyle(
-                    color: AppColors.primary,
+                  style: TextStyle(
+                    color: colors.accentDeep,
                     fontWeight: FontWeight.w900,
                     fontSize: 13,
                   ),
@@ -743,23 +807,24 @@ class _DriverProfileScreenState extends ConsumerState<DriverProfileScreen> {
               ),
             ],
           ),
-          const SizedBox(height: 18),
-          const Text(
+          const SizedBox(height: 16),
+          Text(
             'Calificación de consistencia y cuidado operacional en ruta basada en tus registros.',
-            style: TextStyle(color: Colors.white70, fontSize: 12, height: 1.4),
+            style: TextStyle(color: colors.textSecondary, fontSize: 12, height: 1.4),
           ),
-          const SizedBox(height: 22),
-          _scoreBar('Cumplimiento de Hitos en Ruta', hitosScore, 40, const Color(0xFF10B981)),
           const SizedBox(height: 18),
-          _scoreBar('Calibración de Combustible (Km/L)', combustibleScore, 30, AppColors.primary),
-          const SizedBox(height: 18),
-          _scoreBar('Conciliación Odómetro de Jornada', jornadaScore, 30, const Color(0xFF38BDF8)),
+          _scoreBar('Cumplimiento de Hitos en Ruta', hitosScore, 40, colors.success),
+          const SizedBox(height: 16),
+          _scoreBar('Calibración de Combustible (Km/L)', combustibleScore, 30, colors.accent),
+          const SizedBox(height: 16),
+          _scoreBar('Conciliación Odómetro de Jornada', jornadaScore, 30, colors.info),
         ],
       ),
     );
   }
 
   Widget _scoreBar(String label, int current, int max, Color barColor) {
+    final colors = context.heirlogColors;
     final percent = (current / max).clamp(0.0, 1.0);
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
@@ -767,10 +832,13 @@ class _DriverProfileScreenState extends ConsumerState<DriverProfileScreen> {
         Row(
           mainAxisAlignment: MainAxisAlignment.spaceBetween,
           children: [
-            Text(
-              label,
-              style: const TextStyle(color: Colors.white, fontSize: 12, fontWeight: FontWeight.w600),
+            Expanded(
+              child: Text(
+                label,
+                style: TextStyle(color: colors.textPrimary, fontSize: 12, fontWeight: FontWeight.w600),
+              ),
             ),
+            const SizedBox(width: 8),
             Container(
               padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
               decoration: BoxDecoration(
@@ -790,7 +858,7 @@ class _DriverProfileScreenState extends ConsumerState<DriverProfileScreen> {
           child: LinearProgressIndicator(
             value: percent,
             minHeight: 8,
-            backgroundColor: Colors.white12,
+            backgroundColor: colors.border,
             valueColor: AlwaysStoppedAnimation<Color>(barColor),
           ),
         ),

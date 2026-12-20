@@ -1,3 +1,4 @@
+import '../theme/app_theme.dart';
 import '../../features/driver/presentation/screens/driver_profile_screen.dart';
 import '../../features/chat/presentation/screens/fleet_chat_screen.dart';
 import 'package:firebase_auth/firebase_auth.dart';
@@ -245,8 +246,9 @@ class _ProfileLoadErrorScreen extends ConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
+    final colors = context.heirlogColors;
     return Scaffold(
-      backgroundColor: const Color(0xFF121212),
+      backgroundColor: colors.scaffoldBg,
       body: SafeArea(
         child: Center(
           child: Padding(
@@ -256,26 +258,26 @@ class _ProfileLoadErrorScreen extends ConsumerWidget {
               child: Column(
                 mainAxisSize: MainAxisSize.min,
                 children: [
-                  const Icon(
+                  Icon(
                     Icons.wifi_off_rounded,
                     size: 64,
-                    color: Colors.amberAccent,
+                    color: colors.accent,
                   ),
                   const SizedBox(height: 20),
-                  const Text(
+                  Text(
                     'No pudimos cargar tu perfil',
                     textAlign: TextAlign.center,
                     style: TextStyle(
                       fontSize: 22,
                       fontWeight: FontWeight.bold,
-                      color: Colors.white,
+                      color: colors.textPrimary,
                     ),
                   ),
                   const SizedBox(height: 10),
-                  const Text(
+                  Text(
                     'Verifica tu conexión a internet e intenta nuevamente. Tu cuenta sigue intacta.',
                     textAlign: TextAlign.center,
-                    style: TextStyle(color: Colors.grey, fontSize: 14, height: 1.45),
+                    style: TextStyle(color: colors.textSecondary, fontSize: 14, height: 1.45),
                   ),
                   const SizedBox(height: 28),
                   SizedBox(
@@ -283,8 +285,8 @@ class _ProfileLoadErrorScreen extends ConsumerWidget {
                     height: 50,
                     child: ElevatedButton.icon(
                       style: ElevatedButton.styleFrom(
-                        backgroundColor: Colors.white,
-                        foregroundColor: Colors.black,
+                        backgroundColor: colors.accent,
+                        foregroundColor: colors.onAccent,
                       ),
                       onPressed: () {
                         ref.invalidate(currentUserProfileProvider);
@@ -301,10 +303,10 @@ class _ProfileLoadErrorScreen extends ConsumerWidget {
                     onPressed: () async {
                       await ref.read(authServiceProvider).signOut();
                     },
-                    icon: const Icon(Icons.logout_rounded, color: Colors.redAccent),
-                    label: const Text(
+                    icon: Icon(Icons.logout_rounded, color: colors.danger),
+                    label: Text(
                       'Cerrar sesión',
-                      style: TextStyle(color: Colors.redAccent),
+                      style: TextStyle(color: colors.danger),
                     ),
                   ),
                 ],
@@ -323,8 +325,9 @@ class _AccountDisabledScreen extends ConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
+    final colors = context.heirlogColors;
     return Scaffold(
-      backgroundColor: const Color(0xFF121212),
+      backgroundColor: colors.scaffoldBg,
       body: SafeArea(
         child: Center(
           child: Padding(
@@ -334,26 +337,26 @@ class _AccountDisabledScreen extends ConsumerWidget {
               child: Column(
                 mainAxisSize: MainAxisSize.min,
                 children: [
-                  const Icon(
+                  Icon(
                     Icons.block_rounded,
                     size: 64,
-                    color: Colors.redAccent,
+                    color: colors.danger,
                   ),
                   const SizedBox(height: 20),
-                  const Text(
+                  Text(
                     'Cuenta desactivada',
                     textAlign: TextAlign.center,
                     style: TextStyle(
                       fontSize: 22,
                       fontWeight: FontWeight.bold,
-                      color: Colors.white,
+                      color: colors.textPrimary,
                     ),
                   ),
                   const SizedBox(height: 10),
-                  const Text(
+                  Text(
                     'Tu cuenta se encuentra desactivada. Contacta al administrador de tu empresa.',
                     textAlign: TextAlign.center,
-                    style: TextStyle(color: Colors.grey, fontSize: 14, height: 1.45),
+                    style: TextStyle(color: colors.textSecondary, fontSize: 14, height: 1.45),
                   ),
                   const SizedBox(height: 28),
                   SizedBox(
@@ -361,7 +364,7 @@ class _AccountDisabledScreen extends ConsumerWidget {
                     height: 50,
                     child: ElevatedButton.icon(
                       style: ElevatedButton.styleFrom(
-                        backgroundColor: Colors.redAccent,
+                        backgroundColor: colors.danger,
                         foregroundColor: Colors.white,
                       ),
                       onPressed: () async {

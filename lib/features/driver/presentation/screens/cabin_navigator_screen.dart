@@ -9,6 +9,7 @@ import 'package:maplibre_gl/maplibre_gl.dart';
 import 'package:url_launcher/url_launcher.dart';
 import 'package:wakelock_plus/wakelock_plus.dart';
 import '../../../../core/services/location_service.dart';
+import '../../../../core/theme/app_theme.dart';
 import '../../../../core/utils/road_infrastructure_detector.dart';
 import '../../../auth/presentation/providers/auth_provider.dart';
 import '../../../trips/data/repositories/trip_repository.dart';
@@ -311,45 +312,51 @@ class _CabinNavigatorScreenState extends ConsumerState<CabinNavigatorScreen>
     await showDialog<void>(
       context: context,
       barrierDismissible: false,
-      builder: (ctx) => AlertDialog(
-        backgroundColor: const Color(0xFF161B22),
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
-        title: Row(
-          children: [
-            Icon(
-              cancelled ? Icons.cancel_rounded : Icons.swap_horiz_rounded,
-              color: cancelled ? Colors.redAccent : Colors.amberAccent,
-              size: 24,
-            ),
-            const SizedBox(width: 10),
-            Expanded(
-              child: Text(
-                title,
-                style: const TextStyle(
-                  color: Colors.white,
-                  fontSize: 17,
-                  fontWeight: FontWeight.bold,
+      builder: (ctx) {
+        final colors = ctx.heirlogColors;
+        return AlertDialog(
+          backgroundColor: colors.cardBg,
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(16),
+            side: BorderSide(color: colors.border),
+          ),
+          title: Row(
+            children: [
+              Icon(
+                cancelled ? Icons.cancel_rounded : Icons.swap_horiz_rounded,
+                color: cancelled ? colors.danger : colors.warning,
+                size: 24,
+              ),
+              const SizedBox(width: 10),
+              Expanded(
+                child: Text(
+                  title,
+                  style: TextStyle(
+                    color: colors.textPrimary,
+                    fontSize: 17,
+                    fontWeight: FontWeight.bold,
+                  ),
                 ),
               ),
+            ],
+          ),
+          content: Text(
+            body,
+            style: TextStyle(color: colors.textSecondary, fontSize: 13.5, height: 1.4),
+          ),
+          actions: [
+            ElevatedButton(
+              style: ElevatedButton.styleFrom(
+                backgroundColor: cancelled ? colors.danger : colors.accent,
+                foregroundColor: cancelled ? Colors.white : colors.onAccent,
+                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+              ),
+              onPressed: () => Navigator.of(ctx).pop(),
+              child: const Text('Entendido', style: TextStyle(fontWeight: FontWeight.bold)),
             ),
           ],
-        ),
-        content: Text(
-          body,
-          style: const TextStyle(color: Colors.white70, fontSize: 13.5, height: 1.4),
-        ),
-        actions: [
-          ElevatedButton(
-            style: ElevatedButton.styleFrom(
-              backgroundColor: cancelled ? Colors.redAccent : Colors.amberAccent,
-              foregroundColor: cancelled ? Colors.white : Colors.black,
-              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
-            ),
-            onPressed: () => Navigator.of(ctx).pop(),
-            child: const Text('Entendido', style: TextStyle(fontWeight: FontWeight.bold)),
-          ),
-        ],
-      ),
+        );
+      },
     );
 
     if (mounted) {
@@ -782,7 +789,6 @@ class _CabinNavigatorScreenState extends ConsumerState<CabinNavigatorScreen>
         ScaffoldMessenger.of(context).showSnackBar(
           const SnackBar(
             content: Text('No se encontraron coordenadas para el destino activo'),
-            backgroundColor: Color(0xFF1E2634),
           ),
         );
       }
@@ -1209,7 +1215,6 @@ class _CabinNavigatorScreenState extends ConsumerState<CabinNavigatorScreen>
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
           content: Text('No se encontró "$q" en el mapa'),
-          backgroundColor: const Color(0xFF1E2634),
         ),
       );
       return;
@@ -1252,49 +1257,59 @@ class _CabinNavigatorScreenState extends ConsumerState<CabinNavigatorScreen>
     if (!mounted) return;
     await showModalBottomSheet(
       context: context,
-      backgroundColor: const Color(0xFF161A22),
+      isScrollControlled: true,
+      useSafeArea: true,
+      backgroundColor: context.heirlogColors.cardBg,
       shape: const RoundedRectangleBorder(
         borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
       ),
-      builder: (ctx) => SafeArea(
-        child: Padding(
-          padding: const EdgeInsets.all(16),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              const Text(
-                'Rutas Oficiales Guardadas',
-                style: TextStyle(color: Colors.white, fontSize: 17, fontWeight: FontWeight.bold),
-              ),
-              const SizedBox(height: 8),
-              if (routes.isEmpty)
-                const Padding(
-                  padding: EdgeInsets.symmetric(vertical: 20),
-                  child: Text(
-                    'Aún no hay rutas oficiales guardadas.',
-                    style: TextStyle(color: Colors.white54, fontSize: 13),
-                  ),
-                )
-              else
-                Flexible(
-                  child: ListView.separated(
-                    shrinkWrap: true,
-                    itemCount: routes.length,
-                    separatorBuilder: (_, _) => const Divider(color: Colors.white10, height: 1),
-                    itemBuilder: (_, i) {
-                      final r = routes[i];
-                      final origin = r['originName']?.toString() ?? 'Origen';
-                      final client = r['clientName']?.toString() ?? '';
-                      final dest = r['destinationName']?.toString() ?? 'Destino';
-                      final km = (r['distanceKm'] as num?)?.toDouble() ?? 0;
-                      final count = (r['tripCount'] as int?) ?? 1;
-                      final title = client.isNotEmpty ? '$origin → $client → $dest' : '$origin → $dest';
-                      return ListTile(
-                        leading: const Icon(Icons.verified, color: Color(0xFF4ADE80)),
-                        title: Text(title, style: const TextStyle(color: Colors.white, fontSize: 13)),
-                        subtitle: Text('${km.toStringAsFixed(1)} km · $count viajes', style: const TextStyle(color: Colors.white54, fontSize: 12)),
-                        trailing: TextButton(
+      builder: (ctx) {
+        final colors = ctx.heirlogColors;
+        return SafeArea(
+          top: false,
+          child: Padding(
+            padding: EdgeInsets.fromLTRB(
+              16,
+              16,
+              16,
+              MediaQuery.viewPaddingOf(ctx).bottom + 16,
+            ),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  'Rutas Oficiales Guardadas',
+                  style: TextStyle(color: colors.textPrimary, fontSize: 17, fontWeight: FontWeight.bold),
+                ),
+                const SizedBox(height: 8),
+                if (routes.isEmpty)
+                  Padding(
+                    padding: const EdgeInsets.symmetric(vertical: 20),
+                    child: Text(
+                      'Aún no hay rutas oficiales guardadas.',
+                      style: TextStyle(color: colors.textSecondary, fontSize: 13),
+                    ),
+                  )
+                else
+                  Flexible(
+                    child: ListView.separated(
+                      shrinkWrap: true,
+                      itemCount: routes.length,
+                      separatorBuilder: (_, _) => Divider(color: colors.border, height: 1),
+                      itemBuilder: (_, i) {
+                        final r = routes[i];
+                        final origin = r['originName']?.toString() ?? 'Origen';
+                        final client = r['clientName']?.toString() ?? '';
+                        final dest = r['destinationName']?.toString() ?? 'Destino';
+                        final km = (r['distanceKm'] as num?)?.toDouble() ?? 0;
+                        final count = (r['tripCount'] as int?) ?? 1;
+                        final title = client.isNotEmpty ? '$origin → $client → $dest' : '$origin → $dest';
+                        return ListTile(
+                          leading: Icon(Icons.verified, color: colors.success),
+                          title: Text(title, style: TextStyle(color: colors.textPrimary, fontSize: 13)),
+                          subtitle: Text('${km.toStringAsFixed(1)} km · $count viajes', style: TextStyle(color: colors.textSecondary, fontSize: 12)),
+                          trailing: TextButton(
                           onPressed: () async {
                             Navigator.pop(ctx);
                             final rawPts = (r['points'] as List?) ?? [];
@@ -1324,10 +1339,11 @@ class _CabinNavigatorScreenState extends ConsumerState<CabinNavigatorScreen>
                     },
                   ),
                 ),
-            ],
+              ],
+            ),
           ),
-        ),
-      ),
+        );
+      },
     );
   }
 
@@ -1507,44 +1523,56 @@ class _CabinNavigatorScreenState extends ConsumerState<CabinNavigatorScreen>
   void _showIncidentSheet() {
     showModalBottomSheet(
       context: context,
-      backgroundColor: const Color(0xFF161A22),
+      isScrollControlled: true,
+      useSafeArea: true,
+      backgroundColor: context.heirlogColors.cardBg,
       shape: const RoundedRectangleBorder(
         borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
       ),
-      builder: (ctx) => SafeArea(
-        child: Padding(
-          padding: const EdgeInsets.all(20),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              const Text(
-                'Reportar Incidencia en Ruta',
-                style: TextStyle(color: Colors.white, fontSize: 17, fontWeight: FontWeight.bold),
-              ),
-              const SizedBox(height: 14),
-              Wrap(
-                spacing: 10,
-                runSpacing: 10,
-                children: [
-                  _incidentChip(ctx, 'Taco / Accidente', Icons.car_crash, Colors.redAccent),
-                  _incidentChip(ctx, 'Carabineros / Pesaje', Icons.local_police, Colors.amber),
-                  _incidentChip(ctx, 'Corte / Obra Vial', Icons.construction, Colors.orangeAccent),
-                  _incidentChip(ctx, 'Falla Mecánica', Icons.build_circle, Colors.purpleAccent),
-                ],
-              ),
-            ],
+      builder: (ctx) {
+        final colors = ctx.heirlogColors;
+        return SafeArea(
+          top: false,
+          child: SingleChildScrollView(
+            padding: EdgeInsets.fromLTRB(
+              20,
+              16,
+              20,
+              MediaQuery.viewPaddingOf(ctx).bottom + 16,
+            ),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  'Reportar Incidencia en Ruta',
+                  style: TextStyle(color: colors.textPrimary, fontSize: 17, fontWeight: FontWeight.bold),
+                ),
+                const SizedBox(height: 14),
+                Wrap(
+                  spacing: 10,
+                  runSpacing: 10,
+                  children: [
+                    _incidentChip(ctx, 'Taco / Accidente', Icons.car_crash, colors.danger),
+                    _incidentChip(ctx, 'Carabineros / Pesaje', Icons.local_police, colors.warning),
+                    _incidentChip(ctx, 'Corte / Obra Vial', Icons.construction, colors.accent),
+                    _incidentChip(ctx, 'Falla Mecánica', Icons.build_circle, colors.manualBadge),
+                  ],
+                ),
+              ],
+            ),
           ),
-        ),
-      ),
+        );
+      },
     );
   }
 
   Widget _incidentChip(BuildContext ctx, String label, IconData icon, Color color) {
+    final colors = ctx.heirlogColors;
     return ActionChip(
       avatar: Icon(icon, color: color, size: 18),
-      label: Text(label, style: const TextStyle(color: Colors.white, fontSize: 13)),
-      backgroundColor: const Color(0xFF1E2430),
+      label: Text(label, style: TextStyle(color: colors.textPrimary, fontSize: 13)),
+      backgroundColor: colors.surfaceElevated,
       side: BorderSide(color: color.withValues(alpha: 0.45)),
       onPressed: () async {
         Navigator.pop(ctx);
@@ -1665,9 +1693,10 @@ class _CabinNavigatorScreenState extends ConsumerState<CabinNavigatorScreen>
     final hudHeaderTitle = hasClientStop
         ? (isT2Active ? 'Destino: $liveDestText' : 'Hacia: $activeClientLabel')
         : 'Destino: $liveDestText';
+    final colors = context.heirlogColors;
 
     return Scaffold(
-      backgroundColor: const Color(0xFF0E131B),
+      backgroundColor: colors.scaffoldBg,
       body: Stack(
         children: [
           // 1. Mapa Vectorial 3D MapLibre
@@ -1701,21 +1730,21 @@ class _CabinNavigatorScreenState extends ConsumerState<CabinNavigatorScreen>
                       width: 36,
                       height: 36,
                       decoration: BoxDecoration(
-                        color: Colors.white,
+                        color: colors.cardBg,
                         shape: BoxShape.circle,
-                        border: Border.all(color: const Color(0xFF0F172A), width: 2.0),
+                        border: Border.all(color: colors.textPrimary, width: 2.0),
                         boxShadow: [
                           BoxShadow(
-                            color: Colors.black.withValues(alpha: 0.40),
+                            color: colors.textPrimary.withValues(alpha: 0.25),
                             blurRadius: 8,
                             offset: const Offset(0, 2),
                           ),
                         ],
                       ),
-                      child: const Center(
+                      child: Center(
                         child: Icon(
                           Icons.navigation_rounded,
-                          color: Color(0xFFFF9800),
+                          color: colors.accent,
                           size: 22,
                         ),
                       ),
@@ -1735,9 +1764,9 @@ class _CabinNavigatorScreenState extends ConsumerState<CabinNavigatorScreen>
                   Container(
                     padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
                     decoration: BoxDecoration(
-                      color: const Color(0xFF141B26).withValues(alpha: 0.94),
+                      color: colors.cardBg.withValues(alpha: 0.95),
                       borderRadius: BorderRadius.circular(14),
-                      border: Border.all(color: Colors.white12),
+                      border: Border.all(color: colors.border),
                     ),
                     child: Column(
                       mainAxisSize: MainAxisSize.min,
@@ -1751,16 +1780,16 @@ class _CabinNavigatorScreenState extends ConsumerState<CabinNavigatorScreen>
                               onPressed: () => Navigator.pop(context),
                               padding: EdgeInsets.zero,
                               constraints: const BoxConstraints(minWidth: 32, minHeight: 32),
-                              icon: const Icon(Icons.arrow_back, color: Colors.white70, size: 20),
+                              icon: Icon(Icons.arrow_back, color: colors.textPrimary, size: 20),
                             ),
                             const SizedBox(width: 6),
                             _isLoadingRoute
-                                ? const SizedBox(
+                                ? SizedBox(
                                     width: 24,
                                     height: 24,
-                                    child: CircularProgressIndicator(strokeWidth: 2.5, color: Colors.amber),
+                                    child: CircularProgressIndicator(strokeWidth: 2.5, color: colors.accent),
                                   )
-                                : const Icon(Icons.turn_right, color: Color(0xFF4ADE80), size: 28),
+                                : Icon(Icons.turn_right, color: colors.success, size: 28),
                             const SizedBox(width: 10),
                             Expanded(
                               child: Column(
@@ -1768,8 +1797,8 @@ class _CabinNavigatorScreenState extends ConsumerState<CabinNavigatorScreen>
                                 children: [
                                   Text(
                                     hudHeaderTitle,
-                                    style: const TextStyle(
-                                      color: Colors.white,
+                                    style: TextStyle(
+                                      color: colors.textPrimary,
                                       fontSize: 15,
                                       fontWeight: FontWeight.bold,
                                       height: 1.2,
@@ -1780,7 +1809,7 @@ class _CabinNavigatorScreenState extends ConsumerState<CabinNavigatorScreen>
                                   const SizedBox(height: 2),
                                   Text(
                                     _routeSummaryText.isNotEmpty ? _routeSummaryText : _maneuverText,
-                                    style: const TextStyle(color: Colors.white70, fontSize: 11.5),
+                                    style: TextStyle(color: colors.textSecondary, fontSize: 11.5),
                                     maxLines: 1,
                                     overflow: TextOverflow.ellipsis,
                                   ),
@@ -1801,23 +1830,23 @@ class _CabinNavigatorScreenState extends ConsumerState<CabinNavigatorScreen>
                                 child: Container(
                                   padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
                                   decoration: BoxDecoration(
-                                    color: const Color(0xFF1E293B),
+                                    color: colors.infoSoft,
                                     borderRadius: BorderRadius.circular(10),
-                                    border: Border.all(color: Colors.lightBlueAccent.withValues(alpha: 0.45)),
+                                    border: Border.all(color: colors.info.withValues(alpha: 0.45)),
                                   ),
-                                  child: const Column(
+                                  child: Column(
                                     mainAxisSize: MainAxisSize.min,
                                     crossAxisAlignment: CrossAxisAlignment.start,
                                     children: [
                                       Row(
                                         mainAxisSize: MainAxisSize.min,
                                         children: [
-                                          Icon(Icons.map_outlined, color: Colors.lightBlueAccent, size: 14),
-                                          SizedBox(width: 4),
+                                          Icon(Icons.map_outlined, color: colors.info, size: 14),
+                                          const SizedBox(width: 4),
                                           Text(
                                             'Google Maps',
                                             style: TextStyle(
-                                              color: Colors.lightBlueAccent,
+                                              color: colors.info,
                                               fontSize: 11,
                                               fontWeight: FontWeight.bold,
                                             ),
@@ -1826,7 +1855,7 @@ class _CabinNavigatorScreenState extends ConsumerState<CabinNavigatorScreen>
                                       ),
                                       Text(
                                         'Solo ref. urbana',
-                                        style: TextStyle(color: Colors.white54, fontSize: 9),
+                                        style: TextStyle(color: colors.textMuted, fontSize: 9),
                                       ),
                                     ],
                                   ),
@@ -1841,22 +1870,26 @@ class _CabinNavigatorScreenState extends ConsumerState<CabinNavigatorScreen>
                                   controller: _altSearchController,
                                   textInputAction: TextInputAction.search,
                                   onSubmitted: _searchAlternativeRoute,
-                                  style: const TextStyle(color: Colors.white, fontSize: 12),
+                                  style: TextStyle(color: colors.textPrimary, fontSize: 12),
                                   decoration: InputDecoration(
                                     hintText: 'Buscar...',
-                                    hintStyle: const TextStyle(color: Colors.white38, fontSize: 11.5),
+                                    hintStyle: TextStyle(color: colors.textMuted, fontSize: 11.5),
                                     prefixIcon: IconButton(
                                       padding: EdgeInsets.zero,
                                       constraints: const BoxConstraints(),
-                                      icon: const Icon(Icons.search, color: Colors.white70, size: 16),
+                                      icon: Icon(Icons.search, color: colors.textSecondary, size: 16),
                                       onPressed: () => _searchAlternativeRoute(_altSearchController.text),
                                     ),
                                     filled: true,
-                                    fillColor: const Color(0xFF1E2634),
+                                    fillColor: colors.inputFill,
                                     contentPadding: EdgeInsets.zero,
                                     border: OutlineInputBorder(
                                       borderRadius: BorderRadius.circular(10),
-                                      borderSide: BorderSide.none,
+                                      borderSide: BorderSide(color: colors.border),
+                                    ),
+                                    enabledBorder: OutlineInputBorder(
+                                      borderRadius: BorderRadius.circular(10),
+                                      borderSide: BorderSide(color: colors.border),
                                     ),
                                   ),
                                 ),
@@ -1866,22 +1899,16 @@ class _CabinNavigatorScreenState extends ConsumerState<CabinNavigatorScreen>
                             Container(
                               padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
                               decoration: BoxDecoration(
-                                color: isT2Active
-                                    ? const Color(0xFF2D1F0D)
-                                    : const Color(0xFF132A2E),
+                                color: isT2Active ? colors.accentSoft : colors.infoSoft,
                                 borderRadius: BorderRadius.circular(10),
                                 border: Border.all(
-                                  color: isT2Active
-                                      ? const Color(0xFFFF9800)
-                                      : const Color(0xFF2DD4BF),
+                                  color: isT2Active ? colors.accent : colors.info,
                                 ),
                               ),
                               child: Text(
                                 hasClientStop ? (isT2Active ? 'T2' : 'T1') : 'T1',
                                 style: TextStyle(
-                                  color: isT2Active
-                                      ? const Color(0xFFFFB74D)
-                                      : const Color(0xFF5EEAD4),
+                                  color: isT2Active ? colors.accentDeep : colors.info,
                                   fontSize: 12,
                                   fontWeight: FontWeight.bold,
                                 ),
@@ -1895,16 +1922,16 @@ class _CabinNavigatorScreenState extends ConsumerState<CabinNavigatorScreen>
                             width: double.infinity,
                             padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
                             decoration: BoxDecoration(
-                              color: const Color(0xFF1E2634),
+                              color: colors.warningSoft,
                               borderRadius: BorderRadius.circular(8),
-                              border: Border.all(color: Colors.amberAccent.withValues(alpha: 0.4)),
+                              border: Border.all(color: colors.warning.withValues(alpha: 0.4)),
                             ),
                             child: Row(
                               children: [
-                                const SizedBox(
+                                SizedBox(
                                   width: 12,
                                   height: 12,
-                                  child: CircularProgressIndicator(strokeWidth: 2, color: Colors.amberAccent),
+                                  child: CircularProgressIndicator(strokeWidth: 2, color: colors.warning),
                                 ),
                                 const SizedBox(width: 8),
                                 Expanded(
@@ -1912,7 +1939,7 @@ class _CabinNavigatorScreenState extends ConsumerState<CabinNavigatorScreen>
                                     _geocodingStatus.isNotEmpty
                                         ? _geocodingStatus
                                         : 'Geocodificando paradas...',
-                                    style: const TextStyle(color: Colors.white70, fontSize: 11),
+                                    style: TextStyle(color: colors.textSecondary, fontSize: 11),
                                     maxLines: 1,
                                     overflow: TextOverflow.ellipsis,
                                   ),
@@ -1933,25 +1960,25 @@ class _CabinNavigatorScreenState extends ConsumerState<CabinNavigatorScreen>
                         width: double.infinity,
                         padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
                         decoration: BoxDecoration(
-                          color: Colors.amber.shade900.withValues(alpha: 0.92),
+                          color: colors.warningSoft,
                           borderRadius: BorderRadius.circular(10),
-                          border: Border.all(color: Colors.amberAccent),
+                          border: Border.all(color: colors.warning),
                         ),
-                        child: const Row(
+                        child: Row(
                           children: [
-                            Icon(Icons.wifi_off, color: Colors.amberAccent, size: 16),
-                            SizedBox(width: 8),
+                            Icon(Icons.wifi_off, color: colors.warning, size: 16),
+                            const SizedBox(width: 8),
                             Expanded(
                               child: Text(
                                 'Sin ruta vial; usando línea directa. Toca para reintentar',
                                 style: TextStyle(
-                                  color: Colors.white,
+                                  color: colors.warning,
                                   fontSize: 11.5,
                                   fontWeight: FontWeight.bold,
                                 ),
                               ),
                             ),
-                            Icon(Icons.refresh, color: Colors.amberAccent, size: 16),
+                            Icon(Icons.refresh, color: colors.warning, size: 16),
                           ],
                         ),
                       ),
@@ -1975,10 +2002,10 @@ class _CabinNavigatorScreenState extends ConsumerState<CabinNavigatorScreen>
                           width: double.infinity,
                           padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 6),
                           decoration: BoxDecoration(
-                            color: const Color(0xFF141820).withValues(alpha: 0.94),
+                            color: colors.cardBg.withValues(alpha: 0.95),
                             borderRadius: BorderRadius.circular(10),
                             border: Border.all(
-                              color: const Color(0xFFF59E0B).withValues(alpha: 0.65),
+                              color: colors.warning.withValues(alpha: 0.65),
                             ),
                           ),
                           child: Row(
@@ -1987,15 +2014,15 @@ class _CabinNavigatorScreenState extends ConsumerState<CabinNavigatorScreen>
                                 syncState.hasPendingSync
                                     ? Icons.cloud_upload_outlined
                                     : Icons.cloud_off_rounded,
-                                color: const Color(0xFFF59E0B),
+                                color: colors.warning,
                                 size: 14,
                               ),
                               const SizedBox(width: 7),
                               Expanded(
                                 child: Text(
                                   bannerText,
-                                  style: const TextStyle(
-                                    color: Color(0xFFFDE68A),
+                                  style: TextStyle(
+                                    color: colors.warning,
                                     fontSize: 11,
                                     fontWeight: FontWeight.w600,
                                   ),
@@ -2015,22 +2042,22 @@ class _CabinNavigatorScreenState extends ConsumerState<CabinNavigatorScreen>
                       width: double.infinity,
                       padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 9),
                       decoration: BoxDecoration(
-                        color: const Color(0xFF3B1D06).withValues(alpha: 0.96),
+                        color: colors.cardBg.withValues(alpha: 0.96),
                         borderRadius: BorderRadius.circular(12),
-                        border: Border.all(color: const Color(0xFFF59E0B), width: 1.4),
+                        border: Border.all(color: colors.accent, width: 1.4),
                       ),
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
-                          const Row(
+                          Row(
                             children: [
-                              Icon(Icons.notifications_active_rounded, color: Color(0xFFF59E0B), size: 16),
-                              SizedBox(width: 6),
+                              Icon(Icons.notifications_active_rounded, color: colors.accent, size: 16),
+                              const SizedBox(width: 6),
                               Expanded(
                                 child: Text(
                                   'Cambio de Despacho pendiente de confirmación',
                                   style: TextStyle(
-                                    color: Colors.white,
+                                    color: colors.textPrimary,
                                     fontSize: 12,
                                     fontWeight: FontWeight.w800,
                                   ),
@@ -2043,8 +2070,8 @@ class _CabinNavigatorScreenState extends ConsumerState<CabinNavigatorScreen>
                             (liveTrip.ultimoCambioResumen ?? '').trim().isNotEmpty
                                 ? liveTrip.ultimoCambioResumen!.trim()
                                 : 'Despacho Central modificó este servicio. Confirma antes de avanzar hitos.',
-                            style: const TextStyle(
-                              color: Color(0xFFFDE68A),
+                            style: TextStyle(
+                              color: colors.textSecondary,
                               fontSize: 11.5,
                               fontWeight: FontWeight.w600,
                               height: 1.3,
@@ -2060,17 +2087,17 @@ class _CabinNavigatorScreenState extends ConsumerState<CabinNavigatorScreen>
                                   ? null
                                   : () => _confirmLiveDispatchChange(liveTrip),
                               style: ElevatedButton.styleFrom(
-                                backgroundColor: const Color(0xFFF59E0B),
-                                foregroundColor: Colors.black,
+                                backgroundColor: colors.accent,
+                                foregroundColor: colors.onAccent,
                                 padding: const EdgeInsets.symmetric(vertical: 7),
                                 minimumSize: const Size(double.infinity, 34),
                                 shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
                               ),
                               icon: _isConfirmingLiveChange
-                                  ? const SizedBox(
+                                  ? SizedBox(
                                       width: 14,
                                       height: 14,
-                                      child: CircularProgressIndicator(strokeWidth: 2, color: Colors.black),
+                                      child: CircularProgressIndicator(strokeWidth: 2, color: colors.onAccent),
                                     )
                                   : const Icon(Icons.check_circle_outline, size: 16),
                               label: Text(
@@ -2099,9 +2126,9 @@ class _CabinNavigatorScreenState extends ConsumerState<CabinNavigatorScreen>
                       return Container(
                         padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
                         decoration: BoxDecoration(
-                          color: const Color(0xFF141B26).withValues(alpha: 0.90),
+                          color: colors.cardBg.withValues(alpha: 0.94),
                           borderRadius: BorderRadius.circular(12),
-                          border: Border.all(color: Colors.white12),
+                          border: Border.all(color: colors.border),
                         ),
                         child: hasClientStop
                             ? Row(
@@ -2110,18 +2137,18 @@ class _CabinNavigatorScreenState extends ConsumerState<CabinNavigatorScreen>
                                     child: Container(
                                       padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 5),
                                       decoration: BoxDecoration(
-                                        color: !isT2Active ? const Color(0xFF2D1F0D) : const Color(0xFF132A2E),
+                                        color: !isT2Active ? colors.accentSoft : colors.successSoft,
                                         borderRadius: BorderRadius.circular(8),
                                         border: Border.all(
                                           color: !isT2Active
-                                              ? const Color(0xFFFF9800)
-                                              : const Color(0xFF2DD4BF).withValues(alpha: 0.5),
+                                              ? colors.accent
+                                              : colors.success.withValues(alpha: 0.55),
                                         ),
                                       ),
                                       child: Text(
                                         '$t1Prefix ($activeClientLabel)',
                                         style: TextStyle(
-                                          color: !isT2Active ? const Color(0xFFFFB74D) : const Color(0xFF5EEAD4),
+                                          color: !isT2Active ? colors.accentDeep : colors.success,
                                           fontSize: 11,
                                           fontWeight: FontWeight.w600,
                                         ),
@@ -2129,24 +2156,24 @@ class _CabinNavigatorScreenState extends ConsumerState<CabinNavigatorScreen>
                                       ),
                                     ),
                                   ),
-                                  const Padding(
-                                    padding: EdgeInsets.symmetric(horizontal: 6),
-                                    child: Icon(Icons.chevron_right, color: Colors.white38, size: 16),
+                                  Padding(
+                                    padding: const EdgeInsets.symmetric(horizontal: 6),
+                                    child: Icon(Icons.chevron_right, color: colors.textMuted, size: 16),
                                   ),
                                   Expanded(
                                     child: Container(
                                       padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 5),
                                       decoration: BoxDecoration(
-                                        color: isT2Active ? const Color(0xFF2D1F0D) : const Color(0xFF1E2430),
+                                        color: isT2Active ? colors.accentSoft : colors.surfaceElevated,
                                         borderRadius: BorderRadius.circular(8),
                                         border: Border.all(
-                                          color: isT2Active ? const Color(0xFFFF9800) : Colors.white12,
+                                          color: isT2Active ? colors.accent : colors.border,
                                         ),
                                       ),
                                       child: Text(
                                         '$t2Prefix ($liveDestText)',
                                         style: TextStyle(
-                                          color: isT2Active ? const Color(0xFFFFB74D) : Colors.white70,
+                                          color: isT2Active ? colors.accentDeep : colors.textSecondary,
                                           fontSize: 11,
                                           fontWeight: isT2Active ? FontWeight.bold : FontWeight.w500,
                                         ),
@@ -2160,14 +2187,14 @@ class _CabinNavigatorScreenState extends ConsumerState<CabinNavigatorScreen>
                                 width: double.infinity,
                                 padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 5),
                                 decoration: BoxDecoration(
-                                  color: const Color(0xFF2D1F0D),
+                                  color: colors.accentSoft,
                                   borderRadius: BorderRadius.circular(8),
-                                  border: Border.all(color: const Color(0xFFFF9800)),
+                                  border: Border.all(color: colors.accent),
                                 ),
                                 child: Text(
                                   'Ruta Directa: $liveDestText',
-                                  style: const TextStyle(
-                                    color: Color(0xFFFFB74D),
+                                  style: TextStyle(
+                                    color: colors.accentDeep,
                                     fontSize: 11,
                                     fontWeight: FontWeight.bold,
                                   ),
@@ -2186,13 +2213,12 @@ class _CabinNavigatorScreenState extends ConsumerState<CabinNavigatorScreen>
                         width: double.infinity,
                         padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
                         decoration: BoxDecoration(
-                          color: const Color(0xFF14532D).withValues(alpha: 0.92),
+                          color: colors.success,
                           borderRadius: BorderRadius.circular(10),
-                          border: Border.all(color: const Color(0xFF4ADE80).withValues(alpha: 0.7)),
                         ),
                         child: Row(
                           children: [
-                            const Icon(Icons.check_circle_rounded, color: Color(0xFF4ADE80), size: 16),
+                            const Icon(Icons.check_circle_rounded, color: Colors.white, size: 16),
                             const SizedBox(width: 8),
                             Expanded(
                               child: Text(
@@ -2207,7 +2233,7 @@ class _CabinNavigatorScreenState extends ConsumerState<CabinNavigatorScreen>
                               ),
                             ),
                             const SizedBox(width: 6),
-                            const Icon(Icons.arrow_forward_rounded, color: Color(0xFF4ADE80), size: 16),
+                            const Icon(Icons.arrow_forward_rounded, color: Colors.white, size: 16),
                           ],
                         ),
                       ),
@@ -2218,239 +2244,247 @@ class _CabinNavigatorScreenState extends ConsumerState<CabinNavigatorScreen>
             ),
           ),
 
-          // 3. Botones Laterales Derechos (Chips glassmórficos compactos)
+          // 3. Botones Laterales Derechos (Chips compactos)
           Positioned(
             right: 12,
             bottom: 225,
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.end,
               children: [
-                _sideFab(Icons.my_location, _followTruck ? Colors.amber : Colors.white, _centerOnTruck, 'Centrar'),
+                _sideFab(Icons.my_location, _followTruck ? colors.accent : colors.textPrimary, _centerOnTruck, 'Centrar'),
                 const SizedBox(height: 6),
                 _pillButton(
                   Icons.layers_outlined,
                   _is3DMode ? '3D' : '2D',
-                  _is3DMode ? Colors.amberAccent : Colors.white70,
+                  _is3DMode ? colors.accentDeep : colors.textSecondary,
                   _toggle2D3D,
                 ),
                 const SizedBox(height: 6),
-                _pillButton(Icons.explore_outlined, 'Ruta completa', Colors.cyanAccent, _fitOverview),
+                _pillButton(Icons.explore_outlined, 'Ruta completa', colors.info, _fitOverview),
                 const SizedBox(height: 6),
-                _pillButton(Icons.route, 'Rutas oficiales', Colors.greenAccent, _showSavedRoutesSheet),
+                _pillButton(Icons.route, 'Rutas oficiales', colors.success, _showSavedRoutesSheet),
                 const SizedBox(height: 6),
                 _sideFab(
                   _isMuted ? Icons.volume_off : Icons.volume_up,
-                  _isMuted ? Colors.redAccent : Colors.white,
+                  _isMuted ? colors.danger : colors.textPrimary,
                   _toggleMute,
                   _isMuted ? 'Silenciado' : 'Audio',
                 ),
                 const SizedBox(height: 6),
-                _pillButton(Icons.warning_amber_rounded, 'Incidencia', Colors.redAccent, _showIncidentSheet),
+                _pillButton(Icons.warning_amber_rounded, 'Incidencia', colors.danger, _showIncidentSheet),
               ],
             ),
           ),
 
-          // 4. Bottom Sheet Deslizable (Control del Viaje)
+          // 4. Bottom Sheet Deslizable (Control del Viaje) con SafeArea
           DraggableScrollableSheet(
             initialChildSize: 0.25,
             minChildSize: 0.18,
             maxChildSize: 0.45,
             builder: (context, scrollController) {
+              final sheetColors = context.heirlogColors;
               return Container(
-                decoration: const BoxDecoration(
-                  color: Color(0xFF141B26),
-                  borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
-                  border: Border(top: BorderSide(color: Colors.white12)),
+                decoration: BoxDecoration(
+                  color: sheetColors.cardBg,
+                  borderRadius: const BorderRadius.vertical(top: Radius.circular(20)),
+                  border: Border(top: BorderSide(color: sheetColors.border)),
                 ),
-                child: ListView(
-                  controller: scrollController,
-                  padding: const EdgeInsets.fromLTRB(16, 10, 16, 16),
-                  children: [
-                    Center(
-                      child: Container(
-                        width: 38,
-                        height: 4,
-                        decoration: BoxDecoration(
-                          color: Colors.white24,
-                          borderRadius: BorderRadius.circular(2),
+                child: SafeArea(
+                  top: false,
+                  child: ListView(
+                    controller: scrollController,
+                    padding: EdgeInsets.fromLTRB(
+                      16,
+                      10,
+                      16,
+                      MediaQuery.viewPaddingOf(context).bottom + 16,
+                    ),
+                    children: [
+                      Center(
+                        child: Container(
+                          width: 38,
+                          height: 4,
+                          decoration: BoxDecoration(
+                            color: sheetColors.borderStrong,
+                            borderRadius: BorderRadius.circular(2),
+                          ),
                         ),
                       ),
-                    ),
-                    const SizedBox(height: 12),
-                    SingleChildScrollView(
-                      scrollDirection: Axis.horizontal,
-                      physics: const BouncingScrollPhysics(),
-                      padding: const EdgeInsets.only(right: 28),
-                      child: Row(
-                        children: [
-                          Container(
-                            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-                            decoration: BoxDecoration(
-                              color: const Color(0xFF4ADE80).withValues(alpha: 0.14),
-                              borderRadius: BorderRadius.circular(12),
-                              border: Border.all(color: const Color(0xFF4ADE80).withValues(alpha: 0.65)),
+                      const SizedBox(height: 12),
+                      SingleChildScrollView(
+                        scrollDirection: Axis.horizontal,
+                        physics: const BouncingScrollPhysics(),
+                        padding: const EdgeInsets.only(right: 28),
+                        child: Row(
+                          children: [
+                            Container(
+                              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                              decoration: BoxDecoration(
+                                color: sheetColors.successSoft,
+                                borderRadius: BorderRadius.circular(12),
+                                border: Border.all(color: sheetColors.success.withValues(alpha: 0.65)),
+                              ),
+                              child: Text(
+                                'GPS Actual',
+                                style: TextStyle(color: sheetColors.success, fontSize: 11, fontWeight: FontWeight.bold),
+                              ),
                             ),
-                            child: const Text(
-                              'GPS Actual',
-                              style: TextStyle(color: Color(0xFF4ADE80), fontSize: 11, fontWeight: FontWeight.bold),
+                            for (int i = 0; i < _clientStops.length; i++) ...[
+                              Padding(
+                                padding: const EdgeInsets.symmetric(horizontal: 4),
+                                child: Icon(Icons.arrow_forward, color: sheetColors.textMuted, size: 14),
+                              ),
+                              Container(
+                                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                                decoration: BoxDecoration(
+                                  color: (!isT2Active && i == _activeStopIndex)
+                                      ? sheetColors.accentSoft
+                                      : (isT2Active || i < _activeStopIndex)
+                                          ? sheetColors.successSoft
+                                          : sheetColors.infoSoft,
+                                  borderRadius: BorderRadius.circular(12),
+                                  border: Border.all(
+                                    color: (!isT2Active && i == _activeStopIndex)
+                                        ? sheetColors.accent
+                                        : (isT2Active || i < _activeStopIndex)
+                                            ? sheetColors.success
+                                            : sheetColors.info.withValues(alpha: 0.55),
+                                  ),
+                                ),
+                                child: Text(
+                                  _clientStops.length > 1
+                                      ? '${_clientStops[i].name} (${i + 1}/${_clientStops.length})'
+                                      : _clientStops[i].name,
+                                  style: TextStyle(
+                                    color: (!isT2Active && i == _activeStopIndex)
+                                        ? sheetColors.accentDeep
+                                        : (isT2Active || i < _activeStopIndex)
+                                            ? sheetColors.success
+                                            : sheetColors.info,
+                                    fontSize: 11,
+                                    fontWeight: FontWeight.bold,
+                                  ),
+                                ),
+                              ),
+                            ],
+                            if (hasClientStop && _clientStops.isEmpty && activeClientLabel.isNotEmpty) ...[
+                              Padding(
+                                padding: const EdgeInsets.symmetric(horizontal: 4),
+                                child: Icon(Icons.arrow_forward, color: sheetColors.textMuted, size: 14),
+                              ),
+                              Container(
+                                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                                decoration: BoxDecoration(
+                                  color: !isT2Active ? sheetColors.accentSoft : sheetColors.successSoft,
+                                  borderRadius: BorderRadius.circular(12),
+                                  border: Border.all(
+                                    color: !isT2Active ? sheetColors.accent : sheetColors.success,
+                                  ),
+                                ),
+                                child: Text(
+                                  activeClientLabel,
+                                  style: TextStyle(
+                                    color: !isT2Active ? sheetColors.accentDeep : sheetColors.success,
+                                    fontSize: 11,
+                                    fontWeight: FontWeight.bold,
+                                  ),
+                                ),
+                              ),
+                            ],
+                            if (liveDestText.isNotEmpty) ...[
+                              Padding(
+                                padding: const EdgeInsets.symmetric(horizontal: 4),
+                                child: Icon(Icons.arrow_forward, color: sheetColors.textMuted, size: 14),
+                              ),
+                              Container(
+                                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                                decoration: BoxDecoration(
+                                  color: (!hasClientStop || isT2Active)
+                                      ? sheetColors.accentSoft
+                                      : Colors.transparent,
+                                  borderRadius: BorderRadius.circular(12),
+                                  border: Border.all(
+                                    color: (!hasClientStop || isT2Active)
+                                        ? sheetColors.accent
+                                        : sheetColors.border,
+                                  ),
+                                ),
+                                child: Text(
+                                  liveDestText,
+                                  style: TextStyle(
+                                    color: (!hasClientStop || isT2Active)
+                                        ? sheetColors.accentDeep
+                                        : sheetColors.textSecondary,
+                                    fontSize: 11,
+                                    fontWeight: (!hasClientStop || isT2Active)
+                                        ? FontWeight.bold
+                                        : FontWeight.normal,
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ],
+                        ),
+                      ),
+                      const SizedBox(height: 12),
+                      Text(
+                        'Hito: $currentHitoLabel - Camino a $currentTarget',
+                        style: TextStyle(color: sheetColors.textPrimary, fontSize: 14, fontWeight: FontWeight.w600),
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                      if (_isOfficialRoute)
+                        Padding(
+                          padding: const EdgeInsets.only(top: 2),
+                          child: Text('Ruta Oficial Homologada', style: TextStyle(color: sheetColors.success, fontSize: 11)),
+                        ),
+                      const SizedBox(height: 12),
+                      Row(
+                        children: [
+                          Expanded(
+                            child: ElevatedButton.icon(
+                              onPressed: _advanceWaypoint,
+                              style: ElevatedButton.styleFrom(
+                                backgroundColor: liveTrip?.requiereConfirmacionCambio == true
+                                    ? sheetColors.inputFill
+                                    : sheetColors.accent,
+                                foregroundColor: liveTrip?.requiereConfirmacionCambio == true
+                                    ? sheetColors.textMuted
+                                    : sheetColors.onAccent,
+                                padding: const EdgeInsets.symmetric(vertical: 12),
+                                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                              ),
+                              icon: Icon(
+                                liveTrip?.requiereConfirmacionCambio == true
+                                    ? Icons.lock_outline
+                                    : Icons.fast_forward,
+                                size: 18,
+                              ),
+                              label: Text(
+                                liveTrip?.requiereConfirmacionCambio == true
+                                    ? 'CONFIRMA CAMBIO PRIMERO'
+                                    : (hasMoreClientStops
+                                        ? 'SIGUIENTE PARADA (${_activeStopIndex + 1}/${_clientStops.length})'
+                                        : 'AVANZAR HITO'),
+                                style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 12),
+                                overflow: TextOverflow.ellipsis,
+                              ),
                             ),
                           ),
-                          for (int i = 0; i < _clientStops.length; i++) ...[
-                            const Padding(
-                              padding: EdgeInsets.symmetric(horizontal: 4),
-                              child: Icon(Icons.arrow_forward, color: Colors.white38, size: 14),
-                            ),
-                            Container(
-                              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-                              decoration: BoxDecoration(
-                                color: (!isT2Active && i == _activeStopIndex)
-                                    ? const Color(0xFFFF9800).withValues(alpha: 0.22)
-                                    : (isT2Active || i < _activeStopIndex)
-                                        ? const Color(0xFF4ADE80).withValues(alpha: 0.12)
-                                        : const Color(0xFF00E5FF).withValues(alpha: 0.10),
-                                borderRadius: BorderRadius.circular(12),
-                                border: Border.all(
-                                  color: (!isT2Active && i == _activeStopIndex)
-                                      ? const Color(0xFFFF9800)
-                                      : (isT2Active || i < _activeStopIndex)
-                                          ? const Color(0xFF4ADE80)
-                                          : const Color(0xFF00E5FF).withValues(alpha: 0.55),
-                                ),
-                              ),
-                              child: Text(
-                                _clientStops.length > 1
-                                    ? '${_clientStops[i].name} (${i + 1}/${_clientStops.length})'
-                                    : _clientStops[i].name,
-                                style: TextStyle(
-                                  color: (!isT2Active && i == _activeStopIndex)
-                                      ? const Color(0xFFFFB74D)
-                                      : (isT2Active || i < _activeStopIndex)
-                                          ? const Color(0xFF4ADE80)
-                                          : const Color(0xFF67E8F9),
-                                  fontSize: 11,
-                                  fontWeight: FontWeight.bold,
-                                ),
-                              ),
-                            ),
-                          ],
-                          if (hasClientStop && _clientStops.isEmpty && activeClientLabel.isNotEmpty) ...[
-                            const Padding(
-                              padding: EdgeInsets.symmetric(horizontal: 4),
-                              child: Icon(Icons.arrow_forward, color: Colors.white38, size: 14),
-                            ),
-                            Container(
-                              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-                              decoration: BoxDecoration(
-                                color: !isT2Active
-                                    ? const Color(0xFFFF9800).withValues(alpha: 0.22)
-                                    : const Color(0xFF4ADE80).withValues(alpha: 0.12),
-                                borderRadius: BorderRadius.circular(12),
-                                border: Border.all(
-                                  color: !isT2Active ? const Color(0xFFFF9800) : const Color(0xFF4ADE80),
-                                ),
-                              ),
-                              child: Text(
-                                activeClientLabel,
-                                style: TextStyle(
-                                  color: !isT2Active ? const Color(0xFFFFB74D) : const Color(0xFF4ADE80),
-                                  fontSize: 11,
-                                  fontWeight: FontWeight.bold,
-                                ),
-                              ),
-                            ),
-                          ],
-                          if (liveDestText.isNotEmpty) ...[
-                            const Padding(
-                              padding: EdgeInsets.symmetric(horizontal: 4),
-                              child: Icon(Icons.arrow_forward, color: Colors.white38, size: 14),
-                            ),
-                            Container(
-                              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-                              decoration: BoxDecoration(
-                                color: (!hasClientStop || isT2Active)
-                                    ? const Color(0xFFFF9800).withValues(alpha: 0.22)
-                                    : Colors.transparent,
-                                borderRadius: BorderRadius.circular(12),
-                                border: Border.all(
-                                  color: (!hasClientStop || isT2Active)
-                                      ? const Color(0xFFFF9800)
-                                      : Colors.white24,
-                                ),
-                              ),
-                              child: Text(
-                                liveDestText,
-                                style: TextStyle(
-                                  color: (!hasClientStop || isT2Active)
-                                      ? const Color(0xFFFFB74D)
-                                      : Colors.white60,
-                                  fontSize: 11,
-                                  fontWeight: (!hasClientStop || isT2Active)
-                                      ? FontWeight.bold
-                                      : FontWeight.normal,
-                                ),
-                              ),
-                            ),
-                          ],
-                        ],
-                      ),
-                    ),
-                    const SizedBox(height: 12),
-                    Text(
-                      'Hito: $currentHitoLabel - Camino a $currentTarget',
-                      style: const TextStyle(color: Colors.white, fontSize: 14, fontWeight: FontWeight.w600),
-                      overflow: TextOverflow.ellipsis,
-                    ),
-                    if (_isOfficialRoute)
-                      const Padding(
-                        padding: EdgeInsets.only(top: 2),
-                        child: Text('Ruta Oficial Homologada', style: TextStyle(color: Color(0xFF4ADE80), fontSize: 11)),
-                      ),
-                    const SizedBox(height: 12),
-                    Row(
-                      children: [
-                        Expanded(
-                          child: ElevatedButton.icon(
-                            onPressed: _advanceWaypoint,
-                            style: ElevatedButton.styleFrom(
-                              backgroundColor: liveTrip?.requiereConfirmacionCambio == true
-                                  ? Colors.white12
-                                  : const Color(0xFF2563EB),
-                              foregroundColor: liveTrip?.requiereConfirmacionCambio == true
-                                  ? Colors.white60
-                                  : Colors.white,
-                              padding: const EdgeInsets.symmetric(vertical: 12),
+                          const SizedBox(width: 10),
+                          OutlinedButton(
+                            onPressed: widget.onOpenDetails ?? () => Navigator.pop(context),
+                            style: OutlinedButton.styleFrom(
+                              foregroundColor: sheetColors.textSecondary,
+                              side: BorderSide(color: sheetColors.border),
+                              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
                               shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
                             ),
-                            icon: Icon(
-                              liveTrip?.requiereConfirmacionCambio == true
-                                  ? Icons.lock_outline
-                                  : Icons.fast_forward,
-                              size: 18,
-                            ),
-                            label: Text(
-                              liveTrip?.requiereConfirmacionCambio == true
-                                  ? 'CONFIRMA CAMBIO PRIMERO'
-                                  : (hasMoreClientStops
-                                      ? 'SIGUIENTE PARADA (${_activeStopIndex + 1}/${_clientStops.length})'
-                                      : 'AVANZAR HITO'),
-                              style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 12),
-                            ),
+                            child: const Text('Detalles', style: TextStyle(fontSize: 12)),
                           ),
-                        ),
-                        const SizedBox(width: 10),
-                        OutlinedButton(
-                          onPressed: widget.onOpenDetails ?? () => Navigator.pop(context),
-                          style: OutlinedButton.styleFrom(
-                            foregroundColor: Colors.white70,
-                            side: const BorderSide(color: Colors.white24),
-                            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
-                            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
-                          ),
-                          child: const Text('Detalles', style: TextStyle(fontSize: 12)),
-                        ),
-                      ],
-                    ),
-                  ],
+                        ],
+                      ),
+                    ],
+                  ),
                 ),
               );
             },
@@ -2469,13 +2503,14 @@ class _CabinNavigatorScreenState extends ConsumerState<CabinNavigatorScreen>
   }
 
   Widget _sideFab(IconData icon, Color color, VoidCallback onTap, String tooltip) {
+    final colors = context.heirlogColors;
     return Tooltip(
       message: tooltip,
       child: Material(
-        color: const Color(0xFF141B26).withValues(alpha: 0.82),
+        color: colors.cardBg.withValues(alpha: 0.92),
         shape: RoundedRectangleBorder(
           borderRadius: BorderRadius.circular(10),
-          side: BorderSide(color: Colors.white.withValues(alpha: 0.14)),
+          side: BorderSide(color: colors.border),
         ),
         child: InkWell(
           borderRadius: BorderRadius.circular(10),
@@ -2491,11 +2526,12 @@ class _CabinNavigatorScreenState extends ConsumerState<CabinNavigatorScreen>
   }
 
   Widget _pillButton(IconData icon, String label, Color accent, VoidCallback onTap) {
+    final colors = context.heirlogColors;
     return Material(
-      color: const Color(0xFF141B26).withValues(alpha: 0.82),
+      color: colors.cardBg.withValues(alpha: 0.92),
       shape: RoundedRectangleBorder(
         borderRadius: BorderRadius.circular(10),
-        side: BorderSide(color: accent.withValues(alpha: 0.30)),
+        side: BorderSide(color: accent.withValues(alpha: 0.4)),
       ),
       child: InkWell(
         borderRadius: BorderRadius.circular(10),
@@ -2511,8 +2547,8 @@ class _CabinNavigatorScreenState extends ConsumerState<CabinNavigatorScreen>
                 const SizedBox(width: 6),
                 Text(
                   label,
-                  style: const TextStyle(
-                    color: Colors.white,
+                  style: TextStyle(
+                    color: colors.textPrimary,
                     fontSize: 10.5,
                     height: 1.0,
                     fontWeight: FontWeight.w600,

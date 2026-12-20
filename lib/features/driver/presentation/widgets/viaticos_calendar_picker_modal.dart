@@ -26,6 +26,7 @@ class ViaticosCalendarPickerModal extends StatefulWidget {
     return showModalBottomSheet<DateTimeRange>(
       context: context,
       isScrollControlled: true,
+      useSafeArea: true,
       backgroundColor: Colors.transparent,
       builder: (ctx) => ViaticosCalendarPickerModal(
         existingViaticos: existingViaticos,
@@ -139,275 +140,287 @@ class _ViaticosCalendarPickerModalState extends State<ViaticosCalendarPickerModa
 
   @override
   Widget build(BuildContext context) {
+    final colors = context.heirlogColors;
     final monthName = DateFormat('MMMM yyyy', 'es_CL').format(_currentMonth);
     final daysInMonth = DateUtils.getDaysInMonth(_currentMonth.year, _currentMonth.month);
     final firstDayOffset = (DateTime(_currentMonth.year, _currentMonth.month, 1).weekday - 1); // 0 = Lunes
+    final bottomPad = MediaQuery.viewPaddingOf(context).bottom + 16;
 
     return Container(
       decoration: BoxDecoration(
-        color: const Color(0xFF11141B),
+        color: colors.cardBg,
         borderRadius: const BorderRadius.vertical(top: Radius.circular(24)),
-        border: Border.all(color: Colors.white.withValues(alpha: 0.1), width: 1),
+        border: Border.all(color: colors.border, width: 1),
       ),
-      padding: const EdgeInsets.fromLTRB(20, 16, 20, 24),
       child: SafeArea(
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            // Píldora superior de arrastre
-            Center(
-              child: Container(
-                width: 44,
-                height: 4,
-                decoration: BoxDecoration(
-                  color: Colors.white24,
-                  borderRadius: BorderRadius.circular(2),
+        top: false,
+        child: SingleChildScrollView(
+          padding: EdgeInsets.fromLTRB(20, 14, 20, bottomPad),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              // Píldora superior de arrastre
+              Center(
+                child: Container(
+                  width: 44,
+                  height: 4,
+                  decoration: BoxDecoration(
+                    color: colors.borderStrong,
+                    borderRadius: BorderRadius.circular(2),
+                  ),
                 ),
               ),
-            ),
-            const SizedBox(height: 16),
+              const SizedBox(height: 16),
 
-            // Cabecera: Título y Navegación de mes
-            Row(
-              mainAxisAlignment: MainAxisAlignment.spaceBetween,
-              children: [
-                Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    const Text(
-                      'Guía Visual de Viáticos',
-                      style: TextStyle(
-                        fontSize: 18,
-                        fontWeight: FontWeight.w700,
-                        color: AppColors.textPrimary,
-                        letterSpacing: 0.3,
-                      ),
-                    ),
-                    const SizedBox(height: 2),
-                    Text(
-                      monthName[0].toUpperCase() + monthName.substring(1),
-                      style: const TextStyle(
-                        fontSize: 14,
-                        fontWeight: FontWeight.w600,
-                        color: AppColors.primary,
-                      ),
-                    ),
-                  ],
-                ),
-                Row(
-                  children: [
-                    IconButton(
-                      icon: const Icon(Icons.chevron_left_rounded, color: Colors.white),
-                      onPressed: () {
-                        setState(() {
-                          _currentMonth = DateTime(_currentMonth.year, _currentMonth.month - 1, 1);
-                        });
-                      },
-                    ),
-                    IconButton(
-                      icon: const Icon(Icons.chevron_right_rounded, color: Colors.white),
-                      onPressed: () {
-                        final next = DateTime(_currentMonth.year, _currentMonth.month + 1, 1);
-                        final now = DateTime.now();
-                        if (!next.isAfter(DateTime(now.year, now.month + 1, 1))) {
-                          setState(() => _currentMonth = next);
-                        }
-                      },
-                    ),
-                  ],
-                ),
-              ],
-            ),
-            const SizedBox(height: 12),
-
-            // Leyenda explicativa en badges
-            Container(
-              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-              decoration: BoxDecoration(
-                color: const Color(0xFF161A22),
-                borderRadius: BorderRadius.circular(12),
-                border: Border.all(color: Colors.white10),
-              ),
-              child: const Row(
-                mainAxisAlignment: MainAxisAlignment.spaceAround,
+              // Cabecera: Título y Navegación de mes
+              Row(
+                mainAxisAlignment: MainAxisAlignment.spaceBetween,
                 children: [
-                  _LegendIndicator(
-                    color: AppColors.success,
-                    label: 'Pagado',
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          'Guía Visual de Viáticos',
+                          style: TextStyle(
+                            fontSize: 18,
+                            fontWeight: FontWeight.w700,
+                            color: colors.textPrimary,
+                            letterSpacing: 0.3,
+                          ),
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                        const SizedBox(height: 2),
+                        Text(
+                          monthName[0].toUpperCase() + monthName.substring(1),
+                          style: TextStyle(
+                            fontSize: 14,
+                            fontWeight: FontWeight.w600,
+                            color: colors.accentDeep,
+                          ),
+                        ),
+                      ],
+                    ),
                   ),
-                  _LegendIndicator(
-                    color: AppColors.primary,
-                    label: 'Pendiente',
-                  ),
-                  _LegendIndicator(
-                    color: Color(0xFF38BDF8),
-                    label: 'Seleccionado',
-                  ),
-                  _LegendIndicator(
-                    color: Color(0xFF64748B),
-                    label: 'Disponible',
+                  Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      IconButton(
+                        icon: Icon(Icons.chevron_left_rounded, color: colors.textPrimary),
+                        onPressed: () {
+                          setState(() {
+                            _currentMonth = DateTime(_currentMonth.year, _currentMonth.month - 1, 1);
+                          });
+                        },
+                      ),
+                      IconButton(
+                        icon: Icon(Icons.chevron_right_rounded, color: colors.textPrimary),
+                        onPressed: () {
+                          final next = DateTime(_currentMonth.year, _currentMonth.month + 1, 1);
+                          final now = DateTime.now();
+                          if (!next.isAfter(DateTime(now.year, now.month + 1, 1))) {
+                            setState(() => _currentMonth = next);
+                          }
+                        },
+                      ),
+                    ],
                   ),
                 ],
               ),
-            ),
-            const SizedBox(height: 16),
-
-            // Encabezado de Días de la semana (Lun, Mar, Mié...)
-            const Row(
-              mainAxisAlignment: MainAxisAlignment.spaceAround,
-              children: [
-                _WeekDayLabel('L'),
-                _WeekDayLabel('M'),
-                _WeekDayLabel('M'),
-                _WeekDayLabel('J'),
-                _WeekDayLabel('V'),
-                _WeekDayLabel('S'),
-                _WeekDayLabel('D'),
-              ],
-            ),
-            const SizedBox(height: 8),
-
-            // Matriz de Días del Mes
-            GridView.builder(
-              shrinkWrap: true,
-              physics: const NeverScrollableScrollPhysics(),
-              itemCount: firstDayOffset + daysInMonth,
-              gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
-                crossAxisCount: 7,
-                mainAxisSpacing: 6,
-                crossAxisSpacing: 6,
-                childAspectRatio: 1.15,
-              ),
-              itemBuilder: (context, index) {
-                if (index < firstDayOffset) {
-                  return const SizedBox.shrink();
-                }
-                final dayNumber = index - firstDayOffset + 1;
-                final dayDate = DateTime(_currentMonth.year, _currentMonth.month, dayNumber);
-                final viatico = _findViaticoForDay(dayDate);
-                final today = DateUtils.dateOnly(DateTime.now());
-                final isFuture = dayDate.isAfter(today);
-
-                final isStart = _rangeStart != null && DateUtils.isSameDay(dayDate, _rangeStart);
-                final isEnd = _rangeEnd != null && DateUtils.isSameDay(dayDate, _rangeEnd);
-                final inSelectedRange = _rangeStart != null &&
-                    _rangeEnd != null &&
-                    !dayDate.isBefore(_rangeStart!) &&
-                    !dayDate.isAfter(_rangeEnd!);
-
-                Color bgColor = Colors.transparent;
-                Color textColor = AppColors.textPrimary;
-                Border? border;
-
-                if (viatico != null) {
-                  if (viatico.isPagado) {
-                    bgColor = AppColors.success.withValues(alpha: 0.18);
-                    border = Border.all(color: AppColors.success, width: 1.2);
-                    textColor = AppColors.success;
-                  } else {
-                    bgColor = AppColors.primary.withValues(alpha: 0.18);
-                    border = Border.all(color: AppColors.primary, width: 1.2);
-                    textColor = AppColors.primary;
-                  }
-                } else if (isStart || isEnd || inSelectedRange) {
-                  bgColor = const Color(0xFF38BDF8).withValues(alpha: 0.35);
-                  border = Border.all(color: const Color(0xFF38BDF8), width: 1.5);
-                  textColor = Colors.white;
-                } else if (isFuture) {
-                  textColor = Colors.white24;
-                } else {
-                  bgColor = const Color(0xFF161A22);
-                  border = Border.all(color: Colors.white.withValues(alpha: 0.06), width: 0.8);
-                }
-
-                return InkWell(
-                  borderRadius: BorderRadius.circular(8),
-                  onTap: () => _onDayTapped(dayDate),
-                  child: Container(
-                    decoration: BoxDecoration(
-                      color: bgColor,
-                      borderRadius: BorderRadius.circular(8),
-                      border: border,
-                    ),
-                    alignment: Alignment.center,
-                    child: Text(
-                      '$dayNumber',
-                      style: TextStyle(
-                        fontWeight: (isStart || isEnd || viatico != null) ? FontWeight.bold : FontWeight.w500,
-                        color: textColor,
-                        fontSize: 13,
-                      ),
-                    ),
-                  ),
-                );
-              },
-            ),
-
-            if (_selectionWarning != null) ...[
               const SizedBox(height: 12),
+
+              // Leyenda explicativa en badges (adaptable en pantallas angostas)
               Container(
-                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
                 decoration: BoxDecoration(
-                  color: AppColors.error.withValues(alpha: 0.12),
-                  borderRadius: BorderRadius.circular(8),
-                  border: Border.all(color: AppColors.error.withValues(alpha: 0.4), width: 0.8),
+                  color: colors.surfaceElevated,
+                  borderRadius: BorderRadius.circular(12),
+                  border: Border.all(color: colors.border),
                 ),
-                child: Row(
+                child: Wrap(
+                  alignment: WrapAlignment.spaceAround,
+                  spacing: 10,
+                  runSpacing: 6,
                   children: [
-                    const Icon(Icons.info_outline_rounded, size: 16, color: AppColors.error),
-                    const SizedBox(width: 8),
-                    Expanded(
-                      child: Text(
-                        _selectionWarning!,
-                        style: const TextStyle(color: AppColors.error, fontSize: 11.5, fontWeight: FontWeight.bold),
-                      ),
+                    _LegendIndicator(
+                      color: colors.success,
+                      label: 'Pagado',
+                    ),
+                    _LegendIndicator(
+                      color: colors.accent,
+                      label: 'Pendiente',
+                    ),
+                    _LegendIndicator(
+                      color: colors.info,
+                      label: 'Seleccionado',
+                    ),
+                    _LegendIndicator(
+                      color: colors.textMuted,
+                      label: 'Disponible',
                     ),
                   ],
                 ),
               ),
-            ],
+              const SizedBox(height: 16),
 
-            const SizedBox(height: 20),
+              // Encabezado de Días de la semana (Lun, Mar, Mié...)
+              const Row(
+                mainAxisAlignment: MainAxisAlignment.spaceAround,
+                children: [
+                  _WeekDayLabel('L'),
+                  _WeekDayLabel('M'),
+                  _WeekDayLabel('M'),
+                  _WeekDayLabel('J'),
+                  _WeekDayLabel('V'),
+                  _WeekDayLabel('S'),
+                  _WeekDayLabel('D'),
+                ],
+              ),
+              const SizedBox(height: 8),
 
-            // Resumen de Selección y Botón de Confirmación
-            Row(
-              children: [
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
+              // Matriz de Días del Mes
+              GridView.builder(
+                shrinkWrap: true,
+                physics: const NeverScrollableScrollPhysics(),
+                itemCount: firstDayOffset + daysInMonth,
+                gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
+                  crossAxisCount: 7,
+                  mainAxisSpacing: 6,
+                  crossAxisSpacing: 6,
+                  childAspectRatio: 1.15,
+                ),
+                itemBuilder: (context, index) {
+                  if (index < firstDayOffset) {
+                    return const SizedBox.shrink();
+                  }
+                  final dayNumber = index - firstDayOffset + 1;
+                  final dayDate = DateTime(_currentMonth.year, _currentMonth.month, dayNumber);
+                  final viatico = _findViaticoForDay(dayDate);
+                  final today = DateUtils.dateOnly(DateTime.now());
+                  final isFuture = dayDate.isAfter(today);
+
+                  final isStart = _rangeStart != null && DateUtils.isSameDay(dayDate, _rangeStart);
+                  final isEnd = _rangeEnd != null && DateUtils.isSameDay(dayDate, _rangeEnd);
+                  final inSelectedRange = _rangeStart != null &&
+                      _rangeEnd != null &&
+                      !dayDate.isBefore(_rangeStart!) &&
+                      !dayDate.isAfter(_rangeEnd!);
+
+                  Color bgColor = Colors.transparent;
+                  Color textColor = colors.textPrimary;
+                  Border? border;
+
+                  if (viatico != null) {
+                    if (viatico.isPagado) {
+                      bgColor = colors.successSoft;
+                      border = Border.all(color: colors.success, width: 1.2);
+                      textColor = colors.success;
+                    } else {
+                      bgColor = colors.accentSoft;
+                      border = Border.all(color: colors.accent, width: 1.2);
+                      textColor = colors.accentDeep;
+                    }
+                  } else if (isStart || isEnd || inSelectedRange) {
+                    bgColor = colors.info.withValues(alpha: 0.22);
+                    border = Border.all(color: colors.info, width: 1.5);
+                    textColor = colors.info;
+                  } else if (isFuture) {
+                    textColor = colors.textMuted.withValues(alpha: 0.45);
+                  } else {
+                    bgColor = colors.surfaceElevated;
+                    border = Border.all(color: colors.border, width: 0.8);
+                  }
+
+                  return InkWell(
+                    borderRadius: BorderRadius.circular(8),
+                    onTap: () => _onDayTapped(dayDate),
+                    child: Container(
+                      decoration: BoxDecoration(
+                        color: bgColor,
+                        borderRadius: BorderRadius.circular(8),
+                        border: border,
+                      ),
+                      alignment: Alignment.center,
+                      child: Text(
+                        '$dayNumber',
+                        style: TextStyle(
+                          fontWeight: (isStart || isEnd || viatico != null) ? FontWeight.bold : FontWeight.w500,
+                          color: textColor,
+                          fontSize: 13,
+                        ),
+                      ),
+                    ),
+                  );
+                },
+              ),
+
+              if (_selectionWarning != null) ...[
+                const SizedBox(height: 12),
+                Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                  decoration: BoxDecoration(
+                    color: colors.dangerSoft,
+                    borderRadius: BorderRadius.circular(8),
+                    border: Border.all(color: colors.danger.withValues(alpha: 0.45), width: 0.8),
+                  ),
+                  child: Row(
                     children: [
-                      const Text('Rango Elegido:', style: TextStyle(color: AppColors.textMuted, fontSize: 11)),
-                      const SizedBox(height: 2),
-                      Text(
-                        _rangeStart == null
-                            ? 'Ninguno'
-                            : (_rangeEnd == null
-                                ? DateFormat('dd/MM/yyyy').format(_rangeStart!)
-                                : '${DateFormat('dd/MM').format(_rangeStart!)} al ${DateFormat('dd/MM/yy').format(_rangeEnd!)}'),
-                        style: const TextStyle(
-                          color: AppColors.textPrimary,
-                          fontWeight: FontWeight.w700,
-                          fontSize: 14,
+                      Icon(Icons.info_outline_rounded, size: 16, color: colors.danger),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: Text(
+                          _selectionWarning!,
+                          style: TextStyle(color: colors.danger, fontSize: 11.5, fontWeight: FontWeight.bold),
                         ),
                       ),
                     ],
                   ),
                 ),
-                const SizedBox(width: 12),
-                ElevatedButton(
-                  style: ElevatedButton.styleFrom(
-                    backgroundColor: _rangeStart != null ? AppColors.primary : Colors.white12,
-                    foregroundColor: _rangeStart != null ? AppColors.background : Colors.white30,
-                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-                    padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 12),
-                  ),
-                  onPressed: _rangeStart == null ? null : _confirmSelection,
-                  child: const Text('CONFIRMAR', style: TextStyle(fontWeight: FontWeight.bold, letterSpacing: 0.8)),
-                ),
               ],
-            ),
-          ],
+
+              const SizedBox(height: 20),
+
+              // Resumen de Selección y Botón de Confirmación
+              Row(
+                children: [
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text('Rango Elegido:', style: TextStyle(color: colors.textMuted, fontSize: 11)),
+                        const SizedBox(height: 2),
+                        Text(
+                          _rangeStart == null
+                              ? 'Ninguno'
+                              : (_rangeEnd == null
+                                  ? DateFormat('dd/MM/yyyy').format(_rangeStart!)
+                                  : '${DateFormat('dd/MM').format(_rangeStart!)} al ${DateFormat('dd/MM/yy').format(_rangeEnd!)}'),
+                          style: TextStyle(
+                            color: colors.textPrimary,
+                            fontWeight: FontWeight.w700,
+                            fontSize: 14,
+                          ),
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(width: 12),
+                  ElevatedButton(
+                    style: ElevatedButton.styleFrom(
+                      backgroundColor: _rangeStart != null ? colors.accent : colors.inputFill,
+                      foregroundColor: _rangeStart != null ? colors.onAccent : colors.textMuted,
+                      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                      padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 12),
+                    ),
+                    onPressed: _rangeStart == null ? null : _confirmSelection,
+                    child: const Text('CONFIRMAR', style: TextStyle(fontWeight: FontWeight.bold, letterSpacing: 0.8)),
+                  ),
+                ],
+              ),
+            ],
+          ),
         ),
       ),
     );
@@ -420,12 +433,13 @@ class _WeekDayLabel extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final colors = context.heirlogColors;
     return SizedBox(
       width: 24,
       child: Text(
         label,
         textAlign: TextAlign.center,
-        style: const TextStyle(color: AppColors.textMuted, fontSize: 11, fontWeight: FontWeight.bold),
+        style: TextStyle(color: colors.textMuted, fontSize: 11, fontWeight: FontWeight.bold),
       ),
     );
   }
@@ -439,6 +453,7 @@ class _LegendIndicator extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final colors = context.heirlogColors;
     return Row(
       mainAxisSize: MainAxisSize.min,
       children: [
@@ -453,7 +468,7 @@ class _LegendIndicator extends StatelessWidget {
         const SizedBox(width: 5),
         Text(
           label,
-          style: const TextStyle(color: AppColors.textSecondary, fontSize: 11, fontWeight: FontWeight.w600),
+          style: TextStyle(color: colors.textSecondary, fontSize: 11, fontWeight: FontWeight.w600),
         ),
       ],
     );

@@ -76,17 +76,6 @@ class _RetroTripFormScreenState extends ConsumerState<RetroTripFormScreen> {
       initialDate: _selectedDate,
       firstDate: DateTime.now().subtract(const Duration(days: 30)),
       lastDate: DateTime.now(),
-      builder: (ctx, child) => Theme(
-        data: ThemeData.dark().copyWith(
-          colorScheme: const ColorScheme.dark(
-            primary: Color(0xFFFFFFFF),
-            onPrimary: Colors.black,
-            surface: Color(0xFF161A22),
-            onSurface: Colors.white,
-          ),
-        ),
-        child: child!,
-      ),
     );
     if (!mounted) return;
     if (picked != null) setState(() => _selectedDate = picked);
@@ -176,14 +165,16 @@ class _RetroTripFormScreenState extends ConsumerState<RetroTripFormScreen> {
           );
 
       if (mounted) {
+        final colors = context.heirlogColors;
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
             content: Text(
               isAdmin
                   ? '✓ Viaje retroactivo registrado y cerrado correctamente'
                   : '✓ Viaje retroactivo enviado para aprobación del administrador',
+              style: const TextStyle(color: Colors.white, fontWeight: FontWeight.w600),
             ),
-            backgroundColor: const Color(0xFF161A22),
+            backgroundColor: colors.success,
           ),
         );
         context.pop();
@@ -201,209 +192,200 @@ class _RetroTripFormScreenState extends ConsumerState<RetroTripFormScreen> {
 
   @override
   Widget build(BuildContext context) {
+    final colors = context.heirlogColors;
     return Scaffold(
+      backgroundColor: colors.scaffoldBg,
       appBar: AppBar(
-        title: const Text('Viaje Retroactivo', style: TextStyle(fontWeight: FontWeight.bold)),
-        backgroundColor: Colors.transparent,
+        title: Text('Viaje Retroactivo', style: TextStyle(fontWeight: FontWeight.bold, color: colors.textPrimary)),
+        backgroundColor: colors.cardBg,
+        surfaceTintColor: Colors.transparent,
         elevation: 0,
       ),
-      body: Form(
-        key: _formKey,
-        child: ListView(
-          padding: const EdgeInsets.fromLTRB(20, 8, 20, 32),
-          children: [
-
-            // Banner informativo
-            Container(
-              padding: const EdgeInsets.all(14),
-              decoration: BoxDecoration(
-                color: Colors.orange.withValues(alpha: 0.1),
-                borderRadius: BorderRadius.circular(12),
-                border: Border.all(color: Colors.orange.withValues(alpha: 0.4)),
-              ),
-              child: const Row(
-                children: [
-                  Icon(Icons.history, color: Colors.orange, size: 20),
-                  SizedBox(width: 12),
-                  Expanded(
-                    child: Text(
-                      'Estás registrando un viaje de una fecha anterior. Selecciona la fecha exacta del servicio.',
-                      style: TextStyle(color: Colors.orange, fontSize: 12),
-                    ),
-                  ),
-                ],
-              ),
+      body: SafeArea(
+        top: false,
+        child: Form(
+          key: _formKey,
+          child: ListView(
+            padding: EdgeInsets.fromLTRB(
+              20,
+              14,
+              20,
+              MediaQuery.viewPaddingOf(context).bottom + 24,
             ),
-            const SizedBox(height: 24),
+            children: [
 
-            // ── FECHA DEL SERVICIO ──────────────────────────────────────────
-            _sectionHeader('Fecha del Servicio', Icons.calendar_today_outlined),
-            const SizedBox(height: 12),
-            GestureDetector(
-              onTap: _pickDate,
-              child: Container(
-                padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 16),
+              // Banner informativo
+              Container(
+                padding: const EdgeInsets.all(14),
                 decoration: BoxDecoration(
-                  color: const Color(0xFF161A22),
+                  color: colors.warningSoft,
                   borderRadius: BorderRadius.circular(12),
-                  border: Border.all(color: Colors.white24),
+                  border: Border.all(color: colors.warning.withValues(alpha: 0.45)),
                 ),
                 child: Row(
                   children: [
-                    const Icon(Icons.event, color: Colors.white, size: 22),
+                    Icon(Icons.history, color: colors.warning, size: 20),
                     const SizedBox(width: 12),
                     Expanded(
                       child: Text(
-                        '${_selectedDate.day.toString().padLeft(2, '0')}/${_selectedDate.month.toString().padLeft(2, '0')}/${_selectedDate.year}',
-                        style: const TextStyle(color: Colors.white, fontSize: 16, fontWeight: FontWeight.bold),
+                        'Estás registrando un viaje de una fecha anterior. Selecciona la fecha exacta del servicio.',
+                        style: TextStyle(color: colors.warning, fontSize: 12, fontWeight: FontWeight.w600),
                       ),
                     ),
-                    const Icon(Icons.chevron_right, color: Colors.grey),
                   ],
                 ),
               ),
-            ),
-            const SizedBox(height: 28),
+              const SizedBox(height: 22),
 
-            // ── VEHÍCULO ─────────────────────────────────────────────────────
-            _sectionHeader('Vehículo', Icons.local_shipping_outlined),
-            const SizedBox(height: 12),
-            _buildVehicleSelector(),
-            const SizedBox(height: 28),
-
-            // ── TIPO DE SERVICIO ─────────────────────────────────────────────
-            _sectionHeader('Tipo de Servicio', Icons.business_center_outlined),
-            const SizedBox(height: 12),
-            _buildZiyuToggle(),
-            const SizedBox(height: 28),
-
-            // ── RUTA ──────────────────────────────────────────────────────────
-            _sectionHeader('Ruta', Icons.route_outlined),
-            const SizedBox(height: 12),
-            _buildFuzzyField(label: 'Origen', controller: _originCtrl, icon: Icons.my_location, isRequired: true),
-            const SizedBox(height: 14),
-            _buildFuzzyField(label: 'Destino', controller: _destCtrl, icon: Icons.location_on_outlined, isRequired: true),
-            const SizedBox(height: 14),
-            _buildTextField(
-              controller: _kmCtrl,
-              label: 'Kilómetros Recorridos',
-              icon: Icons.speed_outlined,
-              keyboardType: TextInputType.number,
-            ),
-            const SizedBox(height: 28),
-
-            // ── DOCUMENTACIÓN ─────────────────────────────────────────────────
-            _sectionHeader('Documentación', Icons.description_outlined),
-            const SizedBox(height: 12),
-            _buildContainerField(),
-            const SizedBox(height: 14),
-            _buildTextField(
-              controller: _guideCtrl,
-              label: 'Guía de Despacho',
-              icon: Icons.receipt_long_outlined,
-              keyboardType: TextInputType.number,
-            ),
-            const SizedBox(height: 28),
-
-            // ── DATOS COMERCIALES ─────────────────────────────────────────────
-            _sectionHeader('Datos Comerciales', Icons.attach_money),
-            const SizedBox(height: 12),
-            _buildFuzzyField(label: 'Cliente', controller: _clientCtrl, icon: Icons.business_outlined, isRequired: true),
-            const SizedBox(height: 14),
-            _buildFuzzyField(label: 'Mandante', controller: _mandanteCtrl, icon: Icons.account_tree_outlined, isRequired: true, alwaysPinMedlog: true),
-            const SizedBox(height: 14),
-            _buildValueField(),
-            const SizedBox(height: 14),
-            Builder(
-              builder: (_) {
-                final user = ref.watch(currentUserProfileProvider).value;
-                final isAdmin = user?.rol == 'ADMIN' || user?.rol == 'SUPER_ADMIN';
-                return TextFormField(
-                  controller: _motivoCtrl,
-                  maxLines: 2,
-                  decoration: InputDecoration(
-                    labelText: isAdmin
-                        ? 'Observaciones del registro (opcional)'
-                        : 'Motivo del registro retroactivo *',
-                    hintText: 'Ej: Sin cobertura al terminar el servicio en puerto',
-                    filled: true,
-                    fillColor: const Color(0xFF161A22),
-                    border: OutlineInputBorder(
-                      borderRadius: BorderRadius.circular(12),
-                      borderSide: BorderSide.none,
-                    ),
-                    prefixIcon: const Icon(Icons.notes_outlined, color: Colors.grey),
+              // ── FECHA DEL SERVICIO ──────────────────────────────────────────
+              _sectionHeader('Fecha del Servicio', Icons.calendar_today_outlined),
+              const SizedBox(height: 12),
+              GestureDetector(
+                onTap: _pickDate,
+                child: Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 16),
+                  decoration: BoxDecoration(
+                    color: colors.cardBg,
+                    borderRadius: BorderRadius.circular(12),
+                    border: Border.all(color: colors.border),
                   ),
-                  validator: isAdmin
-                      ? null
-                      : (v) => (v == null || v.trim().length < 5)
-                          ? 'Indica el motivo del registro retroactivo (mín. 5 caracteres)'
-                          : null,
-                );
-              },
-            ),
-            const SizedBox(height: 40),
-
-            // ── BOTÓN GUARDAR ─────────────────────────────────────────────────
-            SizedBox(
-              height: 56,
-              child: Container(
-                decoration: BoxDecoration(
-                  borderRadius: BorderRadius.circular(16),
-                  gradient: const LinearGradient(
-                    colors: [AppColors.primary, AppColors.primaryAccent],
-                    begin: Alignment.topLeft,
-                    end: Alignment.bottomRight,
-                  ),
-                  boxShadow: [
-                    BoxShadow(
-                      color: AppColors.primary.withValues(alpha: 0.30),
-                      blurRadius: 16,
-                      offset: const Offset(0, 5),
-                    ),
-                  ],
-                ),
-                child: Material(
-                  color: Colors.transparent,
-                  child: InkWell(
-                    borderRadius: BorderRadius.circular(16),
-                    onTap: _isLoading ? null : _submit,
-                    child: Center(
-                      child: Row(
-                        mainAxisAlignment: MainAxisAlignment.center,
-                        children: [
-                          if (_isLoading)
-                            const SizedBox(
-                              width: 22,
-                              height: 22,
-                              child: CircularProgressIndicator(strokeWidth: 2.5, color: AppColors.background),
-                            )
-                          else
-                            const Icon(Icons.save_rounded, size: 24, color: AppColors.background),
-                          const SizedBox(width: 10),
-                          Text(
-                            _isLoading ? 'Guardando...' : 'GUARDAR VIAJE',
-                            style: const TextStyle(
-                              color: AppColors.background,
-                              fontSize: 16,
-                              fontWeight: FontWeight.w800,
-                              letterSpacing: 0.8,
-                            ),
-                          ),
-                        ],
+                  child: Row(
+                    children: [
+                      Icon(Icons.event, color: colors.accentDeep, size: 22),
+                      const SizedBox(width: 12),
+                      Expanded(
+                        child: Text(
+                          '${_selectedDate.day.toString().padLeft(2, '0')}/${_selectedDate.month.toString().padLeft(2, '0')}/${_selectedDate.year}',
+                          style: TextStyle(color: colors.textPrimary, fontSize: 16, fontWeight: FontWeight.bold),
+                        ),
                       ),
+                      Icon(Icons.chevron_right, color: colors.textMuted),
+                    ],
+                  ),
+                ),
+              ),
+              const SizedBox(height: 26),
+
+              // ── VEHÍCULO ─────────────────────────────────────────────────────
+              _sectionHeader('Vehículo', Icons.local_shipping_outlined),
+              const SizedBox(height: 12),
+              _buildVehicleSelector(),
+              const SizedBox(height: 26),
+
+              // ── TIPO DE SERVICIO ─────────────────────────────────────────────
+              _sectionHeader('Tipo de Servicio', Icons.business_center_outlined),
+              const SizedBox(height: 12),
+              _buildZiyuToggle(),
+              const SizedBox(height: 26),
+
+              // ── RUTA ──────────────────────────────────────────────────────────
+              _sectionHeader('Ruta', Icons.route_outlined),
+              const SizedBox(height: 12),
+              _buildFuzzyField(label: 'Origen', controller: _originCtrl, icon: Icons.my_location, isRequired: true),
+              const SizedBox(height: 14),
+              _buildFuzzyField(label: 'Destino', controller: _destCtrl, icon: Icons.location_on_outlined, isRequired: true),
+              const SizedBox(height: 14),
+              _buildTextField(
+                controller: _kmCtrl,
+                label: 'Kilómetros Recorridos',
+                icon: Icons.speed_outlined,
+                keyboardType: TextInputType.number,
+              ),
+              const SizedBox(height: 26),
+
+              // ── DOCUMENTACIÓN ─────────────────────────────────────────────────
+              _sectionHeader('Documentación', Icons.description_outlined),
+              const SizedBox(height: 12),
+              _buildContainerField(),
+              const SizedBox(height: 14),
+              _buildTextField(
+                controller: _guideCtrl,
+                label: 'Guía de Despacho',
+                icon: Icons.receipt_long_outlined,
+                keyboardType: TextInputType.number,
+              ),
+              const SizedBox(height: 26),
+
+              // ── DATOS COMERCIALES ─────────────────────────────────────────────
+              _sectionHeader('Datos Comerciales', Icons.attach_money),
+              const SizedBox(height: 12),
+              _buildFuzzyField(label: 'Cliente', controller: _clientCtrl, icon: Icons.business_outlined, isRequired: true),
+              const SizedBox(height: 14),
+              _buildFuzzyField(label: 'Mandante', controller: _mandanteCtrl, icon: Icons.account_tree_outlined, isRequired: true, alwaysPinMedlog: true),
+              const SizedBox(height: 14),
+              _buildValueField(),
+              const SizedBox(height: 14),
+              Builder(
+                builder: (_) {
+                  final user = ref.watch(currentUserProfileProvider).value;
+                  final isAdmin = user?.rol == 'ADMIN' || user?.rol == 'SUPER_ADMIN';
+                  return TextFormField(
+                    controller: _motivoCtrl,
+                    maxLines: 2,
+                    style: TextStyle(color: colors.textPrimary),
+                    decoration: InputDecoration(
+                      labelText: isAdmin
+                          ? 'Observaciones del registro (opcional)'
+                          : 'Motivo del registro retroactivo *',
+                      hintText: 'Ej: Sin cobertura al terminar el servicio en puerto',
+                      filled: true,
+                      fillColor: colors.cardBg,
+                      border: OutlineInputBorder(
+                        borderRadius: BorderRadius.circular(12),
+                        borderSide: BorderSide(color: colors.border),
+                      ),
+                      enabledBorder: OutlineInputBorder(
+                        borderRadius: BorderRadius.circular(12),
+                        borderSide: BorderSide(color: colors.border),
+                      ),
+                      prefixIcon: Icon(Icons.notes_outlined, color: colors.textSecondary),
+                    ),
+                    validator: isAdmin
+                        ? null
+                        : (v) => (v == null || v.trim().length < 5)
+                            ? 'Indica el motivo del registro retroactivo (mín. 5 caracteres)'
+                            : null,
+                  );
+                },
+              ),
+              const SizedBox(height: 36),
+
+              // ── BOTÓN GUARDAR ─────────────────────────────────────────────────
+              SizedBox(
+                height: 56,
+                child: ElevatedButton.icon(
+                  style: ElevatedButton.styleFrom(
+                    backgroundColor: colors.accent,
+                    foregroundColor: colors.onAccent,
+                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
+                  ),
+                  onPressed: _isLoading ? null : _submit,
+                  icon: _isLoading
+                      ? SizedBox(
+                          width: 22,
+                          height: 22,
+                          child: CircularProgressIndicator(strokeWidth: 2.5, color: colors.onAccent),
+                        )
+                      : const Icon(Icons.save_rounded, size: 22),
+                  label: Text(
+                    _isLoading ? 'Guardando...' : 'GUARDAR VIAJE',
+                    style: const TextStyle(
+                      fontSize: 15.5,
+                      fontWeight: FontWeight.w800,
+                      letterSpacing: 0.8,
                     ),
                   ),
                 ),
               ),
-            ),
-          ],
+            ],
+          ),
         ),
       ),
     );
   }
 
   Widget _buildVehicleSelector() {
+    final colors = context.heirlogColors;
     final vehicles = (ref.watch(vehiclesProvider).value ?? const <VehicleModel>[])
         .where((v) => v.isTractocamion)
         .toList();
@@ -431,6 +413,7 @@ class _RetroTripFormScreenState extends ConsumerState<RetroTripFormScreen> {
           controller: ctrl,
           focusNode: focusNode,
           textCapitalization: TextCapitalization.characters,
+          style: TextStyle(color: colors.textPrimary),
           onChanged: (val) {
             final normalized = val.trim().toUpperCase();
             final matched = _matchCompanyVehicle(normalized, vehicles);
@@ -444,11 +427,12 @@ class _RetroTripFormScreenState extends ConsumerState<RetroTripFormScreen> {
             labelText: 'Patente del Camión',
             hintText: 'Selecciona o escribe una patente de la flota',
             filled: true,
-            fillColor: const Color(0xFF161A22),
-            border: OutlineInputBorder(borderRadius: BorderRadius.circular(12), borderSide: BorderSide.none),
-            prefixIcon: const Icon(Icons.local_shipping, color: Color(0xFFE0E0E0)),
+            fillColor: colors.cardBg,
+            border: OutlineInputBorder(borderRadius: BorderRadius.circular(12), borderSide: BorderSide(color: colors.border)),
+            enabledBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(12), borderSide: BorderSide(color: colors.border)),
+            prefixIcon: Icon(Icons.local_shipping, color: colors.textSecondary),
             suffixIcon: _selectedVehicle != null
-                ? const Icon(Icons.check_circle, color: Colors.greenAccent, size: 20)
+                ? Icon(Icons.check_circle, color: colors.success, size: 20)
                 : null,
           ),
           validator: (v) {
@@ -465,33 +449,34 @@ class _RetroTripFormScreenState extends ConsumerState<RetroTripFormScreen> {
   }
 
   Widget _buildZiyuToggle() {
-    final color = _isZiyu ? const Color(0xFFE0E0E0) : Colors.orange;
+    final colors = context.heirlogColors;
+    final color = _isZiyu ? colors.info : colors.accentDeep;
     return GestureDetector(
       onTap: () => setState(() => _isZiyu = !_isZiyu),
       child: AnimatedContainer(
         duration: const Duration(milliseconds: 250),
-        padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 16),
+        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
         decoration: BoxDecoration(
-          color: const Color(0xFF161A22),
+          color: colors.cardBg,
           borderRadius: BorderRadius.circular(14),
           border: Border.all(color: color.withValues(alpha: 0.5), width: 1.5),
         ),
         child: Row(
           children: [
-            Icon(_isZiyu ? Icons.cloud_sync_outlined : Icons.edit_note, color: color, size: 28),
-            const SizedBox(width: 14),
+            Icon(_isZiyu ? Icons.cloud_sync_outlined : Icons.edit_note, color: color, size: 26),
+            const SizedBox(width: 12),
             Expanded(
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   Text(_isZiyu ? 'Viaje Ziyu (OS)' : 'Viaje Manual (OT)',
-                      style: TextStyle(fontSize: 15, fontWeight: FontWeight.bold, color: color)),
+                      style: TextStyle(fontSize: 15, fontWeight: FontWeight.bold, color: colors.textPrimary)),
                   const SizedBox(height: 2),
                   Text(
                     _isZiyu
                         ? 'Aparecerá en la conciliación Ziyu automáticamente'
                         : 'No se espera en Ziyu — registrado como OT manual',
-                    style: const TextStyle(color: Colors.grey, fontSize: 12),
+                    style: TextStyle(color: colors.textSecondary, fontSize: 12),
                   ),
                 ],
               ),
@@ -499,9 +484,9 @@ class _RetroTripFormScreenState extends ConsumerState<RetroTripFormScreen> {
             Switch(
               value: _isZiyu,
               onChanged: (val) => setState(() => _isZiyu = val),
-              activeThumbColor: const Color(0xFFE0E0E0),
-              inactiveThumbColor: Colors.orange,
-              inactiveTrackColor: Colors.orange.withValues(alpha: 0.3),
+              activeThumbColor: colors.info,
+              inactiveThumbColor: colors.accent,
+              inactiveTrackColor: colors.accentSoft,
             ),
           ],
         ),
@@ -517,6 +502,7 @@ class _RetroTripFormScreenState extends ConsumerState<RetroTripFormScreen> {
     bool alwaysPinMedlog = false,
   }) {
     const medlog = 'MEDLOG TRUCK';
+    final colors = context.heirlogColors;
     return Autocomplete<String>(
       optionsBuilder: (TextEditingValue textValue) {
         final query = textValue.text.trim();
@@ -538,15 +524,17 @@ class _RetroTripFormScreenState extends ConsumerState<RetroTripFormScreen> {
           controller: innerCtrl,
           focusNode: focusNode,
           textCapitalization: TextCapitalization.characters,
+          style: TextStyle(color: colors.textPrimary),
           onChanged: (val) {
             if (controller.text != val) controller.text = val;
           },
           decoration: InputDecoration(
             labelText: label,
             filled: true,
-            fillColor: const Color(0xFF161A22),
-            border: OutlineInputBorder(borderRadius: BorderRadius.circular(12), borderSide: BorderSide.none),
-            prefixIcon: Icon(icon, color: const Color(0xFFE0E0E0)),
+            fillColor: colors.cardBg,
+            border: OutlineInputBorder(borderRadius: BorderRadius.circular(12), borderSide: BorderSide(color: colors.border)),
+            enabledBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(12), borderSide: BorderSide(color: colors.border)),
+            prefixIcon: Icon(icon, color: colors.textSecondary),
           ),
           validator: isRequired ? (v) => (v == null || v.trim().isEmpty) ? 'Campo obligatorio' : null : null,
         );
@@ -562,27 +550,32 @@ class _RetroTripFormScreenState extends ConsumerState<RetroTripFormScreen> {
     TextCapitalization textCap = TextCapitalization.none,
     TextInputType? keyboardType,
   }) {
+    final colors = context.heirlogColors;
     return TextFormField(
       controller: controller,
       textCapitalization: textCap,
       keyboardType: keyboardType,
+      style: TextStyle(color: colors.textPrimary),
       decoration: InputDecoration(
         labelText: label,
         filled: true,
-        fillColor: const Color(0xFF161A22),
-        border: OutlineInputBorder(borderRadius: BorderRadius.circular(12), borderSide: BorderSide.none),
-        prefixIcon: Icon(icon, color: Colors.grey),
+        fillColor: colors.cardBg,
+        border: OutlineInputBorder(borderRadius: BorderRadius.circular(12), borderSide: BorderSide(color: colors.border)),
+        enabledBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(12), borderSide: BorderSide(color: colors.border)),
+        prefixIcon: Icon(icon, color: colors.textSecondary),
         helperText: !isRequired ? 'Opcional' : null,
-        helperStyle: const TextStyle(color: Colors.grey, fontSize: 11),
+        helperStyle: TextStyle(color: colors.textMuted, fontSize: 11),
       ),
       validator: isRequired ? (v) => (v == null || v.trim().isEmpty) ? 'Campo obligatorio' : null : null,
     );
   }
 
   Widget _buildValueField() {
+    final colors = context.heirlogColors;
     return TextFormField(
       controller: _valueCtrl,
       keyboardType: TextInputType.number,
+      style: TextStyle(color: colors.textPrimary, fontWeight: FontWeight.w600),
       inputFormatters: [
         FilteringTextInputFormatter.digitsOnly,
         _ThousandsSeparatorFormatter(),
@@ -592,23 +585,25 @@ class _RetroTripFormScreenState extends ConsumerState<RetroTripFormScreen> {
         prefixText: '\$ ',
         hintText: '1.200.000',
         filled: true,
-        fillColor: const Color(0xFF161A22),
-        border: OutlineInputBorder(borderRadius: BorderRadius.circular(12), borderSide: BorderSide.none),
-        prefixIcon: const Icon(Icons.attach_money, color: Color(0xFFFFFFFF)),
+        fillColor: colors.cardBg,
+        border: OutlineInputBorder(borderRadius: BorderRadius.circular(12), borderSide: BorderSide(color: colors.border)),
+        enabledBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(12), borderSide: BorderSide(color: colors.border)),
+        prefixIcon: Icon(Icons.attach_money, color: colors.textPrimary),
       ),
       validator: (v) => (v == null || v.trim().isEmpty) ? 'El valor es obligatorio' : null,
     );
   }
 
   Widget _sectionHeader(String title, IconData icon) {
+    final colors = context.heirlogColors;
     return Row(
       children: [
-        Icon(icon, size: 14, color: const Color(0xFFFFFFFF)),
+        Icon(icon, size: 14, color: colors.accentDeep),
         const SizedBox(width: 8),
         Text(title.toUpperCase(),
-            style: const TextStyle(fontSize: 10, fontWeight: FontWeight.bold, letterSpacing: 1.8, color: Color(0xFFFFFFFF))),
+            style: TextStyle(fontSize: 10.5, fontWeight: FontWeight.bold, letterSpacing: 1.5, color: colors.textSecondary)),
         const SizedBox(width: 10),
-        const Expanded(child: Divider(color: Color(0xFF2A2A2A))),
+        Expanded(child: Divider(color: colors.border)),
       ],
     );
   }
@@ -616,22 +611,23 @@ class _RetroTripFormScreenState extends ConsumerState<RetroTripFormScreen> {
   // ─── Campo Contenedor ISO 6346 ─────────────────────────────────────────────
 
   Widget _buildContainerField() {
+    final colors = context.heirlogColors;
     final raw = ContainerValidator.clean(_containerCtrl.text);
     final isComplete = raw.length == 11;
     final isValid = isComplete && _containerError == null;
     final isInvalid = isComplete && _containerError != null;
 
-    Color borderColor = Colors.grey.withValues(alpha: 0.3);
-    Color iconColor = Colors.grey;
+    Color borderColor = colors.border;
+    Color iconColor = colors.textSecondary;
     IconData suffixIcon = Icons.inventory;
 
     if (isValid) {
-      borderColor = Colors.white54;
-      iconColor = Colors.white;
+      borderColor = colors.success;
+      iconColor = colors.success;
       suffixIcon = Icons.check_circle_outline;
     } else if (isInvalid) {
-      borderColor = Colors.redAccent.withValues(alpha: 0.7);
-      iconColor = Colors.redAccent;
+      borderColor = colors.danger;
+      iconColor = colors.danger;
       suffixIcon = Icons.error_outline;
     }
 
@@ -644,24 +640,24 @@ class _RetroTripFormScreenState extends ConsumerState<RetroTripFormScreen> {
         _UpperCaseFormatter(),
       ],
       style: TextStyle(
-        color: isValid ? Colors.white : isInvalid ? Colors.redAccent : Colors.white,
+        color: isInvalid ? colors.danger : colors.textPrimary,
         letterSpacing: 1.5,
         fontWeight: FontWeight.bold,
       ),
       decoration: InputDecoration(
         labelText: 'Número de Contenedor (ISO 6346)',
         hintText: 'Ej: MSMU3836691',
-        hintStyle: const TextStyle(color: Colors.white24, letterSpacing: 1),
+        hintStyle: TextStyle(color: colors.textMuted, letterSpacing: 1),
         helperText: isValid
             ? '✓ Válido → ${ContainerValidator.format(_containerCtrl.text)}'
             : !isComplete
                 ? '11 caracteres sin guión (${raw.length}/11)'
                 : null,
-        helperStyle: TextStyle(color: isValid ? Colors.white60 : Colors.grey, fontSize: 11),
+        helperStyle: TextStyle(color: isValid ? colors.success : colors.textMuted, fontSize: 11),
         errorText: isInvalid ? _containerError : null,
-        errorStyle: const TextStyle(color: Colors.redAccent, fontSize: 11),
+        errorStyle: TextStyle(color: colors.danger, fontSize: 11),
         filled: true,
-        fillColor: const Color(0xFF161A22),
+        fillColor: colors.cardBg,
         counterText: '',
         border: OutlineInputBorder(
           borderRadius: BorderRadius.circular(12),
@@ -673,7 +669,7 @@ class _RetroTripFormScreenState extends ConsumerState<RetroTripFormScreen> {
         ),
         focusedBorder: OutlineInputBorder(
           borderRadius: BorderRadius.circular(12),
-          borderSide: BorderSide(color: isValid ? Colors.white : borderColor, width: 1.5),
+          borderSide: BorderSide(color: isValid ? colors.success : colors.accent, width: 1.5),
         ),
         prefixIcon: Icon(Icons.inventory, color: iconColor),
         suffixIcon: isComplete ? Icon(suffixIcon, color: iconColor, size: 20) : null,

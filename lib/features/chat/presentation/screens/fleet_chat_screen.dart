@@ -202,33 +202,36 @@ class _FleetChatScreenState extends ConsumerState<FleetChatScreen> with SingleTi
       chatLastReadAt: user?.chatLastReadAt,
     );
 
+    final colors = context.heirlogColors;
+
     return Scaffold(
-      backgroundColor: const Color(0xFF0F1216),
+      backgroundColor: colors.scaffoldBg,
       appBar: AppBar(
         title: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            const Text(
+            Text(
               'Canal de Flota',
-              style: TextStyle(fontWeight: FontWeight.bold, fontSize: 18),
+              style: TextStyle(fontWeight: FontWeight.bold, fontSize: 18, color: colors.textPrimary),
             ),
             Text(
               user?.idEmpresa != null && user!.idEmpresa.isNotEmpty
                   ? 'Flota: ${user.idEmpresa.toUpperCase()}'
                   : 'Sin Empresa Asignada',
-              style: const TextStyle(fontSize: 12, color: Colors.white70),
+              style: TextStyle(fontSize: 12, color: colors.textSecondary),
             ),
           ],
         ),
-        backgroundColor: const Color(0xFF161A22),
+        backgroundColor: colors.cardBg,
+        surfaceTintColor: Colors.transparent,
         elevation: 0,
         bottom: TabBar(
           controller: _tabController,
-          indicatorColor: AppColors.primary,
+          indicatorColor: colors.accent,
           indicatorWeight: 3,
-          labelColor: AppColors.primary,
-          unselectedLabelColor: Colors.white60,
-          labelStyle: const TextStyle(fontWeight: FontWeight.bold, fontSize: 14),
+          labelColor: colors.accentDeep,
+          unselectedLabelColor: colors.textSecondary,
+          labelStyle: const TextStyle(fontWeight: FontWeight.bold, fontSize: 13.5),
           tabs: [
             Tab(
               icon: const Icon(Icons.campaign_rounded),
@@ -246,10 +249,10 @@ class _FleetChatScreenState extends ConsumerState<FleetChatScreen> with SingleTi
         ),
       ),
       body: companyId.isEmpty
-          ? const Center(
+          ? Center(
               child: Text(
                 'Debes tener una empresa asignada para acceder al canal.',
-                style: TextStyle(color: Colors.white70),
+                style: TextStyle(color: colors.textSecondary),
               ),
             )
           : TabBarView(
@@ -264,25 +267,26 @@ class _FleetChatScreenState extends ConsumerState<FleetChatScreen> with SingleTi
 
   // ================= PESTAÑA 1: AVISOS OFICIALES =================
   Widget _buildAnnouncementsTab(String companyId, UserModel? user) {
+    final colors = context.heirlogColors;
     final currentUserId = user?.uid ?? '';
     final messagesAsync = ref.watch(
       fleetMessagesStreamProvider((companyId: companyId, channelType: 'announcements')),
     );
 
     return messagesAsync.when(
-      loading: () => const Center(child: CircularProgressIndicator()),
-      error: (e, _) => Center(child: Text('Error: $e', style: const TextStyle(color: Colors.red))),
+      loading: () => Center(child: CircularProgressIndicator(color: colors.accent)),
+      error: (e, _) => Center(child: Text('Error: $e', style: TextStyle(color: colors.danger))),
       data: (messages) {
         if (messages.isEmpty) {
           return Center(
             child: Column(
               mainAxisAlignment: MainAxisAlignment.center,
               children: [
-                Icon(Icons.notifications_none_rounded, size: 64, color: Colors.white.withValues(alpha: 0.3)),
+                Icon(Icons.notifications_none_rounded, size: 64, color: colors.textMuted),
                 const SizedBox(height: 12),
-                const Text(
+                Text(
                   'No hay avisos oficiales recientes.',
-                  style: TextStyle(color: Colors.white60, fontSize: 15),
+                  style: TextStyle(color: colors.textSecondary, fontSize: 15),
                 ),
               ],
             ),
@@ -293,7 +297,7 @@ class _FleetChatScreenState extends ConsumerState<FleetChatScreen> with SingleTi
         _scheduleChatLastReadSync(user: user, messages: messages);
 
         return ListView.builder(
-          padding: const EdgeInsets.all(16),
+          padding: EdgeInsets.fromLTRB(16, 16, 16, MediaQuery.viewPaddingOf(context).bottom + 16),
           itemCount: messages.length,
           itemBuilder: (context, index) {
             final msg = messages[index];
@@ -306,23 +310,14 @@ class _FleetChatScreenState extends ConsumerState<FleetChatScreen> with SingleTi
             return Container(
               margin: const EdgeInsets.only(bottom: 14),
               decoration: BoxDecoration(
-                color: msg.isUrgent
-                    ? const Color(0xFF2A1515)
-                    : const Color(0xFF161A22),
+                color: msg.isUrgent ? colors.dangerSoft : colors.cardBg,
                 borderRadius: BorderRadius.circular(16),
                 border: Border.all(
                   color: msg.isUrgent
-                      ? Colors.redAccent.withValues(alpha: 0.8)
-                      : AppColors.primary.withValues(alpha: 0.4),
-                  width: msg.isUrgent ? 2 : 1,
+                      ? colors.danger.withValues(alpha: 0.75)
+                      : colors.accent.withValues(alpha: 0.45),
+                  width: msg.isUrgent ? 1.8 : 1,
                 ),
-                boxShadow: [
-                  BoxInsets.allShadow(
-                    msg.isUrgent
-                        ? Colors.redAccent.withValues(alpha: 0.15)
-                        : Colors.black.withValues(alpha: 0.3),
-                  ),
-                ],
               ),
               child: Padding(
                 padding: const EdgeInsets.all(16),
@@ -334,13 +329,13 @@ class _FleetChatScreenState extends ConsumerState<FleetChatScreen> with SingleTi
                         Container(
                           padding: const EdgeInsets.all(8),
                           decoration: BoxDecoration(
-                            color: msg.isUrgent ? Colors.redAccent : AppColors.primary,
+                            color: msg.isUrgent ? colors.danger : colors.accent,
                             shape: BoxShape.circle,
                           ),
                           child: Icon(
                             msg.isUrgent ? Icons.warning_rounded : Icons.campaign_rounded,
                             size: 20,
-                            color: Colors.black,
+                            color: msg.isUrgent ? Colors.white : colors.onAccent,
                           ),
                         ),
                         const SizedBox(width: 10),
@@ -351,30 +346,30 @@ class _FleetChatScreenState extends ConsumerState<FleetChatScreen> with SingleTi
                               Text(
                                 msg.isUrgent ? 'AVISO URGENTE • ADMINISTRACIÓN' : 'COMUNICADO OFICIAL',
                                 style: TextStyle(
-                                  color: msg.isUrgent ? Colors.redAccent : AppColors.primary,
+                                  color: msg.isUrgent ? colors.danger : colors.accentDeep,
                                   fontWeight: FontWeight.bold,
                                   fontSize: 12,
-                                  letterSpacing: 0.8,
+                                  letterSpacing: 0.6,
                                 ),
                               ),
                               Text(
                                 '${msg.senderName} (${msg.senderRole})',
-                                style: const TextStyle(color: Colors.white70, fontSize: 13),
+                                style: TextStyle(color: colors.textSecondary, fontSize: 13),
                               ),
                             ],
                           ),
                         ),
                         Text(
                           DateFormat('HH:mm - dd/MM').format(msg.createdAt),
-                          style: const TextStyle(color: Colors.white38, fontSize: 11),
+                          style: TextStyle(color: colors.textMuted, fontSize: 11),
                         ),
                       ],
                     ),
                     const SizedBox(height: 12),
                     Text(
                       msg.content,
-                      style: const TextStyle(
-                        color: Colors.white,
+                      style: TextStyle(
+                        color: colors.textPrimary,
                         fontSize: 15,
                         height: 1.4,
                       ),
@@ -385,14 +380,14 @@ class _FleetChatScreenState extends ConsumerState<FleetChatScreen> with SingleTi
                         Icon(
                           isRead ? Icons.done_all_rounded : Icons.mark_chat_unread_rounded,
                           size: 16,
-                          color: isRead ? Colors.tealAccent : Colors.orangeAccent,
+                          color: isRead ? colors.success : colors.warning,
                         ),
                         const SizedBox(width: 6),
                         Text(
                           isRead ? 'Confirmado leído' : 'Nuevo aviso',
                           style: TextStyle(
                             fontSize: 12,
-                            color: isRead ? Colors.tealAccent : Colors.orangeAccent,
+                            color: isRead ? colors.success : colors.warning,
                             fontWeight: FontWeight.w600,
                           ),
                         ),
@@ -410,6 +405,7 @@ class _FleetChatScreenState extends ConsumerState<FleetChatScreen> with SingleTi
 
   // ================= PESTAÑA 2: CANAL RADIAL FLOTA =================
   Widget _buildFleetChatTab(String companyId, UserModel? user) {
+    final colors = context.heirlogColors;
     final messagesAsync = ref.watch(
       fleetMessagesStreamProvider((companyId: companyId, channelType: 'fleet_chat')),
     );
@@ -422,21 +418,25 @@ class _FleetChatScreenState extends ConsumerState<FleetChatScreen> with SingleTi
         // Lista de mensajes
         Expanded(
           child: messagesAsync.when(
-            loading: () => const Center(child: CircularProgressIndicator()),
-            error: (e, _) => Center(child: Text('Error: $e', style: const TextStyle(color: Colors.red))),
+            loading: () => Center(child: CircularProgressIndicator(color: colors.accent)),
+            error: (e, _) => Center(child: Text('Error: $e', style: TextStyle(color: colors.danger))),
             data: (messages) {
               if (messages.isEmpty) {
                 return Center(
-                  child: Column(
-                    mainAxisAlignment: MainAxisAlignment.center,
-                    children: [
-                      Icon(Icons.radio_rounded, size: 60, color: Colors.white.withValues(alpha: 0.3)),
-                      const SizedBox(height: 12),
-                      const Text(
-                        'Canal libre. Mantén presionado el micrófono para hablar (máx. 30 s).',
-                        style: TextStyle(color: Colors.white60, fontSize: 14),
-                      ),
-                    ],
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 24),
+                    child: Column(
+                      mainAxisAlignment: MainAxisAlignment.center,
+                      children: [
+                        Icon(Icons.radio_rounded, size: 60, color: colors.textMuted),
+                        const SizedBox(height: 12),
+                        Text(
+                          'Canal libre. Mantén presionado el micrófono para hablar (máx. 30 s).',
+                          textAlign: TextAlign.center,
+                          style: TextStyle(color: colors.textSecondary, fontSize: 14),
+                        ),
+                      ],
+                    ),
                   ),
                 );
               }
@@ -465,9 +465,13 @@ class _FleetChatScreenState extends ConsumerState<FleetChatScreen> with SingleTi
   }
 
   Widget _buildQuickStatusRow(String companyId, UserModel? user) {
+    final colors = context.heirlogColors;
     return Container(
       padding: const EdgeInsets.symmetric(vertical: 8, horizontal: 10),
-      color: const Color(0xFF13171D),
+      decoration: BoxDecoration(
+        color: colors.surfaceElevated,
+        border: Border(bottom: BorderSide(color: colors.border)),
+      ),
       child: SingleChildScrollView(
         scrollDirection: Axis.horizontal,
         child: Row(
@@ -486,10 +490,11 @@ class _FleetChatScreenState extends ConsumerState<FleetChatScreen> with SingleTi
   }
 
   Widget _quickStatusChip(String label, String companyId, UserModel? user) {
+    final colors = context.heirlogColors;
     return ActionChip(
-      backgroundColor: const Color(0xFF1E242E),
-      side: const BorderSide(color: Colors.white12),
-      label: Text(label, style: const TextStyle(fontSize: 12, color: Colors.white)),
+      backgroundColor: colors.cardBg,
+      side: BorderSide(color: colors.border),
+      label: Text(label, style: TextStyle(fontSize: 12, color: colors.textPrimary)),
       onPressed: () {
         unawaited(
           ref.read(fleetChatRepositoryProvider).sendTextMessage(
@@ -508,6 +513,7 @@ class _FleetChatScreenState extends ConsumerState<FleetChatScreen> with SingleTi
   }
 
   Widget _buildMessageBubble(FleetMessageModel msg, bool isMe) {
+    final colors = context.heirlogColors;
     final voiceService = ref.watch(audioVoiceServiceProvider);
     final isPlaying = _currentlyPlayingMessageId == msg.id;
 
@@ -519,9 +525,7 @@ class _FleetChatScreenState extends ConsumerState<FleetChatScreen> with SingleTi
           maxWidth: MediaQuery.of(context).size.width * 0.82,
         ),
         decoration: BoxDecoration(
-          color: isMe
-              ? const Color(0xFF1E3A5F)
-              : const Color(0xFF1A1F27),
+          color: isMe ? colors.infoSoft : colors.cardBg,
           borderRadius: BorderRadius.only(
             topLeft: const Radius.circular(16),
             topRight: const Radius.circular(16),
@@ -529,7 +533,7 @@ class _FleetChatScreenState extends ConsumerState<FleetChatScreen> with SingleTi
             bottomRight: Radius.circular(isMe ? 4 : 16),
           ),
           border: Border.all(
-            color: isMe ? Colors.blueAccent.withValues(alpha: 0.5) : Colors.white12,
+            color: isMe ? colors.info.withValues(alpha: 0.45) : colors.border,
           ),
         ),
         padding: const EdgeInsets.all(12),
@@ -546,29 +550,29 @@ class _FleetChatScreenState extends ConsumerState<FleetChatScreen> with SingleTi
                   style: TextStyle(
                     fontWeight: FontWeight.bold,
                     fontSize: 13,
-                    color: isMe ? Colors.lightBlueAccent : AppColors.primary,
+                    color: isMe ? colors.info : colors.accentDeep,
                   ),
                 ),
                 if (msg.patente != null && msg.patente!.isNotEmpty)
                   Container(
                     padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
                     decoration: BoxDecoration(
-                      color: Colors.black45,
+                      color: colors.accentSoft,
                       borderRadius: BorderRadius.circular(6),
-                      border: Border.all(color: Colors.orangeAccent.withValues(alpha: 0.4)),
+                      border: Border.all(color: colors.accent.withValues(alpha: 0.45)),
                     ),
                     child: Text(
                       msg.patente!,
-                      style: const TextStyle(
+                      style: TextStyle(
                         fontSize: 11,
                         fontWeight: FontWeight.bold,
-                        color: Colors.orangeAccent,
+                        color: colors.accentDeep,
                       ),
                     ),
                   ),
                 Text(
                   DateFormat('HH:mm').format(msg.createdAt),
-                  style: const TextStyle(fontSize: 10, color: Colors.white38),
+                  style: TextStyle(fontSize: 10, color: colors.textMuted),
                 ),
               ],
             ),
@@ -582,7 +586,7 @@ class _FleetChatScreenState extends ConsumerState<FleetChatScreen> with SingleTi
                   IconButton(
                     icon: Icon(
                       isPlaying ? Icons.stop_circle_rounded : Icons.play_circle_fill_rounded,
-                      color: AppColors.primary,
+                      color: colors.accent,
                       size: 38,
                     ),
                     onPressed: () async {
@@ -621,13 +625,13 @@ class _FleetChatScreenState extends ConsumerState<FleetChatScreen> with SingleTi
                   Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      const Text(
+                      Text(
                         '📻 Mensaje de Voz PTT',
-                        style: TextStyle(fontWeight: FontWeight.w600, fontSize: 13, color: Colors.white),
+                        style: TextStyle(fontWeight: FontWeight.w600, fontSize: 13, color: colors.textPrimary),
                       ),
                       Text(
                         '${msg.audioDurationSec ?? 0}s • 16kbps AAC',
-                        style: const TextStyle(fontSize: 11, color: Colors.white60),
+                        style: TextStyle(fontSize: 11, color: colors.textSecondary),
                       ),
                     ],
                   ),
@@ -636,7 +640,7 @@ class _FleetChatScreenState extends ConsumerState<FleetChatScreen> with SingleTi
             ] else ...[
               Text(
                 msg.content,
-                style: const TextStyle(color: Colors.white, fontSize: 14, height: 1.3),
+                style: TextStyle(color: colors.textPrimary, fontSize: 14, height: 1.3),
               ),
             ],
           ],
@@ -646,12 +650,17 @@ class _FleetChatScreenState extends ConsumerState<FleetChatScreen> with SingleTi
   }
 
   Widget _buildBottomInputBar(String companyId, UserModel? user) {
+    final colors = context.heirlogColors;
     final voiceService = ref.read(audioVoiceServiceProvider);
 
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
-      color: const Color(0xFF161A22),
+      decoration: BoxDecoration(
+        color: colors.cardBg,
+        border: Border(top: BorderSide(color: colors.border)),
+      ),
       child: SafeArea(
+        top: false,
         child: Row(
           children: [
             // Botón Micrófono PTT (Push to Talk) con verificación real de permiso y corte 30 s (`ARQ-013`, `PRF-004`)
@@ -766,15 +775,15 @@ class _FleetChatScreenState extends ConsumerState<FleetChatScreen> with SingleTi
                 duration: const Duration(milliseconds: 200),
                 padding: const EdgeInsets.all(12),
                 decoration: BoxDecoration(
-                  color: _isHoldingMic ? Colors.redAccent : AppColors.primary,
+                  color: _isHoldingMic ? colors.danger : colors.accent,
                   shape: BoxShape.circle,
                   boxShadow: _isHoldingMic
-                      ? [BoxShadow(color: Colors.redAccent.withValues(alpha: 0.6), blurRadius: 16)]
+                      ? [BoxShadow(color: colors.danger.withValues(alpha: 0.55), blurRadius: 16)]
                       : [],
                 ),
                 child: Icon(
                   _isHoldingMic ? Icons.mic : Icons.mic_none_rounded,
-                  color: Colors.black,
+                  color: _isHoldingMic ? Colors.white : colors.onAccent,
                   size: 24,
                 ),
               ),
@@ -787,18 +796,18 @@ class _FleetChatScreenState extends ConsumerState<FleetChatScreen> with SingleTi
                 child: Container(
                   padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
                   decoration: BoxDecoration(
-                    color: Colors.redAccent.withValues(alpha: 0.15),
+                    color: colors.dangerSoft,
                     borderRadius: BorderRadius.circular(24),
-                    border: Border.all(color: Colors.redAccent.withValues(alpha: 0.4)),
+                    border: Border.all(color: colors.danger.withValues(alpha: 0.45)),
                   ),
                   child: Row(
                     children: [
-                      const Icon(Icons.fiber_manual_record, color: Colors.redAccent, size: 16),
+                      Icon(Icons.fiber_manual_record, color: colors.danger, size: 16),
                       const SizedBox(width: 8),
                       Expanded(
                         child: Text(
                           'PTT ${_recordSeconds}s / 30s · Restan ${_formatCountdown(_recordSeconds)} (suelta para enviar)',
-                          style: const TextStyle(color: Colors.redAccent, fontWeight: FontWeight.bold, fontSize: 12.5),
+                          style: TextStyle(color: colors.danger, fontWeight: FontWeight.bold, fontSize: 12.5),
                           overflow: TextOverflow.ellipsis,
                         ),
                       ),
@@ -811,15 +820,19 @@ class _FleetChatScreenState extends ConsumerState<FleetChatScreen> with SingleTi
               Expanded(
                 child: TextField(
                   controller: _textController,
-                  style: const TextStyle(color: Colors.white, fontSize: 14),
+                  style: TextStyle(color: colors.textPrimary, fontSize: 14),
                   decoration: InputDecoration(
                     hintText: 'Escribe un mensaje a la flota...',
-                    hintStyle: const TextStyle(color: Colors.white38),
+                    hintStyle: TextStyle(color: colors.textMuted),
                     filled: true,
-                    fillColor: const Color(0xFF1E242E),
+                    fillColor: colors.inputFill,
                     border: OutlineInputBorder(
                       borderRadius: BorderRadius.circular(24),
-                      borderSide: BorderSide.none,
+                      borderSide: BorderSide(color: colors.border),
+                    ),
+                    enabledBorder: OutlineInputBorder(
+                      borderRadius: BorderRadius.circular(24),
+                      borderSide: BorderSide(color: colors.border),
                     ),
                     contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
                   ),
@@ -829,7 +842,7 @@ class _FleetChatScreenState extends ConsumerState<FleetChatScreen> with SingleTi
             if (!_isHoldingMic) ...[
               const SizedBox(width: 8),
               IconButton(
-                icon: const Icon(Icons.send_rounded, color: AppColors.primary),
+                icon: Icon(Icons.send_rounded, color: colors.accent),
                 onPressed: () {
                   final text = _textController.text.trim();
                   if (text.isEmpty) return;

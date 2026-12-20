@@ -115,15 +115,19 @@ class _ViaticosRequestScreenState extends ConsumerState<ViaticosRequestScreen> {
 
       if (mounted) {
         final queuedOffline = repo.lastWriteWasQueuedOffline;
+        final colors = context.heirlogColors;
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
             content: Text(
               queuedOffline
                   ? '✓ PDF generado y rendición guardada offline — se sincronizará al volver la señal.'
                   : '✓ PDF generado y rendición registrada como pendiente de pago.',
-              style: const TextStyle(fontWeight: FontWeight.bold, color: Colors.black),
+              style: TextStyle(
+                fontWeight: FontWeight.bold,
+                color: queuedOffline ? colors.onAccent : Colors.white,
+              ),
             ),
-            backgroundColor: queuedOffline ? const Color(0xFFF59E0B) : const Color(0xFFFFFFFF),
+            backgroundColor: queuedOffline ? colors.accent : colors.success,
             behavior: SnackBarBehavior.floating,
           ),
         );
@@ -146,184 +150,194 @@ class _ViaticosRequestScreenState extends ConsumerState<ViaticosRequestScreen> {
   Widget build(BuildContext context) {
     final viaticosAsync = ref.watch(viaticosProvider);
     final syncState = ref.watch(cabinSyncStatusProvider).value ?? const CabinSyncSnapshot();
+    final colors = context.heirlogColors;
 
     return Scaffold(
-      backgroundColor: AppColors.background,
+      backgroundColor: colors.scaffoldBg,
       appBar: AppBar(
-        title: const Text('Rendición de Viáticos', style: TextStyle(fontWeight: FontWeight.w700, letterSpacing: 0.3, color: AppColors.textPrimary)),
-        backgroundColor: AppColors.background.withValues(alpha: 0.85),
+        title: Text('Rendición de Viáticos', style: TextStyle(fontWeight: FontWeight.w700, letterSpacing: 0.3, color: colors.textPrimary)),
+        backgroundColor: colors.cardBg,
         surfaceTintColor: Colors.transparent,
         elevation: 0,
       ),
-      body: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          // ── Contenido scrollable ──────────────────────────────────────
-          Expanded(
-            child: SingleChildScrollView(
-              padding: const EdgeInsets.fromLTRB(24, 24, 24, 16),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  if (syncState.showIndicator) ...[
-                    Container(
-                      margin: const EdgeInsets.only(bottom: 14),
-                      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
-                      decoration: BoxDecoration(
-                        color: const Color(0xFF141820),
-                        borderRadius: BorderRadius.circular(12),
-                        border: Border.all(
-                          color: const Color(0xFFF59E0B).withValues(alpha: 0.65),
-                        ),
-                      ),
-                      child: Row(
-                        children: [
-                          Icon(
-                            syncState.hasPendingSync
-                                ? Icons.cloud_upload_outlined
-                                : Icons.cloud_off_rounded,
-                            color: const Color(0xFFF59E0B),
-                            size: 16,
+      body: SafeArea(
+        top: false,
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            // ── Contenido scrollable ──────────────────────────────────────
+            Expanded(
+              child: SingleChildScrollView(
+                padding: const EdgeInsets.fromLTRB(20, 20, 20, 16),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    if (syncState.showIndicator) ...[
+                      Container(
+                        margin: const EdgeInsets.only(bottom: 14),
+                        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
+                        decoration: BoxDecoration(
+                          color: colors.warningSoft,
+                          borderRadius: BorderRadius.circular(12),
+                          border: Border.all(
+                            color: colors.warning.withValues(alpha: 0.6),
                           ),
-                          const SizedBox(width: 9),
-                          Expanded(
-                            child: Text(
+                        ),
+                        child: Row(
+                          children: [
+                            Icon(
                               syncState.hasPendingSync
-                                  ? 'Sin señal · Rendiciones pendientes se sincronizarán automáticamente al volver la cobertura'
-                                  : 'Modo sin señal · Consultando viajes y viáticos guardados en caché local',
-                              style: const TextStyle(
-                                color: Color(0xFFFDE68A),
-                                fontSize: 11.5,
-                                fontWeight: FontWeight.w600,
+                                  ? Icons.cloud_upload_outlined
+                                  : Icons.cloud_off_rounded,
+                              color: colors.warning,
+                              size: 16,
+                            ),
+                            const SizedBox(width: 9),
+                            Expanded(
+                              child: Text(
+                                syncState.hasPendingSync
+                                    ? 'Sin señal · Rendiciones pendientes se sincronizarán automáticamente al volver la cobertura'
+                                    : 'Modo sin señal · Consultando viajes y viáticos guardados en caché local',
+                                style: TextStyle(
+                                  color: colors.warning,
+                                  fontSize: 11.5,
+                                  fontWeight: FontWeight.w600,
+                                ),
                               ),
                             ),
-                          ),
-                        ],
-                      ),
-                    ),
-                  ],
-                  const Text(
-                    'Selecciona los días trabajados. El sistema cruzará automáticamente con tus viajes completados en esas fechas.',
-                    style: TextStyle(color: Colors.grey, fontSize: 14, height: 1.5),
-                  ),
-                  const SizedBox(height: 24),
-
-                  // ── Leyenda de colores ──────────────────────────────────
-                  viaticosAsync.when(
-                    loading: () => const SizedBox.shrink(),
-                    error: (e, s) => const SizedBox.shrink(),
-                    data: (viaticos) => viaticos.isEmpty
-                        ? const SizedBox.shrink()
-                        : _buildLeyenda(),
-                  ),
-
-                  const SizedBox(height: 16),
-
-                  // ── Selector de fechas ──────────────────────────────────
-                  GestureDetector(
-                    onTap: _selectDateRange,
-                    child: Container(
-                      padding: const EdgeInsets.all(28),
-                      decoration: BoxDecoration(
-                        color: const Color(0xFF161A22),
-                        borderRadius: BorderRadius.circular(16),
-                        border: Border.all(
-                          color: _selectedRange != null
-                              ? const Color(0xFFF59E0B)
-                              : const Color(0xFFF59E0B).withValues(alpha: 0.3),
-                          width: _selectedRange != null ? 1.5 : 1,
+                          ],
                         ),
                       ),
-                      child: Column(
-                        children: [
-                          const Icon(Icons.date_range,
-                              size: 56, color: Color(0xFFF59E0B)),
-                          const SizedBox(height: 16),
-                          Text(
-                            _selectedRange == null
-                                ? 'Toca para seleccionar fechas'
-                                : '${_fmtDate(_selectedRange!.start)}  →  ${_fmtDate(_selectedRange!.end)}',
-                            style: TextStyle(
-                              fontSize: 17,
-                              fontWeight: FontWeight.bold,
-                              color: _selectedRange != null
-                                  ? Colors.white
-                                  : Colors.grey,
-                            ),
+                    ],
+                    Text(
+                      'Selecciona los días trabajados. El sistema cruzará automáticamente con tus viajes completados en esas fechas.',
+                      style: TextStyle(color: colors.textSecondary, fontSize: 14, height: 1.5),
+                    ),
+                    const SizedBox(height: 20),
+
+                    // ── Leyenda de colores ──────────────────────────────────
+                    viaticosAsync.when(
+                      loading: () => const SizedBox.shrink(),
+                      error: (e, s) => const SizedBox.shrink(),
+                      data: (viaticos) => viaticos.isEmpty
+                          ? const SizedBox.shrink()
+                          : _buildLeyenda(),
+                    ),
+
+                    const SizedBox(height: 16),
+
+                    // ── Selector de fechas ──────────────────────────────────
+                    GestureDetector(
+                      onTap: _selectDateRange,
+                      child: Container(
+                        padding: const EdgeInsets.all(24),
+                        decoration: BoxDecoration(
+                          color: colors.cardBg,
+                          borderRadius: BorderRadius.circular(16),
+                          border: Border.all(
+                            color: _selectedRange != null
+                                ? colors.accent
+                                : colors.border,
+                            width: _selectedRange != null ? 1.5 : 1,
                           ),
-                          if (_selectedRange != null) ...[
-                            const SizedBox(height: 6),
+                        ),
+                        child: Column(
+                          children: [
+                            Icon(Icons.date_range,
+                                size: 52, color: colors.accent),
+                            const SizedBox(height: 14),
                             Text(
-                              '${ChileanHolidays.calendarDaysCountInclusive(_selectedRange!.start, _selectedRange!.end)} día(s) seleccionado(s)',
-                              style: const TextStyle(color: Colors.grey, fontSize: 13),
+                              _selectedRange == null
+                                  ? 'Toca para seleccionar fechas'
+                                  : '${_fmtDate(_selectedRange!.start)}  →  ${_fmtDate(_selectedRange!.end)}',
+                              textAlign: TextAlign.center,
+                              style: TextStyle(
+                                fontSize: 16.5,
+                                fontWeight: FontWeight.bold,
+                                color: _selectedRange != null
+                                    ? colors.textPrimary
+                                    : colors.textSecondary,
+                              ),
                             ),
+                            if (_selectedRange != null) ...[
+                              const SizedBox(height: 6),
+                              Text(
+                                '${ChileanHolidays.calendarDaysCountInclusive(_selectedRange!.start, _selectedRange!.end)} día(s) seleccionado(s)',
+                                style: TextStyle(color: colors.textSecondary, fontSize: 13),
+                              ),
+                            ],
                           ],
-                        ],
+                        ),
                       ),
                     ),
-                  ),
 
-                  const SizedBox(height: 24),
+                    const SizedBox(height: 24),
 
-                  // ── Historial de rendiciones (scrollable) ───────────────
-                  viaticosAsync.when(
-                    loading: () => const Center(
-                      child: CircularProgressIndicator(color: Color(0xFFF59E0B)),
-                    ),
-                    error: (e, s) => Container(
-                      padding: const EdgeInsets.all(12),
-                      decoration: BoxDecoration(
-                        color: const Color(0xFF141820),
-                        borderRadius: BorderRadius.circular(10),
-                        border: Border.all(color: const Color(0xFFF59E0B).withValues(alpha: 0.5)),
+                    // ── Historial de rendiciones (scrollable) ───────────────
+                    viaticosAsync.when(
+                      loading: () => Center(
+                        child: CircularProgressIndicator(color: colors.accent),
                       ),
-                      child: const Text(
-                        'No se pudo actualizar el historial en este momento. Puedes continuar usando tus viajes cacheados.',
-                        style: TextStyle(color: Color(0xFFFDE68A), fontSize: 12),
+                      error: (e, s) => Container(
+                        padding: const EdgeInsets.all(12),
+                        decoration: BoxDecoration(
+                          color: colors.warningSoft,
+                          borderRadius: BorderRadius.circular(10),
+                          border: Border.all(color: colors.warning.withValues(alpha: 0.5)),
+                        ),
+                        child: Text(
+                          'No se pudo actualizar el historial en este momento. Puedes continuar usando tus viajes cacheados.',
+                          style: TextStyle(color: colors.warning, fontSize: 12),
+                        ),
                       ),
+                      data: (viaticos) => viaticos.isEmpty
+                          ? const SizedBox.shrink()
+                          : _buildHistorial(viaticos),
                     ),
-                    data: (viaticos) => viaticos.isEmpty
-                        ? const SizedBox.shrink()
-                        : _buildHistorial(viaticos),
-                  ),
-                ],
-              ),
-            ),
-          ),
-
-          // ── Botón Compartir (fijo abajo) ────────────────────────────────
-          Padding(
-            padding: const EdgeInsets.fromLTRB(24, 8, 24, 24),
-            child: SizedBox(
-              height: 60,
-              child: ElevatedButton.icon(
-                style: ElevatedButton.styleFrom(
-                  backgroundColor: const Color(0xFFF59E0B),
-                  foregroundColor: Colors.white,
-                  shape: RoundedRectangleBorder(
-                      borderRadius: BorderRadius.circular(16)),
-                ),
-                onPressed: (_selectedRange == null || _isGenerating)
-                    ? null
-                    : _sendRequest,
-                icon: _isGenerating
-                    ? const SizedBox(
-                        width: 24, height: 24,
-                        child: CircularProgressIndicator(
-                            color: Colors.white, strokeWidth: 2.5),
-                      )
-                    : const Icon(Icons.share),
-                label: Text(
-                  _isGenerating ? 'GENERANDO PDF...' : 'COMPARTIR RENDICIÓN',
-                  style: const TextStyle(
-                      fontSize: 15,
-                      fontWeight: FontWeight.bold,
-                      letterSpacing: 1),
+                  ],
                 ),
               ),
             ),
-          ),
-        ],
+
+            // ── Botón Compartir (fijo abajo con padding dinámico) ───────────
+            Padding(
+              padding: EdgeInsets.fromLTRB(
+                20,
+                8,
+                20,
+                MediaQuery.viewPaddingOf(context).bottom + 16,
+              ),
+              child: SizedBox(
+                height: 56,
+                child: ElevatedButton.icon(
+                  style: ElevatedButton.styleFrom(
+                    backgroundColor: colors.accent,
+                    foregroundColor: colors.onAccent,
+                    shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(14)),
+                  ),
+                  onPressed: (_selectedRange == null || _isGenerating)
+                      ? null
+                      : _sendRequest,
+                  icon: _isGenerating
+                      ? SizedBox(
+                          width: 22, height: 22,
+                          child: CircularProgressIndicator(
+                              color: colors.onAccent, strokeWidth: 2.5),
+                        )
+                      : const Icon(Icons.share),
+                  label: Text(
+                    _isGenerating ? 'GENERANDO PDF...' : 'COMPARTIR RENDICIÓN',
+                    style: const TextStyle(
+                        fontSize: 15,
+                        fontWeight: FontWeight.bold,
+                        letterSpacing: 0.8),
+                  ),
+                ),
+              ),
+            ),
+          ],
+        ),
       ),
     );
   }
@@ -331,17 +345,19 @@ class _ViaticosRequestScreenState extends ConsumerState<ViaticosRequestScreen> {
   // ─── Leyenda de colores ────────────────────────────────────────────────────
 
   Widget _buildLeyenda() {
-    return Row(
+    final colors = context.heirlogColors;
+    return Wrap(
+      spacing: 14,
+      runSpacing: 6,
       children: [
         _legendaItem(
-          color: const Color(0xFF9E9E9E).withValues(alpha: 0.25),
-          border: const Color(0xFF9E9E9E),
+          color: colors.accentSoft,
+          border: colors.accent,
           label: 'Pendiente de pago',
         ),
-        const SizedBox(width: 12),
         _legendaItem(
-          color: const Color(0xFFFFFFFF).withValues(alpha: 0.2),
-          border: const Color(0xFFFFFFFF),
+          color: colors.successSoft,
+          border: colors.success,
           label: 'Pagado',
         ),
       ],
@@ -349,6 +365,7 @@ class _ViaticosRequestScreenState extends ConsumerState<ViaticosRequestScreen> {
   }
 
   Widget _legendaItem({required Color color, required Color border, required String label}) {
+    final colors = context.heirlogColors;
     return Row(
       mainAxisSize: MainAxisSize.min,
       children: [
@@ -362,7 +379,7 @@ class _ViaticosRequestScreenState extends ConsumerState<ViaticosRequestScreen> {
           ),
         ),
         const SizedBox(width: 6),
-        Text(label, style: const TextStyle(color: Colors.grey, fontSize: 12)),
+        Text(label, style: TextStyle(color: colors.textSecondary, fontSize: 12)),
       ],
     );
   }
@@ -370,13 +387,14 @@ class _ViaticosRequestScreenState extends ConsumerState<ViaticosRequestScreen> {
   // ─── Historial de rendiciones ──────────────────────────────────────────────
 
   Widget _buildHistorial(List<ViaticoModel> viaticos) {
+    final colors = context.heirlogColors;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       mainAxisSize: MainAxisSize.min,
       children: [
-        const Text('Rendiciones anteriores:',
+        Text('Rendiciones anteriores:',
             style: TextStyle(
-                color: Colors.grey,
+                color: colors.textSecondary,
                 fontSize: 12,
                 fontWeight: FontWeight.bold,
                 letterSpacing: 1)),
@@ -387,15 +405,13 @@ class _ViaticosRequestScreenState extends ConsumerState<ViaticosRequestScreen> {
   }
 
   Widget _buildViaticoBadge(ViaticoModel v) {
-    // Colores según estado (tenue y traslúcido, como acordado)
+    final colors = context.heirlogColors;
     final isPendiente = v.isPendiente;
-    final bgColor = isPendiente
-        ? const Color(0xFF9E9E9E).withValues(alpha: 0.12)
-        : const Color(0xFFFFFFFF).withValues(alpha: 0.10);
+    final bgColor = isPendiente ? colors.accentSoft : colors.successSoft;
     final borderColor = isPendiente
-        ? const Color(0xFF9E9E9E).withValues(alpha: 0.5)
-        : const Color(0xFFFFFFFF).withValues(alpha: 0.5);
-    final textColor = isPendiente ? const Color(0xFF9E9E9E) : const Color(0xFFFFFFFF);
+        ? colors.accent.withValues(alpha: 0.45)
+        : colors.success.withValues(alpha: 0.45);
+    final accentColor = isPendiente ? colors.accentDeep : colors.success;
 
     return Container(
       margin: const EdgeInsets.only(bottom: 8),
@@ -410,37 +426,38 @@ class _ViaticosRequestScreenState extends ConsumerState<ViaticosRequestScreen> {
           Icon(
             isPendiente ? Icons.access_time : Icons.check_circle_outline,
             size: 16,
-            color: textColor,
+            color: accentColor,
           ),
           const SizedBox(width: 10),
           Expanded(
             child: Text(
               '${_fmtDate(v.fechaInicio)} → ${_fmtDate(v.fechaFin)}',
               style: TextStyle(
-                  color: textColor,
+                  color: colors.textPrimary,
                   fontSize: 13,
                   fontWeight: FontWeight.bold),
+              overflow: TextOverflow.ellipsis,
             ),
           ),
           Container(
             padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
             decoration: BoxDecoration(
-              color: borderColor,
+              color: accentColor,
               borderRadius: BorderRadius.circular(6),
             ),
             child: Text(
               isPendiente ? 'Pendiente' : 'Pagado',
               style: TextStyle(
-                  color: isPendiente ? Colors.black : Colors.black,
+                  color: isPendiente ? colors.onAccent : Colors.white,
                   fontSize: 10,
                   fontWeight: FontWeight.bold),
             ),
           ),
-          const SizedBox(width: 8),
+          const SizedBox(width: 4),
           // ── Menú de opciones ──
           PopupMenuButton<String>(
-            icon: Icon(Icons.more_vert, color: textColor, size: 20),
-            color: const Color(0xFF161A22),
+            icon: Icon(Icons.more_vert, color: colors.textSecondary, size: 20),
+            color: colors.cardBg,
             onSelected: (val) {
               if (val == 'pdf') {
                 _regenerarPdf(v);
@@ -449,24 +466,24 @@ class _ViaticosRequestScreenState extends ConsumerState<ViaticosRequestScreen> {
               }
             },
             itemBuilder: (ctx) => [
-              const PopupMenuItem(
+              PopupMenuItem(
                 value: 'pdf',
                 child: Row(
                   children: [
-                    Icon(Icons.picture_as_pdf, color: Colors.white, size: 18),
-                    SizedBox(width: 8),
-                    Text('Descargar PDF', style: TextStyle(color: Colors.white, fontSize: 13)),
+                    Icon(Icons.picture_as_pdf, color: colors.textPrimary, size: 18),
+                    const SizedBox(width: 8),
+                    Text('Descargar PDF', style: TextStyle(color: colors.textPrimary, fontSize: 13)),
                   ],
                 ),
               ),
               if (isPendiente)
-                const PopupMenuItem(
+                PopupMenuItem(
                   value: 'delete',
                   child: Row(
                     children: [
-                      Icon(Icons.delete_outline, color: Colors.redAccent, size: 18),
-                      SizedBox(width: 8),
-                      Text('Eliminar Rendición', style: TextStyle(color: Colors.redAccent, fontSize: 13)),
+                      Icon(Icons.delete_outline, color: colors.danger, size: 18),
+                      const SizedBox(width: 8),
+                      Text('Eliminar Rendición', style: TextStyle(color: colors.danger, fontSize: 13)),
                     ],
                   ),
                 ),
@@ -519,22 +536,29 @@ class _ViaticosRequestScreenState extends ConsumerState<ViaticosRequestScreen> {
   Future<void> _eliminarRendicion(ViaticoModel v) async {
     final confirm = await showDialog<bool>(
       context: context,
-      builder: (ctx) => AlertDialog(
-        backgroundColor: const Color(0xFF161A22),
-        title: const Text('Eliminar Rendición', style: TextStyle(color: Colors.white)),
-        content: const Text(
-          '¿Estás seguro de que deseas eliminar esta rendición pendiente?\n\nAl eliminarla, los días y viajes quedarán liberados para que puedas incluirlos en una nueva rendición.',
-          style: TextStyle(color: Colors.grey),
-        ),
-        actions: [
-          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancelar', style: TextStyle(color: Colors.grey))),
-          ElevatedButton(
-            style: ElevatedButton.styleFrom(backgroundColor: Colors.redAccent, foregroundColor: Colors.white),
-            onPressed: () => Navigator.pop(ctx, true),
-            child: const Text('Eliminar'),
+      builder: (ctx) {
+        final colors = ctx.heirlogColors;
+        return AlertDialog(
+          backgroundColor: colors.cardBg,
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(16),
+            side: BorderSide(color: colors.border),
           ),
-        ],
-      ),
+          title: Text('Eliminar Rendición', style: TextStyle(color: colors.textPrimary)),
+          content: Text(
+            '¿Estás seguro de que deseas eliminar esta rendición pendiente?\n\nAl eliminarla, los días y viajes quedarán liberados para que puedas incluirlos en una nueva rendición.',
+            style: TextStyle(color: colors.textSecondary),
+          ),
+          actions: [
+            TextButton(onPressed: () => Navigator.pop(ctx, false), child: Text('Cancelar', style: TextStyle(color: colors.textSecondary))),
+            ElevatedButton(
+              style: ElevatedButton.styleFrom(backgroundColor: colors.danger, foregroundColor: Colors.white),
+              onPressed: () => Navigator.pop(ctx, true),
+              child: const Text('Eliminar'),
+            ),
+          ],
+        );
+      },
     );
 
     if (confirm == true) {

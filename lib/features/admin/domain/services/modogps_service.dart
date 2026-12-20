@@ -8,7 +8,38 @@ import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:http/http.dart' as http;
 import 'package:latlong2/latlong.dart';
 import '../../../../core/utils/app_logger.dart';
+import '../../../auth/presentation/providers/auth_provider.dart';
 import 'wialon_caller.dart';
+
+/// Estado explícito de telemetría ModoGPS para una unidad en cabina.
+enum GpsTelemetryStatus {
+  syncing,
+  connected,
+  inactive,
+  noSignal,
+}
+
+/// Instantánea diagnóstica de telemetría para un vehículo individual.
+@immutable
+class SingleVehicleGpsState {
+  final GpsTelemetryStatus status;
+  final GpsUnit? unit;
+  final String? message;
+  final DateTime? lastAttemptAt;
+
+  const SingleVehicleGpsState({
+    required this.status,
+    this.unit,
+    this.message,
+    this.lastAttemptAt,
+  });
+
+  const SingleVehicleGpsState.syncing()
+      : status = GpsTelemetryStatus.syncing,
+        unit = null,
+        message = 'Sincronizando con ModoGPS...',
+        lastAttemptAt = null;
+}
 
 final modoGpsServiceProvider = Provider<ModoGpsService>((ref) {
   final service = ModoGpsService();
@@ -16,18 +47,43 @@ final modoGpsServiceProvider = Provider<ModoGpsService>((ref) {
   return service;
 });
 
-/// Proveedor para observar en vivo un vehículo por patente (ej: "JH-BZ-64") con autoDispose y polling de 30 s (`PRF-003`).
-final singleVehicleGpsProvider = StreamProvider.autoDispose.family<GpsUnit?, String>((ref, plate) {
+/// Proveedor diagnóstico en vivo para un vehículo por patente (ej: "JH-BZ-64").
+/// Inyecta siempre `idEmpresa` desde el perfil autenticado para leer `configuraciones_empresa/{idEmpresa}`
+/// sin caer en `secrets/modogps` (restringido por `firestore.rules` para `CHOFER`).
+final singleVehicleGpsStatusProvider =
+    StreamProvider.autoDispose.family<SingleVehicleGpsState, String>((ref, plate) {
   final service = ref.read(modoGpsServiceProvider);
-  final cleanTarget = ModoGpsService.normalizePlate(plate);
-  return service.fleetStream().map((units) {
-    for (final u in units) {
-      if (ModoGpsService.normalizePlate(u.plate) == cleanTarget) {
-        return u;
-      }
-    }
-    return null;
-  });
+  final profileScope = ref.watch(
+    currentUserProfileProvider.select(
+      (u) => (isLoading: u.isLoading, idEmpresa: u.value?.idEmpresa),
+    ),
+  );
+  if (profileScope.isLoading) {
+    return Stream<SingleVehicleGpsState>.value(
+      const SingleVehicleGpsState.syncing(),
+    );
+  }
+  final idEmpresa = (profileScope.idEmpresa ?? '').trim();
+  if (idEmpresa.isEmpty) {
+    return Stream<SingleVehicleGpsState>.value(
+      const SingleVehicleGpsState(
+        status: GpsTelemetryStatus.inactive,
+        message: 'ModoGPS inactivo',
+      ),
+    );
+  }
+  return service.vehicleStatusStream(
+    plate: plate,
+    idEmpresa: idEmpresa,
+  );
+});
+
+/// Proveedor derivado para observar la unidad GPS en vivo compartiendo el mismo polling de 30 s (`PRF-003`).
+final singleVehicleGpsProvider =
+    Provider.autoDispose.family<AsyncValue<GpsUnit?>, String>((ref, plate) {
+  return ref
+      .watch(singleVehicleGpsStatusProvider(plate))
+      .whenData((state) => state.unit);
 });
 
 class GpsGeofence {
@@ -322,8 +378,10 @@ class ModoGpsService {
   final bool _ownsHttpClient;
   bool _isDisposed = false;
   String? _cachedEid;
+  String? _cachedEidEmpresa;
   String? _cachedToken;
   String? _cachedTokenEmpresa;
+  DateTime? _secretsTokenDeniedAt;
   DateTime? _lastLoginTime;
   String? _cachedHost;
   DateTime? _cachedHostAt;
@@ -427,17 +485,161 @@ class ModoGpsService {
     return controller.stream;
   }
 
+  /// Stream diagnóstico para una patente específica en cabina (polling 30 s, timeout <= 8 s).
+  /// Distingue explícitamente entre sincronizando, conectado, sin configuración (inactivo)
+  /// y sin señal/timeout/unidad no vinculada para evitar estados eternos de "Sincronizando...".
+  Stream<SingleVehicleGpsState> vehicleStatusStream({
+    required String plate,
+    String? idEmpresa,
+    Duration interval = defaultPollingInterval,
+  }) {
+    final cleanTarget = normalizePlate(plate);
+    if (cleanTarget.isEmpty) {
+      return Stream<SingleVehicleGpsState>.value(
+        SingleVehicleGpsState(
+          status: GpsTelemetryStatus.inactive,
+          message: 'ModoGPS inactivo',
+          lastAttemptAt: _now(),
+        ),
+      );
+    }
+
+    final effectiveInterval = interval < const Duration(milliseconds: 50)
+        ? defaultPollingInterval
+        : interval;
+    Timer? timer;
+    var active = false;
+    var inFlight = false;
+    late final StreamController<SingleVehicleGpsState> controller;
+
+    Future<void> pollOnce() async {
+      if (!active || _isDisposed || inFlight || controller.isClosed || !controller.hasListener) {
+        return;
+      }
+      inFlight = true;
+      try {
+        final token = await _getToken(idEmpresa: idEmpresa);
+        if (!active || _isDisposed || controller.isClosed || !controller.hasListener) {
+          return;
+        }
+        if (token == null || token.isEmpty) {
+          controller.add(
+            SingleVehicleGpsState(
+              status: GpsTelemetryStatus.inactive,
+              message: 'ModoGPS inactivo',
+              lastAttemptAt: _now(),
+            ),
+          );
+          return;
+        }
+
+        final units = await fetchFleetData(idEmpresa: idEmpresa);
+        if (!active || _isDisposed || controller.isClosed || !controller.hasListener) {
+          return;
+        }
+
+        GpsUnit? matched;
+        for (final u in units) {
+          if (normalizePlate(u.plate) == cleanTarget) {
+            matched = u;
+            break;
+          }
+        }
+        if (matched == null && cleanTarget.length >= 6) {
+          for (final u in units) {
+            if (normalizePlate(u.plate).contains(cleanTarget)) {
+              matched = u;
+              break;
+            }
+          }
+        }
+
+        if (matched == null) {
+          controller.add(
+            SingleVehicleGpsState(
+              status: GpsTelemetryStatus.noSignal,
+              message: 'Sin señal ModoGPS',
+              lastAttemptAt: _now(),
+            ),
+          );
+        } else {
+          final age = _now().difference(matched.lastUpdate);
+          final isStaleOffline = matched.status == 'offline' && age > const Duration(hours: 2);
+          controller.add(
+            SingleVehicleGpsState(
+              status: isStaleOffline ? GpsTelemetryStatus.noSignal : GpsTelemetryStatus.connected,
+              unit: matched,
+              message: isStaleOffline ? 'Sin señal ModoGPS' : null,
+              lastAttemptAt: _now(),
+            ),
+          );
+        }
+      } catch (e) {
+        AppLogger.e('[ModoGPS] Error consultando telemetría de unidad', e);
+        if (active && !_isDisposed && !controller.isClosed && controller.hasListener) {
+          controller.add(
+            SingleVehicleGpsState(
+              status: GpsTelemetryStatus.noSignal,
+              message: 'Sin señal ModoGPS',
+              lastAttemptAt: _now(),
+            ),
+          );
+        }
+      } finally {
+        inFlight = false;
+        if (active && !_isDisposed && !controller.isClosed && controller.hasListener) {
+          timer?.cancel();
+          timer = Timer(effectiveInterval, pollOnce);
+        }
+      }
+    }
+
+    controller = StreamController<SingleVehicleGpsState>(
+      onListen: () {
+        active = true;
+        if (!controller.isClosed) {
+          controller.add(const SingleVehicleGpsState.syncing());
+        }
+        unawaited(pollOnce());
+      },
+      onPause: () {
+        active = false;
+        timer?.cancel();
+        timer = null;
+      },
+      onResume: () {
+        if (controller.isClosed) return;
+        active = true;
+        unawaited(pollOnce());
+      },
+      onCancel: () {
+        active = false;
+        timer?.cancel();
+        timer = null;
+        if (!controller.isClosed) {
+          unawaited(controller.close());
+        }
+      },
+    );
+
+    return controller.stream;
+  }
+
   /// Limpia todas las cachés de sesión en memoria al cerrar sesión o cambiar de tenant (`SEC-015`).
   void resetSession() {
     _cachedEid = null;
+    _cachedEidEmpresa = null;
     _cachedToken = null;
     _cachedTokenEmpresa = null;
+    _secretsTokenDeniedAt = null;
     _lastLoginTime = null;
     _cachedHost = null;
     _cachedHostAt = null;
     _cachedFleet = null;
+    _cachedFleetEmpresa = null;
     _lastFleetFetch = null;
     _cachedGeofences = null;
+    _cachedGeofencesEmpresa = null;
     _lastGeofencesFetch = null;
   }
 
@@ -514,19 +716,26 @@ class ModoGpsService {
       } catch (_) {}
     }
 
-    // 2. Intentar desde secrets/modogps
-    try {
-      final doc = await _firestore.collection('secrets').doc('modogps').get();
-      if (doc.exists && doc.data() != null) {
-        final token = doc.data()!['token'] as String?;
-        if (token != null && token.trim().isNotEmpty) {
-          _cachedToken = token.trim();
-          _cachedTokenEmpresa = normalizedEmpresa;
-          return _cachedToken;
+    // 2. Intentar desde secrets/modogps (con caché negativo de 2h si permission-denied en cuentas CHOFER)
+    final now = _now();
+    final skipSecretsFallback = _secretsTokenDeniedAt != null &&
+        !now.difference(_secretsTokenDeniedAt!).isNegative &&
+        now.difference(_secretsTokenDeniedAt!) < hostCacheTtl;
+    if (!skipSecretsFallback) {
+      try {
+        final doc = await _firestore.collection('secrets').doc('modogps').get();
+        if (doc.exists && doc.data() != null) {
+          final token = doc.data()!['token'] as String?;
+          if (token != null && token.trim().isNotEmpty) {
+            _cachedToken = token.trim();
+            _cachedTokenEmpresa = normalizedEmpresa;
+            return _cachedToken;
+          }
         }
+      } catch (e) {
+        _secretsTokenDeniedAt = now;
+        AppLogger.d('[ModoGPS] Fallback secrets/modogps omitido en caché negativo (2h)');
       }
-    } catch (e) {
-      AppLogger.e('[ModoGPS] No se pudo leer configuración de conexión', e);
     }
 
     return null;
@@ -556,6 +765,10 @@ class ModoGpsService {
       AppLogger.d('[ModoGPS] Fallback host en caché negativo (2h)');
     }
 
+    if (resolvedHost.startsWith('http://')) {
+      resolvedHost = resolvedHost.replaceFirst('http://', 'https://');
+    }
+
     _cachedHost = resolvedHost;
     _cachedHostAt = now;
     return resolvedHost;
@@ -568,7 +781,10 @@ class ModoGpsService {
   Future<String?> resolveTokenForTesting({String? idEmpresa}) => _getToken(idEmpresa: idEmpresa);
 
   Future<String?> _ensureSession({String? idEmpresa}) async {
-    if (_cachedEid != null && _lastLoginTime != null) {
+    final normalizedEmpresa = (idEmpresa ?? '').trim();
+    if (_cachedEid != null &&
+        _cachedEidEmpresa == normalizedEmpresa &&
+        _lastLoginTime != null) {
       if (DateTime.now().difference(_lastLoginTime!) < const Duration(hours: 2)) {
         return _cachedEid!;
       }
@@ -594,18 +810,25 @@ class ModoGpsService {
     }
 
     _cachedEid = eid;
+    _cachedEidEmpresa = normalizedEmpresa;
     _lastLoginTime = DateTime.now();
     return eid;
   }
 
   List<GpsGeofence>? _cachedGeofences;
+  String? _cachedGeofencesEmpresa;
   DateTime? _lastGeofencesFetch;
   List<GpsUnit>? _cachedFleet;
+  String? _cachedFleetEmpresa;
   DateTime? _lastFleetFetch;
 
   /// Obtiene las geocercas configuradas en ModoGPS (avl_resource)
   Future<List<GpsGeofence>> fetchGeofences({String? idEmpresa, bool forceRefresh = false}) async {
-    if (!forceRefresh && _cachedGeofences != null && _lastGeofencesFetch != null) {
+    final normalizedEmpresa = (idEmpresa ?? '').trim();
+    if (!forceRefresh &&
+        _cachedGeofences != null &&
+        _cachedGeofencesEmpresa == normalizedEmpresa &&
+        _lastGeofencesFetch != null) {
       if (DateTime.now().difference(_lastGeofencesFetch!) < const Duration(minutes: 15)) {
         return _cachedGeofences!;
       }
@@ -668,18 +891,22 @@ class ModoGpsService {
       }
 
       _cachedGeofences = geofences;
+      _cachedGeofencesEmpresa = normalizedEmpresa;
       _lastGeofencesFetch = DateTime.now();
       AppLogger.d('[ModoGPS] Geocercas cargadas: ${geofences.length}');
       return geofences;
     } catch (e) {
       AppLogger.e('[ModoGPS] Error cargando geocercas', e);
-      return _cachedGeofences ?? [];
+      return _cachedGeofencesEmpresa == normalizedEmpresa ? (_cachedGeofences ?? []) : [];
     }
   }
 
   Future<List<GpsUnit>> fetchFleetData({String? idEmpresa}) async {
-    // Si se consultó hace menos de 3 segundos, retornar la caché para no saturar API
-    if (_cachedFleet != null && _lastFleetFetch != null) {
+    final normalizedEmpresa = (idEmpresa ?? '').trim();
+    // Si se consultó hace menos de 3 segundos para la misma empresa, retornar la caché para no saturar API
+    if (_cachedFleet != null &&
+        _cachedFleetEmpresa == normalizedEmpresa &&
+        _lastFleetFetch != null) {
       if (DateTime.now().difference(_lastFleetFetch!) < const Duration(seconds: 3)) {
         return _cachedFleet!;
       }
@@ -815,6 +1042,7 @@ class ModoGpsService {
       }
 
       _cachedFleet = units;
+      _cachedFleetEmpresa = normalizedEmpresa;
       _lastFleetFetch = DateTime.now();
       return units;
     } catch (e) {
