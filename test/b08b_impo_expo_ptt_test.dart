@@ -131,6 +131,12 @@ void main() {
         'activo': true,
         'estadoLaboral': 'activo',
       });
+      await db.collection('vehiculos').doc('emp-b08b_ABCD12').set({
+        'idEmpresa': 'emp-b08b',
+        'patente': 'ABCD12',
+        'tipoUnidad': 'tractocamion',
+        'estadoOperativo': 'disponible',
+      });
 
       final retroDate = DateTime(2026, 10, 15, 9, 30);
       final tripInput = TripModel(
@@ -319,6 +325,12 @@ void main() {
         rol: 'CHOFER',
       );
       await db.collection('usuarios').doc(driver.uid).set(driver.toMap());
+      await db.collection('vehiculos').doc('emp-live_TRAC01').set({
+        'idEmpresa': 'emp-live',
+        'patente': 'TRAC01',
+        'tipoUnidad': 'tractocamion',
+        'estadoOperativo': 'disponible',
+      });
 
       final tripRepo = TripRepository(firestore: db, currentUser: driver);
       final initialTrip = TripModel(

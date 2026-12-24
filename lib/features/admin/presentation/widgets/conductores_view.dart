@@ -9,6 +9,7 @@ import '../../../auth/domain/models/invitation_model.dart';
 import '../../../auth/domain/models/user_model.dart';
 import '../../../trips/domain/models/vehicle_model.dart';
 import '../../domain/models/company_config_model.dart';
+import '../../domain/services/fleet_quota_service.dart';
 import '../../../auth/presentation/providers/auth_provider.dart';
 import 'package:bitacora/core/theme/app_theme.dart';
 import 'package:bitacora/core/utils/number_utils.dart';
@@ -125,8 +126,50 @@ class _ConductoresViewState extends ConsumerState<ConductoresView> {
         const SizedBox(height: 4),
         const Text('Administra perfiles, licencias y pagos.',
             style: TextStyle(color: Colors.grey, fontSize: 13)),
+        _buildDriverQuotaBanner(),
         if (_lastGeneratedCode != null) _buildCodeBanner(),
       ],
+    );
+  }
+
+  Widget _buildDriverQuotaBanner() {
+    final company = ref.watch(currentCompanyProvider).value;
+    final maxChoferes = company?.effectiveMaxChoferes;
+    if (maxChoferes == null) return const SizedBox.shrink();
+
+    final choferes = ref.watch(choferesProvider).value ?? const <UserModel>[];
+    final invitations = ref.watch(companyInvitationsProvider).value ?? const <InvitationModel>[];
+    final activeDrivers = choferes.where((c) => c.rol == 'CHOFER' && c.activo).length;
+    final pendingInvites = invitations.where((i) => i.isValidForRedemption()).length;
+    final used = activeDrivers + pendingInvites;
+    final atLimit = used >= maxChoferes;
+    final color = atLimit ? context.palette.dangerText : context.palette.infoText;
+    final bg = atLimit ? context.palette.dangerSoft : context.palette.infoSoft;
+
+    return Container(
+      margin: const EdgeInsets.only(top: 12),
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+      decoration: BoxDecoration(
+        color: bg,
+        borderRadius: BorderRadius.circular(10),
+        border: Border.all(color: color.withValues(alpha: 0.4)),
+      ),
+      child: Row(
+        children: [
+          Icon(atLimit ? Icons.lock_outline : Icons.group_outlined, size: 16, color: color),
+          const SizedBox(width: 8),
+          Expanded(
+            child: Text(
+              atLimit
+                  ? 'Cupo de conductores completo: $activeDrivers activos'
+                      '${pendingInvites > 0 ? ' + $pendingInvites invitaciones' : ''} / $maxChoferes permitidos.'
+                  : 'Cupo de conductores: $activeDrivers activos'
+                      '${pendingInvites > 0 ? ' + $pendingInvites invitaciones' : ''} / $maxChoferes permitidos.',
+              style: TextStyle(color: color, fontSize: 12, fontWeight: FontWeight.w600),
+            ),
+          ),
+        ],
+      ),
     );
   }
 
@@ -737,6 +780,11 @@ class _ConductoresViewState extends ConsumerState<ConductoresView> {
                     ScaffoldMessenger.of(context).showSnackBar(
                       const SnackBar(content: Text('Perfil actualizado con éxito'), backgroundColor: Colors.green));
                   }
+                } on FleetQuotaExceededException catch (e) {
+                  if (mounted) {
+                    ScaffoldMessenger.of(context).showSnackBar(
+                      SnackBar(content: Text(e.message), backgroundColor: Colors.red));
+                  }
                 } catch (e) {
                   if (mounted) {
                     ScaffoldMessenger.of(context).showSnackBar(
@@ -1103,6 +1151,16 @@ class _ConductoresViewState extends ConsumerState<ConductoresView> {
                               adminNombre: adminUser.nombre,
                             );
                         if (ctx.mounted) Navigator.pop(ctx, driver);
+                      } on FleetQuotaExceededException catch (e) {
+                        if (ctx.mounted) {
+                          setDlgState(() => isSubmitting = false);
+                          ScaffoldMessenger.of(ctx).showSnackBar(
+                            SnackBar(
+                              content: Text(e.message),
+                              backgroundColor: Colors.red,
+                            ),
+                          );
+                        }
                       } catch (e) {
                         if (ctx.mounted) {
                           setDlgState(() => isSubmitting = false);
@@ -1158,12 +1216,24 @@ class _ConductoresViewState extends ConsumerState<ConductoresView> {
     try {
       final code = await ref
           .read(authRepositoryProvider)
-          .generateInvitationCode(user.idEmpresa, creadoPor: user.uid);
+          .generateInvitationCode(
+            user.idEmpresa,
+            creadoPor: user.uid,
+          );
       AdminCacheSyncBus.notify(
         idEmpresa: user.idEmpresa,
         topics: const {AdminCacheTopic.invitaciones},
       );
       if (mounted) setState(() => _lastGeneratedCode = code);
+    } on FleetQuotaExceededException catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(e.message),
+            backgroundColor: Colors.red,
+          ),
+        );
+      }
     } catch (_) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(

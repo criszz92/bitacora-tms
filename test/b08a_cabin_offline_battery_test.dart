@@ -130,6 +130,9 @@ void main() {
         SharedPreferences.setMockInitialValues({});
         final db = FakeFirebaseFirestore();
         final repo = TripRepository(firestore: db, currentUser: makeDriver());
+        await db.collection('vehiculos').doc('V-TRACTO-OK').set(
+          makeVehicle(id: 'V-TRACTO-OK', patente: 'JH-BZ-64').toMap(),
+        );
 
         final trip = makeTrip(
           id: 'T-PROG-OK',

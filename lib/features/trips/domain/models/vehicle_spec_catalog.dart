@@ -2,9 +2,12 @@ import 'vehicle_model.dart';
 
 /// Catálogo técnico puro multi-rubro para unidades motorizadas y semirremolques/ramplas.
 class VehicleSpecCatalog {
+  static const String subtipoRamplaFurgon = 'Semirremolque Furgón (sin motor)';
+
   static const List<String> subtiposMotorizado = [
     'Tractocamión',
     'Camión Rígido',
+    'Camión 3/4',
     'Furgón / Van Carga',
     'Transporte de Pasajeros',
     'Camioneta / Escolta',
@@ -13,7 +16,7 @@ class VehicleSpecCatalog {
   static const List<String> subtiposRampla = [
     'Portacontenedor',
     'Plana / Abierta',
-    'Furgón / Cerrado',
+    subtipoRamplaFurgon,
     'Frigorífico / Reefer',
     'Tolva / Batea',
     'Estanque / Cisterna',
@@ -149,7 +152,7 @@ class VehicleSpecCatalog {
     if (subtiposRampla.contains(s)) return s;
     final low = s.toLowerCase();
     if (low.contains('plana')) return 'Plana / Abierta';
-    if (low.contains('furg')) return 'Furgón / Cerrado';
+    if (low.contains('furg')) return subtipoRamplaFurgon;
     if (low.contains('frigo') || low.contains('reefer')) return 'Frigorífico / Reefer';
     if (low.contains('tolva') || low.contains('batea')) return 'Tolva / Batea';
     if (low.contains('estanque') || low.contains('cisterna')) return 'Estanque / Cisterna';
@@ -251,7 +254,7 @@ class VehicleSpecCatalog {
       for (final c in ((specs['cargasPermitidas'] as List?) ?? const [])) {
         addChip(c.toString());
       }
-    } else if (sub == 'Furgón / Cerrado') {
+    } else if (sub == subtipoRamplaFurgon) {
       if (specs['capacidadPallets'] != null) addChip('${specs['capacidadPallets']} pallets');
       if (specs['capacidadM3'] != null) addChip('${specs['capacidadM3']} m³');
       if (specs['tipoPuerta'] != null) addChip(specs['tipoPuerta'].toString());
@@ -324,7 +327,7 @@ class VehicleSpecCatalog {
         if (caps.isNotEmpty) addChip(caps.take(2).join(' · '));
         if ((specs['largoM'] as num?) != null) addChip('${specs['largoM']} m');
         if (specs['barandas'] != null) addChip(specs['barandas'].toString());
-      } else if (sub == 'Furgón / Cerrado') {
+      } else if (sub == subtipoRamplaFurgon) {
         if (specs['capacidadPallets'] != null) addChip('${specs['capacidadPallets']} pallets');
         if (specs['capacidadM3'] != null) addChip('${specs['capacidadM3']} m³');
         if (specs['rampaHidraulica'] == true) addChip('Rampa Hidr.');
@@ -370,7 +373,7 @@ class VehicleSpecCatalog {
         if (specs['tipoEnganche'] != null) addChip(specs['tipoEnganche'].toString());
         if (specs['kitHidraulico'] == true) addChip('Kit Hidráulico');
         if (specs['tomaFuerzaPto'] == true) addChip('PTO');
-      } else if (sub == 'Camión Rígido') {
+      } else if (sub == 'Camión Rígido' || sub == 'Camión 3/4') {
         if (specs['carroceria'] != null) addChip(specs['carroceria'].toString());
         if (specs['rampaHidraulica'] == true) addChip('Rampa Hidr.');
       } else if (sub == 'Furgón / Van Carga') {
@@ -413,7 +416,7 @@ class VehicleSpecCatalog {
     if (sub == 'Tolva / Batea' ||
         sub == 'Estanque / Cisterna' ||
         sub == 'Forestal / Atrilera' ||
-        sub == 'Furgón / Cerrado' ||
+        sub == subtipoRamplaFurgon ||
         sub == 'Frigorífico / Reefer') {
       return 'Advertencia: La rampla ${trailer.patente} ($sub) no es habitual para operación de contenedores ($tipoOperacion).';
     }

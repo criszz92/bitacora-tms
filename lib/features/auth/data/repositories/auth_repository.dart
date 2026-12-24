@@ -4,6 +4,7 @@ import 'package:firebase_auth/firebase_auth.dart';
 import '../../../../core/utils/rut_validator.dart';
 import '../../../../core/utils/security_utils.dart';
 import '../../../admin/domain/models/company_config_model.dart';
+import '../../../admin/domain/services/fleet_quota_service.dart';
 import '../../domain/models/user_model.dart';
 import '../../domain/models/company_model.dart';
 import '../../domain/models/invitation_model.dart';
@@ -224,6 +225,54 @@ class AuthRepository {
     );
   }
 
+  /// Valida el tope elástico `maxChoferes` (default `(maxCamiones * 2) + 1`) antes de emitir
+  /// invitaciones o activar nuevos conductores (Bloque 3B).
+  Future<void> _assertDriverQuotaAvailable({
+    required String idEmpresa,
+    required bool includePendingInvitations,
+    String? excludeInvitationId,
+  }) async {
+    final empSnap = await _firestore.collection('empresas').doc(idEmpresa).get();
+    if (!empSnap.exists || empSnap.data() == null) return;
+    final company = CompanyModel.fromMap(empSnap.data()!, empSnap.id);
+    final maxChoferes = company.effectiveMaxChoferes;
+    if (maxChoferes == null) return;
+
+    final driversSnap = await _firestore
+        .collection('usuarios')
+        .where('idEmpresa', isEqualTo: idEmpresa)
+        .where('rol', isEqualTo: 'CHOFER')
+        .get();
+    final activeDrivers = driversSnap.docs
+        .map((d) => UserModel.fromMap(d.data(), d.id))
+        .where((u) => u.isActiveAccount)
+        .length;
+
+    int pendingInvites = 0;
+    if (includePendingInvitations) {
+      final invSnap = await _firestore
+          .collection('invitaciones')
+          .where('idEmpresa', isEqualTo: idEmpresa)
+          .orderBy('creadaEn', descending: true)
+          .limit(100)
+          .get();
+      final now = _now();
+      pendingInvites = invSnap.docs
+          .where((d) => excludeInvitationId == null || d.id != excludeInvitationId)
+          .map((d) => InvitationModel.fromMap(d.data(), d.id))
+          .where((inv) => inv.isValidForRedemption(now))
+          .length;
+    }
+
+    FleetQuotaService.assertDriverTransitionAllowed(
+      idEmpresa: idEmpresa,
+      maxChoferes: maxChoferes,
+      currentCount: activeDrivers + pendingInvites,
+      requestedDelta: 1,
+      includesPendingInvitations: includePendingInvitations,
+    );
+  }
+
   /// Ejecuta el canje atómico en transacción Firestore estricta (TODAS las lecturas `tx.get`
   /// antes de cualquier escritura), validando `!usada`, `!revocada`, vigencia y perfil inexistente.
   ///
@@ -248,6 +297,24 @@ class AuthRepository {
 
     final invRef = _firestore.collection('invitaciones').doc(normalizedCode);
     final userRef = _firestore.collection('usuarios').doc(cleanUid);
+
+    // Pre-validación del cupo maxChoferes del tenant (sin bloquear si el perfil sin empresa no puede leer usuarios)
+    try {
+      final preInv = await invRef.get();
+      final preEmpresa = (preInv.data()?['idEmpresa'] ?? '').toString().trim();
+      if (preEmpresa.isNotEmpty) {
+        await _assertDriverQuotaAvailable(
+          idEmpresa: preEmpresa,
+          includePendingInvitations: false,
+          excludeInvitationId: normalizedCode,
+        );
+      }
+    } on FleetQuotaExceededException {
+      rethrow;
+    } catch (_) {
+      // Un usuario nuevo sin perfil aún no puede listar usuarios/empresas; el control
+      // estricto ya bloqueó al ADMIN al generar invitaciones y al reactivar cuentas.
+    }
 
     await _firestore.runTransaction((tx) async {
       // TODAS las lecturas (tx.get) ANTES de cualquier escritura
@@ -313,6 +380,11 @@ class AuthRepository {
     if (cleanEmpresa.isEmpty) {
       throw StateError('No se puede generar una invitación sin empresa asociada.');
     }
+
+    await _assertDriverQuotaAvailable(
+      idEmpresa: cleanEmpresa,
+      includePendingInvitations: true,
+    );
 
     final now = _now();
     final normalizedCode = normalizeInvitationCode(generateSecureInvitationCode());

@@ -117,6 +117,9 @@ void main() {
       final db = FakeFirebaseFirestore();
       final repo = AdminRepository(db: db);
       final year = DateTime.now().year;
+      await db.collection('vehiculos').doc('VEH-001').set(
+        VehicleModel(id: 'VEH-001', idEmpresa: 'emp_1', patente: 'AA1111').toMap(),
+      );
 
       // Viaje 1: tarifa 250.000 + extraCostos 30.000 + sobreEstadia 20.000 = 300.000 neto
       await db.collection('viajes').doc('T1').set(_tripDoc(
@@ -318,6 +321,9 @@ void main() {
     test('pendiente -> facturada (unicidad nroFactura) -> anulada_con_nc exige NC y preserva odometerApplied', () async {
       final db = FakeFirebaseFirestore();
       final repo = AdminRepository(db: db);
+      await db.collection('vehiculos').doc('VEH-001').set(
+        VehicleModel(id: 'VEH-001', idEmpresa: 'emp_1', patente: 'AA1111').toMap(),
+      );
 
       await db.collection('viajes').doc('T1').set(_tripDoc(
         value: 200000,
@@ -428,6 +434,9 @@ void main() {
     test('markLiquidacionPaid guarda fechaPago como Timestamp, bloquea pago duplicado y bloquea anulación/borrado de Pagada', () async {
       final db = FakeFirebaseFirestore();
       final repo = AdminRepository(db: db);
+      await db.collection('vehiculos').doc('VEH-001').set(
+        VehicleModel(id: 'VEH-001', idEmpresa: 'emp_1', patente: 'AA1111').toMap(),
+      );
 
       await db.collection('viajes').doc('T_PAY').set(_tripDoc(value: 300000));
       await db.collection('viajes').doc('T_DEL').set(_tripDoc(value: 120000, odometerApplied: true));

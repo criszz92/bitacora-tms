@@ -5,6 +5,7 @@ import 'package:syncfusion_flutter_pdf/pdf.dart';
 import '../../../../core/utils/number_utils.dart';
 import '../../../../core/utils/tms_backbone.dart';
 import '../models/ziyu_models.dart';
+import 'antifraud_guard_service.dart';
 import '../../../trips/domain/models/trip_model.dart';
 import '../../../trips/domain/models/vehicle_model.dart';
 
@@ -611,11 +612,48 @@ class ZiyuService {
     required List<ZiyuRecord> ziyuRecords,
     required List<TripModel> bitacoraTrips,
     List<VehicleModel> vehicles = const [],
+    bool? enforceRegisteredMotorized,
   }) {
     final results = <ReconciliationResult>[];
+    final checkFleetRegistry = enforceRegisteredMotorized ?? vehicles.isNotEmpty;
+
+    final activeMotorizedPlates = vehicles
+        .where((v) => v.isUnidadMotorizadaActiva)
+        .map((v) => AntiFraudGuardService.normalizePlate(v.patente))
+        .where((p) => p.isNotEmpty)
+        .toSet();
+
+    // Candado 3 (Bloque 3B): Rechazar explícitamente registros Ziyu con patente fuera de
+    // las unidades motorizadas activas del tenant antes del cruce.
+    final List<ZiyuRecord> eligibleZiyuRecords;
+    if (checkFleetRegistry) {
+      final filtered = AntiFraudGuardService.filterZiyuRecordsForRegisteredMotorized(
+        records: ziyuRecords,
+        vehicles: vehicles,
+      );
+      eligibleZiyuRecords = filtered.allowedRecords;
+      for (final blocked in filtered.rejectedRecords) {
+        final rawPlate = AntiFraudGuardService.normalizePlate(blocked.vehiclePlate);
+        String key = blocked.containerNumber ?? '';
+        if (key.isEmpty) key = blocked.guideNumber ?? '';
+        if (key.isEmpty) key = blocked.osNumber ?? '';
+        if (key.isEmpty) key = 'Fila ${blocked.rowIndex}';
+        results.add(
+          ReconciliationResult(
+            status: ReconciliationStatus.unregisteredVehicle,
+            ziyuRecord: blocked,
+            matchKey: key,
+            blockReason:
+                'Patente $rawPlate no registrada como unidad motorizada activa en la flota del tenant.',
+          ),
+        );
+      }
+    } else {
+      eligibleZiyuRecords = ziyuRecords;
+    }
 
     // Solo viajes operativos OS en estado 'Finalizado' y aún no liquidados (excluye Cancelado/Borrador/Programado/Bloqueados)
-    final osBitacoraTrips = bitacoraTrips
+    final allOsBitacoraTrips = bitacoraTrips
         .where((t) =>
             t.isRealizadoOperativo &&
             t.billingType == 'OS' &&
@@ -626,14 +664,39 @@ class ZiyuService {
         .toList();
 
     // Resolver patente real de cada viaje vía TmsBackbone.findVehicle (`CNT-027`)
+    // y filtrar viajes con patente no registrada / rampla / inactiva (Candado 3).
+    final osBitacoraTrips = <TripModel>[];
     final resolvedPlateByTripId = <String, String>{};
-    for (final trip in osBitacoraTrips) {
+    for (final trip in allOsBitacoraTrips) {
       final vehicle = vehicles.isNotEmpty
           ? TmsBackbone.findVehicle(trip.vehicleId, vehicles)
           : null;
-      resolvedPlateByTripId[trip.id] = TmsBackbone.normalizePlate(
+      final resolvedPlate = TmsBackbone.normalizePlate(
         vehicle?.patente ?? trip.vehicleId,
       );
+      if (checkFleetRegistry) {
+        final isRegisteredActive = (vehicle != null && vehicle.isUnidadMotorizadaActiva) ||
+            (resolvedPlate.isNotEmpty && activeMotorizedPlates.contains(resolvedPlate));
+        if (!isRegisteredActive) {
+          String orphanKey = (trip.osNumber ?? '').trim();
+          if (orphanKey.isEmpty) orphanKey = (trip.containerNumber ?? '').trim();
+          if (orphanKey.isEmpty) orphanKey = (trip.guideNumber ?? '').trim();
+          if (orphanKey.isEmpty) orphanKey = trip.id;
+          results.add(
+            ReconciliationResult(
+              status: ReconciliationStatus.unregisteredVehicle,
+              tripModel: trip,
+              matchKey: orphanKey,
+              blockReason:
+                  'Viaje ${trip.id} bloqueado: patente "${resolvedPlate.isEmpty ? 'SIN PATENTE' : resolvedPlate}" '
+                  'no corresponde a una unidad motorizada activa registrada.',
+            ),
+          );
+          continue;
+        }
+      }
+      osBitacoraTrips.add(trip);
+      resolvedPlateByTripId[trip.id] = resolvedPlate;
     }
 
     // Indexación O(M) por OS dedicada (Prioridad #1 `ARQ-010`/`B07A`), contenedor exacto y guía/booking (`PRF-023`)
@@ -735,7 +798,7 @@ class ZiyuService {
       return available.first;
     }
 
-    for (final ziyu in ziyuRecords) {
+    for (final ziyu in eligibleZiyuRecords) {
       TripModel? match;
       String matchKey = '';
 
@@ -889,7 +952,24 @@ class ZiyuService {
           .length,
       'onlyZiyu': results.where((r) => r.status == ReconciliationStatus.onlyInZiyu).length,
       'onlyBitacora': results.where((r) => r.status == ReconciliationStatus.onlyInBitacora).length,
+      'unregisteredVehicle':
+          results.where((r) => r.status == ReconciliationStatus.unregisteredVehicle).length,
     };
+  }
+
+  /// Extrae la lista única ordenada de patentes rechazadas por no estar registradas como motorizadas activas.
+  static List<String> extractUnregisteredPlates(List<ReconciliationResult> results) {
+    final plates = <String>{};
+    for (final r in results) {
+      if (r.status != ReconciliationStatus.unregisteredVehicle) continue;
+      final zPlate = AntiFraudGuardService.normalizePlate(r.ziyuRecord?.vehiclePlate);
+      if (zPlate.isNotEmpty) plates.add(zPlate);
+      if (r.tripModel is TripModel) {
+        final tPlate = AntiFraudGuardService.normalizePlate((r.tripModel as TripModel).vehicleId);
+        if (tPlate.isNotEmpty) plates.add(tPlate);
+      }
+    }
+    return plates.toList()..sort();
   }
 
   /// Construye un CSV de conciliación/discrepancias `es_CL` (`;`) con sanitización anti Formula Injection (`SEC-021`, `CNT-011`).

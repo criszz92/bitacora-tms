@@ -2,7 +2,7 @@
 /**
  * Suite real de Firestore Emulator para HEIRLOG TMS (sin dependencias npm).
  * Ejecuta 29 escenarios base de seguridad/CHOFER/multi-tenant + 9 escenarios Bloque 3
- * (maxCamiones, liberación de cupo con prueba atómica y aislamiento Empresa A vs. Empresa B) = 38/38.
+ * + 14 escenarios Bloque 3B (Blindaje Antifraude Operativo y Comercial) = 52/52.
  *
  * Uso: node scripts/run_chofer_rules_suite.js
  */
@@ -222,9 +222,13 @@ function writeDelete(docPath) {
 async function runSuite() {
   const javaBin = findJava();
   const jarPath = findEmulatorJar();
-  const proc = spawn(javaBin, ['-jar', jarPath, '--host', HOST, '--port', String(PORT)], {
-    stdio: ['ignore', 'pipe', 'pipe'],
-  });
+  const proc = spawn(
+    javaBin,
+    ['-Duser.language=en', '-Duser.country=US', '-jar', jarPath, '--host', HOST, '--port', String(PORT)],
+    {
+      stdio: ['ignore', 'pipe', 'pipe'],
+    }
+  );
 
   let stderrBuf = '';
   proc.stderr.on('data', (d) => (stderrBuf += d.toString()));
@@ -266,6 +270,7 @@ async function runSuite() {
       activo: true,
       maxCamiones: 2,
       camionesActivosCount: 1,
+      semirremolquesActivosCount: 1,
     });
     await seedDoc('empresas/emp_b', {
       nombre: 'Empresa Beta SpA',
@@ -336,9 +341,9 @@ async function runSuite() {
       estadoOperativo: 'disponible',
       currentOdometer: 100000,
     });
-    await seedDoc('vehiculos/emp_a_RAMPLA1', {
+    await seedDoc('vehiculos/emp_a_RMPL01', {
       idEmpresa: 'emp_a',
-      patente: 'RAMPLA1',
+      patente: 'RMPL01',
       tipoUnidad: 'semirremolque',
       estadoOperativo: 'disponible',
     });
@@ -414,7 +419,7 @@ async function runSuite() {
     const tokChoferOff = makeJwt('chofer_a_off', 'off@alpha.cl');
     const tokChoferB = makeJwt('chofer_b', 'chofer@beta.cl');
 
-    console.log('\nHEIRLOG Firestore Rules Emulator Suite (38 escenarios)');
+    console.log('\nHEIRLOG Firestore Rules Emulator Suite (52 escenarios)');
 
     // ─── 1–29: Base CHOFER / Seguridad / Multi-Tenant ────────────────────────
     await check('01. CHOFER A lee su propio perfil', async () => {
@@ -594,20 +599,24 @@ async function runSuite() {
         'block bypass without counter update'
       );
     });
-    await check('35. [B3] ADMIN A SÍ puede agregar semirremolque con cupo lleno (2/2)', async () => {
+    await check('35. [B3] ADMIN A SÍ puede agregar semirremolque con cupo motorizado lleno (2/2) respetando maxSemirremolques', async () => {
       assertAllow(
-        await createDoc(
-          'vehiculos',
-          'emp_a_RAMPLA2',
-          {
-            idEmpresa: 'emp_a',
-            patente: 'RAMPLA2',
-            tipoUnidad: 'semirremolque',
-            estadoOperativo: 'disponible',
-          },
+        await commitBatch(
+          [
+            writeSet('vehiculos/emp_a_RMPL02', {
+              idEmpresa: 'emp_a',
+              patente: 'RMPL02',
+              tipoUnidad: 'semirremolque',
+              estadoOperativo: 'disponible',
+            }),
+            writeUpdate('empresas/emp_a', {
+              semirremolquesActivosCount: 2,
+              quotaReleaseSemirremolqueId: null,
+            }),
+          ],
           tokAdminA
         ),
-        'allow semirremolque at full quota'
+        'allow semirremolque at full motorized quota'
       );
     });
     await check('36. [B3] ADMIN A NO puede decrementar camionesActivosCount sin liberar unidad real', async () => {
@@ -664,16 +673,381 @@ async function runSuite() {
       assertDeny(await getDoc('viajes/trip_a1', tokChoferB), 'chofer_b get trip emp_a');
     });
 
+    // ─── 39–52: Bloque 3B (Blindaje Antifraude Operativo y Comercial) ────────
+    await check('39. [B3B] ADMIN A no puede modificar maxSemirremolques ni maxChoferes', async () => {
+      assertDeny(await patchDoc('empresas/emp_a', { maxSemirremolques: 99 }, tokAdminA), 'admin edit maxSemi');
+      assertDeny(await patchDoc('empresas/emp_a', { maxChoferes: 99 }, tokAdminA), 'admin edit maxChoferes');
+      assertAllow(
+        await patchDoc('empresas/emp_a', { maxSemirremolques: 2, maxChoferes: 5 }, tokSuper),
+        'super edit maxSemi & maxChoferes'
+      );
+    });
+    await check('40. [B3B] ADMIN A NO puede crear semirremolque sobre maxSemirremolques (2/2)', async () => {
+      assertDeny(
+        await commitBatch(
+          [
+            writeSet('vehiculos/emp_a_RMPL03', {
+              idEmpresa: 'emp_a',
+              patente: 'RMPL03',
+              tipoUnidad: 'semirremolque',
+              estadoOperativo: 'disponible',
+            }),
+            writeUpdate('empresas/emp_a', {
+              semirremolquesActivosCount: 3,
+              quotaReleaseSemirremolqueId: null,
+            }),
+          ],
+          tokAdminA
+        ),
+        'block semi over maxSemirremolques'
+      );
+    });
+    await check('41. [B3B] Candado 6: patente inválida (7 chars / solo números) rechazada; patenteExtranjera=true permitida', async () => {
+      assertDeny(
+        await commitBatch(
+          [
+            writeSet('vehiculos/emp_b_BAD1234', {
+              idEmpresa: 'emp_b',
+              patente: 'BAD1234',
+              tipoUnidad: 'tractocamion',
+              estadoOperativo: 'disponible',
+            }),
+            writeUpdate('empresas/emp_b', { camionesActivosCount: 1 }),
+          ],
+          tokAdminB
+        ),
+        'reject 7-char non-foreign plate'
+      );
+      assertDeny(
+        await commitBatch(
+          [
+            writeSet('vehiculos/emp_b_123456', {
+              idEmpresa: 'emp_b',
+              patente: '123456',
+              tipoUnidad: 'tractocamion',
+              estadoOperativo: 'disponible',
+            }),
+            writeUpdate('empresas/emp_b', { camionesActivosCount: 1 }),
+          ],
+          tokAdminB
+        ),
+        'reject digits-only plate'
+      );
+      assertAllow(
+        await commitBatch(
+          [
+            writeSet('vehiculos/emp_b_AA123BB', {
+              idEmpresa: 'emp_b',
+              patente: 'AA123BB',
+              patenteExtranjera: true,
+              tipoUnidad: 'tractocamion',
+              estadoOperativo: 'disponible',
+            }),
+            writeUpdate('empresas/emp_b', { camionesActivosCount: 1 }),
+          ],
+          tokAdminB
+        ),
+        'allow foreign plate with flag'
+      );
+    });
+    await check('42. [B3B] Candado 4: ADMIN A NO puede borrar vehículo con tieneHistorialOperativo=true (SUPER_ADMIN sí)', async () => {
+      await seedDoc('vehiculos/emp_a_HIST01', {
+        idEmpresa: 'emp_a',
+        patente: 'HIST01',
+        tipoUnidad: 'tractocamion',
+        estadoOperativo: 'fuera_servicio',
+        tieneHistorialOperativo: true,
+      });
+      assertDeny(await deleteDoc('vehiculos/emp_a_HIST01', tokAdminA), 'admin delete vehicle with history');
+      assertAllow(await deleteDoc('vehiculos/emp_a_HIST01', tokSuper), 'super delete vehicle with history');
+    });
+    await check('43. [B3B] Candado 4: ADMIN A NO puede liberar camionesActivosCount mientras cupoBloqueadoHasta > ahora', async () => {
+      const futureLock = new Date(Date.now() + 15 * 24 * 3600 * 1000);
+      await seedDoc('vehiculos/emp_a_AA1111', {
+        idEmpresa: 'emp_a',
+        patente: 'AA1111',
+        tipoUnidad: 'tractocamion',
+        estadoOperativo: 'disponible',
+        tieneHistorialOperativo: true,
+        cupoBloqueadoHasta: futureLock,
+        ultimoMesOperado: '2026-12',
+      });
+      // Pasar a fuera_servicio SIN liberar cupo sí permitido
+      assertAllow(
+        await patchDoc('vehiculos/emp_a_AA1111', { estadoOperativo: 'fuera_servicio' }, tokAdminA),
+        'admin set fuera_servicio keeping quota'
+      );
+      // Re-activar para probar intento de liberación fraudulenta en batch
+      await seedDoc('vehiculos/emp_a_AA1111', {
+        idEmpresa: 'emp_a',
+        patente: 'AA1111',
+        tipoUnidad: 'tractocamion',
+        estadoOperativo: 'disponible',
+        tieneHistorialOperativo: true,
+        cupoBloqueadoHasta: futureLock,
+        ultimoMesOperado: '2026-12',
+      });
+      assertDeny(
+        await commitBatch(
+          [
+            writeUpdate('vehiculos/emp_a_AA1111', { estadoOperativo: 'fuera_servicio' }),
+            writeUpdate('empresas/emp_a', {
+              camionesActivosCount: 1,
+              quotaReleaseVehicleId: 'emp_a_AA1111',
+            }),
+          ],
+          tokAdminA
+        ),
+        'block monthly-locked quota release'
+      );
+    });
+    await check('44. [B3B] Candado 5: ADMIN A NO puede cambiar patente/tipoUnidad tras historial ni pasadas 24 h (SUPER_ADMIN sí)', async () => {
+      assertDeny(
+        await patchDoc('vehiculos/emp_a_AA1111', { patente: 'XX9999' }, tokAdminA),
+        'admin change plate after history'
+      );
+      assertDeny(
+        await patchDoc('vehiculos/emp_a_AA1111', { tipoUnidad: 'semirremolque' }, tokAdminA),
+        'admin change tipoUnidad after history'
+      );
+      const oldCreated = new Date(Date.now() - 48 * 3600 * 1000);
+      await seedDoc('vehiculos/emp_a_OLD024', {
+        idEmpresa: 'emp_a',
+        patente: 'OLD024',
+        tipoUnidad: 'tractocamion',
+        estadoOperativo: 'fuera_servicio',
+        creadoEn: oldCreated,
+      });
+      assertDeny(
+        await patchDoc('vehiculos/emp_a_OLD024', { patente: 'NEW024' }, tokAdminA),
+        'admin change plate after 24h'
+      );
+      assertAllow(
+        await patchDoc('vehiculos/emp_a_OLD024', { patente: 'NEW024' }, tokSuper),
+        'super change plate override'
+      );
+    });
+    await check('45. [B3B] Candado 4: ADMIN A NO puede revertir tieneHistorialOperativo ni borrar cupoBloqueadoHasta', async () => {
+      assertDeny(
+        await patchDoc('vehiculos/emp_a_AA1111', { tieneHistorialOperativo: false }, tokAdminA),
+        'admin revert history flag'
+      );
+      assertDeny(
+        await patchDoc('vehiculos/emp_a_AA1111', { cupoBloqueadoHasta: null }, tokAdminA),
+        'admin clear monthly lock'
+      );
+    });
+    await check('46. [B3B] Candado 1: NO se puede crear viaje ni jornada asignando semirremolque como unidad motriz', async () => {
+      assertDeny(
+        await createDoc(
+          'viajes',
+          'trip_rampla_hack',
+          {
+            idEmpresa: 'emp_a',
+            idChofer: 'chofer_a',
+            status: 'Programado',
+            origenRegistro: 'web_despacho',
+            value: 100000,
+            vehicleId: 'RMPL01',
+            vehicleDocId: 'emp_a_RMPL01',
+          },
+          tokAdminA
+        ),
+        'block web trip with trailer'
+      );
+      assertDeny(
+        await createDoc(
+          'jornadas',
+          'jor_rampla_hack',
+          {
+            idEmpresa: 'emp_a',
+            idChofer: 'chofer_a',
+            patenteCamion: 'RMPL01',
+            vehicleDocId: 'emp_a_RMPL01',
+            status: 'Activa',
+          },
+          tokChoferA
+        ),
+        'block shift with trailer'
+      );
+    });
+    await check('47. [B3B] Candado 3: NO se puede crear viaje web_despacho con patente fantasma no registrada', async () => {
+      assertDeny(
+        await createDoc(
+          'viajes',
+          'trip_ghost_web',
+          {
+            idEmpresa: 'emp_a',
+            idChofer: 'chofer_a',
+            status: 'Programado',
+            origenRegistro: 'web_despacho',
+            value: 120000,
+            vehicleId: 'GHOST9',
+          },
+          tokAdminA
+        ),
+        'block ghost plate web dispatch'
+      );
+      assertAllow(
+        await createDoc(
+          'viajes',
+          'trip_valid_web',
+          {
+            idEmpresa: 'emp_a',
+            idChofer: 'chofer_a',
+            status: 'Programado',
+            origenRegistro: 'web_despacho',
+            value: 120000,
+            vehicleId: 'AA1111',
+            vehicleDocId: 'emp_a_AA1111',
+          },
+          tokAdminA
+        ),
+        'allow registered motorized web dispatch'
+      );
+    });
+    await check('48. [B3B] Candado 1: gastos de Peaje o Combustible tracción en rampla rechazados; AUXILIAR con equipo permitido', async () => {
+      assertDeny(
+        await createDoc(
+          'gastos',
+          'exp_toll_semi',
+          {
+            idEmpresa: 'emp_a',
+            idChofer: 'chofer_a',
+            type: 'Peaje',
+            amount: 15000,
+            vehicleId: 'emp_a_RMPL01',
+          },
+          tokChoferA
+        ),
+        'block toll on trailer'
+      );
+      assertDeny(
+        await createDoc(
+          'gastos',
+          'exp_fuel_semi_noaux',
+          {
+            idEmpresa: 'emp_a',
+            idChofer: 'chofer_a',
+            type: 'Combustible',
+            amount: 45000,
+            litros: 40,
+            vehicleId: 'emp_a_RMPL01',
+            destinoCombustible: 'CAMION',
+          },
+          tokChoferA
+        ),
+        'block traction fuel on trailer'
+      );
+      await seedDoc('vehiculos/emp_a_RF0001', {
+        idEmpresa: 'emp_a',
+        patente: 'RF0001',
+        tipoUnidad: 'semirremolque',
+        estadoOperativo: 'disponible',
+        tieneEquipoAuxiliar: true,
+      });
+      assertAllow(
+        await createDoc(
+          'gastos',
+          'exp_fuel_reefer_aux',
+          {
+            idEmpresa: 'emp_a',
+            idChofer: 'chofer_a',
+            type: 'Combustible',
+            amount: 45000,
+            litros: 40,
+            vehicleId: 'emp_a_RF0001',
+            destinoCombustible: 'AUXILIAR',
+          },
+          tokChoferA
+        ),
+        'allow auxiliary fuel on reefer trailer'
+      );
+    });
+    await check('49. [B3B] CHOFER puede estampar tieneHistorialOperativo=true y viajeActivoId, pero NO revertir ni pisar otro viaje activo', async () => {
+      const nextLock = new Date(Date.now() + 25 * 24 * 3600 * 1000);
+      assertAllow(
+        await patchDoc(
+          'vehiculos/emp_a_AA1111',
+          {
+            tieneHistorialOperativo: true,
+            cupoBloqueadoHasta: nextLock,
+            ultimoMesOperado: '2026-12',
+            viajeActivoId: 'trip_a1',
+          },
+          tokChoferA
+        ),
+        'chofer stamp history and active trip'
+      );
+      assertDeny(
+        await patchDoc('vehiculos/emp_a_AA1111', { viajeActivoId: 'trip_hijack' }, tokChoferA),
+        'chofer cannot overwrite active trip'
+      );
+      assertDeny(
+        await patchDoc('vehiculos/emp_a_AA1111', { tieneHistorialOperativo: false }, tokChoferA),
+        'chofer cannot revert history'
+      );
+    });
+    await check('50. [B3B] Alerta silenciosa ANTI_FRAUD_SIGNAL se escribe en auditoria y su lectura puntual queda solo para SUPER_ADMIN', async () => {
+      assertAllow(
+        await createDoc(
+          'auditoria',
+          'sig_af_1',
+          {
+            id: 'sig_af_1',
+            idEmpresa: 'emp_a',
+            idUsuario: 'admin_a',
+            nombreUsuario: 'Admin Alpha',
+            accion: 'ANTI_FRAUD_SIGNAL',
+            coleccion: 'empresas',
+            documentoId: 'emp_a',
+            detalles: { signalType: 'MODOGPS_MOVING_OVER_QUOTA', severity: 'HIGH' },
+          },
+          tokAdminA
+        ),
+        'write ANTI_FRAUD_SIGNAL audit'
+      );
+      assertDeny(await getDoc('auditoria/sig_af_1', tokAdminA), 'admin cannot get ANTI_FRAUD_SIGNAL');
+      assertAllow(await getDoc('auditoria/sig_af_1', tokSuper), 'super can get ANTI_FRAUD_SIGNAL');
+    });
+    await check('51. [B3B] Candado 2: CHOFER no puede pisar jornadaActivaId activa en vehiculos', async () => {
+      assertAllow(
+        await patchDoc('vehiculos/emp_a_AA1111', { jornadaActivaId: 'jor_1' }, tokChoferA),
+        'chofer set jornadaActivaId'
+      );
+      assertDeny(
+        await patchDoc('vehiculos/emp_a_AA1111', { jornadaActivaId: 'jor_2' }, tokChoferA),
+        'chofer cannot overwrite active shift'
+      );
+      assertAllow(
+        await patchDoc('vehiculos/emp_a_AA1111', { jornadaActivaId: null, viajeActivoId: null }, tokChoferA),
+        'chofer clear active shift & trip on close'
+      );
+    });
+    await check('52. [B3B] ADMIN A puede registrar bajasTrimestreFechas en empresas/emp_a para señal (d)', async () => {
+      assertAllow(
+        await patchDoc(
+          'empresas/emp_a',
+          { bajasTrimestreFechas: ['2026-12-01T10:00:00.000Z', '2026-12-15T10:00:00.000Z'] },
+          tokAdminA
+        ),
+        'admin update bajasTrimestreFechas'
+      );
+    });
+
     const passed = results.filter((r) => r.ok).length;
     const failed = results.filter((r) => !r.ok).length;
     console.log(`\nResultado Emulator Suite: ${passed}/${results.length} PASS, ${failed} FAIL`);
     if (failed > 0) {
       process.exitCode = 1;
     }
+  } catch (err) {
+    process.exitCode = 1;
+    throw err;
   } finally {
     proc.kill();
     if (stderrBuf && process.exitCode) {
-      const lines = stderrBuf.split(/\r?\n/).filter((l) => /Exception|Error|error|Caused by|L\d+:/i.test(l));
+      const lines = stderrBuf.split(/\r?\n/).filter((l) => /Exception|Error|error|Caused by|L\d+:|INVALID|expression|limit/i.test(l));
       console.error('--- Emulator error lines ---\n' + lines.slice(0, 35).join('\n'));
     }
   }

@@ -13,6 +13,17 @@ class CompanyModel {
   final bool activo;            // Estado activo del tenant (default true)
   final int? maxCamiones;       // Cupo máximo contratado de unidades motorizadas activas (solo editable por SUPER_ADMIN)
   final int? camionesActivosCount; // Contador operativo sincronizado para validación atómica de cupo en reglas
+  final int? maxSemirremolques; // Tope duro de semirremolques (default maxCamiones * 3; solo editable por SUPER_ADMIN)
+  final int? semirremolquesActivosCount; // Contador atómico de semirremolques activos (fallback seguro en legacy)
+  final int? maxChoferes;       // Tope elástico de conductores (default (maxCamiones * 2) + 1; solo editable por SUPER_ADMIN)
+
+  /// Tope efectivo de semirremolques: override explícito o `maxCamiones * 3` si existe cupo contratado.
+  int? get effectiveMaxSemirremolques =>
+      maxSemirremolques ?? (maxCamiones != null ? maxCamiones! * 3 : null);
+
+  /// Tope efectivo de conductores: override explícito o `(maxCamiones * 2) + 1` si existe cupo contratado.
+  int? get effectiveMaxChoferes =>
+      maxChoferes ?? (maxCamiones != null ? (maxCamiones! * 2) + 1 : null);
 
   CompanyModel({
     required this.id,
@@ -27,6 +38,9 @@ class CompanyModel {
     this.activo = true,
     this.maxCamiones,
     this.camionesActivosCount,
+    this.maxSemirremolques,
+    this.semirremolquesActivosCount,
+    this.maxChoferes,
   });
 
   static int? _parseOptionalNonNegativeInt(dynamic raw) {
@@ -62,6 +76,12 @@ class CompanyModel {
       if (maxCamiones != null) 'maxCamiones': maxCamiones! < 0 ? 0 : maxCamiones!,
       if (camionesActivosCount != null)
         'camionesActivosCount': camionesActivosCount! < 0 ? 0 : camionesActivosCount!,
+      if (maxSemirremolques != null)
+        'maxSemirremolques': maxSemirremolques! < 0 ? 0 : maxSemirremolques!,
+      if (semirremolquesActivosCount != null)
+        'semirremolquesActivosCount':
+            semirremolquesActivosCount! < 0 ? 0 : semirremolquesActivosCount!,
+      if (maxChoferes != null) 'maxChoferes': maxChoferes! < 0 ? 0 : maxChoferes!,
     };
   }
 
@@ -79,6 +99,10 @@ class CompanyModel {
       activo: map['activo'] is bool ? map['activo'] as bool : true,
       maxCamiones: _parseOptionalNonNegativeInt(map['maxCamiones']),
       camionesActivosCount: _parseOptionalNonNegativeInt(map['camionesActivosCount']),
+      maxSemirremolques: _parseOptionalNonNegativeInt(map['maxSemirremolques']),
+      semirremolquesActivosCount:
+          _parseOptionalNonNegativeInt(map['semirremolquesActivosCount']),
+      maxChoferes: _parseOptionalNonNegativeInt(map['maxChoferes']),
     );
   }
 
@@ -102,6 +126,12 @@ class CompanyModel {
     bool clearMaxCamiones = false,
     int? camionesActivosCount,
     bool clearCamionesActivosCount = false,
+    int? maxSemirremolques,
+    bool clearMaxSemirremolques = false,
+    int? semirremolquesActivosCount,
+    bool clearSemirremolquesActivosCount = false,
+    int? maxChoferes,
+    bool clearMaxChoferes = false,
   }) {
     return CompanyModel(
       id: id ?? this.id,
@@ -118,6 +148,13 @@ class CompanyModel {
       camionesActivosCount: clearCamionesActivosCount
           ? null
           : (camionesActivosCount ?? this.camionesActivosCount),
+      maxSemirremolques: clearMaxSemirremolques
+          ? null
+          : (maxSemirremolques ?? this.maxSemirremolques),
+      semirremolquesActivosCount: clearSemirremolquesActivosCount
+          ? null
+          : (semirremolquesActivosCount ?? this.semirremolquesActivosCount),
+      maxChoferes: clearMaxChoferes ? null : (maxChoferes ?? this.maxChoferes),
     );
   }
 }

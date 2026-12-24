@@ -515,6 +515,9 @@ void main() {
 
     test('TripRepository y AdminRepository rechazan contenedor inválido con ArgumentError y permiten vacío', () async {
       final fakeDb = FakeFirebaseFirestore();
+      await fakeDb.collection('vehiculos').doc('emp-b05a_TRAC64').set(
+        VehicleModel(id: 'emp-b05a_TRAC64', idEmpresa: 'emp-b05a', patente: 'TRAC64').toMap(),
+      );
       final activeAdmin = _driver(uid: 'adm-1').copyWith(rol: 'ADMIN');
       final tripRepo = TripRepository(firestore: fakeDb, currentUser: activeAdmin);
       final adminRepo = AdminRepository(db: fakeDb);
@@ -535,7 +538,10 @@ void main() {
       expect(emptyDoc.exists, isTrue);
 
       // 3) Contenedores válidos J/Z/R permitidos en TripRepository y AdminRepository
-      await tripRepo.startTrip(_sampleTrip(id: 't-ok-j', status: 'En Ruta', containerNumber: 'MSCJ1234569'));
+      await tripRepo.startTrip(
+        _sampleTrip(id: 't-ok-j', status: 'En Ruta', containerNumber: 'MSCJ1234569')
+            .copyWith(vehicleId: 'TRAC64'),
+      );
       final okJDoc = await fakeDb.collection('viajes').doc('t-ok-j').get();
       expect(okJDoc.exists, isTrue);
 

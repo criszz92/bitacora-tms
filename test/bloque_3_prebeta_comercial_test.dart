@@ -85,9 +85,9 @@ void main() {
       final t2 = VehicleModel(id: 'emp_q_BB2222', idEmpresa: 'emp_q', patente: 'BB2222');
       final t3 = VehicleModel(id: 'emp_q_CC3333', idEmpresa: 'emp_q', patente: 'CC3333');
       final r1 = VehicleModel(
-        id: 'emp_q_RAMPLA1',
+        id: 'emp_q_RMPL01',
         idEmpresa: 'emp_q',
-        patente: 'RAMPLA1',
+        patente: 'RMPL01',
         tipoUnidad: 'semirremolque',
       );
 

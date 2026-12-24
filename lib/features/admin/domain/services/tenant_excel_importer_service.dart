@@ -13,6 +13,7 @@ import '../../data/repositories/admin_repository.dart';
 import '../models/client_tariff_model.dart';
 import '../models/company_config_model.dart';
 import '../models/recurring_expense_model.dart';
+import 'antifraud_guard_service.dart';
 
 /// Error de validación por fila en la importación Excel de carga inicial (`B09B`).
 class ExcelImportError {
@@ -249,7 +250,6 @@ class TenantExcelImporterService {
   static const String sheetClientes = '4_CLIENTES_TARIFARIO';
   static const String sheetGastosFijos = '5_GASTOS_FIJOS';
 
-  static final RegExp _plateRegex = RegExp(r'^[A-Z0-9]{4,8}$');
   static final RegExp _emailRegex = RegExp(r'^[^@\s]+@[^@\s]+\.[^@\s]+$');
   static final RegExp _percentInTextRegex = RegExp(r'(\d+(?:[.,]\d+)?)\s*%');
   static final RegExp _nonAlnumRegex = RegExp(r'[^a-zA-Z0-9]+');
@@ -300,7 +300,7 @@ class TenantExcelImporterService {
 
   /// Normaliza una patente chilena a mayúsculas sin espacios ni guiones.
   static String normalizePlate(String raw) {
-    return raw.trim().toUpperCase().replaceAll(RegExp(r'[\s-]+'), '');
+    return AntiFraudGuardService.normalizePlate(raw);
   }
 
   /// Parsea los bytes de un libro `.xlsx` completo y valida límites `SEC-028` (`<= 2 MB`, `<= 500` filas).
@@ -659,12 +659,14 @@ class TenantExcelImporterService {
       if (_isEmptyRow(row) || _isExampleTabularRow(row)) continue;
 
       final rawPlate = _cellString(row, cols['patente']!);
-      final plate = normalizePlate(rawPlate);
-      if (plate.isEmpty || !_plateRegex.hasMatch(plate)) {
+      final plateValidation = AntiFraudGuardService.validatePlate(rawPlate);
+      final plate = plateValidation.normalizedPlate;
+      if (!plateValidation.isValid) {
         errors.add(ExcelImportError(
           hoja: sheetFlota,
           fila: excelRow,
-          motivo: 'Patente inválida ("$rawPlate"): usa 4 a 8 caracteres alfanuméricos.',
+          motivo: plateValidation.errorMessage ??
+              'Patente inválida ("$rawPlate"): usa formato chileno estándar de 6 caracteres alfanuméricos.',
         ));
         continue;
       }
@@ -1077,8 +1079,8 @@ class TenantExcelImporterService {
       String? patenteHabitual;
       final rawPat = _cellString(row, cols['patente']!);
       if (!_isEmptyOrNa(rawPat)) {
-        final normPat = normalizePlate(rawPat);
-        if (!_plateRegex.hasMatch(normPat)) {
+        final patValidation = AntiFraudGuardService.validatePlate(rawPat);
+        if (!patValidation.isValid) {
           errors.add(ExcelImportError(
             hoja: sheetConductores,
             fila: excelRow,
@@ -1086,7 +1088,7 @@ class TenantExcelImporterService {
           ));
           continue;
         }
-        patenteHabitual = normPat;
+        patenteHabitual = patValidation.normalizedPlate;
       }
 
       if (isAppMovil) {
@@ -1441,8 +1443,8 @@ class TenantExcelImporterService {
           patToken != 'empresa' &&
           patToken != 'todas' &&
           patToken != 'flota') {
-        final plate = normalizePlate(rawPat);
-        if (!_plateRegex.hasMatch(plate)) {
+        final plateCheck = AntiFraudGuardService.validatePlate(rawPat);
+        if (!plateCheck.isValid) {
           errors.add(ExcelImportError(
             hoja: sheetGastosFijos,
             fila: excelRow,
@@ -1450,8 +1452,8 @@ class TenantExcelImporterService {
           ));
           continue;
         }
-        normalizedPlate = plate;
-        vehicleId = buildVehicleDocId(idEmpresa, plate);
+        normalizedPlate = plateCheck.normalizedPlate;
+        vehicleId = buildVehicleDocId(idEmpresa, plateCheck.normalizedPlate);
       }
 
       final model = RecurringExpenseModel(

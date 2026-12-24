@@ -18,6 +18,7 @@ import '../../../admin/domain/models/incidencia_model.dart';
 import '../../../../core/models/audit_log_model.dart';
 import '../../../../core/utils/security_utils.dart';
 import '../../../../core/utils/tms_backbone.dart';
+import '../../../admin/domain/services/antifraud_guard_service.dart';
 import '../../../admin/domain/services/cierre_mensual_service.dart';
 import '../../domain/services/container_validator.dart';
 import '../../domain/services/route_mission_service.dart';
@@ -298,44 +299,95 @@ class TripRepository {
     String? trailerPlate,
   }) async {
     _lastWriteWasQueuedOffline = false;
+    final effectiveEmpresa =
+        shift.idEmpresa.trim().isNotEmpty ? shift.idEmpresa.trim() : currentEmpresaId;
+
+    // Candados 1, 2 y 3 (Bloque 3B): solo unidad motorizada registrada y activa, máx. 1 jornada activa
+    ({DocumentReference<Map<String, dynamic>> ref, VehicleModel vehicle})? resolvedTractor;
+    try {
+      resolvedTractor = await _resolveAndAssertActiveMotorized(
+        plateOrId: shift.patenteCamion,
+        empresaId: effectiveEmpresa,
+        contextLabel: 'inicio de jornada',
+      );
+      await _assertNoActiveShiftConflict(
+        vehicle: resolvedTractor.vehicle,
+        empresaId: effectiveEmpresa,
+        excludingShiftId: shift.id,
+      );
+    } catch (e) {
+      if (!_isOfflineNetworkError(e)) rethrow;
+    }
+
+    final normalizedShift = resolvedTractor != null
+        ? ShiftModel(
+            id: shift.id,
+            idEmpresa: effectiveEmpresa,
+            idChofer: shift.idChofer,
+            patenteCamion: resolvedTractor.vehicle.patente,
+            startTime: shift.startTime,
+            endTime: shift.endTime,
+            startOdometer: shift.startOdometer,
+            endOdometer: shift.endOdometer,
+            status: shift.status,
+            tripsKm: shift.tripsKm,
+            totalGpsKm: shift.totalGpsKm,
+            unregisteredKm: shift.unregisteredKm,
+            unregisteredReason: shift.unregisteredReason,
+            odometerVariationPercent: shift.odometerVariationPercent,
+          )
+        : shift;
+
+    final shiftPayload = normalizedShift.toMap();
+    if (resolvedTractor != null) {
+      shiftPayload['vehicleDocId'] = resolvedTractor.ref.id;
+    }
+
     await _awaitWriteOfflineSafe(
-      _firestore.collection('jornadas').doc(shift.id).set(shift.toMap()),
+      _firestore.collection('jornadas').doc(normalizedShift.id).set(shiftPayload),
     );
 
     final effectiveDriverName = (driverName ?? currentUser?.nombre ?? '').trim();
     final safeDriverName =
         effectiveDriverName.isNotEmpty ? effectiveDriverName : 'Otro conductor';
 
-    // Actualizar odómetro (monotónico) y ocupación cross-chofer en vehiculos (solo campos allowlist B05B)
+    // Actualizar odómetro (monotónico), ocupación cross-chofer y sello mensual antifraude en vehiculos
     try {
-      final tractorRef = await _resolveVehicleRef(shift.patenteCamion, shift.idEmpresa);
+      final tractorRef =
+          resolvedTractor?.ref ?? await _resolveVehicleRef(normalizedShift.patenteCamion, effectiveEmpresa);
       if (tractorRef != null) {
         final snap = await _getDocWithCacheFallback(tractorRef);
         final data = snap.data();
         final existingOdo = (data?['currentOdometer'] as num?)?.toDouble() ?? 0.0;
         final patch = <String, dynamic>{
-          'ocupadoPorUid': shift.idChofer,
+          'ocupadoPorUid': normalizedShift.idChofer,
           'ocupadoPorNombre': safeDriverName,
-          'jornadaActivaId': shift.id,
+          'jornadaActivaId': normalizedShift.id,
+          ..._buildVehicleHistoryStampPatch(
+            existingData: data,
+            activityDate: normalizedShift.startTime,
+            isMotorized: true,
+          ),
         };
-        if (shift.startOdometer.toDouble() >= existingOdo) {
-          patch['currentOdometer'] = shift.startOdometer.toDouble();
+        if (normalizedShift.startOdometer.toDouble() >= existingOdo) {
+          patch['currentOdometer'] = normalizedShift.startOdometer.toDouble();
         }
         await _awaitWriteOfflineSafe(tractorRef.update(patch), updateLastFlag: false);
       }
     } catch (_) {}
 
-    // Marcar también ocupación en el semirremolque/rampla si fue seleccionado (CNT-036)
+    // Marcar también ocupación e historial en el semirremolque/rampla si fue seleccionado (CNT-036)
     final cleanTrailer = (trailerPlate ?? '').trim();
     if (cleanTrailer.isNotEmpty) {
       try {
-        final trailerRef = await _resolveVehicleRef(cleanTrailer, shift.idEmpresa);
+        final trailerRef = await _resolveVehicleRef(cleanTrailer, effectiveEmpresa);
         if (trailerRef != null) {
           await _awaitWriteOfflineSafe(
             trailerRef.update({
-              'ocupadoPorUid': shift.idChofer,
+              'ocupadoPorUid': normalizedShift.idChofer,
               'ocupadoPorNombre': safeDriverName,
-              'jornadaActivaId': shift.id,
+              'jornadaActivaId': normalizedShift.id,
+              'tieneHistorialOperativo': true,
             }),
             updateLastFlag: false,
           );
@@ -581,18 +633,70 @@ class TripRepository {
 
     DocumentReference<Map<String, dynamic>>? tractorRef;
     DocumentReference<Map<String, dynamic>>? trailerRef;
-    if (shiftToCreate != null) {
+    String preVehicleKey = (vehicleId ?? '').trim();
+    String preEmpresa = shiftToCreate?.idEmpresa.trim() ?? currentEmpresaId;
+    bool preTripLikelyValid = false;
+    try {
+      final preTripSnap = await _getDocWithCacheFallback(tripRef);
+      final preTripData = preTripSnap.data();
+      if (preTripData != null) {
+        final tEmp = (preTripData['idEmpresa'] ?? '').toString().trim();
+        if (tEmp.isNotEmpty) preEmpresa = tEmp;
+        if (preVehicleKey.isEmpty) {
+          preVehicleKey = (shiftToCreate?.patenteCamion ?? '').trim();
+        }
+        if (preVehicleKey.isEmpty) {
+          preVehicleKey = (preTripData['vehicleId'] ?? '').toString().trim();
+        }
+        preTripLikelyValid = (preTripData['status'] ?? '').toString() == 'Programado' &&
+            (currentEmpresaId.isEmpty || tEmp == currentEmpresaId);
+      }
+    } catch (_) {}
+
+    if (preVehicleKey.isEmpty && shiftToCreate != null) {
+      preVehicleKey = shiftToCreate.patenteCamion.trim();
+    }
+
+    if (preVehicleKey.isNotEmpty && preEmpresa.isNotEmpty) {
       try {
-        tractorRef = await _resolveVehicleRef(shiftToCreate.patenteCamion, shiftToCreate.idEmpresa);
+        tractorRef = await _resolveVehicleRef(preVehicleKey, preEmpresa);
       } catch (_) {}
+    }
+    if (shiftToCreate != null) {
       final cleanTrailer = (trailerPlate ?? '').trim();
       if (cleanTrailer.isNotEmpty) {
         try {
-          final resolvedTrailer = await _resolveVehicleRef(cleanTrailer, shiftToCreate.idEmpresa);
+          final resolvedTrailer = await _resolveVehicleRef(cleanTrailer, preEmpresa);
           if (resolvedTrailer != null && resolvedTrailer.path != tractorRef?.path) {
             trailerRef = resolvedTrailer;
           }
         } catch (_) {}
+      }
+    }
+
+    // Candado 2 pre-check en DB cuando el viaje es candidato válido a activación
+    if (preTripLikelyValid && tractorRef != null && preEmpresa.isNotEmpty) {
+      try {
+        final preTractorSnap = await _getDocWithCacheFallback(tractorRef);
+        if (preTractorSnap.exists && preTractorSnap.data() != null) {
+          final preTractorVeh = VehicleModel.fromMap(preTractorSnap.data()!, preTractorSnap.id);
+          if (preTractorVeh.isUnidadMotorizadaActiva) {
+            await _assertNoActiveTripConflict(
+              vehicle: preTractorVeh,
+              empresaId: preEmpresa,
+              excludingTripId: tripId,
+            );
+            if (shiftToCreate != null) {
+              await _assertNoActiveShiftConflict(
+                vehicle: preTractorVeh,
+                empresaId: preEmpresa,
+                excludingShiftId: shiftToCreate.id,
+              );
+            }
+          }
+        }
+      } catch (e) {
+        if (!_isOfflineNetworkError(e)) rethrow;
       }
     }
 
@@ -643,6 +747,52 @@ class TripRepository {
           );
         }
 
+        // Candados 1, 2 y 3 (Bloque 3B): exigir unidad motorizada registrada y activa + exclusividad 1 a 1
+        final effectivePlateKey = (vehicleId != null && vehicleId.trim().isNotEmpty)
+            ? vehicleId.trim()
+            : ((data['vehicleId'] ?? '').toString().trim().isNotEmpty
+                ? (data['vehicleId'] ?? '').toString().trim()
+                : (shiftToCreate?.patenteCamion ?? '').trim());
+        final tractorData = (tractorSnap != null && tractorSnap.exists) ? tractorSnap.data() : null;
+        final tractorVeh = (tractorData != null &&
+                (tripEmpresa.isEmpty || (tractorData['idEmpresa'] ?? '').toString().trim() == tripEmpresa))
+            ? VehicleModel.fromMap(tractorData, tractorSnap!.id)
+            : null;
+        final activeTractor = AntiFraudGuardService.assertActiveMotorizedVehicle(
+          vehicle: tractorVeh,
+          rawPlateOrId: effectivePlateKey,
+          contextLabel: 'activación de viaje programado',
+        );
+        if (activeTractor.viajeActivoId != null &&
+            activeTractor.viajeActivoId!.trim().isNotEmpty &&
+            activeTractor.viajeActivoId != tripId) {
+          throw AntiFraudViolationException(
+            code: AntiFraudCode.activeTripConflict,
+            message:
+                'La unidad ${activeTractor.patente} ya tiene un viaje En Ruta activo (${activeTractor.viajeActivoId}). '
+                'Cierra o anula el viaje en curso antes de activar otro servicio.',
+            details: {
+              'patente': activeTractor.patente,
+              'conflictingTripId': activeTractor.viajeActivoId,
+            },
+          );
+        }
+        if (shiftToCreate != null &&
+            activeTractor.jornadaActivaId != null &&
+            activeTractor.jornadaActivaId!.trim().isNotEmpty &&
+            activeTractor.jornadaActivaId != shiftToCreate.id) {
+          throw AntiFraudViolationException(
+            code: AntiFraudCode.activeShiftConflict,
+            message:
+                'La unidad ${activeTractor.patente} ya tiene una jornada activa (${activeTractor.jornadaActivaId}). '
+                'Debe cerrarse la jornada en curso antes de abrir un nuevo turno.',
+            details: {
+              'patente': activeTractor.patente,
+              'conflictingShiftId': activeTractor.jornadaActivaId,
+            },
+          );
+        }
+
         // Construir participantesUids deduplicado incluyendo idChofer
         final participants = <String>[];
         final seenParticipants = <String>{};
@@ -668,6 +818,7 @@ class TripRepository {
           'startDate': startIso,
           'startedAtServer': FieldValue.serverTimestamp(),
           'participantesUids': participants,
+          'vehicleDocId': tractorRef!.id,
           'hitos': FieldValue.arrayUnion([
             {
               'nombre': canonicalHito,
@@ -702,30 +853,35 @@ class TripRepository {
         }
 
         // ── FASE 3: TODAS las escrituras DESPUÉS de todas las lecturas ──
+        final tractorPatch = <String, dynamic>{
+          ..._buildVehicleHistoryStampPatch(
+            existingData: tractorData,
+            activityDate: now,
+            isMotorized: true,
+            activeTripId: tripId,
+          ),
+        };
         if (shiftToCreate != null && shiftRef != null && !(shiftSnap?.exists ?? false)) {
-          tx.set(shiftRef, shiftToCreate.toMap());
-          if (tractorRef != null && (tractorSnap?.exists ?? false)) {
-            final tractorData = tractorSnap!.data();
-            final existingOdo = (tractorData?['currentOdometer'] as num?)?.toDouble() ?? 0.0;
-            final tractorPatch = <String, dynamic>{
-              'ocupadoPorUid': shiftToCreate.idChofer,
-              'ocupadoPorNombre': safeDriverName,
-              'jornadaActivaId': shiftToCreate.id,
-            };
-            if (shiftToCreate.startOdometer.toDouble() >= existingOdo) {
-              tractorPatch['currentOdometer'] = shiftToCreate.startOdometer.toDouble();
-            }
-            tx.update(tractorRef, tractorPatch);
+          final shiftMap = shiftToCreate.toMap();
+          shiftMap['vehicleDocId'] = tractorRef.id;
+          tx.set(shiftRef, shiftMap);
+          final existingOdo = (tractorData?['currentOdometer'] as num?)?.toDouble() ?? 0.0;
+          tractorPatch['ocupadoPorUid'] = shiftToCreate.idChofer;
+          tractorPatch['ocupadoPorNombre'] = safeDriverName;
+          tractorPatch['jornadaActivaId'] = shiftToCreate.id;
+          if (shiftToCreate.startOdometer.toDouble() >= existingOdo) {
+            tractorPatch['currentOdometer'] = shiftToCreate.startOdometer.toDouble();
           }
           if (trailerRef != null && (trailerSnap?.exists ?? false)) {
             tx.update(trailerRef, {
               'ocupadoPorUid': shiftToCreate.idChofer,
               'ocupadoPorNombre': safeDriverName,
               'jornadaActivaId': shiftToCreate.id,
+              'tieneHistorialOperativo': true,
             });
           }
         }
-
+        tx.update(tractorRef, tractorPatch);
         tx.update(tripRef, updates);
       }).timeout(_transactionTimeout);
     } catch (e) {
@@ -756,9 +912,33 @@ class TripRepository {
     final preSnap = await tripRef.get();
     final preData = preSnap.data();
     final preChoferId = (preData?['idChofer'] ?? '').toString().trim();
+    final preEmpresa = (preData?['idEmpresa'] ?? currentEmpresaId).toString().trim();
+    final preVehicleKey = (vehicleId != null && vehicleId.trim().isNotEmpty)
+        ? vehicleId.trim()
+        : (preData?['vehicleId'] ?? '').toString().trim();
     final driverRef = preChoferId.isNotEmpty
         ? _firestore.collection('usuarios').doc(preChoferId)
         : null;
+    final tractorRef = (preVehicleKey.isNotEmpty && preEmpresa.isNotEmpty)
+        ? await _resolveVehicleRef(preVehicleKey, preEmpresa)
+        : null;
+
+    if (preData != null &&
+        (preData['status'] ?? '').toString() == 'Programado' &&
+        (currentEmpresaId.isEmpty || preEmpresa == currentEmpresaId) &&
+        tractorRef != null) {
+      final preVehSnap = await _getDocWithCacheFallback(tractorRef);
+      if (preVehSnap.exists && preVehSnap.data() != null) {
+        final preVeh = VehicleModel.fromMap(preVehSnap.data()!, preVehSnap.id);
+        if (preVeh.isUnidadMotorizadaActiva) {
+          await _assertNoActiveTripConflict(
+            vehicle: preVeh,
+            empresaId: preEmpresa,
+            excludingTripId: tripId,
+          );
+        }
+      }
+    }
 
     final auditId = const Uuid().v4();
     final auditRef = _firestore.collection('auditoria').doc(auditId);
@@ -772,6 +952,7 @@ class TripRepository {
       // TODAS las lecturas (tx.get) ANTES de cualquier escritura
       final tripSnap = await tx.get(tripRef);
       final driverSnap = driverRef != null ? await tx.get(driverRef) : null;
+      final tractorSnap = tractorRef != null ? await tx.get(tractorRef) : null;
 
       if (!tripSnap.exists || tripSnap.data() == null) {
         throw StateError('El viaje no existe y no puede iniciarse.');
@@ -799,6 +980,35 @@ class TripRepository {
         }
       }
 
+      // Candados 1, 2 y 3 (Bloque 3B)
+      final effectivePlateKey = (vehicleId != null && vehicleId.trim().isNotEmpty)
+          ? vehicleId.trim()
+          : (data['vehicleId'] ?? '').toString().trim();
+      final tractorData = (tractorSnap != null && tractorSnap.exists) ? tractorSnap.data() : null;
+      final tractorVeh = (tractorData != null &&
+              (tripEmpresa.isEmpty || (tractorData['idEmpresa'] ?? '').toString().trim() == tripEmpresa))
+          ? VehicleModel.fromMap(tractorData, tractorSnap!.id)
+          : null;
+      final activeTractor = AntiFraudGuardService.assertActiveMotorizedVehicle(
+        vehicle: tractorVeh,
+        rawPlateOrId: effectivePlateKey,
+        contextLabel: 'inicio de viaje desde Web',
+      );
+      if (activeTractor.viajeActivoId != null &&
+          activeTractor.viajeActivoId!.trim().isNotEmpty &&
+          activeTractor.viajeActivoId != tripId) {
+        throw AntiFraudViolationException(
+          code: AntiFraudCode.activeTripConflict,
+          message:
+              'La unidad ${activeTractor.patente} ya tiene un viaje En Ruta activo (${activeTractor.viajeActivoId}). '
+              'Cierra o anula el viaje en curso antes de iniciar otro servicio.',
+          details: {
+            'patente': activeTractor.patente,
+            'conflictingTripId': activeTractor.viajeActivoId,
+          },
+        );
+      }
+
       final idChofer = (data['idChofer'] ?? '').toString().trim();
       final participants = <String>{};
       final rawParticipants = data['participantesUids'];
@@ -818,6 +1028,7 @@ class TripRepository {
         'startedAtServer': FieldValue.serverTimestamp(),
         'participantesUids': participants.toList(),
         'idJornada': existingJornada.isNotEmpty ? existingJornada : 'WEB_ADMIN',
+        'vehicleDocId': tractorRef!.id,
         'hitos': FieldValue.arrayUnion([
           {
             'nombre': canonicalHito,
@@ -855,6 +1066,15 @@ class TripRepository {
       }
 
       // ESCRITURAS después de todas las lecturas
+      tx.update(
+        tractorRef,
+        _buildVehicleHistoryStampPatch(
+          existingData: tractorData,
+          activityDate: effectiveStart,
+          isMotorized: true,
+          activeTripId: tripId,
+        ),
+      );
       tx.update(tripRef, updates);
 
       final auditEmpresa = tripEmpresa.isNotEmpty ? tripEmpresa : currentEmpresaId;
@@ -1316,11 +1536,14 @@ class TripRepository {
     final rawDestino = (expense.destinoCombustible ?? '').trim().toUpperCase();
     final isAux = rawDestino == 'AUXILIAR' ||
         (rawDestino.isEmpty && targetVehicle.isSemirremolque);
-    if (targetVehicle.isSemirremolque && !isAux) {
-      throw ArgumentError(
-        'Un semirremolque (${targetVehicle.patente}) solo admite cargas de combustible en Estanque Auxiliar / Genset.',
-      );
-    }
+    // Candado 1 (Bloque 3B): un semirremolque jamás carga combustible de tracción ni combustible sin equipo auxiliar
+    AntiFraudGuardService.assertExpenseAllowedForVehicle(
+      expense: expense.copyWith(
+        type: 'Combustible',
+        destinoCombustible: isAux ? 'AUXILIAR' : 'CAMION',
+      ),
+      vehicle: targetVehicle,
+    );
 
     final tankCapRaw = isAux
         ? (targetVehicle.capacidadEstanqueAuxiliar ?? 200.0)
@@ -1418,7 +1641,9 @@ class TripRepository {
       calcCompDiffPct = null;
       warningMsg = null;
 
-      final vehiclePatch = <String, dynamic>{};
+      final vehiclePatch = <String, dynamic>{
+        'tieneHistorialOperativo': true,
+      };
 
       if (isAux) {
         final horo = expense.horometroAtFill;
@@ -1587,6 +1812,14 @@ class TripRepository {
         final liveVeh = (vehSnap != null && vehSnap.exists && vehSnap.data() != null)
             ? VehicleModel.fromMap(vehSnap.data()!, vehSnap.id)
             : targetVehicle;
+
+        AntiFraudGuardService.assertExpenseAllowedForVehicle(
+          expense: expense.copyWith(
+            type: 'Combustible',
+            destinoCombustible: isAux ? 'AUXILIAR' : 'CAMION',
+          ),
+          vehicle: liveVeh,
+        );
 
         final vehiclePatch = buildFuelMutation(liveVeh);
 
@@ -1925,6 +2158,27 @@ class TripRepository {
       );
     }
 
+    // Candado 1 (Bloque 3B): impedir peajes propios en semirremolques y marcar historial en unidad
+    DocumentReference<Map<String, dynamic>>? tollVehRef;
+    final rawTollVehKey = (normalizedToll.vehicleId ?? '').trim();
+    if (rawTollVehKey.isNotEmpty) {
+      try {
+        tollVehRef = await _resolveVehicleRef(rawTollVehKey, effectiveEmpresa);
+        final vehSnap = tollVehRef != null ? await _getDocWithCacheFallback(tollVehRef) : null;
+        final vehModel = (vehSnap != null && vehSnap.exists && vehSnap.data() != null)
+            ? VehicleModel.fromMap(vehSnap.data()!, vehSnap.id)
+            : null;
+        if (vehModel != null) {
+          AntiFraudGuardService.assertExpenseAllowedForVehicle(
+            expense: normalizedToll,
+            vehicle: vehModel,
+          );
+        }
+      } catch (e) {
+        if (!_isOfflineNetworkError(e)) rethrow;
+      }
+    }
+
     if (!isAdminOverride) {
       await addExpense(normalizedToll);
     } else {
@@ -1935,11 +2189,15 @@ class TripRepository {
       await _firestore.runTransaction<void>((tx) async {
         // TODAS las lecturas (tx.get) ANTES de cualquier escritura
         final existingSnap = await tx.get(tollRef);
+        final vehSnap = tollVehRef != null ? await tx.get(tollVehRef) : null;
         if (existingSnap.exists) {
           throw StateError('Este gasto de peaje ya fue registrado (${normalizedToll.id}).');
         }
 
         tx.set(tollRef, normalizedToll.toMap());
+        if (tollVehRef != null && (vehSnap?.exists ?? false)) {
+          tx.update(tollVehRef, {'tieneHistorialOperativo': true});
+        }
         final log = AuditLogModel(
           id: auditId,
           idUsuario: effectiveAdminUid.isNotEmpty ? effectiveAdminUid : 'admin',
@@ -1989,12 +2247,45 @@ class TripRepository {
             tipoDocumento: ExpenseModel.docComprobantePeaje,
           )
         : expense;
+
+    // Candado 1 (Bloque 3B): impedir gastos propios de ruta/combustible tracción en semirremolques
+    DocumentReference<Map<String, dynamic>>? expVehRef;
+    final rawVehKey = (normalizedExpense.vehicleId ?? '').trim();
+    final effectiveEmp = normalizedExpense.idEmpresa.trim().isNotEmpty
+        ? normalizedExpense.idEmpresa.trim()
+        : currentEmpresaId;
+    if (rawVehKey.isNotEmpty && effectiveEmp.isNotEmpty) {
+      try {
+        expVehRef = await _resolveVehicleRef(rawVehKey, effectiveEmp);
+        final vehSnap = expVehRef != null ? await _getDocWithCacheFallback(expVehRef) : null;
+        final vehModel = (vehSnap != null && vehSnap.exists && vehSnap.data() != null)
+            ? VehicleModel.fromMap(vehSnap.data()!, vehSnap.id)
+            : null;
+        if (vehModel != null) {
+          AntiFraudGuardService.assertExpenseAllowedForVehicle(
+            expense: normalizedExpense,
+            vehicle: vehModel,
+          );
+        }
+      } catch (e) {
+        if (!_isOfflineNetworkError(e)) rethrow;
+      }
+    }
+
     await _awaitWriteOfflineSafe(
       _firestore
           .collection('gastos')
           .doc(normalizedExpense.id)
           .set(normalizedExpense.toMap()),
     );
+    if (expVehRef != null) {
+      try {
+        await _awaitWriteOfflineSafe(
+          expVehRef.update({'tieneHistorialOperativo': true}),
+          updateLastFlag: false,
+        );
+      } catch (_) {}
+    }
     await _queueHistoricalRecalcIfNeeded(
       normalizedExpense.idEmpresa,
       normalizedExpense.date,
@@ -2031,6 +2322,30 @@ class TripRepository {
       if (!_isOfflineNetworkError(e)) rethrow;
     }
 
+    final effectiveEmpresa =
+        trip.idEmpresa.trim().isNotEmpty ? trip.idEmpresa.trim() : currentEmpresaId;
+    final bool enforcesVehicle =
+        trip.status != 'Borrador' && trip.status != 'Cancelado';
+    ({DocumentReference<Map<String, dynamic>> ref, VehicleModel vehicle})? resolvedVehicle;
+    if (enforcesVehicle) {
+      try {
+        resolvedVehicle = await _resolveAndAssertActiveMotorized(
+          plateOrId: trip.vehicleId,
+          empresaId: effectiveEmpresa,
+          contextLabel: 'inicio de viaje',
+        );
+        if (trip.status == 'En Ruta') {
+          await _assertNoActiveTripConflict(
+            vehicle: resolvedVehicle.vehicle,
+            empresaId: effectiveEmpresa,
+            excludingTripId: trip.id,
+          );
+        }
+      } catch (e) {
+        if (!_isOfflineNetworkError(e)) rethrow;
+      }
+    }
+
     final initialMilestone = (trip.hitoActual == null || trip.hitoActual!.trim().isEmpty)
         ? switch (trip.status) {
             'Borrador' => TripMilestone.borrador,
@@ -2053,9 +2368,28 @@ class TripRepository {
     );
     final payload = sanitizedTrip.toMap();
     payload['startedAtServer'] = FieldValue.serverTimestamp();
+    if (resolvedVehicle != null) {
+      payload['vehicleDocId'] = resolvedVehicle.ref.id;
+    }
     await _awaitWriteOfflineSafe(
       _firestore.collection('viajes').doc(sanitizedTrip.id).set(payload),
     );
+    if (resolvedVehicle != null) {
+      try {
+        final vehSnap = await _getDocWithCacheFallback(resolvedVehicle.ref);
+        await _awaitWriteOfflineSafe(
+          resolvedVehicle.ref.update(
+            _buildVehicleHistoryStampPatch(
+              existingData: vehSnap.data(),
+              activityDate: sanitizedTrip.startDate,
+              isMotorized: true,
+              activeTripId: sanitizedTrip.status == 'En Ruta' ? sanitizedTrip.id : null,
+            ),
+          ),
+          updateLastFlag: false,
+        );
+      } catch (_) {}
+    }
     await _lockTripTrailerIfChanged(sanitizedTrip);
     await _queueHistoricalRecalcIfNeeded(sanitizedTrip.idEmpresa, sanitizedTrip.startDate);
   }
@@ -2184,6 +2518,14 @@ class TripRepository {
     required String registradoPor,
   }) async {
     ContainerValidator.assertValidIfPresent(trip.containerNumber);
+    final effectiveEmpresa =
+        trip.idEmpresa.trim().isNotEmpty ? trip.idEmpresa.trim() : currentEmpresaId;
+    // Candados 1 y 3 (Bloque 3B): todo viaje retroactivo exige unidad motorizada registrada y activa
+    final resolvedVehicle = await _resolveAndAssertActiveMotorized(
+      plateOrId: trip.vehicleId,
+      empresaId: effectiveEmpresa,
+      contextLabel: 'registro de viaje retroactivo',
+    );
     final cleanChofer = trip.idChofer.trim();
     final participants = trip.participantesUids.isNotEmpty
         ? trip.participantesUids.toSet().toList()
@@ -2207,6 +2549,7 @@ class TripRepository {
 
     if (!isAdmin) {
       final payload = sanitized.toMap();
+      payload['vehicleDocId'] = resolvedVehicle.ref.id;
       payload['registradoPor'] = registradoPor;
       payload['registradoEnServer'] = FieldValue.serverTimestamp();
       payload['startedAtServer'] = FieldValue.serverTimestamp();
@@ -2215,28 +2558,43 @@ class TripRepository {
     }
 
     final totalKm = sanitized.totalKm ?? 0.0;
-    final vehicleRef = totalKm > 0
-        ? await _resolveVehicleRef(sanitized.vehicleId, sanitized.idEmpresa)
-        : null;
+    final vehicleRef = resolvedVehicle.ref;
 
     await _firestore.runTransaction<void>((tx) async {
       // TODAS las lecturas antes de cualquier escritura
-      final vehicleSnap = vehicleRef != null ? await tx.get(vehicleRef) : null;
+      final vehicleSnap = await tx.get(vehicleRef);
 
       final payload = sanitized.toMap();
+      payload['vehicleDocId'] = vehicleRef.id;
       payload['registradoPor'] = registradoPor;
       payload['registradoEnServer'] = FieldValue.serverTimestamp();
       payload['startedAtServer'] = FieldValue.serverTimestamp();
 
-      if (vehicleRef != null && (vehicleSnap?.exists ?? false) && totalKm > 0) {
-        payload['odometerApplied'] = true;
-        payload['odometerKmApplied'] = totalKm;
-        tx.update(vehicleRef, {
-          'currentOdometer': FieldValue.increment(totalKm),
-        });
+      if (vehicleSnap.exists) {
+        final vehPatch = _buildVehicleHistoryStampPatch(
+          existingData: vehicleSnap.data(),
+          activityDate: sanitized.endDate ?? sanitized.startDate,
+          isMotorized: true,
+        );
+        if (totalKm > 0) {
+          payload['odometerApplied'] = true;
+          payload['odometerKmApplied'] = totalKm;
+          vehPatch['currentOdometer'] = FieldValue.increment(totalKm);
+        }
+        tx.update(vehicleRef, vehPatch);
       }
       tx.set(tripRef, payload);
     });
+
+    if (totalKm > 0) {
+      await _checkExcessiveDailyKmSignal(
+        empresaId: effectiveEmpresa,
+        plate: resolvedVehicle.vehicle.patente,
+        candidateKm: totalKm,
+        referenceTime: sanitized.endDate ?? sanitized.startDate,
+        candidateTripId: sanitized.id,
+      );
+    }
 
     await _queueHistoricalRecalcIfNeeded(sanitized.idEmpresa, sanitized.startDate);
   }
@@ -2284,6 +2642,226 @@ class TripRepository {
       if (plate == normalizedKey) return doc.reference;
     }
     return null;
+  }
+
+  // ─── Helpers Antifraude Bloque 3B (TripRepository) ─────────────────────────
+
+  Future<({DocumentReference<Map<String, dynamic>> ref, VehicleModel vehicle})>
+      _resolveAndAssertActiveMotorized({
+    required String? plateOrId,
+    required String empresaId,
+    required String contextLabel,
+  }) async {
+    final raw = (plateOrId ?? '').trim();
+    if (raw.isEmpty) {
+      AntiFraudGuardService.assertActiveMotorizedVehicle(
+        vehicle: null,
+        rawPlateOrId: raw,
+        contextLabel: contextLabel,
+      );
+    }
+    final effEmp = empresaId.trim().isNotEmpty ? empresaId.trim() : currentEmpresaId;
+    final ref = await _resolveVehicleRef(raw, effEmp);
+    VehicleModel? resolved;
+    if (ref != null) {
+      final snap = await _getDocWithCacheFallback(ref);
+      final data = snap.data();
+      if (snap.exists &&
+          data != null &&
+          (effEmp.isEmpty || (data['idEmpresa'] ?? '').toString().trim() == effEmp)) {
+        resolved = VehicleModel.fromMap(data, snap.id);
+      }
+    }
+    final valid = AntiFraudGuardService.assertActiveMotorizedVehicle(
+      vehicle: resolved,
+      rawPlateOrId: raw,
+      contextLabel: contextLabel,
+    );
+    return (ref: ref!, vehicle: valid);
+  }
+
+  Map<String, dynamic> _buildVehicleHistoryStampPatch({
+    required Map<String, dynamic>? existingData,
+    required DateTime activityDate,
+    required bool isMotorized,
+    String? activeTripId,
+    bool clearActiveTrip = false,
+  }) {
+    final patch = <String, dynamic>{
+      'tieneHistorialOperativo': true,
+    };
+    if (isMotorized) {
+      final existingLock = existingData != null
+          ? TmsBackbone.parseNullableDate(existingData['cupoBloqueadoHasta'])
+          : null;
+      final mergedLock = AntiFraudGuardService.mergeMonthlyQuotaLock(
+        existingLock,
+        activityDate,
+      );
+      patch['cupoBloqueadoHasta'] = Timestamp.fromDate(mergedLock);
+      final newMonth = AntiFraudGuardService.formatOperatedMonth(activityDate);
+      final prevMonth = (existingData?['ultimoMesOperado'] as String?)?.trim() ?? '';
+      patch['ultimoMesOperado'] =
+          prevMonth.compareTo(newMonth) > 0 ? prevMonth : newMonth;
+    }
+    if (clearActiveTrip) {
+      patch['viajeActivoId'] = null;
+    } else if (activeTripId != null && activeTripId.trim().isNotEmpty) {
+      patch['viajeActivoId'] = activeTripId.trim();
+    }
+    return patch;
+  }
+
+  Future<void> _assertNoActiveShiftConflict({
+    required VehicleModel vehicle,
+    required String empresaId,
+    String? excludingShiftId,
+  }) async {
+    final activeId = (vehicle.jornadaActivaId ?? '').trim();
+    if (activeId.isNotEmpty && activeId != excludingShiftId) {
+      throw AntiFraudViolationException(
+        code: AntiFraudCode.activeShiftConflict,
+        message:
+            'La unidad ${vehicle.patente} ya tiene una jornada activa ($activeId). '
+            'Debe cerrarse la jornada en curso antes de abrir un nuevo turno.',
+        details: {
+          'patente': vehicle.patente,
+          'conflictingShiftId': activeId,
+          if (vehicle.ocupadoPorUid != null) 'conflictingDriverId': vehicle.ocupadoPorUid,
+        },
+      );
+    }
+
+    if (empresaId.isEmpty) return;
+    final isAdmin = currentUser?.rol == 'ADMIN' || currentUser?.rol == 'SUPER_ADMIN';
+    Query<Map<String, dynamic>> query = _firestore
+        .collection('jornadas')
+        .where('idEmpresa', isEqualTo: empresaId)
+        .where('status', isEqualTo: 'Activa');
+    if (!isAdmin && currentChoferId.isNotEmpty) {
+      query = query.where('idChofer', isEqualTo: currentChoferId);
+    }
+    final snap = await _getQueryWithCacheFallback(query.limit(40));
+    final activeShifts = snap.docs
+        .map((d) => ShiftModel.fromMap(d.data(), d.id))
+        .toList();
+    AntiFraudGuardService.assertNoActiveShiftConflict(
+      vehicle: vehicle,
+      activeShifts: activeShifts,
+      excludingShiftId: excludingShiftId,
+    );
+  }
+
+  Future<void> _assertNoActiveTripConflict({
+    required VehicleModel vehicle,
+    required String empresaId,
+    String? excludingTripId,
+  }) async {
+    final activeTripId = (vehicle.viajeActivoId ?? '').trim();
+    if (activeTripId.isNotEmpty && activeTripId != excludingTripId) {
+      throw AntiFraudViolationException(
+        code: AntiFraudCode.activeTripConflict,
+        message:
+            'La unidad ${vehicle.patente} ya tiene un viaje En Ruta activo ($activeTripId). '
+            'Cierra o anula el viaje en curso antes de activar otro servicio.',
+        details: {
+          'patente': vehicle.patente,
+          'conflictingTripId': activeTripId,
+        },
+      );
+    }
+
+    if (empresaId.isEmpty) return;
+    final isAdmin = currentUser?.rol == 'ADMIN' || currentUser?.rol == 'SUPER_ADMIN';
+    Query<Map<String, dynamic>> query = _firestore
+        .collection('viajes')
+        .where('idEmpresa', isEqualTo: empresaId)
+        .where('status', isEqualTo: 'En Ruta');
+    if (!isAdmin && currentChoferId.isNotEmpty) {
+      query = query.where('idChofer', isEqualTo: currentChoferId);
+    }
+    final snap = await _getQueryWithCacheFallback(query.limit(50));
+    final activeTrips = snap.docs
+        .map((d) => TripModel.fromMap(d.data(), d.id))
+        .toList();
+    AntiFraudGuardService.assertNoActiveTripConflict(
+      vehicle: vehicle,
+      activeTrips: activeTrips,
+      excludingTripId: excludingTripId,
+    );
+  }
+
+  Future<void> _assertNoMotorizedOverlapInDb({
+    required TripModel candidate,
+    required String empresaId,
+  }) async {
+    if (empresaId.isEmpty) return;
+    final win = AntiFraudGuardService.resolveTripTimeWindow(candidate);
+    final windowLower = TripModel.serializeStartDate(
+      win.start.subtract(const Duration(hours: 24)),
+    );
+    final windowUpper = TripModel.serializeStartDate(
+      win.end.add(const Duration(hours: 24)),
+    );
+    final snap = await _firestore
+        .collection('viajes')
+        .where('idEmpresa', isEqualTo: empresaId)
+        .where('startDate', isGreaterThanOrEqualTo: windowLower)
+        .where('startDate', isLessThanOrEqualTo: windowUpper)
+        .limit(120)
+        .get();
+    final existing = snap.docs
+        .map((d) => TripModel.fromMap(d.data(), d.id))
+        .toList();
+    AntiFraudGuardService.assertNoMotorizedScheduleOverlap(
+      candidate: candidate,
+      existingTrips: existing,
+    );
+  }
+
+  Future<void> _checkExcessiveDailyKmSignal({
+    required String empresaId,
+    required String plate,
+    required double candidateKm,
+    required DateTime referenceTime,
+    String? candidateTripId,
+  }) async {
+    if (empresaId.isEmpty || plate.trim().isEmpty || !candidateKm.isFinite || candidateKm <= 0) {
+      return;
+    }
+    try {
+      final isDriver = currentUser?.rol == 'CHOFER';
+      final lowerIso = TripModel.serializeStartDate(
+        referenceTime.subtract(const Duration(hours: 36)),
+      );
+      Query<Map<String, dynamic>> query = _firestore
+          .collection('viajes')
+          .where('idEmpresa', isEqualTo: empresaId);
+      if (isDriver && currentChoferId.isNotEmpty) {
+        query = query.where('idChofer', isEqualTo: currentChoferId);
+      }
+      final snap = await _getQueryWithCacheFallback(
+        query.where('startDate', isGreaterThanOrEqualTo: lowerIso).limit(80),
+      );
+      final recent = snap.docs
+          .map((d) => TripModel.fromMap(d.data(), d.id))
+          .toList();
+      final signal = AntiFraudGuardService.evaluateExcessiveDailyKmSignal(
+        plate: plate,
+        candidateKm: candidateKm,
+        referenceTime: referenceTime,
+        recentTenantTrips: recent,
+        candidateTripId: candidateTripId,
+      );
+      if (signal != null) {
+        await _logAction(
+          accion: AntiFraudSignalType.auditAction,
+          coleccion: signal.coleccion,
+          documentoId: signal.documentoId,
+          detalles: signal.toAuditDetails(),
+        );
+      }
+    } catch (_) {}
   }
 
   /// Sincroniza `tramos[].estado` (`'pendiente'` / `'en_ruta'` / `'completado'`)
@@ -2361,7 +2939,8 @@ class TripRepository {
     DocumentReference<Map<String, dynamic>>? vehicleRef;
 
     final hasKmInput = (totalKm != null && totalKm > 0) || (kmTramoB != null && kmTramoB > 0);
-    if (hasKmInput) {
+    String resolvedPlateForSignal = (vehicleId ?? '').trim();
+    {
       final preSnap = await _getDocWithCacheFallback(tripRef);
       final preData = preSnap.data();
 
@@ -2373,13 +2952,17 @@ class TripRepository {
           empresaId = preData['idEmpresa'] as String? ?? '';
         }
       }
-
+      if (resolvedPlateForSignal.isEmpty && targetVehicleKey != null) {
+        resolvedPlateForSignal = targetVehicleKey.trim();
+      }
       vehicleRef = await _resolveVehicleRef(targetVehicleKey, empresaId);
     }
 
     // TODO(B11): replicar guarda odometerApplied == true y status === 'Finalizado' en onTripFinished (functions/index.js)
     String? recalcEmpresaId;
     DateTime? recalcStartDate;
+    DateTime? closedEndDate;
+    double closedKmForSignal = (totalKm != null && totalKm > 0) ? totalKm : (kmTramoB ?? 0.0);
     String? closedTripTrailer;
     String? closedTripJornada;
     String? closedTripChofer;
@@ -2585,20 +3168,34 @@ class TripRepository {
       }
 
       final alreadyApplied = existingTripData['odometerApplied'] == true;
-      if (!alreadyApplied && vehicleRef != null && (vehicleSnap?.exists ?? false) && hasKmInput) {
-        finalTripUpdates['odometerApplied'] = true;
-        finalTripUpdates['odometerKmApplied'] = kmToApply;
-        if (kmToApply > 0) {
-          tx.update(vehicleRef, {
-            'currentOdometer': FieldValue.increment(kmToApply),
-          });
+      if (vehicleRef != null && (vehicleSnap?.exists ?? false)) {
+        final vehData = vehicleSnap!.data();
+        final vehIsSemi = VehicleModel.fromMap(vehData ?? const {}, vehicleSnap.id).isSemirremolque;
+        final shouldClearActiveTrip =
+            (vehData?['viajeActivoId'] ?? '').toString().trim() == tripId;
+        final vehPatch = _buildVehicleHistoryStampPatch(
+          existingData: vehData,
+          activityDate: closureEndDt,
+          isMotorized: !vehIsSemi,
+          clearActiveTrip: shouldClearActiveTrip,
+        );
+        if (!alreadyApplied && hasKmInput) {
+          finalTripUpdates['odometerApplied'] = true;
+          finalTripUpdates['odometerKmApplied'] = kmToApply;
+          if (kmToApply > 0) {
+            vehPatch['currentOdometer'] = FieldValue.increment(kmToApply);
+          }
         }
+        tx.update(vehicleRef, vehPatch);
       }
 
       tx.update(tripRef, finalTripUpdates);
 
       recalcEmpresaId = tripEmpresa.isNotEmpty ? tripEmpresa : currentEmpresaId;
       recalcStartDate = startDt;
+      closedEndDate = closureEndDt;
+      closedKmForSignal =
+          ((finalTripUpdates['totalKm'] as num?)?.toDouble()) ?? closedKmForSignal;
       closedTripTrailer = (existingTripData['patenteRemolque'] ?? '').toString().trim();
       closedTripJornada = (existingTripData['idJornada'] ?? '').toString().trim();
       closedTripChofer = tripChofer.trim();
@@ -2610,6 +3207,18 @@ class TripRepository {
         );
       }
       rethrow;
+    }
+
+    if (recalcEmpresaId != null &&
+        resolvedPlateForSignal.isNotEmpty &&
+        closedKmForSignal > 0) {
+      await _checkExcessiveDailyKmSignal(
+        empresaId: recalcEmpresaId!,
+        plate: resolvedPlateForSignal,
+        candidateKm: closedKmForSignal,
+        referenceTime: closedEndDate ?? DateTime.now(),
+        candidateTripId: tripId,
+      );
     }
 
     try {
@@ -3070,6 +3679,18 @@ class TripRepository {
     }
     if (vehicleId != null && vehicleId.trim().isNotEmpty) {
       final cleanVeh = vehicleId.trim().toUpperCase();
+      final editStatus = existingTrip?.status ?? 'Programado';
+      if (editStatus != 'Borrador' && editStatus != 'Cancelado') {
+        final effEmp = (existingTrip?.idEmpresa.isNotEmpty ?? false)
+            ? existingTrip!.idEmpresa
+            : currentEmpresaId;
+        final resolved = await _resolveAndAssertActiveMotorized(
+          plateOrId: cleanVeh,
+          empresaId: effEmp,
+          contextLabel: 'edición de despacho en vivo',
+        );
+        updates['vehicleDocId'] = resolved.ref.id;
+      }
       updates['vehicleId'] = cleanVeh;
       final prevVeh = (existingTrip?.vehicleId ?? '').trim().toUpperCase();
       if (existingTrip == null || prevVeh != cleanVeh) {
@@ -3182,6 +3803,24 @@ class TripRepository {
     }
     if (updates.isEmpty) return;
 
+    // Candado 7 (Bloque 3B): verificar no-solapamiento horario si cambia tracto o fecha programada
+    if (existingTrip != null &&
+        existingTrip.status != 'Borrador' &&
+        existingTrip.status != 'Cancelado' &&
+        (updates.containsKey('vehicleId') || updates.containsKey('fechaProgramada'))) {
+      final effEmp =
+          existingTrip.idEmpresa.isNotEmpty ? existingTrip.idEmpresa : currentEmpresaId;
+      final candidateTrip = existingTrip.copyWith(
+        vehicleId: (updates['vehicleId'] as String?) ?? existingTrip.vehicleId,
+        fechaProgramada: fechaProgramada ?? existingTrip.fechaProgramada,
+        startDate: fechaProgramada ?? existingTrip.startDate,
+      );
+      await _assertNoMotorizedOverlapInDb(
+        candidate: candidateTrip,
+        empresaId: effEmp,
+      );
+    }
+
     updates['updatedAt'] = FieldValue.serverTimestamp();
     await _firestore.collection('viajes').doc(tripId).update(updates);
     await _logAction(
@@ -3217,11 +3856,19 @@ class TripRepository {
     }
 
     final tripRef = _firestore.collection('viajes').doc(tripId);
+    final preSnap = await tripRef.get();
+    final preData = preSnap.data();
+    final preEmp = (preData?['idEmpresa'] ?? currentEmpresaId).toString().trim();
+    final preVehKey = (preData?['vehicleId'] ?? '').toString().trim();
+    final vehicleRef = (preVehKey.isNotEmpty && preEmp.isNotEmpty)
+        ? await _resolveVehicleRef(preVehKey, preEmp)
+        : null;
     String auditEmpresa = currentEmpresaId;
     DateTime? recalcStartDate;
 
     await _firestore.runTransaction<void>((tx) async {
       final snap = await tx.get(tripRef);
+      final vehSnap = vehicleRef != null ? await tx.get(vehicleRef) : null;
       if (!snap.exists || snap.data() == null) {
         throw StateError('El viaje no existe y no puede anularse.');
       }
@@ -3234,6 +3881,12 @@ class TripRepository {
       }
       auditEmpresa = (data['idEmpresa'] ?? currentEmpresaId).toString();
       recalcStartDate = TmsBackbone.parseNullableDate(data['startDate']);
+
+      if (vehicleRef != null &&
+          (vehSnap?.exists ?? false) &&
+          (vehSnap!.data()?['viajeActivoId'] ?? '').toString().trim() == tripId) {
+        tx.update(vehicleRef, {'viajeActivoId': null});
+      }
 
       tx.update(tripRef, {
         'status': 'Cancelado',
@@ -3283,8 +3936,22 @@ class TripRepository {
 
     final tripRef = _firestore.collection('viajes').doc(tripId);
     final preSnap = await tripRef.get();
-    final preData = preSnap.data();
-    final empresaId = (preData?['idEmpresa'] ?? currentEmpresaId).toString();
+    if (!preSnap.exists || preSnap.data() == null) {
+      throw StateError('El viaje no existe y no puede relevarse.');
+    }
+    final preData = preSnap.data()!;
+    final preStatus = (preData['status'] ?? '').toString();
+    if (TripModel.estadosInmutables.contains(preStatus)) {
+      throw StateError(
+        'Viaje bloqueado por liquidación/facturación ($preStatus). No puede registrarse relevo.',
+      );
+    }
+    if (preStatus != 'En Ruta') {
+      throw StateError(
+        'Solo se puede registrar relevo en viajes En Ruta (estado actual: "$preStatus").',
+      );
+    }
+    final empresaId = (preData['idEmpresa'] ?? currentEmpresaId).toString();
 
     String? activeShiftBId;
     if (empresaId.isNotEmpty) {
@@ -3300,9 +3967,23 @@ class TripRepository {
       }
     }
 
-    final vehicleARef = kmTramoA > 0
+    final resolvedB = await _resolveAndAssertActiveMotorized(
+      plateOrId: patenteTractoB.trim(),
+      empresaId: empresaId,
+      contextLabel: 'relevo en ruta (Tracto B)',
+    );
+    await _assertNoActiveTripConflict(
+      vehicle: resolvedB.vehicle,
+      empresaId: empresaId,
+      excludingTripId: tripId,
+    );
+
+    final vehicleARef = patenteTractoA.trim().isNotEmpty
         ? await _resolveVehicleRef(patenteTractoA.trim(), empresaId)
         : null;
+    final vehicleBRef = resolvedB.ref;
+    final bool sameVehicleDoc =
+        vehicleARef != null && vehicleARef.path == vehicleBRef.path;
 
     DateTime? recalcStartDate;
 
@@ -3310,6 +3991,7 @@ class TripRepository {
       // TODAS las lecturas (tx.get) antes de cualquier escritura
       final tripSnap = await tx.get(tripRef);
       final vehicleASnap = vehicleARef != null ? await tx.get(vehicleARef) : null;
+      final vehicleBSnap = sameVehicleDoc ? vehicleASnap : await tx.get(vehicleBRef);
 
       if (!tripSnap.exists || tripSnap.data() == null) {
         throw StateError('El viaje no existe y no puede relevarse.');
@@ -3339,7 +4021,8 @@ class TripRepository {
           .where((m) => m['estadoTramo'] != 'en_curso_relevo')
           .toList();
 
-      final nowIso = TripModel.serializeStartDate(DateTime.now());
+      final nowDt = DateTime.now();
+      final nowIso = TripModel.serializeStartDate(nowDt);
       final applyOdoA = kmTramoA > 0 && vehicleARef != null && (vehicleASnap?.exists ?? false);
       final cleanMotivo = motivo != null ? SecurityUtils.sanitizeText(motivo.trim()) : null;
 
@@ -3375,16 +4058,50 @@ class TripRepository {
       if (conductorAId.trim().isNotEmpty) participants.add(conductorAId.trim());
       participants.add(conductorBId.trim());
 
-      if (applyOdoA) {
-        tx.update(vehicleARef, {
-          'currentOdometer': FieldValue.increment(kmTramoA),
-        });
+      if (sameVehicleDoc && (vehicleASnap?.exists ?? false)) {
+        final patch = _buildVehicleHistoryStampPatch(
+          existingData: vehicleASnap!.data(),
+          activityDate: nowDt,
+          isMotorized: true,
+          activeTripId: tripId,
+        );
+        if (applyOdoA) {
+          patch['currentOdometer'] = FieldValue.increment(kmTramoA);
+        }
+        tx.update(vehicleARef, patch);
+      } else {
+        if (vehicleARef != null && (vehicleASnap?.exists ?? false)) {
+          final aData = vehicleASnap!.data();
+          final shouldClearA = (aData?['viajeActivoId'] ?? '').toString().trim() == tripId;
+          final patchA = _buildVehicleHistoryStampPatch(
+            existingData: aData,
+            activityDate: nowDt,
+            isMotorized: true,
+            clearActiveTrip: shouldClearA,
+          );
+          if (applyOdoA) {
+            patchA['currentOdometer'] = FieldValue.increment(kmTramoA);
+          }
+          tx.update(vehicleARef, patchA);
+        }
+        if (vehicleBSnap?.exists ?? false) {
+          tx.update(
+            vehicleBRef,
+            _buildVehicleHistoryStampPatch(
+              existingData: vehicleBSnap!.data(),
+              activityDate: nowDt,
+              isMotorized: true,
+              activeTripId: tripId,
+            ),
+          );
+        }
       }
 
       tx.update(tripRef, {
         'idChofer': conductorBId.trim(),
         'driverName': SecurityUtils.sanitizeText(conductorBNombre.trim()),
         'vehicleId': patenteTractoB.trim().toUpperCase(),
+        'vehicleDocId': vehicleBRef.id,
         'idJornada': activeShiftBId ?? '',
         'relevoInicioAt': nowIso,
         'tramosRelevo': existingRelays,

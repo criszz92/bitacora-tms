@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import 'package:bitacora/features/admin/domain/services/antifraud_guard_service.dart';
 import 'package:bitacora/features/admin/domain/services/fleet_quota_service.dart';
 import 'package:bitacora/features/admin/presentation/providers/admin_provider.dart';
 
@@ -49,6 +50,7 @@ class _FlotaAdminViewState extends ConsumerState<FlotaAdminView> {
       company: company,
       vehicles: allVehicles,
     );
+    final isSuperAdmin = user?.isSuperAdmin ?? false;
 
     return Padding(
       padding: EdgeInsets.all(MediaQuery.sizeOf(context).width < 1100 ? 20 : 32),
@@ -85,13 +87,35 @@ class _FlotaAdminViewState extends ConsumerState<FlotaAdminView> {
                 ),
                 onPressed: user == null
                     ? null
-                    : () => _showSemirremolqueDialog(
+                    : () {
+                        if (quota.isSemirremolqueAtLimit && !isSuperAdmin) {
+                          ScaffoldMessenger.of(context).showSnackBar(
+                            SnackBar(
+                              content: Text(
+                                'Tope de semirremolques alcanzado (${quota.activeSemirremolquesCount}/${quota.maxSemirremolques}). '
+                                'Marca una rampla como Fuera de Servicio o solicita ampliar tu plan.',
+                              ),
+                              backgroundColor: context.palette.dangerText,
+                            ),
+                          );
+                          return;
+                        }
+                        _showSemirremolqueDialog(
                           context,
                           ref,
                           user.idEmpresa,
                           tractocamiones,
-                        ),
-                icon: const Icon(Icons.rv_hookup_outlined, size: 18),
+                          isSuperAdmin: isSuperAdmin,
+                          adminUid: user.uid,
+                          adminNombre: user.nombre,
+                        );
+                      },
+                icon: Icon(
+                  (quota.isSemirremolqueAtLimit && !isSuperAdmin)
+                      ? Icons.lock_outline
+                      : Icons.rv_hookup_outlined,
+                  size: 18,
+                ),
                 label: const Text(
                   '+ Agregar Semirremolque',
                   style: TextStyle(fontWeight: FontWeight.w600),
@@ -109,29 +133,43 @@ class _FlotaAdminViewState extends ConsumerState<FlotaAdminView> {
                 onPressed: user == null
                     ? null
                     : () {
-                        if (quota.isAtLimit) {
+                        if (quota.isAtLimit && !isSuperAdmin) {
                           ScaffoldMessenger.of(context).showSnackBar(
                             SnackBar(
                               content: Text(
-                                'Cupo contratado alcanzado (${quota.activeMotorizedCount}/${quota.maxCamiones} camiones activos). '
-                                'Marca una unidad como Fuera de Servicio para liberar cupo o solicita ampliar tu plan.',
+                                'Cupo contratado alcanzado (${quota.occupiedMotorizedSlots}/${quota.maxCamiones} vehículos motorizados). '
+                                'Las unidades con actividad en el mes mantienen su cupo hasta el 1° del mes siguiente.',
                               ),
                               backgroundColor: context.palette.dangerText,
                             ),
                           );
                           return;
                         }
-                        _showAddDialog(context, ref, user.idEmpresa);
+                        _showAddDialog(
+                          context,
+                          ref,
+                          user.idEmpresa,
+                          isSuperAdmin: isSuperAdmin,
+                          adminUid: user.uid,
+                          adminNombre: user.nombre,
+                        );
                       },
-                icon: Icon(quota.isAtLimit ? Icons.lock_outline : Icons.add, size: 18),
+                icon: Icon(
+                  (quota.isAtLimit && !isSuperAdmin)
+                      ? Icons.lock_outline
+                      : Icons.local_shipping_outlined,
+                  size: 18,
+                ),
                 label: Text(
-                  quota.isAtLimit ? 'Cupo Completo' : 'Agregar Camión',
+                  (quota.isAtLimit && !isSuperAdmin)
+                      ? 'Cupo Completo'
+                      : '+ Agregar Vehículo',
                   style: const TextStyle(fontWeight: FontWeight.bold),
                 ),
               ),
             ],
           ),
-          if (quota.hasLimit) ...[
+          if (quota.hasLimit || quota.hasSemirremolqueLimit) ...[
             const SizedBox(height: 16),
             _buildQuotaBanner(context, quota),
           ],
@@ -204,20 +242,29 @@ class _FlotaAdminViewState extends ConsumerState<FlotaAdminView> {
   }
 
   Widget _buildQuotaBanner(BuildContext context, FleetQuotaStatus quota) {
-    final color = quota.isAtLimit
+    final anyAtLimit = quota.isAtLimit || quota.isSemirremolqueAtLimit;
+    final color = anyAtLimit
         ? context.palette.dangerText
         : context.palette.accentText;
-    final bg = quota.isAtLimit
+    final bg = anyAtLimit
         ? context.palette.dangerSoft
         : context.palette.accentSoft;
-    final border = quota.isAtLimit
+    final border = anyAtLimit
         ? context.palette.dangerText.withValues(alpha: 0.45)
         : context.palette.accent.withValues(alpha: 0.4);
+    final lockedNote = quota.lockedQuotaInactiveCount > 0
+        ? ' (${quota.lockedQuotaInactiveCount} con bloqueo mensual)'
+        : '';
+    final semiPart = quota.hasSemirremolqueLimit
+        ? ' · Semirremolques: ${quota.activeSemirremolquesCount}/${quota.maxSemirremolques}'
+        : '';
     final label = quota.isAtLimit
-        ? 'Cupo contratado completo: ${quota.activeMotorizedCount}/${quota.maxCamiones} camiones activos. '
-            'Las ramplas no consumen cupo.'
-        : 'Cupo contratado: ${quota.activeMotorizedCount}/${quota.maxCamiones} camiones activos '
-            '(${quota.remainingSlots} disponibles).';
+        ? 'Cupo contratado completo: ${quota.occupiedMotorizedSlots}/${quota.maxCamiones} camiones activos$lockedNote. '
+            'Las ramplas no consumen cupo motorizado$semiPart.'
+        : (quota.hasLimit
+            ? 'Cupo contratado: ${quota.occupiedMotorizedSlots}/${quota.maxCamiones} camiones activos$lockedNote '
+                '(${quota.remainingSlots} disponibles)$semiPart.'
+            : 'Semirremolques activos: ${quota.activeSemirremolquesCount}/${quota.maxSemirremolques}.');
 
     return Container(
       width: double.infinity,
@@ -230,7 +277,7 @@ class _FlotaAdminViewState extends ConsumerState<FlotaAdminView> {
       child: Row(
         children: [
           Icon(
-            quota.isAtLimit ? Icons.lock_outline : Icons.local_shipping_outlined,
+            anyAtLimit ? Icons.lock_outline : Icons.local_shipping_outlined,
             size: 18,
             color: color,
           ),
@@ -251,10 +298,24 @@ class _FlotaAdminViewState extends ConsumerState<FlotaAdminView> {
   }
 
   Future<void> _toggleEstadoOperativo(WidgetRef ref, VehicleModel v) async {
+    final user = ref.read(currentUserProfileProvider).value;
     final nextEstado = v.estadoOperativo == 'disponible' ? 'en_taller' : 'disponible';
     try {
-      await ref.read(adminRepositoryProvider).updateVehicle(v.copyWith(estadoOperativo: nextEstado));
+      await ref.read(adminRepositoryProvider).updateVehicle(
+            v.copyWith(estadoOperativo: nextEstado),
+            isSuperAdmin: user?.isSuperAdmin ?? false,
+            adminUid: user?.uid,
+            adminNombre: user?.nombre,
+          );
     } on FleetQuotaExceededException catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(e.message),
+          backgroundColor: context.palette.dangerText,
+        ),
+      );
+    } on AntiFraudViolationException catch (e) {
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
@@ -346,14 +407,51 @@ class _FlotaAdminViewState extends ConsumerState<FlotaAdminView> {
                   IconButton(
                     icon: Icon(Icons.edit_outlined, color: context.palette.textSecondary, size: 19),
                     tooltip: v.isSemirremolque ? 'Editar semirremolque' : 'Editar unidad y estanque',
-                    onPressed: () => v.isSemirremolque
-                        ? _showSemirremolqueDialog(context, ref, v.idEmpresa, tractocamiones, ramplaAEditar: v)
-                        : _showAddDialog(context, ref, v.idEmpresa, vehiculoAEditar: v),
+                    onPressed: () {
+                      final currentUser = ref.read(currentUserProfileProvider).value;
+                      final isSuper = currentUser?.isSuperAdmin ?? false;
+                      if (v.isSemirremolque) {
+                        _showSemirremolqueDialog(
+                          context,
+                          ref,
+                          v.idEmpresa,
+                          tractocamiones,
+                          ramplaAEditar: v,
+                          isSuperAdmin: isSuper,
+                          adminUid: currentUser?.uid,
+                          adminNombre: currentUser?.nombre,
+                        );
+                      } else {
+                        _showAddDialog(
+                          context,
+                          ref,
+                          v.idEmpresa,
+                          vehiculoAEditar: v,
+                          isSuperAdmin: isSuper,
+                          adminUid: currentUser?.uid,
+                          adminNombre: currentUser?.nombre,
+                        );
+                      }
+                    },
                   ),
-                  IconButton(
-                    icon: Icon(Icons.delete_outline, color: context.palette.dangerText, size: 19),
-                    tooltip: 'Eliminar',
-                    onPressed: () => _confirmDelete(context, ref, v),
+                  Builder(
+                    builder: (btnCtx) {
+                      final isSuper = ref.read(currentUserProfileProvider).value?.isSuperAdmin ?? false;
+                      final deleteBlocked = v.tieneHistorialOperativo && !isSuper;
+                      return IconButton(
+                        icon: Icon(
+                          deleteBlocked ? Icons.lock_outline : Icons.delete_outline,
+                          color: deleteBlocked
+                              ? context.palette.textMuted
+                              : context.palette.dangerText,
+                          size: 19,
+                        ),
+                        tooltip: deleteBlocked
+                            ? 'Bloqueado: unidad con historial operativo (solo Fuera de Servicio o SUPER_ADMIN)'
+                            : 'Eliminar',
+                        onPressed: () => _confirmDelete(context, ref, v),
+                      );
+                    },
                   ),
                 ],
               ),
@@ -569,11 +667,17 @@ class _FlotaAdminViewState extends ConsumerState<FlotaAdminView> {
     String idEmpresa,
     List<VehicleModel> tractocamiones, {
     VehicleModel? ramplaAEditar,
+    bool isSuperAdmin = false,
+    String? adminUid,
+    String? adminNombre,
   }) async {
     final formKey = GlobalKey<FormState>();
     final existingSpecs = ramplaAEditar?.especificacionesTecnicas ?? const <String, dynamic>{};
 
     final patenteCtrl = TextEditingController(text: ramplaAEditar?.patente ?? '');
+    bool patenteExtranjera = ramplaAEditar?.patenteExtranjera ?? false;
+    final bool identityLocked =
+        ramplaAEditar != null && !isSuperAdmin && ramplaAEditar.isIdentityLockedForAdmin();
     final anioCtrl = TextEditingController(text: ramplaAEditar?.anio?.toString() ?? '');
     final ejesCtrl = TextEditingController(text: ramplaAEditar?.cantidadEjes?.toString() ?? '');
     final capTonCtrl = TextEditingController(text: ramplaAEditar?.capacidadCargaTon?.toString() ?? '');
@@ -709,7 +813,16 @@ class _FlotaAdminViewState extends ConsumerState<FlotaAdminView> {
                     Row(
                       children: [
                         Expanded(
-                          child: _dialogField(patenteCtrl, 'Patente Semirremolque *', TextCapitalization.characters, true),
+                          child: _dialogField(
+                            patenteCtrl,
+                            'Patente Semirremolque *',
+                            TextCapitalization.characters,
+                            true,
+                            readOnly: identityLocked,
+                            helperText: identityLocked
+                                ? 'Bloqueada por historial o >24h (solo SUPER_ADMIN)'
+                                : null,
+                          ),
                         ),
                         const SizedBox(width: 10),
                         Expanded(
@@ -727,6 +840,13 @@ class _FlotaAdminViewState extends ConsumerState<FlotaAdminView> {
                         ),
                       ],
                     ),
+                    if (!identityLocked)
+                      _compactSwitch(
+                        ctx,
+                        'Patente extranjera (fuera de formato chileno de 6 caracteres)',
+                        patenteExtranjera,
+                        (v) => setDialogState(() => patenteExtranjera = v),
+                      ),
                     const SizedBox(height: 10),
                     Row(
                       children: [
@@ -1125,7 +1245,7 @@ class _FlotaAdminViewState extends ConsumerState<FlotaAdminView> {
                           ContainerLoadSchematic(configurations: selectedContCaps.toList()),
                         ],
                       ],
-                    ] else if (selectedSubtipo == 'Furgón / Cerrado') ...[
+                    ] else if (selectedSubtipo == VehicleSpecCatalog.subtipoRamplaFurgon) ...[
                       Row(
                         children: [
                           Expanded(
@@ -1417,13 +1537,17 @@ class _FlotaAdminViewState extends ConsumerState<FlotaAdminView> {
               ),
               onPressed: () async {
                 if (!formKey.currentState!.validate()) return;
-                final pat = patenteCtrl.text.trim().toUpperCase();
-                if (idEmpresa.trim().isEmpty || !isValidVehiclePlateId(pat)) {
+                final plateCheck = AntiFraudGuardService.validatePlate(
+                  patenteCtrl.text,
+                  patenteExtranjera: patenteExtranjera,
+                );
+                if (idEmpresa.trim().isEmpty || !plateCheck.isValid) {
                   if (ctx.mounted) {
                     ScaffoldMessenger.of(ctx).showSnackBar(
-                      const SnackBar(
+                      SnackBar(
                         content: Text(
-                          'Patente inválida. Usa únicamente letras, números y guiones (ej: JH-BZ-64).',
+                          plateCheck.errorMessage ??
+                              'Patente inválida. Usa 6 caracteres alfanuméricos chilenos (ej: ABCD12).',
                         ),
                         backgroundColor: Colors.redAccent,
                       ),
@@ -1431,6 +1555,7 @@ class _FlotaAdminViewState extends ConsumerState<FlotaAdminView> {
                   }
                   return;
                 }
+                final pat = plateCheck.normalizedPlate;
                 final anio = NumberUtils.parseClpInt(anioCtrl.text);
                 final ejes = NumberUtils.parseClpInt(ejesCtrl.text);
                 final capTon = NumberUtils.parseClDecimal(capTonCtrl.text);
@@ -1467,7 +1592,7 @@ class _FlotaAdminViewState extends ConsumerState<FlotaAdminView> {
                     specs.remove('configuracionesContenedor');
                     specs.remove('capacidadesContenedor');
                   }
-                } else if (selectedSubtipo == 'Furgón / Cerrado') {
+                } else if (selectedSubtipo == VehicleSpecCatalog.subtipoRamplaFurgon) {
                   final parsedPallets = NumberUtils.parseClpInt(palletsCtrl.text);
                   if (parsedPallets != null) {
                     specs['capacidadPallets'] = parsedPallets;
@@ -1560,9 +1685,11 @@ class _FlotaAdminViewState extends ConsumerState<FlotaAdminView> {
 
                 final model = ramplaAEditar == null
                     ? VehicleModel(
-                        id: '${idEmpresa}_$pat',
+                        id: AntiFraudGuardService.buildTenantVehicleDocId(idEmpresa, pat),
                         idEmpresa: idEmpresa,
                         patente: pat,
+                        patenteExtranjera: patenteExtranjera,
+                        creadoEn: DateTime.now(),
                         anio: anio,
                         tipoUnidad: 'semirremolque',
                         subtipoRampla: selectedSubtipo,
@@ -1588,7 +1715,10 @@ class _FlotaAdminViewState extends ConsumerState<FlotaAdminView> {
                         especificacionesTecnicas: specs,
                       )
                     : ramplaAEditar.copyWith(
-                        patente: pat,
+                        patente: identityLocked ? ramplaAEditar.patente : pat,
+                        patenteExtranjera: identityLocked
+                            ? ramplaAEditar.patenteExtranjera
+                            : patenteExtranjera,
                         anio: anio,
                         tipoUnidad: 'semirremolque',
                         subtipoRampla: selectedSubtipo,
@@ -1615,12 +1745,32 @@ class _FlotaAdminViewState extends ConsumerState<FlotaAdminView> {
                         especificacionesTecnicas: specs,
                       );
 
-                if (ramplaAEditar == null) {
-                  await ref.read(adminRepositoryProvider).addVehicle(model);
-                } else {
-                  await ref.read(adminRepositoryProvider).updateVehicle(model);
+                try {
+                  if (ramplaAEditar == null) {
+                    await ref.read(adminRepositoryProvider).addVehicle(
+                          model,
+                          isSuperAdmin: isSuperAdmin,
+                        );
+                  } else {
+                    await ref.read(adminRepositoryProvider).updateVehicle(
+                          model,
+                          isSuperAdmin: isSuperAdmin,
+                          adminUid: adminUid,
+                          adminNombre: adminNombre,
+                        );
+                  }
+                  if (ctx.mounted) Navigator.pop(ctx);
+                } on FleetQuotaExceededException catch (e) {
+                  if (!ctx.mounted) return;
+                  ScaffoldMessenger.of(ctx).showSnackBar(
+                    SnackBar(content: Text(e.message), backgroundColor: Colors.redAccent),
+                  );
+                } on AntiFraudViolationException catch (e) {
+                  if (!ctx.mounted) return;
+                  ScaffoldMessenger.of(ctx).showSnackBar(
+                    SnackBar(content: Text(e.message), backgroundColor: Colors.redAccent),
+                  );
                 }
-                if (ctx.mounted) Navigator.pop(ctx);
               },
               child: const Text('Guardar'),
             ),
@@ -1705,9 +1855,22 @@ class _FlotaAdminViewState extends ConsumerState<FlotaAdminView> {
 
 
 
-  Future<void> _showAddDialog(BuildContext context, WidgetRef ref, String idEmpresa, {VehicleModel? vehiculoAEditar}) async {
+  Future<void> _showAddDialog(
+    BuildContext context,
+    WidgetRef ref,
+    String idEmpresa, {
+    VehicleModel? vehiculoAEditar,
+    bool isSuperAdmin = false,
+    String? adminUid,
+    String? adminNombre,
+  }) async {
 
     final patenteCtrl = TextEditingController(text: vehiculoAEditar?.patente);
+    bool patenteExtranjera = vehiculoAEditar?.patenteExtranjera ?? false;
+    final bool identityLocked =
+        vehiculoAEditar != null && !isSuperAdmin && vehiculoAEditar.isIdentityLockedForAdmin();
+    final bool monthlyQuotaLocked =
+        vehiculoAEditar != null && !isSuperAdmin && vehiculoAEditar.hasMonthlyQuotaLock();
 
     final marcaCtrl = TextEditingController(text: vehiculoAEditar?.marca);
 
@@ -1814,7 +1977,7 @@ class _FlotaAdminViewState extends ConsumerState<FlotaAdminView> {
 
         title: Text(
 
-          vehiculoAEditar == null ? 'Agregar Camión & Estanque' : 'Editar Camión & Estanque',
+          vehiculoAEditar == null ? 'Agregar Vehículo Motorizado' : 'Editar Vehículo Motorizado',
 
           style: const TextStyle(fontWeight: FontWeight.bold),
 
@@ -1843,7 +2006,7 @@ class _FlotaAdminViewState extends ConsumerState<FlotaAdminView> {
                     children: [
                       _compactDropdown<String>(
                         context,
-                        label: 'Subtipo de Vehículo',
+                        label: 'Subtipo de Vehículo Motorizado *',
                         value: selectedSubtipoVehiculo,
                         items: VehicleSpecCatalog.subtiposMotorizado
                             .map((s) => DropdownMenuItem(value: s, child: Text(s)))
@@ -1857,12 +2020,16 @@ class _FlotaAdminViewState extends ConsumerState<FlotaAdminView> {
                         context,
                         label: 'Estado Operativo',
                         value: selectedEstadoOperativo,
-                        items: const [
-                          DropdownMenuItem(value: 'disponible', child: Text('Disponible')),
-                          DropdownMenuItem(value: 'en_taller', child: Text('En Taller')),
+                        items: [
+                          const DropdownMenuItem(value: 'disponible', child: Text('Disponible')),
+                          const DropdownMenuItem(value: 'en_taller', child: Text('En Taller')),
                           DropdownMenuItem(
                             value: 'fuera_servicio',
-                            child: Text('Fuera de Servicio (libera cupo)'),
+                            child: Text(
+                              monthlyQuotaLocked
+                                  ? 'Fuera de Servicio (cupo bloqueado este mes)'
+                                  : 'Fuera de Servicio (libera cupo)',
+                            ),
                           ),
                         ],
                         onChanged: (v) {
@@ -1870,7 +2037,23 @@ class _FlotaAdminViewState extends ConsumerState<FlotaAdminView> {
                         },
                       ),
                       const SizedBox(height: 12),
-                      _dialogField(patenteCtrl, 'Patente *', TextCapitalization.characters, true),
+                      _dialogField(
+                        patenteCtrl,
+                        'Patente *',
+                        TextCapitalization.characters,
+                        true,
+                        readOnly: identityLocked,
+                        helperText: identityLocked
+                            ? 'Bloqueada tras historial operativo o >24h (solo SUPER_ADMIN)'
+                            : null,
+                      ),
+                      if (!identityLocked)
+                        _compactSwitch(
+                          context,
+                          'Patente extranjera (fuera de formato chileno de 6 caracteres)',
+                          patenteExtranjera,
+                          (v) => setState(() => patenteExtranjera = v),
+                        ),
 
                       const SizedBox(height: 12),
 
@@ -2035,7 +2218,9 @@ class _FlotaAdminViewState extends ConsumerState<FlotaAdminView> {
                       SizedBox(height: 16),
 
                       // SECCIÓN EQUIPO DE FRÍO AUXILIAR (Solo Camión Rígido Frigorífico o Van Refrigerado/Congelado; nunca Tractocamión)
-                      if ((selectedSubtipoVehiculo == 'Camión Rígido' && carroceriaRigido == 'Frigorífico') ||
+                      if (((selectedSubtipoVehiculo == 'Camión Rígido' ||
+                                  selectedSubtipoVehiculo == 'Camión 3/4') &&
+                              carroceriaRigido == 'Frigorífico') ||
                           (selectedSubtipoVehiculo == 'Furgón / Van Carga' &&
                               (usoVan == 'Refrigerado' || usoVan == 'Congelado')))
                         Container(
@@ -2286,7 +2471,8 @@ class _FlotaAdminViewState extends ConsumerState<FlotaAdminView> {
                             (v) => setState(() => kitHidraulico = v)),
                         _compactSwitch(context, 'Eje Retráctil', ejeRetractil,
                             (v) => setState(() => ejeRetractil = v)),
-                      ] else if (selectedSubtipoVehiculo == 'Camión Rígido') ...[
+                      ] else if (selectedSubtipoVehiculo == 'Camión Rígido' ||
+                          selectedSubtipoVehiculo == 'Camión 3/4') ...[
                         Row(
                           children: [
                             Expanded(
@@ -2494,6 +2680,23 @@ class _FlotaAdminViewState extends ConsumerState<FlotaAdminView> {
 
               if (!formKey.currentState!.validate()) return;
 
+              final plateCheck = AntiFraudGuardService.validatePlate(
+                patenteCtrl.text,
+                patenteExtranjera: patenteExtranjera,
+              );
+              if (!plateCheck.isValid) {
+                if (ctx.mounted) {
+                  ScaffoldMessenger.of(ctx).showSnackBar(
+                    SnackBar(
+                      content: Text(plateCheck.errorMessage ?? 'Patente inválida.'),
+                      backgroundColor: Colors.redAccent,
+                    ),
+                  );
+                }
+                return;
+              }
+              final normalizedPlate = plateCheck.normalizedPlate;
+
               final capEstanque = NumberUtils.parseClDecimal(estanqueCtrl.text) ?? 600.0;
 
               final rendKm = NumberUtils.parseClDecimal(rendimientoCtrl.text) ?? 2.5;
@@ -2503,7 +2706,9 @@ class _FlotaAdminViewState extends ConsumerState<FlotaAdminView> {
               final ralentiAlerta = NumberUtils.parseClpInt(ralentiAlertaCtrl.text) ?? 20;
 
               final bool allowMotorAux =
-                  (selectedSubtipoVehiculo == 'Camión Rígido' && carroceriaRigido == 'Frigorífico') ||
+                  ((selectedSubtipoVehiculo == 'Camión Rígido' ||
+                          selectedSubtipoVehiculo == 'Camión 3/4') &&
+                      carroceriaRigido == 'Frigorífico') ||
                   (selectedSubtipoVehiculo == 'Furgón / Van Carga' &&
                       (usoVan == 'Refrigerado' || usoVan == 'Congelado'));
               final bool effectiveTieneAux = allowMotorAux && tieneAuxiliar;
@@ -2528,7 +2733,8 @@ class _FlotaAdminViewState extends ConsumerState<FlotaAdminView> {
                 motorSpecs['tomaFuerzaPto'] = tomaFuerzaPto;
                 motorSpecs['kitHidraulico'] = kitHidraulico;
                 motorSpecs['ejeRetractil'] = ejeRetractil;
-              } else if (selectedSubtipoVehiculo == 'Camión Rígido') {
+              } else if (selectedSubtipoVehiculo == 'Camión Rígido' ||
+                  selectedSubtipoVehiculo == 'Camión 3/4') {
                 motorSpecs['carroceria'] = carroceriaRigido;
                 final parsedLargoUtil = NumberUtils.parseClDecimal(largoUtilCtrl.text);
                 if (parsedLargoUtil != null) {
@@ -2581,9 +2787,11 @@ class _FlotaAdminViewState extends ConsumerState<FlotaAdminView> {
 
               final vehicle = vehiculoAEditar == null
                   ? VehicleModel(
-                      id: 'VEH-${DateTime.now().millisecondsSinceEpoch}',
+                      id: AntiFraudGuardService.buildTenantVehicleDocId(idEmpresa, normalizedPlate),
                       idEmpresa: idEmpresa,
-                      patente: patenteCtrl.text.trim().toUpperCase(),
+                      patente: normalizedPlate,
+                      patenteExtranjera: patenteExtranjera,
+                      creadoEn: DateTime.now(),
                       marca: marcaCtrl.text.trim().isEmpty ? null : marcaCtrl.text.trim(),
                       modelo: modeloCtrl.text.trim().isEmpty ? null : modeloCtrl.text.trim(),
                       anio: NumberUtils.parseClpInt(anioCtrl.text),
@@ -2610,7 +2818,10 @@ class _FlotaAdminViewState extends ConsumerState<FlotaAdminView> {
                       especificacionesTecnicas: motorSpecs,
                     )
                   : vehiculoAEditar.copyWith(
-                      patente: patenteCtrl.text.trim().toUpperCase(),
+                      patente: identityLocked ? vehiculoAEditar.patente : normalizedPlate,
+                      patenteExtranjera: identityLocked
+                          ? vehiculoAEditar.patenteExtranjera
+                          : patenteExtranjera,
                       marca: marcaCtrl.text.trim().isEmpty ? null : marcaCtrl.text.trim(),
                       modelo: modeloCtrl.text.trim().isEmpty ? null : modeloCtrl.text.trim(),
                       anio: NumberUtils.parseClpInt(anioCtrl.text),
@@ -2641,12 +2852,28 @@ class _FlotaAdminViewState extends ConsumerState<FlotaAdminView> {
 
               try {
                 if (vehiculoAEditar == null) {
-                  await ref.read(adminRepositoryProvider).addVehicle(vehicle);
+                  await ref.read(adminRepositoryProvider).addVehicle(
+                        vehicle,
+                        isSuperAdmin: isSuperAdmin,
+                      );
                 } else {
-                  await ref.read(adminRepositoryProvider).updateVehicle(vehicle);
+                  await ref.read(adminRepositoryProvider).updateVehicle(
+                        vehicle,
+                        isSuperAdmin: isSuperAdmin,
+                        adminUid: adminUid,
+                        adminNombre: adminNombre,
+                      );
                 }
                 if (ctx.mounted) Navigator.pop(ctx);
               } on FleetQuotaExceededException catch (e) {
+                if (!ctx.mounted) return;
+                ScaffoldMessenger.of(ctx).showSnackBar(
+                  SnackBar(
+                    content: Text(e.message),
+                    backgroundColor: context.palette.dangerText,
+                  ),
+                );
+              } on AntiFraudViolationException catch (e) {
                 if (!ctx.mounted) return;
                 ScaffoldMessenger.of(ctx).showSnackBar(
                   SnackBar(
@@ -2711,15 +2938,22 @@ class _FlotaAdminViewState extends ConsumerState<FlotaAdminView> {
     TextEditingController ctrl, String label,
     TextCapitalization cap, bool required, {
     TextInputType? inputType,
+    bool readOnly = false,
+    String? helperText,
   }) {
     return Builder(
       builder: (context) => TextFormField(
         controller: ctrl,
+        readOnly: readOnly,
         textCapitalization: cap,
         keyboardType: inputType,
-        style: TextStyle(color: context.palette.textPrimary),
+        style: TextStyle(
+          color: readOnly ? context.palette.textMuted : context.palette.textPrimary,
+        ),
         decoration: InputDecoration(
           labelText: label,
+          helperText: helperText,
+          helperMaxLines: 2,
           labelStyle: TextStyle(color: context.palette.textSecondary),
           filled: true,
           fillColor: context.palette.bgSurfaceElevated,
@@ -2734,6 +2968,20 @@ class _FlotaAdminViewState extends ConsumerState<FlotaAdminView> {
 
 
   void _confirmDelete(BuildContext context, WidgetRef ref, VehicleModel v) {
+    final user = ref.read(currentUserProfileProvider).value;
+    final isSuperAdmin = user?.isSuperAdmin ?? false;
+    if (v.tieneHistorialOperativo && !isSuperAdmin) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            'No puedes eliminar ${v.patente} porque tiene historial operativo. '
+            'Márcalo como Fuera de Servicio o solicita baja a soporte.',
+          ),
+          backgroundColor: context.palette.dangerText,
+        ),
+      );
+      return;
+    }
 
     showDialog(
 
@@ -2745,7 +2993,7 @@ class _FlotaAdminViewState extends ConsumerState<FlotaAdminView> {
 
         title: const Text('Eliminar Vehículo'),
 
-        content: Text('¿Seguro que deseas eliminar el camión ${v.patente}?'),
+        content: Text('¿Seguro que deseas eliminar la unidad ${v.patente}?'),
 
         actions: [
 
@@ -2762,11 +3010,34 @@ class _FlotaAdminViewState extends ConsumerState<FlotaAdminView> {
             style: ElevatedButton.styleFrom(backgroundColor: Colors.redAccent),
 
             onPressed: () async {
-
-              await ref.read(adminRepositoryProvider).deleteVehicle(v.id, idEmpresa: v.idEmpresa);
-
-              if (ctx.mounted) Navigator.pop(ctx);
-
+              try {
+                await ref.read(adminRepositoryProvider).deleteVehicle(
+                      v.id,
+                      idEmpresa: v.idEmpresa,
+                      isSuperAdmin: isSuperAdmin,
+                      adminUid: user?.uid,
+                      adminNombre: user?.nombre,
+                    );
+                if (ctx.mounted) Navigator.pop(ctx);
+              } on AntiFraudViolationException catch (e) {
+                if (ctx.mounted) Navigator.pop(ctx);
+                if (!mounted) return;
+                ScaffoldMessenger.of(this.context).showSnackBar(
+                  SnackBar(
+                    content: Text(e.message),
+                    backgroundColor: this.context.palette.dangerText,
+                  ),
+                );
+              } catch (e) {
+                if (ctx.mounted) Navigator.pop(ctx);
+                if (!mounted) return;
+                ScaffoldMessenger.of(this.context).showSnackBar(
+                  SnackBar(
+                    content: Text('No se pudo eliminar: $e'),
+                    backgroundColor: this.context.palette.dangerText,
+                  ),
+                );
+              }
             },
 
             child: const Text('Eliminar'),

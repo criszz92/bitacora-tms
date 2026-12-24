@@ -6,6 +6,7 @@ import '../../../../core/utils/chilean_holidays.dart';
 import '../../../../core/utils/rut_validator.dart';
 import '../../../../core/utils/security_utils.dart';
 import '../../../../core/utils/tms_backbone.dart';
+import '../../domain/services/antifraud_guard_service.dart';
 import '../../domain/services/cierre_mensual_service.dart';
 import '../../domain/services/fleet_quota_service.dart';
 import '../../domain/services/tenant_excel_importer_service.dart';
@@ -327,6 +328,289 @@ class AdminRepository {
     return payload;
   }
 
+  /// Registra una señal silenciosa antifraude (`ANTI_FRAUD_SIGNAL`) en `auditoria` sin bloquear al usuario.
+  Future<void> recordAntiFraudSignal({
+    required String idEmpresa,
+    required AntiFraudSignalEvent signal,
+    String actorUid = 'SYSTEM',
+    String? actorNombre,
+  }) async {
+    final cleanEmpresa = idEmpresa.trim();
+    if (cleanEmpresa.isEmpty) return;
+    try {
+      final auditId = const Uuid().v4();
+      await _db.collection('auditoria').doc(auditId).set(
+            _buildAuditPayload(
+              id: auditId,
+              idEmpresa: cleanEmpresa,
+              adminUid: actorUid.trim().isNotEmpty ? actorUid.trim() : 'SYSTEM',
+              adminNombre: actorNombre ?? 'Radar Antifraude',
+              accion: AntiFraudSignalType.auditAction,
+              coleccion: signal.coleccion,
+              documentoId: signal.documentoId,
+              detalles: signal.toAuditDetails(),
+            ),
+          );
+    } catch (_) {
+      // Silencioso por diseño: jamás bloquea una operación legítima.
+    }
+  }
+
+  Future<List<VehicleModel>> _fetchTenantVehicles(String idEmpresa) async {
+    final cleanEmpresa = idEmpresa.trim();
+    if (cleanEmpresa.isEmpty) return const <VehicleModel>[];
+    final snap = await _db
+        .collection('vehiculos')
+        .where('idEmpresa', isEqualTo: cleanEmpresa)
+        .get();
+    return snap.docs.map((d) => VehicleModel.fromMap(d.data(), d.id)).toList();
+  }
+
+  Future<VehicleModel> _assertActiveMotorizedForTenant({
+    required String idEmpresa,
+    required String? plateOrId,
+    required String contextLabel,
+  }) async {
+    final vehicles = await _fetchTenantVehicles(idEmpresa);
+    return AntiFraudGuardService.assertRegisteredActiveMotorized(
+      plateOrId: plateOrId,
+      tenantVehicles: vehicles,
+      contextLabel: contextLabel,
+    );
+  }
+
+  Map<String, dynamic> _buildVehicleHistoryStampPatch(
+    Map<String, dynamic>? existingVehData,
+    DateTime activityDate, {
+    bool isMotorized = true,
+    String? activeTripId,
+  }) {
+    final patch = <String, dynamic>{
+      'tieneHistorialOperativo': true,
+    };
+    if (isMotorized) {
+      final existingLock =
+          TmsBackbone.parseNullableDate(existingVehData?['cupoBloqueadoHasta']);
+      final nextLock =
+          AntiFraudGuardService.mergeMonthlyQuotaLock(existingLock, activityDate);
+      patch['cupoBloqueadoHasta'] = Timestamp.fromDate(nextLock);
+      patch['ultimoMesOperado'] =
+          AntiFraudGuardService.formatOperatedMonth(activityDate);
+      if (activeTripId != null && activeTripId.trim().isNotEmpty) {
+        patch['viajeActivoId'] = activeTripId.trim();
+      }
+    }
+    return patch;
+  }
+
+  Future<void> _assertNoMotorizedOverlapInDb({
+    required String idEmpresa,
+    required TripModel candidate,
+  }) async {
+    final cleanEmpresa = idEmpresa.trim();
+    if (cleanEmpresa.isEmpty) return;
+    final st = candidate.status.trim().toLowerCase();
+    if (st == 'borrador' || st == 'cancelado') return;
+    if (AntiFraudGuardService.normalizePlate(candidate.vehicleId).isEmpty) return;
+
+    final win = AntiFraudGuardService.resolveTripTimeWindow(candidate);
+    final queryStart = win.start.subtract(const Duration(hours: 24)).toIso8601String();
+    final queryEnd = win.end.add(const Duration(hours: 24)).toIso8601String();
+
+    final snap = await _db
+        .collection('viajes')
+        .where('idEmpresa', isEqualTo: cleanEmpresa)
+        .where('startDate', isGreaterThanOrEqualTo: queryStart)
+        .where('startDate', isLessThanOrEqualTo: queryEnd)
+        .limit(100)
+        .get();
+    final existing = snap.docs.map((d) => TripModel.fromMap(d.data(), d.id)).toList();
+    AntiFraudGuardService.assertNoMotorizedScheduleOverlap(
+      candidate: candidate,
+      existingTrips: existing,
+    );
+  }
+
+  Future<void> _assertNoActiveTripConflictInDb({
+    required String idEmpresa,
+    required VehicleModel vehicle,
+    String? excludingTripId,
+  }) async {
+    final cleanEmpresa = idEmpresa.trim();
+    if (cleanEmpresa.isEmpty) return;
+
+    final recordedActive = (vehicle.viajeActivoId ?? '').trim();
+    if (recordedActive.isNotEmpty && recordedActive != excludingTripId) {
+      final activeSnap = await _db.collection('viajes').doc(recordedActive).get();
+      if (activeSnap.exists && activeSnap.data() != null) {
+        final activeTrip = TripModel.fromMap(activeSnap.data()!, activeSnap.id);
+        AntiFraudGuardService.assertNoActiveTripConflict(
+          vehicle: vehicle,
+          activeTrips: [activeTrip],
+          excludingTripId: excludingTripId,
+        );
+      }
+    }
+
+    final recentSnap = await _db
+        .collection('viajes')
+        .where('idEmpresa', isEqualTo: cleanEmpresa)
+        .orderBy('startDate', descending: true)
+        .limit(50)
+        .get();
+    final recentTrips =
+        recentSnap.docs.map((d) => TripModel.fromMap(d.data(), d.id)).toList();
+    AntiFraudGuardService.assertNoActiveTripConflict(
+      vehicle: vehicle,
+      activeTrips: recentTrips,
+      excludingTripId: excludingTripId,
+    );
+  }
+
+  Future<void> _checkExcessiveDailyKmSignal({
+    required String idEmpresa,
+    required String? plate,
+    required double candidateKm,
+    required DateTime referenceTime,
+    String? tripId,
+    String actorUid = 'ADMIN',
+    String? actorNombre,
+  }) async {
+    final cleanEmpresa = idEmpresa.trim();
+    final normPlate = AntiFraudGuardService.normalizePlate(plate);
+    if (cleanEmpresa.isEmpty || normPlate.isEmpty || candidateKm <= 0) return;
+    try {
+      final sinceIso = referenceTime.subtract(const Duration(hours: 36)).toIso8601String();
+      final snap = await _db
+          .collection('viajes')
+          .where('idEmpresa', isEqualTo: cleanEmpresa)
+          .where('startDate', isGreaterThanOrEqualTo: sinceIso)
+          .orderBy('startDate', descending: true)
+          .limit(50)
+          .get();
+      final recent = snap.docs.map((d) => TripModel.fromMap(d.data(), d.id)).toList();
+      final signal = AntiFraudGuardService.evaluateExcessiveDailyKmSignal(
+        plate: normPlate,
+        candidateKm: candidateKm,
+        referenceTime: referenceTime,
+        recentTenantTrips: recent,
+        candidateTripId: tripId,
+      );
+      if (signal != null) {
+        await recordAntiFraudSignal(
+          idEmpresa: cleanEmpresa,
+          signal: signal,
+          actorUid: actorUid,
+          actorNombre: actorNombre,
+        );
+      }
+    } catch (_) {}
+  }
+
+  Future<void> _assertDriverQuotaForNewActive(String idEmpresa, {int delta = 1}) async {
+    final cleanEmpresa = idEmpresa.trim();
+    if (cleanEmpresa.isEmpty || delta <= 0) return;
+    final empSnap = await _db.collection('empresas').doc(cleanEmpresa).get();
+    if (!empSnap.exists || empSnap.data() == null) return;
+    final company = CompanyModel.fromMap(empSnap.data()!, empSnap.id);
+    final maxChoferes = company.effectiveMaxChoferes;
+    if (maxChoferes == null) return;
+
+    final driversSnap = await _db
+        .collection('usuarios')
+        .where('idEmpresa', isEqualTo: cleanEmpresa)
+        .where('rol', isEqualTo: 'CHOFER')
+        .get();
+    final activeDrivers = driversSnap.docs
+        .map((d) => UserModel.fromMap(d.data(), d.id))
+        .where((u) => u.isActiveAccount)
+        .length;
+
+    // Contabilizar también invitaciones pendientes vigentes (índice #14 existente: idEmpresa ASC, creadaEn DESC)
+    final invSnap = await _db
+        .collection('invitaciones')
+        .where('idEmpresa', isEqualTo: cleanEmpresa)
+        .orderBy('creadaEn', descending: true)
+        .limit(100)
+        .get();
+    final now = DateTime.now();
+    final pendingInvites = invSnap.docs
+        .map((d) => InvitationModel.fromMap(d.data(), d.id))
+        .where((inv) => inv.isValidForRedemption(now))
+        .length;
+
+    FleetQuotaService.assertDriverTransitionAllowed(
+      idEmpresa: cleanEmpresa,
+      maxChoferes: maxChoferes,
+      currentCount: activeDrivers + pendingInvites,
+      requestedDelta: delta,
+      includesPendingInvitations: pendingInvites > 0,
+    );
+  }
+
+  Future<bool> _vehicleHasOperationalHistory(
+    String idEmpresa,
+    VehicleModel vehicle,
+  ) async {
+    if (vehicle.tieneHistorialOperativo) return true;
+    final cleanEmpresa = idEmpresa.trim();
+    if (cleanEmpresa.isEmpty) return false;
+    final normPlate = AntiFraudGuardService.normalizePlate(vehicle.patente);
+
+    // 1. Jornadas (índice #20 existente: idEmpresa ASC, patenteCamion ASC, startTime DESC)
+    final shiftExact = await _db
+        .collection('jornadas')
+        .where('idEmpresa', isEqualTo: cleanEmpresa)
+        .where('patenteCamion', isEqualTo: vehicle.patente)
+        .orderBy('startTime', descending: true)
+        .limit(1)
+        .get();
+    if (shiftExact.docs.isNotEmpty) return true;
+
+    final recentShifts = await _db
+        .collection('jornadas')
+        .where('idEmpresa', isEqualTo: cleanEmpresa)
+        .orderBy('startTime', descending: true)
+        .limit(50)
+        .get();
+    for (final d in recentShifts.docs) {
+      if (AntiFraudGuardService.normalizePlate(d.data()['patenteCamion']?.toString()) ==
+          normPlate) {
+        return true;
+      }
+    }
+
+    // 2. Viajes (índice #4 existente: idEmpresa ASC, startDate DESC)
+    final recentTrips = await _db
+        .collection('viajes')
+        .where('idEmpresa', isEqualTo: cleanEmpresa)
+        .orderBy('startDate', descending: true)
+        .limit(100)
+        .get();
+    for (final d in recentTrips.docs) {
+      final data = d.data();
+      if (TmsBackbone.matchesVehicle(data['vehicleId']?.toString(), vehicle) ||
+          TmsBackbone.matchesVehicle(data['patenteRemolque']?.toString(), vehicle)) {
+        return true;
+      }
+    }
+
+    // 3. Gastos (índice #7 existente: idEmpresa ASC, date ASC)
+    final recentExpenses = await _db
+        .collection('gastos')
+        .where('idEmpresa', isEqualTo: cleanEmpresa)
+        .orderBy('date', descending: false)
+        .limit(100)
+        .get();
+    for (final d in recentExpenses.docs) {
+      if (TmsBackbone.matchesVehicle(d.data()['vehicleId']?.toString(), vehicle)) {
+        return true;
+      }
+    }
+
+    return false;
+  }
+
   /// Verifica que el conductor asignado esté laboralmente activo (`CNT-017`).
   /// Si el documento `usuarios/{driverUid}` existe y tiene `activo == false` o `estadoLaboral != 'activo'`,
   /// bloquea el despacho/asignación con [StateError]. Omite borradores/cancelados o `driverUid` vacío.
@@ -352,16 +636,8 @@ class AdminRepository {
     await _assertDriverLaborallyActive(trip.idChofer, status: trip.status);
 
     DateTime? previousStartDate;
-    if (trip.id.isEmpty) {
-      final docRef = _db.collection('viajes').doc();
-      final participants = trip.participantesUids.isNotEmpty
-          ? trip.participantesUids.toSet().toList()
-          : (trip.idChofer.trim().isNotEmpty ? <String>[trip.idChofer.trim()] : const <String>[]);
-      final newTrip = trip.copyWith(id: docRef.id, participantesUids: participants);
-      await docRef.set(newTrip.toMap());
-    } else {
-      final docRef = _db.collection('viajes').doc(trip.id);
-      final existingSnap = await docRef.get();
+    if (trip.id.isNotEmpty) {
+      final existingSnap = await _db.collection('viajes').doc(trip.id).get();
       final existingData = existingSnap.data();
       final existingStatus = (existingData?['status'] ?? '').toString();
       if (TripModel.estadosInmutables.contains(existingStatus)) {
@@ -372,12 +648,79 @@ class AdminRepository {
       if (existingData?['startDate'] != null) {
         previousStartDate = TmsBackbone.parseNullableDate(existingData!['startDate']);
       }
-      await docRef.update(trip.toMap());
     }
+
+    final isDraftOrCancelled = trip.status == 'Borrador' || trip.status == 'Cancelado';
+    VehicleModel? validatedVehicle;
+    if (!isDraftOrCancelled || (trip.vehicleId ?? '').trim().isNotEmpty) {
+      validatedVehicle = await _assertActiveMotorizedForTenant(
+        idEmpresa: trip.idEmpresa,
+        plateOrId: trip.vehicleId,
+        contextLabel: 'Guardar Viaje',
+      );
+    }
+
+    final tripToSave = validatedVehicle != null
+        ? trip.copyWith(vehicleId: validatedVehicle.patente)
+        : trip;
+
+    if (!isDraftOrCancelled && validatedVehicle != null) {
+      await _assertNoMotorizedOverlapInDb(
+        idEmpresa: trip.idEmpresa,
+        candidate: tripToSave,
+      );
+      if (tripToSave.status == 'En Ruta') {
+        await _assertNoActiveTripConflictInDb(
+          idEmpresa: trip.idEmpresa,
+          vehicle: validatedVehicle,
+          excludingTripId: trip.id.isNotEmpty ? trip.id : null,
+        );
+      }
+    }
+
+    String savedTripId = trip.id;
+    if (trip.id.isEmpty) {
+      final docRef = _db.collection('viajes').doc();
+      savedTripId = docRef.id;
+      final participants = tripToSave.participantesUids.isNotEmpty
+          ? tripToSave.participantesUids.toSet().toList()
+          : (tripToSave.idChofer.trim().isNotEmpty
+              ? <String>[tripToSave.idChofer.trim()]
+              : const <String>[]);
+      final newTrip = tripToSave.copyWith(id: docRef.id, participantesUids: participants);
+      final newPayload = newTrip.toMap();
+      if (validatedVehicle != null) newPayload['vehicleDocId'] = validatedVehicle.id;
+      await docRef.set(newPayload);
+    } else {
+      final docRef = _db.collection('viajes').doc(trip.id);
+      final updatePayload = tripToSave.toMap();
+      if (validatedVehicle != null) updatePayload['vehicleDocId'] = validatedVehicle.id;
+      await docRef.update(updatePayload);
+    }
+
+    if (!isDraftOrCancelled && validatedVehicle != null) {
+      try {
+        final vehRef = _db.collection('vehiculos').doc(validatedVehicle.id);
+        final vehSnap = await vehRef.get();
+        if (vehSnap.exists) {
+          await vehRef.update(
+            _buildVehicleHistoryStampPatch(
+              vehSnap.data(),
+              tripToSave.startDate,
+              isMotorized: true,
+              activeTripId: tripToSave.status == 'En Ruta' ? savedTripId : null,
+            ),
+          );
+        }
+      } catch (_) {}
+    }
+
     await _queueHistoricalRecalcForDateSpan(trip.idEmpresa, previousStartDate, trip.startDate);
     AdminCacheSyncBus.notify(
       idEmpresa: trip.idEmpresa,
-      topics: const {AdminCacheTopic.viajes},
+      topics: validatedVehicle != null
+          ? const {AdminCacheTopic.viajes, AdminCacheTopic.vehiculos}
+          : const {AdminCacheTopic.viajes},
       affectedDates: [?previousStartDate, trip.startDate],
     );
   }
@@ -405,6 +748,28 @@ class AdminRepository {
       );
     }
     final payload = Map<String, dynamic>.from(data);
+
+    // Candados 1, 2 y 3: si se modifica vehicleId o se activa el viaje, exigir motorizada activa
+    final targetEmpresa = (existingData?['idEmpresa'] ?? data['idEmpresa'] ?? '').toString().trim();
+    final nextStatus = (payload['status'] ?? existingData?['status'] ?? '').toString();
+    final isDraftOrCancelled = nextStatus == 'Borrador' || nextStatus == 'Cancelado';
+    if (targetEmpresa.isNotEmpty &&
+        payload.containsKey('vehicleId') &&
+        (payload['vehicleId']?.toString().trim().isNotEmpty == true || !isDraftOrCancelled)) {
+      final veh = await _assertActiveMotorizedForTenant(
+        idEmpresa: targetEmpresa,
+        plateOrId: payload['vehicleId']?.toString(),
+        contextLabel: 'Edición de Viaje',
+      );
+      payload['vehicleId'] = veh.patente;
+      if (nextStatus == 'En Ruta') {
+        await _assertNoActiveTripConflictInDb(
+          idEmpresa: targetEmpresa,
+          vehicle: veh,
+          excludingTripId: tripId,
+        );
+      }
+    }
 
     // Normalizar osNumber (trim -> null si vacío) (`ARQ-010`)
     if (payload.containsKey('osNumber')) {
@@ -498,6 +863,7 @@ class AdminRepository {
         idChofer: idChofer,
         tractorPlate: vehiclePlate,
         trailerPlate: trailerPlate,
+        tripId: tripId,
       );
     }
     if (startDt != null) {
@@ -567,6 +933,16 @@ class AdminRepository {
     final cleanDriverId = trip.idChofer.trim();
     if (!isDraft && cleanDriverId.isNotEmpty) {
       await _assertDriverLaborallyActive(cleanDriverId, status: trip.status);
+    }
+
+    // Candados 1 y 3 (Bloque 3B): Despacho Web exige unidad motorizada registrada y activa
+    VehicleModel? validatedVehicle;
+    if (!isDraft || (trip.vehicleId ?? '').trim().isNotEmpty) {
+      validatedVehicle = await _assertActiveMotorizedForTenant(
+        idEmpresa: cleanEmpresa,
+        plateOrId: trip.vehicleId,
+        contextLabel: 'Despacho Web',
+      );
     }
 
     final cleanOrigin = SecurityUtils.sanitizeText(
@@ -645,7 +1021,8 @@ class AdminRepository {
       tarifaFlete: syncedTarifa,
       billingType: normalizedBilling,
       totalKm: trip.totalKm,
-      vehicleId: TripModel.normalizeOptionalString(trip.vehicleId)?.toUpperCase(),
+      vehicleId: validatedVehicle?.patente ??
+          TripModel.normalizeOptionalString(trip.vehicleId)?.toUpperCase(),
       patenteRemolque: TripModel.normalizeOptionalString(trip.patenteRemolque)?.toUpperCase(),
       comments: SecurityUtils.sanitizeText(trip.comments.trim()),
       extraCostos: trip.extraCostos,
@@ -680,7 +1057,25 @@ class AdminRepository {
       cerradoPorAdminUid: trip.cerradoPorAdminUid,
     );
 
+    // Candados 2 y 7 (Bloque 3B): no-solapamiento horario + exclusividad 1-a-1 si 'En Ruta'
+    if (!isDraft && validatedVehicle != null) {
+      await _assertNoMotorizedOverlapInDb(
+        idEmpresa: cleanEmpresa,
+        candidate: normalizedTrip,
+      );
+      if (normalizedTrip.status == 'En Ruta') {
+        await _assertNoActiveTripConflictInDb(
+          idEmpresa: cleanEmpresa,
+          vehicle: validatedVehicle,
+          excludingTripId: docId,
+        );
+      }
+    }
+
     final payload = normalizedTrip.toMap();
+    if (validatedVehicle != null) {
+      payload['vehicleDocId'] = validatedVehicle.id;
+    }
     // Asegurar limpieza explícita en Firestore si un borrador previo migró de contenedor a carga_general
     if (!isContainerOp) {
       payload['containerNumber'] = null;
@@ -693,6 +1088,9 @@ class AdminRepository {
     payload['updatedAt'] = FieldValue.serverTimestamp();
 
     final tripRef = _db.collection('viajes').doc(docId);
+    final vehRef = (!isDraft && validatedVehicle != null)
+        ? _db.collection('vehiculos').doc(validatedVehicle.id)
+        : null;
     final auditId = const Uuid().v4();
     final auditRef = _db.collection('auditoria').doc(auditId);
     final auditPayload = _buildAuditPayload(
@@ -722,6 +1120,7 @@ class AdminRepository {
     await _db.runTransaction<void>((tx) async {
       // TODAS las lecturas (tx.get) ANTES de cualquier escritura
       final existingSnap = await tx.get(tripRef);
+      final vehSnap = vehRef != null ? await tx.get(vehRef) : null;
       if (existingSnap.exists && existingSnap.data() != null) {
         final existingData = existingSnap.data()!;
         final existingEmpresa = (existingData['idEmpresa'] ?? '').toString().trim();
@@ -743,6 +1142,17 @@ class AdminRepository {
       } else {
         tx.set(tripRef, payload);
       }
+      if (vehRef != null && vehSnap != null && vehSnap.exists) {
+        tx.update(
+          vehRef,
+          _buildVehicleHistoryStampPatch(
+            vehSnap.data(),
+            normalizedTrip.startDate,
+            isMotorized: true,
+            activeTripId: normalizedTrip.status == 'En Ruta' ? docId : null,
+          ),
+        );
+      }
       tx.set(auditRef, auditPayload);
     });
 
@@ -753,7 +1163,9 @@ class AdminRepository {
     );
     AdminCacheSyncBus.notify(
       idEmpresa: cleanEmpresa,
-      topics: const {AdminCacheTopic.viajes},
+      topics: vehRef != null
+          ? const {AdminCacheTopic.viajes, AdminCacheTopic.vehiculos}
+          : const {AdminCacheTopic.viajes},
       affectedDates: [?previousStartDate, normalizedTrip.startDate],
     );
     return normalizedTrip;
@@ -782,7 +1194,24 @@ class AdminRepository {
     }
 
     final refDate = draft.fechaProgramada ?? draft.startDate;
+    final validatedVehicle = await _assertActiveMotorizedForTenant(
+      idEmpresa: cleanEmpresa,
+      plateOrId: draft.vehicleId,
+      contextLabel: 'Despacho desde Borrador',
+    );
+    final candidateTrip = draft.copyWith(
+      status: 'Programado',
+      vehicleId: validatedVehicle.patente,
+      startDate: refDate,
+      fechaProgramada: refDate,
+    );
+    await _assertNoMotorizedOverlapInDb(
+      idEmpresa: cleanEmpresa,
+      candidate: candidateTrip,
+    );
+
     final tripRef = _db.collection('viajes').doc(draft.id);
+    final vehRef = _db.collection('vehiculos').doc(validatedVehicle.id);
     final auditId = const Uuid().v4();
     final auditRef = _db.collection('auditoria').doc(auditId);
 
@@ -790,6 +1219,7 @@ class AdminRepository {
     await _db.runTransaction<void>((tx) async {
       // TODAS las lecturas antes de escrituras
       final snap = await tx.get(tripRef);
+      final vehSnap = await tx.get(vehRef);
       if (!snap.exists || snap.data() == null) {
         throw StateError('El borrador ya no existe.');
       }
@@ -809,6 +1239,8 @@ class AdminRepository {
         'status': 'Programado',
         'hitoActual': TripMilestone.asignado.persistedValue,
         'startDate': TripModel.serializeStartDate(refDate),
+        'vehicleId': validatedVehicle.patente,
+        'vehicleDocId': validatedVehicle.id,
         'participantesUids': <String>[cleanDriverId],
         'updatedAt': FieldValue.serverTimestamp(),
       };
@@ -829,6 +1261,12 @@ class AdminRepository {
       }
 
       tx.update(tripRef, updates);
+      if (vehSnap.exists) {
+        tx.update(
+          vehRef,
+          _buildVehicleHistoryStampPatch(vehSnap.data(), refDate, isMotorized: true),
+        );
+      }
       tx.set(
         auditRef,
         _buildAuditPayload(
@@ -842,7 +1280,7 @@ class AdminRepository {
           detalles: {
             'tipoOperacion': tipoOp,
             'idChofer': cleanDriverId,
-            'vehicleId': draft.vehicleId,
+            'vehicleId': validatedVehicle.patente,
             'startDate': TripModel.serializeStartDate(refDate),
           },
         ),
@@ -852,7 +1290,7 @@ class AdminRepository {
     await _queueHistoricalRecalcForDateSpan(cleanEmpresa, previousStartDate, refDate);
     AdminCacheSyncBus.notify(
       idEmpresa: cleanEmpresa,
-      topics: const {AdminCacheTopic.viajes},
+      topics: const {AdminCacheTopic.viajes, AdminCacheTopic.vehiculos},
       affectedDates: [?previousStartDate, refDate],
     );
   }
@@ -964,6 +1402,7 @@ class AdminRepository {
         idChofer: cancelledChoferId,
         tractorPlate: cancelledTractorPlate,
         trailerPlate: cancelledTrailerPlate,
+        tripId: tripId,
       );
     }
 
@@ -1008,9 +1447,23 @@ class AdminRepository {
 
     final tripRef = _db.collection('viajes').doc(tripId);
     final preSnap = await tripRef.get();
-    final preData = preSnap.data();
+    if (!preSnap.exists || preSnap.data() == null) {
+      throw StateError('El viaje no existe y no puede relevarse.');
+    }
+    final preData = preSnap.data()!;
+    final preStatus = (preData['status'] ?? '').toString();
+    if (TripModel.estadosInmutables.contains(preStatus)) {
+      throw StateError(
+        'Viaje bloqueado por liquidación/facturación ($preStatus). No puede registrarse relevo.',
+      );
+    }
+    if (preStatus != 'En Ruta') {
+      throw StateError(
+        'Solo se puede registrar relevo en viajes En Ruta (estado actual: "$preStatus").',
+      );
+    }
     final effectiveEmpresa =
-        idEmpresa.isNotEmpty ? idEmpresa : (preData?['idEmpresa'] ?? '').toString();
+        idEmpresa.isNotEmpty ? idEmpresa : (preData['idEmpresa'] ?? '').toString();
 
     // Búsqueda previa (fuera de tx) de jornada activa del Chofer B y ref del Tracto A
     String? activeShiftBId;
@@ -1027,9 +1480,18 @@ class AdminRepository {
       }
     }
 
-    final vehicleARef = kmTramoA > 0
-        ? await _resolveVehicleRef(patenteTractoA.trim(), effectiveEmpresa)
-        : null;
+    final vehicleARef = await _resolveVehicleRef(patenteTractoA.trim(), effectiveEmpresa);
+    final validatedVehicleB = await _assertActiveMotorizedForTenant(
+      idEmpresa: effectiveEmpresa,
+      plateOrId: patenteTractoB.trim(),
+      contextLabel: 'Relevo en Ruta',
+    );
+    await _assertNoActiveTripConflictInDb(
+      idEmpresa: effectiveEmpresa,
+      vehicle: validatedVehicleB,
+      excludingTripId: tripId,
+    );
+    final vehicleBRef = _db.collection('vehiculos').doc(validatedVehicleB.id);
 
     final auditId = const Uuid().v4();
     final auditRef = _db.collection('auditoria').doc(auditId);
@@ -1042,6 +1504,9 @@ class AdminRepository {
       // TODAS las lecturas (tx.get) antes de cualquier escritura
       final tripSnap = await tx.get(tripRef);
       final vehicleASnap = vehicleARef != null ? await tx.get(vehicleARef) : null;
+      final vehicleBSnap = (vehicleARef != null && vehicleBRef.path == vehicleARef.path)
+          ? vehicleASnap
+          : await tx.get(vehicleBRef);
 
       if (!tripSnap.exists || tripSnap.data() == null) {
         throw StateError('El viaje no existe y no puede relevarse.');
@@ -1110,16 +1575,41 @@ class AdminRepository {
       participants.add(conductorBId.trim());
 
       // ESCRITURAS (todas después de los tx.get)
-      if (applyOdoATx) {
-        tx.update(vehicleARef, {
-          'currentOdometer': FieldValue.increment(kmTramoA),
-        });
+      final sameVehicle = vehicleARef != null && vehicleARef.path == vehicleBRef.path;
+      if (vehicleARef != null && (vehicleASnap?.exists ?? false)) {
+        final patchA = <String, dynamic>{
+          if (applyOdoATx) 'currentOdometer': FieldValue.increment(kmTramoA),
+          if (!sameVehicle && (vehicleASnap!.data()?['viajeActivoId']?.toString() ?? '') == tripId)
+            'viajeActivoId': null,
+          if (sameVehicle)
+            ..._buildVehicleHistoryStampPatch(
+              vehicleASnap!.data(),
+              DateTime.now(),
+              isMotorized: true,
+              activeTripId: tripId,
+            ),
+        };
+        if (patchA.isNotEmpty) {
+          tx.update(vehicleARef, patchA);
+        }
+      }
+      if (!sameVehicle && (vehicleBSnap?.exists ?? false)) {
+        tx.update(
+          vehicleBRef,
+          _buildVehicleHistoryStampPatch(
+            vehicleBSnap!.data(),
+            DateTime.now(),
+            isMotorized: true,
+            activeTripId: tripId,
+          ),
+        );
       }
 
       tx.update(tripRef, {
         'idChofer': conductorBId.trim(),
         'driverName': SecurityUtils.sanitizeText(conductorBNombre.trim()),
-        'vehicleId': patenteTractoB.trim().toUpperCase(),
+        'vehicleId': validatedVehicleB.patente,
+        'vehicleDocId': validatedVehicleB.id,
         'idJornada': activeShiftBId ?? '',
         'relevoInicioAt': nowIso,
         'tramosRelevo': existingRelays,
@@ -1127,7 +1617,7 @@ class AdminRepository {
         'requiereConfirmacionCambio': true,
         'cambioConfirmadoAt': null,
         'ultimoCambioResumen': SecurityUtils.sanitizeText(
-          'Relevo en ruta: Tracto ${patenteTractoB.trim().toUpperCase()} · Conductor ${conductorBNombre.trim()}',
+          'Relevo en ruta: Tracto ${validatedVehicleB.patente} · Conductor ${conductorBNombre.trim()}',
         ),
         'updatedAt': FieldValue.serverTimestamp(),
       });
@@ -1182,16 +1672,15 @@ class AdminRepository {
     final effectiveEmpresa =
         (idEmpresa != null && idEmpresa.isNotEmpty) ? idEmpresa : (preData?['idEmpresa'] ?? '').toString();
     final preVehicleKey = preData?['vehicleId']?.toString();
-    final preKm = (preData?['totalKm'] as num?)?.toDouble() ?? 0.0;
-    final vehicleRef = preKm > 0
-        ? await _resolveVehicleRef(preVehicleKey, effectiveEmpresa)
-        : null;
+    final vehicleRef = await _resolveVehicleRef(preVehicleKey, effectiveEmpresa);
 
     final auditId = const Uuid().v4();
     final auditRef = _db.collection('auditoria').doc(auditId);
 
     String? recalcEmpresa;
     DateTime? recalcStartDate;
+    double approvedKm = 0.0;
+    String? approvedPlate;
 
     await _db.runTransaction<void>((tx) async {
       // TODAS las lecturas (tx.get) antes de cualquier escritura
@@ -1215,9 +1704,12 @@ class AdminRepository {
 
       final alreadyApplied = data['odometerApplied'] == true;
       final totalKm = (data['totalKm'] as num?)?.toDouble() ?? 0.0;
+      approvedKm = totalKm;
+      approvedPlate = (data['vehicleId'] ?? '').toString();
       final applyOdo =
           !alreadyApplied && totalKm > 0 && vehicleRef != null && (vehicleSnap?.exists ?? false);
 
+      final tripStartDt = TmsBackbone.parseDate(data['startDate']);
       final updates = <String, dynamic>{
         'status': 'Finalizado',
         'hitoActual': TripMilestone.finalizado.persistedValue,
@@ -1228,9 +1720,17 @@ class AdminRepository {
       if (applyOdo) {
         updates['odometerApplied'] = true;
         updates['odometerKmApplied'] = totalKm;
-        tx.update(vehicleRef, {
-          'currentOdometer': FieldValue.increment(totalKm),
-        });
+      }
+      if (vehicleRef != null && (vehicleSnap?.exists ?? false)) {
+        final vehPatch = _buildVehicleHistoryStampPatch(
+          vehicleSnap!.data(),
+          tripStartDt,
+          isMotorized: !FleetQuotaService.isSemirremolqueTipo(vehicleSnap.data()?['tipoUnidad']),
+        );
+        if (applyOdo) {
+          vehPatch['currentOdometer'] = FieldValue.increment(totalKm);
+        }
+        tx.update(vehicleRef, vehPatch);
       }
 
       tx.update(tripRef, updates);
@@ -1252,8 +1752,20 @@ class AdminRepository {
       );
 
       recalcEmpresa = tripEmpresa;
-      recalcStartDate = TmsBackbone.parseDate(data['startDate']);
+      recalcStartDate = tripStartDt;
     });
+
+    if (recalcEmpresa != null && recalcStartDate != null && approvedKm > 0) {
+      await _checkExcessiveDailyKmSignal(
+        idEmpresa: recalcEmpresa!,
+        plate: approvedPlate,
+        candidateKm: approvedKm,
+        referenceTime: recalcStartDate!,
+        tripId: tripId,
+        actorUid: adminUid,
+        actorNombre: adminNombre,
+      );
+    }
 
     if (recalcEmpresa != null && recalcStartDate != null) {
       await _queueHistoricalRecalcIfNeeded(recalcEmpresa!, recalcStartDate!);
@@ -1388,9 +1900,13 @@ class AdminRepository {
     final docRef = trip.id.trim().isEmpty
         ? _db.collection('viajes').doc()
         : _db.collection('viajes').doc(trip.id.trim());
-    final vehicleRef = totalKm > 0
-        ? await _resolveVehicleRef(trip.vehicleId, cleanEmpresa)
-        : null;
+    // Candados 1 y 3 (Bloque 3B): todo viaje finalizado desde Web exige unidad motorizada registrada y activa
+    final validatedVehicle = await _assertActiveMotorizedForTenant(
+      idEmpresa: cleanEmpresa,
+      plateOrId: trip.vehicleId,
+      contextLabel: 'Viaje Finalizado Web',
+    );
+    final vehicleRef = _db.collection('vehiculos').doc(validatedVehicle.id);
     final auditId = const Uuid().v4();
     final auditRef = _db.collection('auditoria').doc(auditId);
 
@@ -1400,13 +1916,13 @@ class AdminRepository {
     await _db.runTransaction<void>((tx) async {
       // TODAS las lecturas (tx.get) ANTES de cualquier escritura
       final existingTripSnap = await tx.get(docRef);
-      final vehicleSnap = vehicleRef != null ? await tx.get(vehicleRef) : null;
+      final vehicleSnap = await tx.get(vehicleRef);
 
       if (existingTripSnap.exists) {
         throw StateError('El viaje ${docRef.id} ya existe y no puede crearse dos veces.');
       }
 
-      final applyOdoTx = totalKm > 0 && vehicleRef != null && (vehicleSnap?.exists ?? false);
+      final applyOdoTx = totalKm > 0 && vehicleSnap.exists;
       applyOdo = applyOdoTx;
       final endIso = TripModel.serializeStartDate(effectiveEnd);
 
@@ -1434,6 +1950,7 @@ class AdminRepository {
         clearOsNumber: cleanOs == null || cleanOs.isEmpty,
         guideNumber: (cleanGuide != null && cleanGuide.isNotEmpty) ? cleanGuide : null,
         containerNumber: cleanContainer,
+        vehicleId: validatedVehicle.patente,
         totalKm: totalKm,
         origenRegistro: 'web_cierre_directo',
         participantesUids: participants,
@@ -1453,14 +1970,21 @@ class AdminRepository {
       );
 
       final payload = createdTrip.toMap();
+      payload['vehicleDocId'] = validatedVehicle.id;
       payload['startedAtServer'] = FieldValue.serverTimestamp();
       payload['updatedAt'] = FieldValue.serverTimestamp();
 
       // ESCRITURAS después de todas las lecturas
-      if (applyOdoTx) {
-        tx.update(vehicleRef, {
-          'currentOdometer': FieldValue.increment(totalKm),
-        });
+      if (vehicleSnap.exists) {
+        final vehPatch = _buildVehicleHistoryStampPatch(
+          vehicleSnap.data(),
+          effectiveStart,
+          isMotorized: true,
+        );
+        if (applyOdoTx) {
+          vehPatch['currentOdometer'] = FieldValue.increment(totalKm);
+        }
+        tx.update(vehicleRef, vehPatch);
       }
       tx.set(docRef, payload);
       tx.set(
@@ -1485,12 +2009,22 @@ class AdminRepository {
       );
     });
 
+    if (totalKm > 0) {
+      await _checkExcessiveDailyKmSignal(
+        idEmpresa: cleanEmpresa,
+        plate: validatedVehicle.patente,
+        candidateKm: totalKm,
+        referenceTime: effectiveEnd,
+        tripId: createdTrip.id,
+        actorUid: adminUid,
+        actorNombre: adminNombre,
+      );
+    }
+
     await _queueHistoricalRecalcIfNeeded(cleanEmpresa, effectiveStart);
     AdminCacheSyncBus.notify(
       idEmpresa: cleanEmpresa,
-      topics: applyOdo
-          ? const {AdminCacheTopic.viajes, AdminCacheTopic.vehiculos}
-          : const {AdminCacheTopic.viajes},
+      topics: const {AdminCacheTopic.viajes, AdminCacheTopic.vehiculos},
       affectedDates: [effectiveStart],
     );
     return createdTrip;
@@ -1563,6 +2097,7 @@ class AdminRepository {
     required String idChofer,
     required String tractorPlate,
     required String trailerPlate,
+    String? tripId,
   }) async {
     if (idEmpresa.isEmpty) return;
 
@@ -1599,33 +2134,44 @@ class AdminRepository {
         final docPlateNorm = normalizePlate((data['patente'] ?? '').toString());
         final docOccUid = (data['ocupadoPorUid'] ?? '').toString().trim();
         final docShiftId = (data['jornadaActivaId'] ?? '').toString().trim();
+        final docViajeActivo = (data['viajeActivoId'] ?? '').toString().trim();
 
+        final matchesTripLock =
+            tripId != null && tripId.isNotEmpty && docViajeActivo == tripId;
         final belongsToDriverOrShift =
             (idJornada.isNotEmpty && docShiftId == idJornada) ||
             (idChofer.isNotEmpty && docOccUid == idChofer);
-        if (!belongsToDriverOrShift) continue;
 
         final matchesTractor =
             targetTractorNorm.isNotEmpty && docPlateNorm == targetTractorNorm;
         final matchesTrailer =
             targetTrailerNorm.isNotEmpty && docPlateNorm == targetTrailerNorm;
 
-        final bool shouldRelease;
-        if (!shiftStillActive) {
-          shouldRelease = (idJornada.isNotEmpty && docShiftId == idJornada) ||
-              matchesTractor ||
-              matchesTrailer;
-        } else {
-          // Jornada activa: mantener el tracto de la jornada, liberar solo el semirremolque del viaje borrado
-          shouldRelease = matchesTrailer && docPlateNorm != activeShiftTractorNorm;
+        final patch = <String, dynamic>{};
+        if (matchesTripLock || (matchesTractor && docViajeActivo.isNotEmpty && tripId == null)) {
+          patch['viajeActivoId'] = null;
         }
 
-        if (shouldRelease) {
-          await doc.reference.update({
-            'ocupadoPorUid': null,
-            'ocupadoPorNombre': null,
-            'jornadaActivaId': null,
-          });
+        if (belongsToDriverOrShift) {
+          final bool shouldReleaseShift;
+          if (!shiftStillActive) {
+            shouldReleaseShift = (idJornada.isNotEmpty && docShiftId == idJornada) ||
+                matchesTractor ||
+                matchesTrailer;
+          } else {
+            // Jornada activa: mantener el tracto de la jornada, liberar solo el semirremolque del viaje borrado
+            shouldReleaseShift = matchesTrailer && docPlateNorm != activeShiftTractorNorm;
+          }
+
+          if (shouldReleaseShift) {
+            patch['ocupadoPorUid'] = null;
+            patch['ocupadoPorNombre'] = null;
+            patch['jornadaActivaId'] = null;
+          }
+        }
+
+        if (patch.isNotEmpty) {
+          await doc.reference.update(patch);
         }
       }
     } catch (_) {}
@@ -1757,6 +2303,26 @@ class AdminRepository {
       normalizedExpense = expense;
     }
 
+    // Candados 1 y 3 en saveExpense: impedir combustible principal o gastos de ruta en ramplas / patentes fantasmas
+    VehicleModel? expenseVeh;
+    if ((normalizedExpense.vehicleId ?? '').trim().isNotEmpty &&
+        normalizedExpense.idEmpresa.trim().isNotEmpty) {
+      final vehRef = await _resolveVehicleRef(
+        normalizedExpense.vehicleId,
+        normalizedExpense.idEmpresa,
+      );
+      if (vehRef != null) {
+        final vehSnap = await vehRef.get();
+        if (vehSnap.exists && vehSnap.data() != null) {
+          expenseVeh = VehicleModel.fromMap(vehSnap.data()!, vehSnap.id);
+        }
+      }
+      AntiFraudGuardService.assertExpenseAllowedForVehicle(
+        expense: normalizedExpense,
+        vehicle: expenseVeh,
+      );
+    }
+
     DateTime? previousDate;
     String persistedId;
     if (normalizedExpense.id.isEmpty) {
@@ -1770,6 +2336,15 @@ class AdminRepository {
         previousDate = TmsBackbone.parseNullableDate(existingSnap.data()?['date']);
       } catch (_) {}
       await docRef.update(normalizedExpense.toMap());
+    }
+
+    if (expenseVeh != null && !expenseVeh.tieneHistorialOperativo) {
+      try {
+        await _db
+            .collection('vehiculos')
+            .doc(expenseVeh.id)
+            .update({'tieneHistorialOperativo': true});
+      } catch (_) {}
     }
 
     if (adminUid != null && adminUid.trim().isNotEmpty && normalizedExpense.idEmpresa.isNotEmpty) {
@@ -1867,6 +2442,25 @@ class AdminRepository {
           firestore: _db,
           cierreService: _cierreService,
         );
+
+    // Candado 1 y 3: validar compatibilidad del vehículo antes de escribir gasto Web
+    VehicleModel? preResolvedWebVehicle = targetVehicle;
+    if (preResolvedWebVehicle == null &&
+        (preparedBase.vehicleId ?? '').trim().isNotEmpty) {
+      final vehRef = await _resolveVehicleRef(preparedBase.vehicleId, cleanEmpresa);
+      if (vehRef != null) {
+        final vehSnap = await vehRef.get();
+        if (vehSnap.exists && vehSnap.data() != null) {
+          preResolvedWebVehicle = VehicleModel.fromMap(vehSnap.data()!, vehSnap.id);
+        }
+      }
+    }
+    if ((preparedBase.vehicleId ?? '').trim().isNotEmpty || preResolvedWebVehicle != null) {
+      AntiFraudGuardService.assertExpenseAllowedForVehicle(
+        expense: preparedBase,
+        vehicle: preResolvedWebVehicle,
+      );
+    }
 
     // 1. Combustible: delegación directa a TripRepository.recordFuelExpense (Estanque Digital atómico)
     if (typeLower == 'combustible') {
@@ -1971,17 +2565,24 @@ class AdminRepository {
     );
 
     final docRef = _db.collection('gastos').doc(finalExpense.id);
+    final vehHistRef = (preResolvedWebVehicle != null && !preResolvedWebVehicle.tieneHistorialOperativo)
+        ? _db.collection('vehiculos').doc(preResolvedWebVehicle.id)
+        : null;
     final auditId = const Uuid().v4();
     final auditRef = _db.collection('auditoria').doc(auditId);
 
     await _db.runTransaction<void>((tx) async {
       // TODAS las lecturas (tx.get) ANTES de cualquier escritura
       final existingSnap = await tx.get(docRef);
+      final vehHistSnap = vehHistRef != null ? await tx.get(vehHistRef) : null;
       if (existingSnap.exists) {
         throw StateError('Este gasto ya fue registrado (${finalExpense.id}).');
       }
 
       tx.set(docRef, finalExpense.toMap());
+      if (vehHistRef != null && (vehHistSnap?.exists ?? false)) {
+        tx.update(vehHistRef, {'tieneHistorialOperativo': true});
+      }
       tx.set(
         auditRef,
         _buildAuditPayload(
@@ -2640,6 +3241,9 @@ class AdminRepository {
       }
     }
 
+    // Candado 3 (Bloque 3B): precargar flota del tenant para impedir liquidar patentes fantasma o ramplas
+    final tenantVehicles = await _fetchTenantVehicles(cleanEmpresa);
+
     late LiquidacionModel createdModel;
     DateTime? earliestTripDate;
 
@@ -2651,9 +3255,10 @@ class AdminRepository {
         tripSnaps[tripId] = await transaction.get(_db.collection('viajes').doc(tripId));
       }
 
-      // 2. VALIDACIÓN ESTRICTA DE CADA VIAJE + CÁLCULO DE TOTALES DESDE FIRESTORE
+      // 2. VALIDACIÓN ESTRICTA DE CADA VIAJE (elegibilidad + anti doble-facturación primero, luego Candado 3)
       double computedNeto = 0.0;
       final refreshedDetalle = <Map<String, dynamic>>[];
+      final validatedTrips = <({String id, TripModel trip, String label})>[];
 
       for (final tripId in uniqueTripIds) {
         final snap = tripSnaps[tripId]!;
@@ -2689,6 +3294,20 @@ class AdminRepository {
             'El viaje $label ya pertenece a la liquidación $existingLiqId (bloqueo anti doble-facturación).',
           );
         }
+        validatedTrips.add((id: tripId, trip: trip, label: label));
+      }
+
+      for (final item in validatedTrips) {
+        final tripId = item.id;
+        final trip = item.trip;
+        final label = item.label;
+
+        // Candado 3 (Bloque 3B): ningún viaje entra a Liquidaciones si su patente no es motorizada registrada y activa
+        AntiFraudGuardService.assertRegisteredActiveMotorized(
+          plateOrId: trip.vehicleId,
+          tenantVehicles: tenantVehicles,
+          contextLabel: 'Liquidación ($label)',
+        );
 
         if (earliestTripDate == null || trip.startDate.isBefore(earliestTripDate!)) {
           earliestTripDate = trip.startDate;
@@ -3251,14 +3870,38 @@ class AdminRepository {
         .map((s) => s.docs.map((d) => VehicleModel.fromMap(d.data(), d.id)).toList());
   }
 
-  Future<void> addVehicle(VehicleModel v) async {
+  Future<void> addVehicle(
+    VehicleModel v, {
+    bool isSuperAdmin = false,
+  }) async {
     final cleanEmpresa = v.idEmpresa.trim();
-    final counts = FleetQuotaService.countsTowardMotorizedQuota(v);
-    final vehRef = _db.collection('vehiculos').doc(v.id);
+    final existingVehicles =
+        cleanEmpresa.isNotEmpty ? await _fetchTenantVehicles(cleanEmpresa) : const <VehicleModel>[];
+
+    // Candado 6: normalización estricta, formato chileno 6 chars (o extranjera controlada) y unicidad por tenant
+    final normalizedPlate = AntiFraudGuardService.assertValidUniquePlate(
+      rawPlate: v.patente,
+      existingTenantVehicles: existingVehicles,
+      patenteExtranjera: v.patenteExtranjera,
+      excludeVehicleId: v.id,
+    );
+
+    final now = DateTime.now();
+    final normalizedVehicle = v.copyWith(
+      patente: normalizedPlate,
+      creadoEn: v.creadoEn ?? now,
+    );
+
+    final countsMotorized =
+        FleetQuotaService.countsTowardMotorizedQuota(normalizedVehicle, now: now);
+    final countsSemirremolque =
+        FleetQuotaService.countsTowardSemirremolqueQuota(normalizedVehicle);
+
+    final vehRef = _db.collection('vehiculos').doc(normalizedVehicle.id);
     final empRef = _db.collection('empresas').doc(cleanEmpresa);
 
-    if (cleanEmpresa.isEmpty || !counts) {
-      await vehRef.set(v.toMap());
+    if (cleanEmpresa.isEmpty || (!countsMotorized && !countsSemirremolque)) {
+      await vehRef.set(normalizedVehicle.toMap());
       AdminCacheSyncBus.notify(
         idEmpresa: cleanEmpresa.isNotEmpty ? cleanEmpresa : '*',
         topics: const {AdminCacheTopic.vehiculos},
@@ -3271,36 +3914,69 @@ class AdminRepository {
       final empData = empSnap.data();
       final maxCamiones = (empData?['maxCamiones'] as num?)?.toInt();
 
-      int currentActiveCount = 0;
-      if (empData != null && empData['camionesActivosCount'] is num) {
-        currentActiveCount = (empData['camionesActivosCount'] as num).toInt();
-        if (currentActiveCount < 0) currentActiveCount = 0;
+      if (countsMotorized) {
+        int currentActiveCount = 0;
+        if (empData != null && empData['camionesActivosCount'] is num) {
+          currentActiveCount = (empData['camionesActivosCount'] as num).toInt();
+          if (currentActiveCount < 0) currentActiveCount = 0;
+        } else {
+          currentActiveCount = existingVehicles
+              .where((item) =>
+                  item.id != normalizedVehicle.id &&
+                  FleetQuotaService.countsTowardMotorizedQuota(item, now: now))
+              .length;
+        }
+
+        FleetQuotaService.assertTransitionAllowed(
+          idEmpresa: cleanEmpresa,
+          maxCamiones: maxCamiones,
+          currentActiveCount: currentActiveCount,
+          requestedDelta: 1,
+        );
+
+        tx.set(vehRef, normalizedVehicle.toMap());
+        if (empSnap.exists) {
+          tx.update(empRef, {
+            'camionesActivosCount': currentActiveCount + 1,
+            'quotaReleaseVehicleId': null,
+            'updatedAt': FieldValue.serverTimestamp(),
+          });
+        }
       } else {
-        final vehSnap = await _db
-            .collection('vehiculos')
-            .where('idEmpresa', isEqualTo: cleanEmpresa)
-            .get();
-        currentActiveCount = vehSnap.docs
-            .where((d) =>
-                d.id != v.id &&
-                FleetQuotaService.mapCountsTowardMotorizedQuota(d.data()))
-            .length;
-      }
+        // Semirremolque activo: no descuenta maxCamiones, pero respeta maxSemirremolques (default maxCamiones * 3)
+        final maxSemiOverride = (empData?['maxSemirremolques'] as num?)?.toInt();
+        final effectiveMaxSemi = FleetQuotaService.resolveEffectiveMaxSemirremolques(
+          maxCamiones: maxCamiones,
+          maxSemirremolquesOverride: maxSemiOverride,
+        );
 
-      FleetQuotaService.assertTransitionAllowed(
-        idEmpresa: cleanEmpresa,
-        maxCamiones: maxCamiones,
-        currentActiveCount: currentActiveCount,
-        requestedDelta: 1,
-      );
+        int currentSemiCount = 0;
+        if (empData != null && empData['semirremolquesActivosCount'] is num) {
+          currentSemiCount = (empData['semirremolquesActivosCount'] as num).toInt();
+          if (currentSemiCount < 0) currentSemiCount = 0;
+        } else {
+          currentSemiCount = existingVehicles
+              .where((item) =>
+                  item.id != normalizedVehicle.id &&
+                  FleetQuotaService.countsTowardSemirremolqueQuota(item))
+              .length;
+        }
 
-      tx.set(vehRef, v.toMap());
-      if (empSnap.exists) {
-        tx.update(empRef, {
-          'camionesActivosCount': currentActiveCount + 1,
-          'quotaReleaseVehicleId': null,
-          'updatedAt': FieldValue.serverTimestamp(),
-        });
+        FleetQuotaService.assertSemirremolqueTransitionAllowed(
+          idEmpresa: cleanEmpresa,
+          maxSemirremolques: effectiveMaxSemi,
+          currentActiveCount: currentSemiCount,
+          requestedDelta: 1,
+        );
+
+        tx.set(vehRef, normalizedVehicle.toMap());
+        if (empSnap.exists) {
+          tx.update(empRef, {
+            'semirremolquesActivosCount': currentSemiCount + 1,
+            'quotaReleaseVehicleId': null,
+            'updatedAt': FieldValue.serverTimestamp(),
+          });
+        }
       }
     });
 
@@ -3310,13 +3986,30 @@ class AdminRepository {
     );
   }
 
-  Future<void> updateVehicle(VehicleModel v) async {
+  Future<void> updateVehicle(
+    VehicleModel v, {
+    bool isSuperAdmin = false,
+    bool forceQuotaReleaseBySuperAdmin = false,
+    String? adminUid,
+    String? adminNombre,
+  }) async {
     final cleanEmpresa = v.idEmpresa.trim();
     final vehRef = _db.collection('vehiculos').doc(v.id);
     final empRef = _db.collection('empresas').doc(cleanEmpresa);
 
+    final existingVehicles =
+        cleanEmpresa.isNotEmpty ? await _fetchTenantVehicles(cleanEmpresa) : const <VehicleModel>[];
+
+    // Candado 6: normalización + formato + unicidad por empresa
+    final normalizedPlate = AntiFraudGuardService.assertValidUniquePlate(
+      rawPlate: v.patente,
+      existingTenantVehicles: existingVehicles,
+      patenteExtranjera: v.patenteExtranjera,
+      excludeVehicleId: v.id,
+    );
+
     if (cleanEmpresa.isEmpty) {
-      await vehRef.update(v.toMap());
+      await vehRef.update(v.copyWith(patente: normalizedPlate).toMap());
       AdminCacheSyncBus.notify(
         idEmpresa: '*',
         topics: const {AdminCacheTopic.vehiculos},
@@ -3324,61 +4017,165 @@ class AdminRepository {
       return;
     }
 
-    await _db.runTransaction<void>((tx) async {
-      final beforeSnap = await tx.get(vehRef);
-      final beforeData = beforeSnap.data();
-      final wasActive = beforeData != null &&
-          FleetQuotaService.mapCountsTowardMotorizedQuota(beforeData);
-      final willBeActive = FleetQuotaService.countsTowardMotorizedQuota(v);
+    final now = DateTime.now();
 
-      if (wasActive == willBeActive) {
-        tx.update(vehRef, v.toMap());
-        return;
+    await _db.runTransaction<void>((tx) async {
+      // TODAS las lecturas (tx.get) ANTES de cualquier escritura
+      final beforeSnap = await tx.get(vehRef);
+      final empSnap = await tx.get(empRef);
+      final beforeData = beforeSnap.data();
+      final empData = empSnap.data();
+
+      final beforeModel =
+          beforeData != null ? VehicleModel.fromMap(beforeData, v.id) : null;
+
+      if (beforeModel != null) {
+        // Candado 5: identidad inmutable (patente y tipoUnidad) tras historial o 24 h para ADMIN
+        AntiFraudGuardService.assertIdentityMutationAllowed(
+          before: beforeModel,
+          after: v.copyWith(patente: normalizedPlate),
+          now: now,
+          isSuperAdmin: isSuperAdmin,
+        );
       }
 
-      final empSnap = await tx.get(empRef);
-      final empData = empSnap.data();
-      final maxCamiones = (empData?['maxCamiones'] as num?)?.toInt();
+      // Preservar campos de sellado/antifraude no editables por ADMIN
+      final effectiveHasHistory =
+          (beforeModel?.tieneHistorialOperativo ?? false) || v.tieneHistorialOperativo;
+      final effectiveCreadoEn = beforeModel?.creadoEn ?? v.creadoEn;
+      final bool clearLock = isSuperAdmin && forceQuotaReleaseBySuperAdmin;
+      final effectiveLockUntil = clearLock
+          ? null
+          : (beforeModel?.cupoBloqueadoHasta ?? v.cupoBloqueadoHasta);
+      final effectiveLastMonth =
+          beforeModel?.ultimoMesOperado ?? v.ultimoMesOperado;
 
-      int currentActiveCount = 0;
+      final sanitizedAfter = v.copyWith(
+        patente: normalizedPlate,
+        tieneHistorialOperativo: effectiveHasHistory,
+        creadoEn: effectiveCreadoEn,
+        cupoBloqueadoHasta: effectiveLockUntil,
+        clearCupoBloqueadoHasta: clearLock,
+        ultimoMesOperado: effectiveLastMonth,
+      );
+
+      final wasMotorizedActive = beforeModel != null && beforeModel.isUnidadMotorizadaActiva;
+      final willMotorizedActive = sanitizedAfter.isUnidadMotorizadaActiva;
+      final wasHoldingMotorizedSlot = beforeData != null &&
+          FleetQuotaService.mapCountsTowardMotorizedQuota(beforeData, now: now);
+      final willHoldMotorizedSlot = (clearLock && !willMotorizedActive)
+          ? false
+          : FleetQuotaService.countsTowardMotorizedQuota(sanitizedAfter, now: now);
+
+      final wasSemiActive = beforeData != null &&
+          FleetQuotaService.mapCountsTowardSemirremolqueQuota(beforeData);
+      final willSemiActive =
+          FleetQuotaService.countsTowardSemirremolqueQuota(sanitizedAfter);
+
+      final maxCamiones = (empData?['maxCamiones'] as num?)?.toInt();
+      final maxSemiOverride = (empData?['maxSemirremolques'] as num?)?.toInt();
+      final effectiveMaxSemi = FleetQuotaService.resolveEffectiveMaxSemirremolques(
+        maxCamiones: maxCamiones,
+        maxSemirremolquesOverride: maxSemiOverride,
+      );
+
+      int currentMotorizedCount = 0;
       if (empData != null && empData['camionesActivosCount'] is num) {
-        currentActiveCount = (empData['camionesActivosCount'] as num).toInt();
-        if (currentActiveCount < 0) currentActiveCount = 0;
+        currentMotorizedCount = (empData['camionesActivosCount'] as num).toInt();
+        if (currentMotorizedCount < 0) currentMotorizedCount = 0;
       } else {
-        final vehSnap = await _db
-            .collection('vehiculos')
-            .where('idEmpresa', isEqualTo: cleanEmpresa)
-            .get();
-        currentActiveCount = vehSnap.docs
-            .where((d) => FleetQuotaService.mapCountsTowardMotorizedQuota(d.data()))
+        currentMotorizedCount = existingVehicles
+            .where((item) => FleetQuotaService.countsTowardMotorizedQuota(item, now: now))
             .length;
       }
 
-      if (!wasActive && willBeActive) {
+      int currentSemiCount = 0;
+      if (empData != null && empData['semirremolquesActivosCount'] is num) {
+        currentSemiCount = (empData['semirremolquesActivosCount'] as num).toInt();
+        if (currentSemiCount < 0) currentSemiCount = 0;
+      } else {
+        currentSemiCount = existingVehicles
+            .where((item) => FleetQuotaService.countsTowardSemirremolqueQuota(item))
+            .length;
+      }
+
+      final empPatch = <String, dynamic>{};
+
+      // 1) Delta de cupo motorizado (respetando sello mensual cupoBloqueadoHasta en Candado 4)
+      if (!wasHoldingMotorizedSlot && willHoldMotorizedSlot) {
         FleetQuotaService.assertTransitionAllowed(
           idEmpresa: cleanEmpresa,
           maxCamiones: maxCamiones,
-          currentActiveCount: currentActiveCount,
+          currentActiveCount: currentMotorizedCount,
           requestedDelta: 1,
         );
-        tx.update(vehRef, v.toMap());
-        if (empSnap.exists) {
-          tx.update(empRef, {
-            'camionesActivosCount': currentActiveCount + 1,
-            'quotaReleaseVehicleId': null,
-            'updatedAt': FieldValue.serverTimestamp(),
-          });
-        }
-      } else {
-        final nextCount = (currentActiveCount - 1).clamp(0, 1 << 30);
-        tx.update(vehRef, v.toMap());
-        if (empSnap.exists) {
-          tx.update(empRef, {
-            'camionesActivosCount': nextCount,
-            'quotaReleaseVehicleId': v.id,
-            'updatedAt': FieldValue.serverTimestamp(),
-          });
-        }
+        empPatch['camionesActivosCount'] = currentMotorizedCount + 1;
+        empPatch['quotaReleaseVehicleId'] = null;
+      } else if (wasHoldingMotorizedSlot && !willHoldMotorizedSlot) {
+        empPatch['camionesActivosCount'] = (currentMotorizedCount - 1).clamp(0, 1 << 30);
+        empPatch['quotaReleaseVehicleId'] = v.id;
+      }
+
+      // 2) Delta de cupo semirremolques (maxSemirremolques)
+      if (!wasSemiActive && willSemiActive) {
+        FleetQuotaService.assertSemirremolqueTransitionAllowed(
+          idEmpresa: cleanEmpresa,
+          maxSemirremolques: effectiveMaxSemi,
+          currentActiveCount: currentSemiCount,
+          requestedDelta: 1,
+        );
+        empPatch['semirremolquesActivosCount'] = currentSemiCount + 1;
+        empPatch['quotaReleaseVehicleId'] = null;
+      } else if (wasSemiActive && !willSemiActive) {
+        empPatch['semirremolquesActivosCount'] = (currentSemiCount - 1).clamp(0, 1 << 30);
+        empPatch['quotaReleaseVehicleId'] = v.id;
+      }
+
+      // 3) Señal silenciosa (d): >= 2 bajas/fuera_servicio de motorizados en el trimestre
+      AntiFraudSignalEvent? deactivationSignal;
+      if (wasMotorizedActive && !willMotorizedActive) {
+        final rawQuarterDates =
+            (empData?['bajasTrimestreFechas'] as List?) ?? const <dynamic>[];
+        final eval = AntiFraudGuardService.evaluateQuarterlyDeactivationsSignal(
+          idEmpresa: cleanEmpresa,
+          vehicleId: v.id,
+          plate: normalizedPlate,
+          existingDatesRaw: rawQuarterDates,
+          now: now,
+        );
+        empPatch['bajasTrimestreFechas'] = eval.updatedQuarterDatesIso;
+        deactivationSignal = eval.signal;
+      }
+
+      // TODAS las escrituras DESPUÉS de todas las lecturas
+      final vehPayload = sanitizedAfter.toMap();
+      if (clearLock) {
+        vehPayload['cupoBloqueadoHasta'] = null;
+      }
+      tx.update(vehRef, vehPayload);
+
+      if (empSnap.exists && empPatch.isNotEmpty) {
+        empPatch['updatedAt'] = FieldValue.serverTimestamp();
+        tx.update(empRef, empPatch);
+      }
+
+      if (deactivationSignal != null) {
+        final auditId = const Uuid().v4();
+        tx.set(
+          _db.collection('auditoria').doc(auditId),
+          _buildAuditPayload(
+            id: auditId,
+            idEmpresa: cleanEmpresa,
+            adminUid: (adminUid != null && adminUid.trim().isNotEmpty)
+                ? adminUid.trim()
+                : 'ADMIN',
+            adminNombre: adminNombre ?? 'Radar Antifraude',
+            accion: AntiFraudSignalType.auditAction,
+            coleccion: deactivationSignal.coleccion,
+            documentoId: deactivationSignal.documentoId,
+            detalles: deactivationSignal.toAuditDetails(),
+          ),
+        );
       }
     });
 
@@ -3509,19 +4306,54 @@ class AdminRepository {
     );
   }
 
-  Future<void> deleteVehicle(String vehicleId, {String? idEmpresa}) async {
+  Future<void> deleteVehicle(
+    String vehicleId, {
+    String? idEmpresa,
+    bool isSuperAdmin = false,
+    String? adminUid,
+    String? adminNombre,
+  }) async {
     final vehRef = _db.collection('vehiculos').doc(vehicleId);
+    final preSnap = await vehRef.get();
+    if (!preSnap.exists) return;
+    final preData = preSnap.data() ?? const <String, dynamic>{};
     String resolvedEmpresa = idEmpresa?.trim() ?? '';
+    if (resolvedEmpresa.isEmpty) {
+      resolvedEmpresa = (preData['idEmpresa'] ?? '').toString().trim();
+    }
+
+    final preModel = VehicleModel.fromMap(preData, vehicleId);
+    // Candado 4: ADMIN jamás puede eliminar un vehículo que tenga historial (>=1 viaje, jornada o gasto)
+    if (!isSuperAdmin) {
+      final hasHistory = await _vehicleHasOperationalHistory(resolvedEmpresa, preModel);
+      AntiFraudGuardService.assertCanDeleteVehicle(
+        vehicle: preModel,
+        hasOperationalRecords: hasHistory,
+        isSuperAdmin: false,
+      );
+    }
+
+    final existingVehicles = resolvedEmpresa.isNotEmpty
+        ? await _fetchTenantVehicles(resolvedEmpresa)
+        : const <VehicleModel>[];
+    final now = DateTime.now();
 
     await _db.runTransaction<void>((tx) async {
+      // TODAS las lecturas antes de cualquier escritura
       final beforeSnap = await tx.get(vehRef);
       if (!beforeSnap.exists) return;
       final beforeData = beforeSnap.data() ?? const <String, dynamic>{};
-      if (resolvedEmpresa.isEmpty) {
-        resolvedEmpresa = (beforeData['idEmpresa'] ?? '').toString().trim();
+      final liveModel = VehicleModel.fromMap(beforeData, vehicleId);
+
+      if (!isSuperAdmin && liveModel.tieneHistorialOperativo) {
+        AntiFraudGuardService.assertCanDeleteVehicle(
+          vehicle: liveModel,
+          hasOperationalRecords: true,
+          isSuperAdmin: false,
+        );
       }
-      final wasActive = FleetQuotaService.mapCountsTowardMotorizedQuota(beforeData);
-      if (!wasActive || resolvedEmpresa.isEmpty) {
+
+      if (resolvedEmpresa.isEmpty) {
         tx.delete(vehRef);
         return;
       }
@@ -3530,28 +4362,83 @@ class AdminRepository {
       final empSnap = await tx.get(empRef);
       final empData = empSnap.data();
 
-      int currentActiveCount = 0;
-      if (empData != null && empData['camionesActivosCount'] is num) {
-        currentActiveCount = (empData['camionesActivosCount'] as num).toInt();
-        if (currentActiveCount < 0) currentActiveCount = 0;
-      } else {
-        final vehSnap = await _db
-            .collection('vehiculos')
-            .where('idEmpresa', isEqualTo: resolvedEmpresa)
-            .get();
-        currentActiveCount = vehSnap.docs
-            .where((d) => FleetQuotaService.mapCountsTowardMotorizedQuota(d.data()))
-            .length;
+      final wasMotorizedSlot =
+          FleetQuotaService.mapCountsTowardMotorizedQuota(beforeData, now: now);
+      final wasSemiActive =
+          FleetQuotaService.mapCountsTowardSemirremolqueQuota(beforeData);
+      final canReleaseMotorized = AntiFraudGuardService.canReleaseQuotaOnDeactivation(
+        vehicle: liveModel,
+        now: now,
+        isSuperAdmin: isSuperAdmin,
+      );
+
+      final empPatch = <String, dynamic>{};
+      AntiFraudSignalEvent? deactivationSignal;
+
+      if (wasMotorizedSlot && canReleaseMotorized) {
+        int currentActiveCount = 0;
+        if (empData != null && empData['camionesActivosCount'] is num) {
+          currentActiveCount = (empData['camionesActivosCount'] as num).toInt();
+          if (currentActiveCount < 0) currentActiveCount = 0;
+        } else {
+          currentActiveCount = existingVehicles
+              .where((item) => FleetQuotaService.countsTowardMotorizedQuota(item, now: now))
+              .length;
+        }
+        empPatch['camionesActivosCount'] = (currentActiveCount - 1).clamp(0, 1 << 30);
+        empPatch['quotaReleaseVehicleId'] = vehicleId;
       }
 
-      final nextCount = (currentActiveCount - 1).clamp(0, 1 << 30);
+      if (!liveModel.isSemirremolque && liveModel.isUnidadMotorizadaActiva) {
+        final rawQuarterDates =
+            (empData?['bajasTrimestreFechas'] as List?) ?? const <dynamic>[];
+        final eval = AntiFraudGuardService.evaluateQuarterlyDeactivationsSignal(
+          idEmpresa: resolvedEmpresa,
+          vehicleId: vehicleId,
+          plate: liveModel.patente,
+          existingDatesRaw: rawQuarterDates,
+          now: now,
+        );
+        empPatch['bajasTrimestreFechas'] = eval.updatedQuarterDatesIso;
+        deactivationSignal = eval.signal;
+      }
+
+      if (wasSemiActive) {
+        int currentSemiCount = 0;
+        if (empData != null && empData['semirremolquesActivosCount'] is num) {
+          currentSemiCount = (empData['semirremolquesActivosCount'] as num).toInt();
+          if (currentSemiCount < 0) currentSemiCount = 0;
+        } else {
+          currentSemiCount = existingVehicles
+              .where((item) => FleetQuotaService.countsTowardSemirremolqueQuota(item))
+              .length;
+        }
+        empPatch['semirremolquesActivosCount'] = (currentSemiCount - 1).clamp(0, 1 << 30);
+        empPatch['quotaReleaseVehicleId'] = vehicleId;
+      }
+
       tx.delete(vehRef);
-      if (empSnap.exists) {
-        tx.update(empRef, {
-          'camionesActivosCount': nextCount,
-          'quotaReleaseVehicleId': vehicleId,
-          'updatedAt': FieldValue.serverTimestamp(),
-        });
+      if (empSnap.exists && empPatch.isNotEmpty) {
+        empPatch['updatedAt'] = FieldValue.serverTimestamp();
+        tx.update(empRef, empPatch);
+      }
+      if (deactivationSignal != null) {
+        final auditId = const Uuid().v4();
+        tx.set(
+          _db.collection('auditoria').doc(auditId),
+          _buildAuditPayload(
+            id: auditId,
+            idEmpresa: resolvedEmpresa,
+            adminUid: (adminUid != null && adminUid.trim().isNotEmpty)
+                ? adminUid.trim()
+                : 'ADMIN',
+            adminNombre: adminNombre ?? 'Radar Antifraude',
+            accion: AntiFraudSignalType.auditAction,
+            coleccion: deactivationSignal.coleccion,
+            documentoId: deactivationSignal.documentoId,
+            detalles: deactivationSignal.toAuditDetails(),
+          ),
+        );
       }
     });
 
@@ -3635,6 +4522,9 @@ class AdminRepository {
     if (cleanNombre.length < 2) {
       throw ArgumentError('El nombre completo del conductor es obligatorio (mínimo 2 caracteres).');
     }
+
+    // Bloque 3B: validar tope elástico maxChoferes (default (maxCamiones * 2) + 1)
+    await _assertDriverQuotaForNewActive(cleanEmpresa);
 
     String? formattedRut;
     final rawRut = (rut ?? '').trim();
@@ -3794,6 +4684,18 @@ class AdminRepository {
       rol: 'CHOFER',
       isSuperAdminFlag: false,
     );
+
+    // Bloque 3B: al reactivar un conductor inactivo/desvinculado validar maxChoferes
+    if (sanitizedUser.isActiveAccount && sanitizedUser.idEmpresa.trim().isNotEmpty) {
+      final beforeSnap = await _db.collection('usuarios').doc(user.uid).get();
+      if (beforeSnap.exists && beforeSnap.data() != null) {
+        final beforeUser = UserModel.fromMap(beforeSnap.data()!, beforeSnap.id);
+        if (!beforeUser.isActiveAccount) {
+          await _assertDriverQuotaForNewActive(sanitizedUser.idEmpresa);
+        }
+      }
+    }
+
     final payload = sanitizedUser.toMap();
     if (formattedRut == null) {
       payload['rut'] = null;
@@ -3859,22 +4761,37 @@ class AdminRepository {
     return CompanyModel.fromMap(doc.data()!, doc.id);
   }
 
-  /// Actualiza el cupo contratado `maxCamiones` de una empresa (blindado en reglas para SUPER_ADMIN).
+  /// Actualiza los cupos contratados (`maxCamiones`, `maxSemirremolques`, `maxChoferes`)
+  /// de una empresa (blindado en reglas exclusivamente para SUPER_ADMIN).
   Future<void> setCompanyMaxCamiones({
     required String idEmpresa,
     required int? maxCamiones,
+    int? maxSemirremolques,
+    int? maxChoferes,
+    bool updateMaxSemirremolques = false,
+    bool updateMaxChoferes = false,
   }) async {
     final cleanEmpresa = idEmpresa.trim();
     if (cleanEmpresa.isEmpty) {
-      throw ArgumentError('idEmpresa obligatorio para actualizar maxCamiones.');
+      throw ArgumentError('idEmpresa obligatorio para actualizar cupos de empresa.');
     }
     if (maxCamiones != null && maxCamiones < 0) {
       throw ArgumentError('maxCamiones no puede ser negativo.');
     }
-    await _db.collection('empresas').doc(cleanEmpresa).update({
+    if (maxSemirremolques != null && maxSemirremolques < 0) {
+      throw ArgumentError('maxSemirremolques no puede ser negativo.');
+    }
+    if (maxChoferes != null && maxChoferes < 0) {
+      throw ArgumentError('maxChoferes no puede ser negativo.');
+    }
+    final patch = <String, dynamic>{
       'maxCamiones': maxCamiones,
+      if (updateMaxSemirremolques || maxSemirremolques != null)
+        'maxSemirremolques': maxSemirremolques,
+      if (updateMaxChoferes || maxChoferes != null) 'maxChoferes': maxChoferes,
       'updatedAt': FieldValue.serverTimestamp(),
-    });
+    };
+    await _db.collection('empresas').doc(cleanEmpresa).update(patch);
     AdminCacheSyncBus.notify(
       idEmpresa: cleanEmpresa,
       topics: const {AdminCacheTopic.empresa},
@@ -4060,49 +4977,133 @@ class AdminRepository {
       companyUpdated = true;
     }
 
-    // 3) Vehículos (ID determinístico ${idEmpresa}_${PATENTE}) con validación de cupo maxCamiones
+    // 3) Vehículos (ID determinístico ${idEmpresa}_${PATENTE}) con validación de cupos maxCamiones y maxSemirremolques
     int projectedActiveVehicles = 0;
-    if (plan.vehicles.isNotEmpty) {
-      final empRef = _db.collection('empresas').doc(cleanEmpresa);
-      final empSnap = await empRef.get();
-      final maxCamiones = (empSnap.data()?['maxCamiones'] as num?)?.toInt();
+    int projectedActiveSemis = 0;
+    final empRef = _db.collection('empresas').doc(cleanEmpresa);
+    final empSnap = await empRef.get();
+    final empData = empSnap.data();
+    final maxCamiones = (empData?['maxCamiones'] as num?)?.toInt();
+    final maxSemiOverride = (empData?['maxSemirremolques'] as num?)?.toInt();
+    final effectiveMaxSemi = FleetQuotaService.resolveEffectiveMaxSemirremolques(
+      maxCamiones: maxCamiones,
+      maxSemirremolquesOverride: maxSemiOverride,
+    );
+    final effectiveMaxChoferes = FleetQuotaService.resolveEffectiveMaxChoferes(
+      maxCamiones: maxCamiones,
+      maxChoferesOverride: (empData?['maxChoferes'] as num?)?.toInt(),
+    );
 
+    final importNow = DateTime.now();
+    if (plan.vehicles.isNotEmpty) {
       final existingVehSnap = await _db
           .collection('vehiculos')
           .where('idEmpresa', isEqualTo: cleanEmpresa)
           .get();
+      final existingModels = existingVehSnap.docs
+          .map((d) => VehicleModel.fromMap(d.data(), d.id))
+          .toList();
+
       final existingActiveByDocId = <String, bool>{
         for (final doc in existingVehSnap.docs)
-          doc.id: FleetQuotaService.mapCountsTowardMotorizedQuota(doc.data()),
+          doc.id: FleetQuotaService.mapCountsTowardMotorizedQuota(doc.data(), now: importNow),
+      };
+      final existingSemiByDocId = <String, bool>{
+        for (final doc in existingVehSnap.docs)
+          doc.id: FleetQuotaService.mapCountsTowardSemirremolqueQuota(doc.data()),
       };
       final currentActiveCount =
           existingActiveByDocId.values.where((isActive) => isActive).length;
+      final currentSemiCount =
+          existingSemiByDocId.values.where((isActive) => isActive).length;
       final simulatedActiveByDocId = Map<String, bool>.from(existingActiveByDocId);
+      final simulatedSemiByDocId = Map<String, bool>.from(existingSemiByDocId);
 
       for (final v in plan.vehicles) {
-        final plate = TenantExcelImporterService.normalizePlate(v.patente);
+        final plateValidation = AntiFraudGuardService.validatePlate(
+          v.patente,
+          patenteExtranjera: v.patenteExtranjera,
+        );
+        if (!plateValidation.isValid) {
+          throw AntiFraudViolationException(
+            code: AntiFraudCode.invalidPlateFormat,
+            message: plateValidation.errorMessage!,
+          );
+        }
+        final plate = plateValidation.normalizedPlate;
         final docId = TenantExcelImporterService.buildVehicleDocId(cleanEmpresa, plate);
+        // Evitar duplicados contra vehículos existentes con docId distinto
+        AntiFraudGuardService.assertValidUniquePlate(
+          rawPlate: plate,
+          existingTenantVehicles: existingModels,
+          patenteExtranjera: v.patenteExtranjera,
+          excludeVehicleId: docId,
+        );
         simulatedActiveByDocId[docId] =
-            FleetQuotaService.countsTowardMotorizedQuota(v);
+            FleetQuotaService.countsTowardMotorizedQuota(v, now: importNow);
+        simulatedSemiByDocId[docId] =
+            FleetQuotaService.countsTowardSemirremolqueQuota(v);
       }
 
       projectedActiveVehicles =
           simulatedActiveByDocId.values.where((isActive) => isActive).length;
-      final delta = projectedActiveVehicles - currentActiveCount;
+      final motorDelta = projectedActiveVehicles - currentActiveCount;
       FleetQuotaService.assertTransitionAllowed(
         idEmpresa: cleanEmpresa,
         maxCamiones: maxCamiones,
         currentActiveCount: currentActiveCount,
-        requestedDelta: delta,
+        requestedDelta: motorDelta,
       );
 
-      if (empSnap.exists && delta != 0) {
+      projectedActiveSemis =
+          simulatedSemiByDocId.values.where((isActive) => isActive).length;
+      final semiDelta = projectedActiveSemis - currentSemiCount;
+      FleetQuotaService.assertSemirremolqueTransitionAllowed(
+        idEmpresa: cleanEmpresa,
+        maxSemirremolques: effectiveMaxSemi,
+        currentActiveCount: currentSemiCount,
+        requestedDelta: semiDelta,
+      );
+
+      if (empSnap.exists && (motorDelta != 0 || semiDelta != 0)) {
         writeOps.add((batch) => batch.update(empRef, {
-              'camionesActivosCount': projectedActiveVehicles,
+              if (motorDelta != 0) 'camionesActivosCount': projectedActiveVehicles,
+              if (semiDelta != 0) 'semirremolquesActivosCount': projectedActiveSemis,
               'quotaReleaseVehicleId': null,
               'updatedAt': FieldValue.serverTimestamp(),
             }));
       }
+    }
+
+    // Validar tope elástico de conductores (maxChoferes) antes de escribir choferes pasivos
+    if (plan.passiveDrivers.isNotEmpty && effectiveMaxChoferes != null) {
+      final existingDriversSnap = await _db
+          .collection('usuarios')
+          .where('idEmpresa', isEqualTo: cleanEmpresa)
+          .where('rol', isEqualTo: 'CHOFER')
+          .get();
+      final simulatedActiveDrivers = <String, bool>{
+        for (final doc in existingDriversSnap.docs)
+          doc.id: UserModel.fromMap(doc.data(), doc.id).isActiveAccount,
+      };
+      final currentActiveDrivers =
+          simulatedActiveDrivers.values.where((isActive) => isActive).length;
+      for (final impDriver in plan.passiveDrivers) {
+        final canonicalRut = RutValidator.canonical(impDriver.user.rut ?? '');
+        final docId = buildPassiveDriverDocId(
+          cleanEmpresa,
+          randomSuffix: canonicalRut.isNotEmpty ? canonicalRut : impDriver.user.uid,
+        );
+        simulatedActiveDrivers[docId] = impDriver.user.isActiveAccount;
+      }
+      final projectedActiveDrivers =
+          simulatedActiveDrivers.values.where((isActive) => isActive).length;
+      FleetQuotaService.assertDriverTransitionAllowed(
+        idEmpresa: cleanEmpresa,
+        maxChoferes: effectiveMaxChoferes,
+        currentCount: currentActiveDrivers,
+        requestedDelta: projectedActiveDrivers - currentActiveDrivers,
+      );
     }
 
     for (final v in plan.vehicles) {
@@ -4112,6 +5113,7 @@ class AdminRepository {
         id: docId,
         idEmpresa: cleanEmpresa,
         patente: plate,
+        creadoEn: v.creadoEn ?? importNow,
       );
       final vehRef = _db.collection('vehiculos').doc(docId);
       final payload = scopedVehicle.toMap();

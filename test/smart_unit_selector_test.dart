@@ -275,6 +275,12 @@ void main() {
         );
 
         await db.collection('usuarios').doc('uid-a').set(driverA.toMap());
+        await db.collection('vehiculos').doc('v-tracto-a').set({
+          'idEmpresa': 'emp-1',
+          'patente': 'JH-BZ-64',
+          'tipoUnidad': 'tractocamion',
+          'estadoOperativo': 'disponible',
+        });
         await db.collection('jornadas').doc('JOR-A').set({
           'idEmpresa': 'emp-1',
           'idChofer': 'uid-a',

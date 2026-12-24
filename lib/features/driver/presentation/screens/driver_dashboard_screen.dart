@@ -31,6 +31,7 @@ import 'package:flutter/foundation.dart' show TargetPlatform, defaultTargetPlatf
 import 'package:package_info_plus/package_info_plus.dart';
 import 'package:url_launcher/url_launcher.dart';
 import '../../../../core/constants/app_branding.dart';
+import '../../../../core/utils/tms_backbone.dart';
 import '../../../../core/theme/app_theme.dart';
 import '../../../../core/widgets/glass_container.dart';
 
@@ -2665,10 +2666,24 @@ class _DriverDashboardScreenState extends ConsumerState<DriverDashboardScreen> {
         : defaultPlate;
 
     if (isEnRuta) {
-      // PRF-003: suscribir telemetría Wialon únicamente en viajes 'En Ruta' (jamás en tarjetas completadas)
-      // Usamos singleVehicleGpsStatusProvider para diagnóstico explícito sin quedarse en "Sincronizando..."
-      final gpsStatusAsync = ref.watch(singleVehicleGpsStatusProvider(targetPlate));
-      ref.watch(silentNavigatorObserverProvider(targetPlate));
+      // Candado 1 (Bloque 3B): un semirremolque/rampla jamás emite telemetría GPS propia en cabina
+      final fleetVehicles = ref.watch(vehiclesProvider).value ?? const <VehicleModel>[];
+      final resolvedTargetVeh = TmsBackbone.findVehicle(targetPlate, fleetVehicles);
+      final isTrailerTarget = resolvedTargetVeh?.isSemirremolque ?? false;
+
+      // PRF-003: suscribir telemetría Wialon únicamente en viajes 'En Ruta' sobre unidad motorizada
+      final AsyncValue<SingleVehicleGpsState> gpsStatusAsync;
+      if (isTrailerTarget) {
+        gpsStatusAsync = const AsyncValue.data(
+          SingleVehicleGpsState(
+            status: GpsTelemetryStatus.inactive,
+            message: 'Semirremolque sin telemetría motriz',
+          ),
+        );
+      } else {
+        gpsStatusAsync = ref.watch(singleVehicleGpsStatusProvider(targetPlate));
+        ref.watch(silentNavigatorObserverProvider(targetPlate));
+      }
       return ActiveTripCard(
         trip: trip,
         targetPlate: targetPlate,

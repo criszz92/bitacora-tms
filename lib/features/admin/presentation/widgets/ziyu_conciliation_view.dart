@@ -1,9 +1,11 @@
+import 'dart:async';
 import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:file_picker/file_picker.dart';
 import 'package:intl/intl.dart';
 import '../../domain/models/ziyu_models.dart';
+import '../../domain/services/antifraud_guard_service.dart';
 import '../../domain/services/ziyu_service.dart';
 import '../../domain/models/liquidacion_model.dart';
 import '../providers/admin_provider.dart';
@@ -148,7 +150,29 @@ class _ZiyuConciliationViewState extends ConsumerState<ZiyuConciliationView> {
         ziyuRecords: report.records,
         bitacoraTrips: bitacoraTrips,
         vehicles: vehicles,
+        enforceRegisteredMotorized: true,
       );
+
+      final unregisteredPlates = ZiyuService.extractUnregisteredPlates(results);
+      final unregisteredCount = results
+          .where((r) => r.status == ReconciliationStatus.unregisteredVehicle)
+          .length;
+      final signal = AntiFraudGuardService.evaluateRepeatedUnregisteredPlatesSignal(
+        idEmpresa: userProfile.idEmpresa,
+        source: 'ziyu_proforma:$fileName',
+        rejectedPlates: unregisteredPlates,
+        rejectedRowCount: unregisteredCount,
+      );
+      if (signal != null) {
+        unawaited(
+          ref.read(adminRepositoryProvider).recordAntiFraudSignal(
+                idEmpresa: userProfile.idEmpresa,
+                signal: signal,
+                actorUid: userProfile.uid,
+                actorNombre: userProfile.nombre,
+              ),
+        );
+      }
 
       setState(() => _approvedWarningTripIds.clear());
       notifier.setResults(
@@ -159,7 +183,18 @@ class _ZiyuConciliationViewState extends ConsumerState<ZiyuConciliationView> {
         ziyuRecords: report.records,
       );
 
-      if (report.skippedRejectedRows > 0 && mounted) {
+      if (unregisteredCount > 0 && mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+              'Bloqueo antifraude: $unregisteredCount registro(s) omitidos por patente no registrada/inactiva en Flota '
+              '(${unregisteredPlates.take(8).join(', ')}).',
+            ),
+            backgroundColor: Colors.redAccent,
+            duration: const Duration(seconds: 6),
+          ),
+        );
+      } else if (report.skippedRejectedRows > 0 && mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
             content: Text(
@@ -471,6 +506,7 @@ class _ZiyuConciliationViewState extends ConsumerState<ZiyuConciliationView> {
         ziyuRecords: currentState.ziyuRecords,
         bitacoraTrips: refreshedTrips,
         vehicles: vehicles,
+        enforceRegisteredMotorized: true,
       );
       ref.read(ziyuConciliationProvider.notifier).setResults(
             currentState.fileName,
@@ -785,6 +821,8 @@ class _ZiyuConciliationViewState extends ConsumerState<ZiyuConciliationView> {
     final summary = state.summary!;
     final eligible = _eligibleForLiquidation(state);
     final warningCount = summary['warningPlate'] ?? 0;
+    final unregisteredCount = summary['unregisteredVehicle'] ?? 0;
+    final unregisteredPlates = ZiyuService.extractUnregisteredPlates(state.results ?? const []);
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
@@ -802,6 +840,35 @@ class _ZiyuConciliationViewState extends ConsumerState<ZiyuConciliationView> {
             _summaryCard('Solo en Bitácora', (summary['onlyBitacora'] ?? 0).toString(), Icons.help_outline, Colors.redAccent),
           ],
         ),
+        if (unregisteredCount > 0) ...[
+          const SizedBox(height: 10),
+          Container(
+            width: double.infinity,
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+            decoration: BoxDecoration(
+              color: context.palette.dangerSoft,
+              borderRadius: BorderRadius.circular(10),
+              border: Border.all(color: context.palette.dangerText.withValues(alpha: 0.45)),
+            ),
+            child: Row(
+              children: [
+                Icon(Icons.gpp_bad_outlined, color: context.palette.dangerText, size: 18),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: Text(
+                    'Patentes bloqueadas ($unregisteredCount fila(s) excluidas de Liquidación): '
+                    '${unregisteredPlates.join(', ')}. Registra las unidades motorizadas activas en Flota para conciliarlas.',
+                    style: TextStyle(
+                      color: context.palette.dangerText,
+                      fontSize: 12,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ],
         if (state.skippedRejectedCount > 0) ...[
           const SizedBox(height: 10),
           Text(
@@ -894,6 +961,7 @@ class _ZiyuConciliationViewState extends ConsumerState<ZiyuConciliationView> {
         badgeBg = p.accentSoft;
         break;
       case ReconciliationStatus.onlyInBitacora:
+      case ReconciliationStatus.unregisteredVehicle:
         accentColor = p.dangerText;
         badgeBg = p.dangerSoft;
         break;
@@ -952,6 +1020,17 @@ class _ZiyuConciliationViewState extends ConsumerState<ZiyuConciliationView> {
                   ],
                 ),
                 const SizedBox(height: 4),
+                if (r.status == ReconciliationStatus.unregisteredVehicle &&
+                    r.blockReason != null &&
+                    r.blockReason!.isNotEmpty)
+                  Text(
+                    r.blockReason!,
+                    style: TextStyle(
+                      color: p.dangerText,
+                      fontSize: 11.5,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
                 if (r.ziyuRecord != null)
                   Text(
                     'Ziyu: [${r.ziyuRecord!.date != null ? DateFormat('dd/MM').format(r.ziyuRecord!.date!) : '-'}] '

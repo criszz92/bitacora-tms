@@ -97,6 +97,7 @@ TripModel _sampleTrip(String empId, String id, DateTime startDate, {double value
       comments: '',
       status: 'Finalizado',
       startDate: startDate,
+      vehicleId: 'ABCD12',
       totalKm: 500,
     );
 

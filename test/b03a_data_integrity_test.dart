@@ -9,6 +9,7 @@ import 'package:bitacora/features/driver/domain/services/cabin_routing_service.d
 import 'package:bitacora/features/trips/data/repositories/trip_repository.dart';
 import 'package:bitacora/features/trips/domain/models/trip_milestone.dart';
 import 'package:bitacora/features/trips/domain/models/trip_model.dart';
+import 'package:bitacora/features/trips/domain/models/vehicle_model.dart';
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:fake_cloud_firestore/fake_cloud_firestore.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -116,6 +117,9 @@ void main() {
         rol: 'CHOFER',
       );
       final repo = TripRepository(firestore: db, currentUser: user);
+      await db.collection('vehiculos').doc('${empId}_JHBZ64').set(
+        VehicleModel(id: '${empId}_JHBZ64', idEmpresa: empId, patente: 'JH-BZ-64').toMap(),
+      );
       final scheduled = makeTrip(
         id: 'T-PROG-1',
         status: 'Programado',

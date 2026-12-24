@@ -650,6 +650,10 @@ void main() {
       final tripRepo = TripRepository(firestore: db, cierreService: cierre);
       final adminRepo = AdminRepository(db: db, cierreService: cierre);
       final tripDate = DateTime(2026, 11, 12, 10, 0);
+      await _seedVehicle(
+        db,
+        VehicleModel(id: 'veh-trac-64', idEmpresa: _empId, patente: 'TRAC-64'),
+      );
 
       final firstRes = await adminRepo.createWebExpense(
         expense: ExpenseModel(

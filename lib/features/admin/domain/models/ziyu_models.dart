@@ -82,10 +82,11 @@ class ZiyuRecord {
 
 /// Resultado del cruce de un registro Ziyu contra los viajes de Bitácora.
 enum ReconciliationStatus {
-  matched,        // ✅ Encontrado en ambos lados
-  warningPlate,   // 🚛 Contenedor coincide pero la PATENTE es distinta
-  onlyInZiyu,     // ⚠️ En Ziyu pero el conductor no lo registró
-  onlyInBitacora, // ❓ En Bitácora (tipo OS) pero no aparece en Ziyu
+  matched,             // ✅ Encontrado en ambos lados
+  warningPlate,        // 🚛 Contenedor coincide pero la PATENTE (ambas registradas) es distinta
+  onlyInZiyu,          // ⚠️ En Ziyu pero el conductor no lo registró
+  onlyInBitacora,      // ❓ En Bitácora (tipo OS) pero no aparece en Ziyu
+  unregisteredVehicle, // 🚫 Patente no registrada como motorizada activa en vehiculos del tenant (Bloque 3B)
 }
 
 class ReconciliationResult {
@@ -94,6 +95,7 @@ class ReconciliationResult {
   final dynamic tripModel;      // TripModel (dinámico para evitar dependencia circular)
   final String matchKey;        // Clave usada para el match (contenedor, guía u OS)
   final double? diferencia;     // Diferencia de valor si hay discrepancia
+  final String? blockReason;    // Motivo explícito de rechazo antifraude (ej. patente no registrada)
 
   ReconciliationResult({
     required this.status,
@@ -101,19 +103,22 @@ class ReconciliationResult {
     this.tripModel,
     required this.matchKey,
     this.diferencia,
+    this.blockReason,
   });
 
   String get statusLabel => switch (status) {
-    ReconciliationStatus.matched        => 'Conciliado',
-    ReconciliationStatus.warningPlate   => 'Error de Patente',
-    ReconciliationStatus.onlyInZiyu     => 'Solo en Ziyu',
-    ReconciliationStatus.onlyInBitacora => 'Solo en Bitácora',
+    ReconciliationStatus.matched             => 'Conciliado',
+    ReconciliationStatus.warningPlate        => 'Error de Patente',
+    ReconciliationStatus.onlyInZiyu          => 'Solo en Ziyu',
+    ReconciliationStatus.onlyInBitacora      => 'Solo en Bitácora',
+    ReconciliationStatus.unregisteredVehicle => 'Patente No Registrada',
   };
 
   String get statusIcon => switch (status) {
-    ReconciliationStatus.matched        => '✅',
-    ReconciliationStatus.warningPlate   => '🚛⚠️',
-    ReconciliationStatus.onlyInZiyu     => '⚠️',
-    ReconciliationStatus.onlyInBitacora => '❓',
+    ReconciliationStatus.matched             => '✅',
+    ReconciliationStatus.warningPlate        => '🚛⚠️',
+    ReconciliationStatus.onlyInZiyu          => '⚠️',
+    ReconciliationStatus.onlyInBitacora      => '❓',
+    ReconciliationStatus.unregisteredVehicle => '🚫',
   };
 }

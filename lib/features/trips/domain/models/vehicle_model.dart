@@ -1,3 +1,4 @@
+import 'package:cloud_firestore/cloud_firestore.dart';
 import '../../../../core/utils/tms_backbone.dart';
 
 class VehicleModel {
@@ -57,10 +58,18 @@ class VehicleModel {
 
   // Clasificación operativa y vinculación Tractocamión / Semirremolque
   final String tipoUnidad;              // 'tractocamion' | 'semirremolque'
-  final String? subtipoRampla;          // 'Portacontenedor' | 'Plana / Abierta' | 'Furgón / Cerrado' | ...
+  final String? subtipoRampla;          // 'Portacontenedor' | 'Plana / Abierta' | 'Semirremolque Furgón (sin motor)' | ...
   final String? tractoVinculadoPatente; // Patente del tractocamión habitual (null = pool libre)
   final String estadoOperativo;         // 'disponible' | 'en_taller' | 'fuera_servicio'
   final String? estadoCicloVida;        // Opcional: 'ACTIVO' | 'BAJA' | 'VENDIDO' (solo se serializa si no es null)
+
+  // Blindaje Antifraude (Bloque 3B — estrictamente aditivos; solo se serializan si activos/no-null)
+  final bool tieneHistorialOperativo;   // Inmutable true al primer viaje, jornada o gasto
+  final DateTime? cupoBloqueadoHasta;   // Timestamp al 1° del mes siguiente tras operar (anti rotación mensual)
+  final String? ultimoMesOperado;       // "YYYY-MM" del último mes con actividad operativa
+  final bool patenteExtranjera;         // Excepción explícita controlada para patentes fuera del formato chileno de 6 chars
+  final DateTime? creadoEn;             // Timestamp de creación para candado de identidad tras 24 h
+  final String? viajeActivoId;          // Exclusividad física 1 a 1 (máx. 1 viaje 'En Ruta' simultáneo)
 
   // Ficha técnica dinámica por rubro (100% retrocompatible)
   final String subtipoVehiculo;         // Default 'Tractocamión' para motorizados
@@ -73,7 +82,10 @@ class VehicleModel {
   final String? claseCargaPeligrosa;
   final Map<String, dynamic> especificacionesTecnicas;
 
-  bool get isSemirremolque => tipoUnidad == 'semirremolque';
+  bool get isSemirremolque {
+    final t = tipoUnidad.trim().toLowerCase();
+    return t == 'semirremolque' || t == 'rampla' || t == 'remolque';
+  }
   bool get isTractocamion => !isSemirremolque;
   bool get isUnidadMotorizadaActiva {
     if (isSemirremolque) return false;
@@ -83,6 +95,24 @@ class VehicleModel {
     if (ciclo != null && ciclo.isNotEmpty && ciclo != 'ACTIVO') return false;
     return true;
   }
+  bool get isSemirremolqueActivo {
+    if (!isSemirremolque) return false;
+    final op = estadoOperativo.trim().toLowerCase();
+    if (op == 'fuera_servicio' || op == 'inactivo' || op == 'baja') return false;
+    final ciclo = estadoCicloVida?.trim().toUpperCase();
+    if (ciclo != null && ciclo.isNotEmpty && ciclo != 'ACTIVO') return false;
+    return true;
+  }
+  bool hasMonthlyQuotaLock([DateTime? now]) {
+    if (isSemirremolque || cupoBloqueadoHasta == null) return false;
+    return (now ?? DateTime.now()).isBefore(cupoBloqueadoHasta!);
+  }
+  bool isIdentityLockedForAdmin([DateTime? now]) {
+    if (tieneHistorialOperativo) return true;
+    if (creadoEn == null) return false;
+    return (now ?? DateTime.now()).difference(creadoEn!) >= const Duration(hours: 24);
+  }
+  bool get hasActiveTrip => (viajeActivoId ?? '').trim().isNotEmpty;
   double? get effectiveUltimoLlenadoHorometroAuxiliar =>
       ultimoLlenadoHorometroAuxiliar ?? ultimoLlenadoHorometroAux;
   bool get isOcupado => (ocupadoPorUid ?? '').trim().isNotEmpty;
@@ -134,6 +164,12 @@ class VehicleModel {
     this.tractoVinculadoPatente,
     this.estadoOperativo = 'disponible',
     this.estadoCicloVida,
+    this.tieneHistorialOperativo = false,
+    this.cupoBloqueadoHasta,
+    this.ultimoMesOperado,
+    this.patenteExtranjera = false,
+    this.creadoEn,
+    this.viajeActivoId,
     this.subtipoVehiculo = 'Tractocamión',
     this.cantidadEjes,
     this.configuracionTraccion,
@@ -202,6 +238,15 @@ class VehicleModel {
       'especificacionesTecnicas': especificacionesTecnicas,
       if (estadoCicloVida != null && estadoCicloVida!.trim().isNotEmpty)
         'estadoCicloVida': estadoCicloVida!.trim().toUpperCase(),
+      if (tieneHistorialOperativo) 'tieneHistorialOperativo': true,
+      if (cupoBloqueadoHasta != null)
+        'cupoBloqueadoHasta': Timestamp.fromDate(cupoBloqueadoHasta!),
+      if (ultimoMesOperado != null && ultimoMesOperado!.trim().isNotEmpty)
+        'ultimoMesOperado': ultimoMesOperado!.trim(),
+      if (patenteExtranjera) 'patenteExtranjera': true,
+      if (creadoEn != null) 'creadoEn': Timestamp.fromDate(creadoEn!),
+      if (viajeActivoId != null && viajeActivoId!.trim().isNotEmpty)
+        'viajeActivoId': viajeActivoId!.trim(),
     };
   }
 
@@ -266,6 +311,16 @@ class VehicleModel {
           : 'disponible',
       estadoCicloVida: (map['estadoCicloVida'] as String?)?.trim().isNotEmpty == true
           ? (map['estadoCicloVida'] as String).trim().toUpperCase()
+          : null,
+      tieneHistorialOperativo: map['tieneHistorialOperativo'] == true,
+      cupoBloqueadoHasta: TmsBackbone.parseNullableDate(map['cupoBloqueadoHasta']),
+      ultimoMesOperado: (map['ultimoMesOperado'] as String?)?.trim().isNotEmpty == true
+          ? (map['ultimoMesOperado'] as String).trim()
+          : null,
+      patenteExtranjera: map['patenteExtranjera'] == true,
+      creadoEn: TmsBackbone.parseNullableDate(map['creadoEn'] ?? map['createdAt']),
+      viajeActivoId: (map['viajeActivoId'] as String?)?.trim().isNotEmpty == true
+          ? (map['viajeActivoId'] as String).trim()
           : null,
       subtipoVehiculo: (map['subtipoVehiculo'] as String?)?.trim().isNotEmpty == true
           ? (map['subtipoVehiculo'] as String).trim()
@@ -333,6 +388,14 @@ class VehicleModel {
     String? estadoOperativo,
     String? estadoCicloVida,
     bool clearEstadoCicloVida = false,
+    bool? tieneHistorialOperativo,
+    DateTime? cupoBloqueadoHasta,
+    bool clearCupoBloqueadoHasta = false,
+    String? ultimoMesOperado,
+    bool? patenteExtranjera,
+    DateTime? creadoEn,
+    String? viajeActivoId,
+    bool clearViajeActivoId = false,
     String? subtipoVehiculo,
     int? cantidadEjes,
     String? configuracionTraccion,
@@ -396,6 +459,14 @@ class VehicleModel {
           : (tractoVinculadoPatente ?? this.tractoVinculadoPatente),
       estadoOperativo: estadoOperativo ?? this.estadoOperativo,
       estadoCicloVida: clearEstadoCicloVida ? null : (estadoCicloVida ?? this.estadoCicloVida),
+      tieneHistorialOperativo: tieneHistorialOperativo ?? this.tieneHistorialOperativo,
+      cupoBloqueadoHasta: clearCupoBloqueadoHasta
+          ? null
+          : (cupoBloqueadoHasta ?? this.cupoBloqueadoHasta),
+      ultimoMesOperado: ultimoMesOperado ?? this.ultimoMesOperado,
+      patenteExtranjera: patenteExtranjera ?? this.patenteExtranjera,
+      creadoEn: creadoEn ?? this.creadoEn,
+      viajeActivoId: clearViajeActivoId ? null : (viajeActivoId ?? this.viajeActivoId),
       subtipoVehiculo: subtipoVehiculo ?? this.subtipoVehiculo,
       cantidadEjes: cantidadEjes ?? this.cantidadEjes,
       configuracionTraccion: configuracionTraccion ?? this.configuracionTraccion,

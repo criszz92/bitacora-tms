@@ -138,36 +138,117 @@ service cloud.firestore {
         (data[field] is int && data[field] >= 0);
     }
 
+    function isSemirremolqueTipo(data) {
+      return data.get('tipoUnidad', 'tractocamion') in [
+        'semirremolque', 'rampla', 'remolque',
+        'SEMIRREMOLQUE', 'RAMPLA', 'REMOLQUE'
+      ];
+    }
+
     function isMotorizedActiveVehicle(data) {
-      return data.get('tipoUnidad', 'tractocamion') != 'semirremolque' &&
-        data.get('estadoOperativo', 'disponible') != 'fuera_servicio' &&
-        data.get('estadoOperativo', 'disponible') != 'inactivo' &&
-        data.get('estadoOperativo', 'disponible') != 'baja' &&
+      return !isSemirremolqueTipo(data) &&
+        !(data.get('estadoOperativo', 'disponible') in ['fuera_servicio', 'inactivo', 'baja']) &&
         data.get('estadoCicloVida', 'ACTIVO') in [null, '', 'ACTIVO'];
     }
 
-    function validQuotaReleaseProof(empresaId) {
-      let relId = request.resource.data.get('quotaReleaseVehicleId', '');
-      let relPath = /databases/$(database)/documents/vehiculos/$(relId);
+    function isSemirremolqueActiveVehicle(data) {
+      return isSemirremolqueTipo(data) &&
+        !(data.get('estadoOperativo', 'disponible') in ['fuera_servicio', 'inactivo', 'baja']) &&
+        data.get('estadoCicloVida', 'ACTIVO') in [null, '', 'ACTIVO'];
+    }
+
+    // Candado 6 (Bloque 3B): patente chilena normalizada de 6 caracteres alfanuméricos
+    // (sin lookaheads RE2, sin let interno) o formato extranjero 4..12 solo con patenteExtranjera == true.
+    function hasValidPlateFormat(data) {
+      return ('patente' in data) && data.patente is string && (
+        data.get('patenteExtranjera', false) == true
+          ? data.patente.matches('^[A-Z0-9]{4,12}$')
+          : (
+              data.patente.matches('^[A-Z0-9]{6}$') &&
+              !data.patente.matches('^[0-9]{6}$') &&
+              !data.patente.matches('^[A-Z]{6}$')
+            )
+      );
+    }
+
+    // Candado 4 (Bloque 3B): sello de bloqueo mensual de cupo motorizado hasta el 1° del mes siguiente.
+    function isVehicleQuotaLockedNow(data) {
+      return !isSemirremolqueTipo(data) &&
+        ('cupoBloqueadoHasta' in data) &&
+        data.cupoBloqueadoHasta is timestamp &&
+        request.time < data.cupoBloqueadoHasta;
+    }
+
+    // Candado 5 (Bloque 3B): identidad (patente/tipoUnidad) bloqueada tras historial operativo o 24 h.
+    function isVehicleIdentityLocked(data) {
+      return data.get('tieneHistorialOperativo', false) == true || (
+        ('creadoEn' in data) &&
+        data.creadoEn is timestamp &&
+        request.time >= data.creadoEn + duration.value(24, 'h')
+      );
+    }
+
+    function effectiveMaxSemirremolques(empData) {
+      return empData.get('maxSemirremolques', null) != null
+        ? empData.maxSemirremolques
+        : (empData.get('maxCamiones', null) != null ? empData.maxCamiones * 3 : null);
+    }
+
+    function validQuotaReleaseProof(empresaId, relId) {
       return relId is string &&
         relId.size() > 0 &&
-        exists(relPath) &&
-        get(relPath).data.get('idEmpresa', '') == empresaId &&
-        isMotorizedActiveVehicle(get(relPath).data) && (
-          !existsAfter(relPath) ||
-          !isMotorizedActiveVehicle(getAfter(relPath).data)
+        exists(/databases/$(database)/documents/vehiculos/$(relId)) &&
+        get(/databases/$(database)/documents/vehiculos/$(relId)).data.get('idEmpresa', '') == empresaId &&
+        isMotorizedActiveVehicle(get(/databases/$(database)/documents/vehiculos/$(relId)).data) &&
+        !isVehicleQuotaLockedNow(get(/databases/$(database)/documents/vehiculos/$(relId)).data) && (
+          !existsAfter(/databases/$(database)/documents/vehiculos/$(relId)) ||
+          !isMotorizedActiveVehicle(getAfter(/databases/$(database)/documents/vehiculos/$(relId)).data)
         );
     }
 
-    function canUpdateEmpresaDoc(empresaId) {
+    function validSemiQuotaReleaseProof(empresaId, relId) {
+      return relId is string &&
+        relId.size() > 0 &&
+        exists(/databases/$(database)/documents/vehiculos/$(relId)) &&
+        get(/databases/$(database)/documents/vehiculos/$(relId)).data.get('idEmpresa', '') == empresaId &&
+        isSemirremolqueActiveVehicle(get(/databases/$(database)/documents/vehiculos/$(relId)).data) && (
+          !existsAfter(/databases/$(database)/documents/vehiculos/$(relId)) ||
+          !isSemirremolqueActiveVehicle(getAfter(/databases/$(database)/documents/vehiculos/$(relId)).data)
+        );
+    }
+
+    function validMotorizedCountTransition(empresaId, diffKeys, oldCount, newCount, maxCap, relId) {
+      return !diffKeys.hasAny(['camionesActivosCount']) || (
+        newCount is int &&
+        newCount >= 0 && (
+          (newCount == 0 && !('camionesActivosCount' in resource.data)) ||
+          (newCount > oldCount && (maxCap == null || newCount <= maxCap)) ||
+          (newCount == oldCount - 1 && validQuotaReleaseProof(empresaId, relId))
+        )
+      );
+    }
+
+    function validSemiCountTransition(empresaId, diffKeys, oldSemi, newSemi, maxSemi, relSemiId) {
+      return !diffKeys.hasAny(['semirremolquesActivosCount']) || (
+        newSemi is int &&
+        newSemi >= 0 && (
+          (newSemi == 0 && !('semirremolquesActivosCount' in resource.data)) ||
+          (newSemi > oldSemi && (maxSemi == null || newSemi <= maxSemi)) ||
+          (newSemi == oldSemi - 1 && validSemiQuotaReleaseProof(empresaId, relSemiId))
+        )
+      );
+    }
+
+    function canUpdateEmpresaDoc(empresaId, u) {
       let diffKeys = request.resource.data.diff(resource.data).affectedKeys();
-      let maxCap = resource.data.get('maxCamiones', null);
       let oldCount = resource.data.get('camionesActivosCount', 0);
       let newCount = request.resource.data.get('camionesActivosCount', oldCount);
-      return isCompanyAdmin() &&
-        getUserEmpresa() == empresaId &&
-        request.resource.data.keys().size() <= 20 &&
-        !diffKeys.hasAny(['maxCamiones', 'idAdmin', 'creadaEn']) &&
+      let oldSemi = resource.data.get('semirremolquesActivosCount', 0);
+      let newSemi = request.resource.data.get('semirremolquesActivosCount', oldSemi);
+      return isCompanyAdminData(u) &&
+        u.get('idEmpresa', '') == empresaId &&
+        request.resource.data.keys().size() <= 25 &&
+        !diffKeys.hasAny(['maxCamiones', 'maxSemirremolques', 'maxChoferes', 'idAdmin', 'creadaEn']) &&
         validOptionalString(request.resource.data, 'nombre', 120) &&
         validOptionalString(request.resource.data, 'rut', 30) &&
         validOptionalString(request.resource.data, 'nombreFantasia', 160) &&
@@ -175,60 +256,166 @@ service cloud.firestore {
         validOptionalString(request.resource.data, 'direccion', 240) &&
         validOptionalString(request.resource.data, 'tipoOperacion', 80) &&
         validOptionalString(request.resource.data, 'quotaReleaseVehicleId', 120) &&
+        validOptionalString(request.resource.data, 'quotaReleaseSemirremolqueId', 120) &&
         validOptionalNonNegativeInt(request.resource.data, 'camionesActivosCount') &&
-        (
-          !diffKeys.hasAny(['camionesActivosCount']) || (
-            newCount is int &&
-            newCount >= 0 && (
-              (
-                newCount > oldCount &&
-                (maxCap == null || newCount <= maxCap)
-              ) || (
-                newCount == oldCount - 1 &&
-                validQuotaReleaseProof(empresaId)
-              )
-            )
-          )
+        validOptionalNonNegativeInt(request.resource.data, 'semirremolquesActivosCount') &&
+        validOptionalList(request.resource.data, 'bajasTrimestreFechas', 20) &&
+        validMotorizedCountTransition(
+          empresaId,
+          diffKeys,
+          oldCount,
+          newCount,
+          resource.data.get('maxCamiones', null),
+          request.resource.data.get('quotaReleaseVehicleId', '')
+        ) &&
+        validSemiCountTransition(
+          empresaId,
+          diffKeys,
+          oldSemi,
+          newSemi,
+          effectiveMaxSemirremolques(resource.data),
+          request.resource.data.get('quotaReleaseSemirremolqueId', '')
         );
     }
 
     function withinEmpresaTruckQuotaForNewActiveSlot(empresaId) {
-      let empPath = /databases/$(database)/documents/empresas/$(empresaId);
-      let empBefore = get(empPath).data;
-      let maxCap = empBefore.get('maxCamiones', null);
-      let prevCount = empBefore.get('camionesActivosCount', 0);
-      let empAfter = getAfter(empPath).data;
-      let nextCount = empAfter.get('camionesActivosCount', -1);
-      return maxCap == null || (
-        nextCount is int &&
-        nextCount >= prevCount + 1 &&
-        nextCount <= maxCap
+      return get(/databases/$(database)/documents/empresas/$(empresaId)).data.get('maxCamiones', null) == null || (
+        getAfter(/databases/$(database)/documents/empresas/$(empresaId)).data.get('camionesActivosCount', -1) is int &&
+        getAfter(/databases/$(database)/documents/empresas/$(empresaId)).data.get('camionesActivosCount', -1) >=
+          get(/databases/$(database)/documents/empresas/$(empresaId)).data.get('camionesActivosCount', 0) + 1 &&
+        getAfter(/databases/$(database)/documents/empresas/$(empresaId)).data.get('camionesActivosCount', -1) <=
+          get(/databases/$(database)/documents/empresas/$(empresaId)).data.maxCamiones
       );
     }
 
-    function canAdminUpdateVehiculo() {
-      let u = userData();
-      let emp = u.get('idEmpresa', '');
-      return isCompanyAdminData(u) &&
-        emp != '' &&
-        resource.data.get('idEmpresa', '') == emp &&
-        request.resource.data.get('idEmpresa', '') == emp &&
-        request.resource.data.keys().size() <= 65 &&
-        validString(request.resource.data, 'patente', 20) && (
-          isMotorizedActiveVehicle(resource.data) ||
-          !isMotorizedActiveVehicle(request.resource.data) ||
-          withinEmpresaTruckQuotaForNewActiveSlot(emp)
-        );
+    function withinEmpresaSemiQuotaForNewActiveSlot(empresaId) {
+      return effectiveMaxSemirremolques(get(/databases/$(database)/documents/empresas/$(empresaId)).data) == null || (
+        getAfter(/databases/$(database)/documents/empresas/$(empresaId)).data.get('semirremolquesActivosCount', -1) is int &&
+        getAfter(/databases/$(database)/documents/empresas/$(empresaId)).data.get('semirremolquesActivosCount', -1) >=
+          get(/databases/$(database)/documents/empresas/$(empresaId)).data.get('semirremolquesActivosCount', 0) + 1 &&
+        getAfter(/databases/$(database)/documents/empresas/$(empresaId)).data.get('semirremolquesActivosCount', -1) <=
+          effectiveMaxSemirremolques(get(/databases/$(database)/documents/empresas/$(empresaId)).data)
+      );
     }
 
-    function canAdminCreateVehiculo() {
-      let emp = getUserEmpresa();
-      return isCompanyAdmin() &&
-        isCreatingForSameEmpresa() &&
-        request.resource.data.keys().size() <= 65 &&
-        validString(request.resource.data, 'patente', 20) && (
-          !isMotorizedActiveVehicle(request.resource.data) ||
-          withinEmpresaTruckQuotaForNewActiveSlot(emp)
+    function isMotorizedActiveVehicleDoc(emp, vDocId) {
+      return vDocId is string &&
+        vDocId.size() > 0 &&
+        exists(/databases/$(database)/documents/vehiculos/$(vDocId)) &&
+        get(/databases/$(database)/documents/vehiculos/$(vDocId)).data.get('idEmpresa', '') == emp &&
+        isMotorizedActiveVehicle(get(/databases/$(database)/documents/vehiculos/$(vDocId)).data);
+    }
+
+    function isAllowedOperationalVehicle(emp, vDocId, vPlate, requireStrict) {
+      return (vDocId is string && vDocId.size() > 0)
+        ? isMotorizedActiveVehicleDoc(emp, vDocId)
+        : (
+            (vPlate is string && vPlate.size() > 0 && exists(/databases/$(database)/documents/vehiculos/$(emp + '_' + vPlate)))
+              ? isMotorizedActiveVehicle(get(/databases/$(database)/documents/vehiculos/$(emp + '_' + vPlate)).data)
+              : (
+                  (vPlate is string && vPlate.size() > 0 && exists(/databases/$(database)/documents/vehiculos/$(vPlate)))
+                    ? (
+                        get(/databases/$(database)/documents/vehiculos/$(vPlate)).data.get('idEmpresa', '') == emp &&
+                        isMotorizedActiveVehicle(get(/databases/$(database)/documents/vehiculos/$(vPlate)).data)
+                      )
+                    : !requireStrict
+                )
+          );
+    }
+
+    function isAllowedExpenseForVehicleDoc(d, vData) {
+      return !isSemirremolqueTipo(vData) || (
+        !(d.get('type', '') in ['Peaje', 'peaje']) && (
+          !(d.get('type', '') in ['Combustible', 'combustible']) || (
+            d.get('destinoCombustible', '') == 'AUXILIAR' &&
+            vData.get('tieneEquipoAuxiliar', false) == true
+          )
+        )
+      );
+    }
+
+    function isAllowedExpenseVehicle(emp, d, vKey) {
+      return !(vKey is string) || vKey.size() == 0
+        ? true
+        : (
+            exists(/databases/$(database)/documents/vehiculos/$(vKey))
+              ? (
+                  get(/databases/$(database)/documents/vehiculos/$(vKey)).data.get('idEmpresa', '') == emp &&
+                  isAllowedExpenseForVehicleDoc(d, get(/databases/$(database)/documents/vehiculos/$(vKey)).data)
+                )
+              : (
+                  exists(/databases/$(database)/documents/vehiculos/$(emp + '_' + vKey))
+                    ? isAllowedExpenseForVehicleDoc(d, get(/databases/$(database)/documents/vehiculos/$(emp + '_' + vKey)).data)
+                    : true
+                )
+          );
+    }
+
+    function canAdminUpdateVehiculo(u) {
+      let emp = u.get('idEmpresa', '');
+      let r = resource.data;
+      let d = request.resource.data;
+      return isSuperAdminData(u)
+        ? (d.keys().size() <= 65 && validString(d, 'patente', 20) && (d.get('patente', '') == r.get('patente', '') || hasValidPlateFormat(d)))
+        : (
+            isCompanyAdminData(u) &&
+            emp != '' &&
+            r.get('idEmpresa', '') == emp &&
+            d.get('idEmpresa', '') == emp &&
+            d.keys().size() <= 65 &&
+            validString(d, 'patente', 20) &&
+            (d.get('patente', '') == r.get('patente', '') || hasValidPlateFormat(d)) &&
+            // Candado 5: patente y tipoUnidad inmutables tras historial o 24 h
+            (
+              !isVehicleIdentityLocked(r) || (
+                d.get('patente', '') == r.get('patente', '') &&
+                d.get('tipoUnidad', 'tractocamion') == r.get('tipoUnidad', 'tractocamion')
+              )
+            ) &&
+            // Candado 4: historial operativo, sello mensual y creadoEn no reversibles por ADMIN
+            (r.get('tieneHistorialOperativo', false) != true || d.get('tieneHistorialOperativo', false) == true) &&
+            (
+              !isVehicleQuotaLockedNow(r) || (
+                ('cupoBloqueadoHasta' in d) &&
+                d.cupoBloqueadoHasta is timestamp &&
+                d.cupoBloqueadoHasta >= r.cupoBloqueadoHasta
+              )
+            ) &&
+            (!('creadoEn' in r) || r.creadoEn == null || d.get('creadoEn', null) == r.creadoEn) &&
+            // Cupos motorizados y semirremolques
+            (
+              isMotorizedActiveVehicle(r) ||
+              isVehicleQuotaLockedNow(r) ||
+              !isMotorizedActiveVehicle(d) ||
+              withinEmpresaTruckQuotaForNewActiveSlot(emp)
+            ) &&
+            (
+              isSemirremolqueActiveVehicle(r) ||
+              !isSemirremolqueActiveVehicle(d) ||
+              withinEmpresaSemiQuotaForNewActiveSlot(emp)
+            )
+          );
+    }
+
+    function canAdminCreateVehiculo(u) {
+      let emp = u.get('idEmpresa', '');
+      let d = request.resource.data;
+      return request.resource.data.keys().size() <= 65 &&
+        validString(d, 'patente', 20) &&
+        hasValidPlateFormat(d) && (
+          isSuperAdminData(u) || (
+            isCompanyAdminData(u) &&
+            emp != '' &&
+            d.get('idEmpresa', '') == emp && (
+              isMotorizedActiveVehicle(d)
+                ? withinEmpresaTruckQuotaForNewActiveSlot(emp)
+                : (
+                    isSemirremolqueActiveVehicle(d)
+                      ? withinEmpresaSemiQuotaForNewActiveSlot(emp)
+                      : true
+                  )
+            )
+          )
         );
     }
 
@@ -368,7 +555,7 @@ service cloud.firestore {
         empresaId.lower() != 'heirlog' &&
         empresaId.size() >= 3 &&
         empresaId.size() <= 80 &&
-        request.resource.data.keys().size() <= 20 &&
+        request.resource.data.keys().size() <= 25 &&
         request.resource.data.get('idAdmin', '') == request.auth.uid &&
         validString(request.resource.data, 'nombre', 120) &&
         validOptionalString(request.resource.data, 'rut', 30) &&
@@ -377,12 +564,18 @@ service cloud.firestore {
         validOptionalString(request.resource.data, 'direccion', 240) &&
         validOptionalString(request.resource.data, 'tipoOperacion', 80) &&
         (!('maxCamiones' in request.resource.data) || request.resource.data.maxCamiones == null) &&
+        (!('maxSemirremolques' in request.resource.data) || request.resource.data.maxSemirremolques == null) &&
+        (!('maxChoferes' in request.resource.data) || request.resource.data.maxChoferes == null) &&
         (!('camionesActivosCount' in request.resource.data) || (request.resource.data.camionesActivosCount is int && request.resource.data.camionesActivosCount == 0)) &&
+        (!('semirremolquesActivosCount' in request.resource.data) || (request.resource.data.semirremolquesActivosCount is int && request.resource.data.semirremolquesActivosCount == 0)) &&
         existsAfter(userDocPath()) &&
         getAfter(userDocPath()).data.get('idEmpresa', '') == empresaId &&
         getAfter(userDocPath()).data.get('rol', '') == 'ADMIN';
 
-      allow update: if isSuperAdmin() || canUpdateEmpresaDoc(empresaId);
+      allow update: if userExists() && (
+        isSuperAdminData(userData()) ||
+        canUpdateEmpresaDoc(empresaId, userData())
+      );
 
       allow delete: if false;
 
@@ -568,6 +761,7 @@ service cloud.firestore {
         validOptionalString(d, 'guideNumber', 120) &&
         validOptionalString(d, 'containerNumber', 40) &&
         validOptionalString(d, 'osNumber', 60) &&
+        validOptionalString(d, 'vehicleDocId', 120) &&
         validOptionalString(d, 'cerradoPorAdminUid', 128) &&
         validOptionalString(d, 'hitoActual', 200) &&
         validOptionalString(d, 'ultimoCambioResumen', 500) &&
@@ -581,10 +775,13 @@ service cloud.firestore {
     function canCreateViaje(u) {
       let d = request.resource.data;
       let emp = u.get('idEmpresa', '');
+      let isNonDraft = !(d.get('status', '') in ['Borrador', 'Cancelado']);
+      let strictWebVeh = isNonDraft && d.get('origenRegistro', '') == 'web_despacho';
       return isActiveData(u) &&
         emp != '' &&
         d.get('idEmpresa', '') == emp &&
         validViajeBounds(d) &&
+        (!isNonDraft || isAllowedOperationalVehicle(emp, d.get('vehicleDocId', ''), d.get('vehicleId', ''), strictWebVeh)) &&
         ('value' in d) &&
         d.value is number &&
         d.value >= 0 &&
@@ -729,6 +926,7 @@ service cloud.firestore {
       allow create: if isActiveUser() &&
         isCreatingForSameEmpresa() &&
         request.resource.data.keys().size() <= 35 &&
+        isAllowedExpenseVehicle(getUserEmpresa(), request.resource.data, request.resource.data.get('vehicleId', '')) &&
         ('amount' in request.resource.data) &&
         request.resource.data.amount is number &&
         request.resource.data.amount > 0 &&
@@ -787,6 +985,8 @@ service cloud.firestore {
         request.resource.data.keys().size() <= 25 &&
         (isCompanyAdmin() || request.resource.data.get('idChofer', '') == request.auth.uid) &&
         validString(request.resource.data, 'patenteCamion', 20) &&
+        validOptionalString(request.resource.data, 'vehicleDocId', 120) &&
+        isAllowedOperationalVehicle(getUserEmpresa(), request.resource.data.get('vehicleDocId', ''), request.resource.data.get('patenteCamion', ''), false) &&
         validString(request.resource.data, 'status', 30) &&
         validOptionalList(request.resource.data, 'segmentosActividad', 60);
 
@@ -841,81 +1041,121 @@ service cloud.firestore {
       allow get: if isActiveUser() && (resource == null || isSameEmpresa());
       allow list: if isActiveUser() && isSameEmpresa();
 
-      allow create: if canAdminCreateVehiculo();
-
-      allow update: if (userExists() && canAdminUpdateVehiculo()) || (
-        // Lista blanca exacta de campos operativos que actualiza la APK al iniciar/cerrar jornada,
-        // cerrar viaje o registrar cargas de combustible (tracto / auxiliar — B05B)
-        isActiveUser() &&
-        isEmpresaImmutable() &&
+      allow create: if userExists() &&
         request.resource.data.keys().size() <= 65 &&
-        request.resource.data.diff(resource.data).affectedKeys().hasOnly([
-          'currentOdometer',
-          'horometroActualAuxiliar',
-          'tanqueCalibrado',
-          'ultimoLlenadoKm',
-          'ultimoLlenadoFecha',
-          'ultimoLlenadoHorometroAux',
-          'ultimoRendimientoReal',
-          'ultimoComputadorAbordoL100km',
-          'factorCorreccionComputador',
-          'tanqueAuxiliarCalibrado',
-          'ultimoLlenadoFechaAuxiliar',
-          'ultimoLlenadoHorometroAuxiliar',
-          'ultimoRendimientoAuxiliarLph',
-          'litrosParcialesAcumulados',
-          'litrosParcialesAuxiliarAcumulados',
-          'ocupadoPorUid',
-          'ocupadoPorNombre',
-          'jornadaActivaId'
-        ]) &&
-        (
-          !('currentOdometer' in request.resource.data) ||
-          (request.resource.data.currentOdometer is number && request.resource.data.currentOdometer >= 0 && request.resource.data.currentOdometer <= 5000000)
-        ) &&
-        (
-          !('horometroActualAuxiliar' in request.resource.data) ||
-          request.resource.data.horometroActualAuxiliar == null ||
-          (request.resource.data.horometroActualAuxiliar is number && request.resource.data.horometroActualAuxiliar >= 0 && request.resource.data.horometroActualAuxiliar <= 500000)
-        ) &&
-        (
-          !('ultimoLlenadoHorometroAuxiliar' in request.resource.data) ||
-          request.resource.data.ultimoLlenadoHorometroAuxiliar == null ||
-          (request.resource.data.ultimoLlenadoHorometroAuxiliar is number && request.resource.data.ultimoLlenadoHorometroAuxiliar >= 0 && request.resource.data.ultimoLlenadoHorometroAuxiliar <= 500000)
-        ) &&
-        (
-          !('tanqueAuxiliarCalibrado' in request.resource.data) ||
-          request.resource.data.tanqueAuxiliarCalibrado is bool
-        ) &&
-        (
-          !('ultimoRendimientoAuxiliarLph' in request.resource.data) ||
-          request.resource.data.ultimoRendimientoAuxiliarLph == null ||
-          (request.resource.data.ultimoRendimientoAuxiliarLph is number && request.resource.data.ultimoRendimientoAuxiliarLph >= 0 && request.resource.data.ultimoRendimientoAuxiliarLph <= 500)
-        ) &&
-        (
-          !('litrosParcialesAcumulados' in request.resource.data) ||
-          request.resource.data.litrosParcialesAcumulados == null ||
-          (request.resource.data.litrosParcialesAcumulados is number && request.resource.data.litrosParcialesAcumulados >= 0 && request.resource.data.litrosParcialesAcumulados <= 10000)
-        ) &&
-        (
-          !('litrosParcialesAuxiliarAcumulados' in request.resource.data) ||
-          request.resource.data.litrosParcialesAuxiliarAcumulados == null ||
-          (request.resource.data.litrosParcialesAuxiliarAcumulados is number && request.resource.data.litrosParcialesAuxiliarAcumulados >= 0 && request.resource.data.litrosParcialesAuxiliarAcumulados <= 5000)
-        ) &&
-        validOptionalString(request.resource.data, 'ultimoLlenadoFecha', 40) &&
-        validOptionalString(request.resource.data, 'ultimoLlenadoFechaAuxiliar', 40) &&
-        validOptionalString(request.resource.data, 'ocupadoPorUid', 128) &&
-        validOptionalString(request.resource.data, 'ocupadoPorNombre', 120) &&
-        validOptionalString(request.resource.data, 'jornadaActivaId', 120) &&
-        (
-          !('ocupadoPorUid' in request.resource.data) ||
-          request.resource.data.ocupadoPorUid == null ||
-          request.resource.data.ocupadoPorUid == request.auth.uid ||
-          request.resource.data.ocupadoPorUid == resource.data.get('ocupadoPorUid', null)
-        )
+        canAdminCreateVehiculo(userData());
+
+      function canChoferUpdateVehiculoScoped(u) {
+        let emp = u.get('idEmpresa', '');
+        let r = resource.data;
+        let d = request.resource.data;
+        let changed = d.diff(r).affectedKeys();
+        return isActiveData(u) &&
+          emp != '' &&
+          r.get('idEmpresa', '') == emp &&
+          d.get('idEmpresa', '') == emp &&
+          request.resource.data.keys().size() <= 65 &&
+          changed.hasOnly([
+            'currentOdometer',
+            'horometroActualAuxiliar',
+            'tanqueCalibrado',
+            'ultimoLlenadoKm',
+            'ultimoLlenadoFecha',
+            'ultimoLlenadoHorometroAux',
+            'ultimoRendimientoReal',
+            'ultimoComputadorAbordoL100km',
+            'factorCorreccionComputador',
+            'tanqueAuxiliarCalibrado',
+            'ultimoLlenadoFechaAuxiliar',
+            'ultimoLlenadoHorometroAuxiliar',
+            'ultimoRendimientoAuxiliarLph',
+            'litrosParcialesAcumulados',
+            'litrosParcialesAuxiliarAcumulados',
+            'ocupadoPorUid',
+            'ocupadoPorNombre',
+            'jornadaActivaId',
+            'viajeActivoId',
+            'tieneHistorialOperativo',
+            'cupoBloqueadoHasta',
+            'ultimoMesOperado'
+          ]) &&
+          (
+            !('currentOdometer' in d) ||
+            (d.currentOdometer is number && d.currentOdometer >= 0 && d.currentOdometer <= 5000000)
+          ) &&
+          (
+            !('horometroActualAuxiliar' in d) ||
+            d.horometroActualAuxiliar == null ||
+            (d.horometroActualAuxiliar is number && d.horometroActualAuxiliar >= 0 && d.horometroActualAuxiliar <= 500000)
+          ) &&
+          (
+            !('ultimoLlenadoHorometroAuxiliar' in d) ||
+            d.ultimoLlenadoHorometroAuxiliar == null ||
+            (d.ultimoLlenadoHorometroAuxiliar is number && d.ultimoLlenadoHorometroAuxiliar >= 0 && d.ultimoLlenadoHorometroAuxiliar <= 500000)
+          ) &&
+          (!('tanqueAuxiliarCalibrado' in d) || d.tanqueAuxiliarCalibrado is bool) &&
+          (
+            !('ultimoRendimientoAuxiliarLph' in d) ||
+            d.ultimoRendimientoAuxiliarLph == null ||
+            (d.ultimoRendimientoAuxiliarLph is number && d.ultimoRendimientoAuxiliarLph >= 0 && d.ultimoRendimientoAuxiliarLph <= 500)
+          ) &&
+          (
+            !('litrosParcialesAcumulados' in d) ||
+            d.litrosParcialesAcumulados == null ||
+            (d.litrosParcialesAcumulados is number && d.litrosParcialesAcumulados >= 0 && d.litrosParcialesAcumulados <= 10000)
+          ) &&
+          (
+            !('litrosParcialesAuxiliarAcumulados' in d) ||
+            d.litrosParcialesAuxiliarAcumulados == null ||
+            (d.litrosParcialesAuxiliarAcumulados is number && d.litrosParcialesAuxiliarAcumulados >= 0 && d.litrosParcialesAuxiliarAcumulados <= 5000)
+          ) &&
+          validOptionalString(d, 'ultimoLlenadoFecha', 40) &&
+          validOptionalString(d, 'ultimoLlenadoFechaAuxiliar', 40) &&
+          validOptionalString(d, 'ocupadoPorUid', 128) &&
+          validOptionalString(d, 'ocupadoPorNombre', 120) &&
+          validOptionalString(d, 'jornadaActivaId', 120) &&
+          validOptionalString(d, 'viajeActivoId', 120) &&
+          validOptionalString(d, 'ultimoMesOperado', 7) &&
+          (!changed.hasAny(['tieneHistorialOperativo']) || d.get('tieneHistorialOperativo', false) == true) &&
+          (
+            !changed.hasAny(['cupoBloqueadoHasta']) || (
+              d.cupoBloqueadoHasta is timestamp &&
+              (!('cupoBloqueadoHasta' in r) || r.cupoBloqueadoHasta == null || d.cupoBloqueadoHasta >= r.cupoBloqueadoHasta)
+            )
+          ) &&
+          (
+            !changed.hasAny(['jornadaActivaId']) ||
+            r.get('jornadaActivaId', null) == null ||
+            d.get('jornadaActivaId', null) == null ||
+            d.get('jornadaActivaId', null) == r.get('jornadaActivaId', null)
+          ) &&
+          (
+            !changed.hasAny(['viajeActivoId']) ||
+            r.get('viajeActivoId', null) == null ||
+            d.get('viajeActivoId', null) == null ||
+            d.get('viajeActivoId', null) == r.get('viajeActivoId', null)
+          ) &&
+          (
+            !('ocupadoPorUid' in d) ||
+            d.ocupadoPorUid == null ||
+            d.ocupadoPorUid == request.auth.uid ||
+            d.ocupadoPorUid == r.get('ocupadoPorUid', null)
+          );
+      }
+
+      allow update: if userExists() && (
+        canAdminUpdateVehiculo(userData()) ||
+        canChoferUpdateVehiculoScoped(userData())
       );
 
-      allow delete: if isCompanyAdmin() && isSameEmpresa();
+      allow delete: if userExists() && (
+        isSuperAdminData(userData()) || (
+          isCompanyAdminData(userData()) &&
+          isSameEmpresa() &&
+          resource.data.get('tieneHistorialOperativo', false) != true &&
+          !isVehicleQuotaLockedNow(resource.data)
+        )
+      );
     }
 
     match /incidencias/{docId} {
@@ -1096,8 +1336,11 @@ service cloud.firestore {
     }
 
     match /auditoria/{docId} {
-      allow get: if isCompanyAdmin() && (resource == null || isSameEmpresa());
-      allow list: if isCompanyAdmin() && isSameEmpresa();
+      allow get: if isSuperAdmin() || (
+        isCompanyAdmin() &&
+        (resource == null || (isSameEmpresa() && resource.data.get('accion', '') != 'ANTI_FRAUD_SIGNAL'))
+      );
+      allow list: if isSuperAdmin() || (isCompanyAdmin() && isSameEmpresa());
 
       allow create: if isActiveUser() &&
         isCreatingForSameEmpresa() &&

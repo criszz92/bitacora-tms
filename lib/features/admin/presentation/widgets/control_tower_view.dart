@@ -10,7 +10,9 @@ import 'package:flutter_map/flutter_map.dart';
 import 'package:latlong2/latlong.dart';
 import 'package:url_launcher/url_launcher.dart';
 import '../../../auth/presentation/providers/auth_provider.dart';
+import '../../domain/services/antifraud_guard_service.dart';
 import '../../domain/services/modogps_service.dart';
+import '../../../trips/domain/models/vehicle_model.dart';
 import '../../domain/services/wialon_caller.dart';
 import '../../domain/models/infraestructura_vial_model.dart';
 import '../../data/repositories/infraestructura_repository.dart';
@@ -170,6 +172,31 @@ class _ControlTowerViewState extends ConsumerState<ControlTowerView> with Single
   ComparedRouteData? _comparedRouteB;
   GpsHistoricalTrip? _routeBTrip;
   LatLng? _hoveredMapMarker;
+  final Set<String> _emittedOverQuotaHours = <String>{};
+
+  void _maybeRecordOverQuotaSignal({
+    required String idEmpresa,
+    required ModoGpsFleetFilterResult filterResult,
+    String? uid,
+    String? nombre,
+  }) {
+    final signal = AntiFraudGuardService.evaluateModoGpsOverQuotaSignal(
+      idEmpresa: idEmpresa,
+      filterResult: filterResult,
+    );
+    if (signal == null || idEmpresa.trim().isEmpty) return;
+    final now = DateTime.now();
+    final hourKey = '${idEmpresa}_${now.year}-${now.month}-${now.day}-${now.hour}';
+    if (!_emittedOverQuotaHours.add(hourKey)) return;
+    unawaited(
+      ref.read(adminRepositoryProvider).recordAntiFraudSignal(
+            idEmpresa: idEmpresa,
+            signal: signal,
+            actorUid: uid ?? 'SYSTEM',
+            actorNombre: nombre,
+          ),
+    );
+  }
 
   @override
   void initState() {
@@ -839,11 +866,32 @@ class _ControlTowerViewState extends ConsumerState<ControlTowerView> with Single
         _mapController.move(match.position, 14.5);
       }
     });
-    final fleetAsync = ref.watch(fleetStreamProvider);
+    final rawFleetAsync = ref.watch(fleetStreamProvider);
+    final tenantVehicles = ref.watch(adminVehiclesProvider).value ?? const <VehicleModel>[];
+    final currentCompany = ref.watch(currentCompanyProvider).value;
     final puntosInfraAsync = ref.watch(puntosInfraestructuraProvider);
     final puntosInfra = puntosInfraAsync.value ?? [];
     final currentUser = ref.watch(currentUserProfileProvider).value;
     final isSuperAdmin = currentUser?.isSuperAdmin ?? false;
+
+    ModoGpsFleetFilterResult? gpsFilterResult;
+    final fleetAsync = rawFleetAsync.whenData((rawUnits) {
+      final filtered = AntiFraudGuardService.filterModoGpsUnits(
+        rawUnits: rawUnits,
+        tenantVehicles: tenantVehicles,
+        company: currentCompany,
+      );
+      gpsFilterResult = filtered;
+      if (filtered.triggersOverQuotaSignal && currentUser != null) {
+        _maybeRecordOverQuotaSignal(
+          idEmpresa: currentUser.idEmpresa,
+          filterResult: filtered,
+          uid: currentUser.uid,
+          nombre: currentUser.nombre,
+        );
+      }
+      return filtered.authorizedUnits;
+    });
 
     return Scaffold(
       backgroundColor: context.palette.bgCanvas,
@@ -855,15 +903,26 @@ class _ControlTowerViewState extends ConsumerState<ControlTowerView> with Single
             child: fleetAsync.when(
               data: (units) {
                 if (units.isEmpty) {
+                  final blockedCount = gpsFilterResult?.blockedUnits.length ?? 0;
                   return Center(
                     child: Column(
                       mainAxisSize: MainAxisSize.min,
                       children: [
                         Icon(Icons.satellite_alt, color: Colors.blueAccent, size: 48),
                         SizedBox(height: 16),
-                        Text('Conectando con ModoGPS...', style: TextStyle(color: context.palette.textPrimary, fontSize: 18, fontWeight: FontWeight.bold)),
+                        Text(
+                          blockedCount > 0
+                              ? 'Sin vehículos motorizados activos coincidentes'
+                              : 'Conectando con ModoGPS...',
+                          style: TextStyle(color: context.palette.textPrimary, fontSize: 18, fontWeight: FontWeight.bold),
+                        ),
                         SizedBox(height: 8),
-                        Text('Sincronizando telemetría de unidades activas.', style: TextStyle(color: Colors.grey, fontSize: 13)),
+                        Text(
+                          blockedCount > 0
+                              ? 'Se filtraron $blockedCount unidad(es) GPS cuya patente no figura activa en Flota.'
+                              : 'Sincronizando telemetría de unidades activas.',
+                          style: TextStyle(color: Colors.grey, fontSize: 13),
+                        ),
                       ],
                     ),
                   );
