@@ -1,7 +1,7 @@
-# HEIRLOG TMS — MASTER BLUEPRINT (v2.0)
+# HEIRLOG TMS — MASTER BLUEPRINT (v2.1)
 **Arquitectura, Estándares Anti-Regresión y Hoja de Ruta Estratégica (V1.0 → V1.6)**  
-**Última actualización:** 20 de diciembre de 2026  
-**Línea base en producción:** Web (`bitacora-tms.web.app`, commit `ebb13f3`) · Cabina Android (`cl.heirlog.tms`, OTA `v1.1.27+38`, commit `17475eb`)
+**Última actualización:** 23 de diciembre de 2026  
+**Línea base verificada en repositorio (`HEAD`):** `main` commit `6aaa1d9` (incluye Fase 0 `3720a14`, Fase 1 CxC/SII/BCI `4c0dba1`–`a844c08`, CSP `pdf.js` local `1ec4417`, formato 24h `2d955d5`, Branding Opción 1 `5feea13` y Push FCM Cloud Functions v2 Node 22 `558619c`/`36e8caa`/`8e6a43b`) · **OTA Cabina publicada:** `cl.heirlog.tms` `v1.1.27+38` (commit `17475eb`, pendiente nueva release OTA tras validación FCM con app cerrada y activos definitivos)
 
 ---
 
@@ -33,6 +33,18 @@ Estado verificado y operativo sobre el cual se construyen todas las fases siguie
   * Tarjeta de Viaje Activo unificada con **`TERMINAR VIAJE`** en primera línea, avance manual de hitos como respaldo compacto, adaptación por tipo de movimiento (Comercial vs. Mantenimiento/Retiro), píldora ModoGPS en vivo y cero auto-bloqueo de unidades propias en jornada.
 * **Panel Web (`bitacora-tms.web.app`):**
   * Despacho Central, Torre de Control, Ziyu/Proformas, Viáticos, Flota, Conductores, Mantenimiento, Liquidaciones, Remuneraciones, Analítica y liberación limpia de unidades al eliminar o anular viajes activos.
+
+### 2.1 Estado Real Verificado en Repositorio (Auditoría `v2.1` — commit `6aaa1d9`)
+
+| Fase / Bloque | Estado Real | Evidencia Verificada en Código | Brecha / Pendiente Exacto |
+| :--- | :---: | :--- | :--- |
+| **Fase 0 (`V1.0.x`)** — Higiene Técnica, Modularización Cabina y OTA | **CERRADO** | Commit `3720a14`: `modogps_host` por tenant en `configuraciones_empresa` (`firestore.rules`), suite `flutter test` en verde (`b03b`–`b10b`), widgets extraídos de Cabina (`active_trip_card.dart`, `modogps_status_pill.dart`, `trip_more_actions_sheet.dart`), bloqueo `ocupadoPorUid` en ramplas, `.gitattributes` y `scripts/publicar_ota.js`. | Ninguno en código. |
+| **Fase 1 (`V1.1`)** — Cobranza (CxC), Cuenta Corriente, SII, BCI, Factoring y Cierre | **CERRADO EN CÓDIGO** *(1 verificación operativa)* | Commits `4c0dba1`, `394dca6`, `ea0169f`, `a844c08`: `cuenta_corriente_model.dart`, `cuenta_corriente_repository.dart` (`.get()` acotados), `cuenta_corriente_service.dart`, `cuenta_corriente_mandante_view.dart`, `sii_dte_csv_parser.dart`, `bank_payroll_parser.dart` (BCI + compensación NC), `reliquidacion_viajes_service.dart` (`historialLiquidaciones`), `cierre_mensual_service.dart` y reglas `movimientos_cuenta_corriente` / `cierres_contables` (`delete: if false`, bloqueo `PERIODO_CERRADO`). | Revisar operativamente el folio `#667` en el período anterior del SII (ver Sección `8.1`). |
+| **Consolidaciones Pre-Fase 2** — Formato 24h, CSP `pdf.js`, Branding Opción 1 y Push FCM CFv2 | **PARCIAL (90%)** | Commits `1ec4417` (`web/pdfjs/`), `2d955d5` (`alwaysUse24HourFormat: true` en `lib/main.dart`), `5feea13` (`assets/branding/heirlog_*`, `AppBranding`), `558619c`/`36e8caa`/`8e6a43b` (`functions/src/index.ts` Node 22 en `us-central1` + canal Android `heirlog_operacion` + guarda iOS en OTA). | Validar Push FCM con app cerrada en APK local, reemplazar activos finales / splash `"HT"` en `web/index.html` por Logo Opción 1 antes de liberar OTA y verificar métricas en consola Firebase/GCP (`8.1`). |
+| **Fase 2 — Bloque 2A (`V1.2`)** — `RegistrarPagoModal` + Filtros y Totales Transversales | **PENDIENTE** | Solo existe base `V1.0` (`ViaticoModel` con `estado: 'pendiente' \| 'pagado'`, `montoTotal`, `fechaPago`, `diasPagados`, `tripIds`; pagos simples por módulo). | Crear `RegistrarPagoModal` reutilizable, campos aditivos (`estadoPago`, `metodoPago`, `bancoOrigen`, `numeroOperacion`, `pagadoPor`, `pagadoAt`, `observacionPago` + reserva R2 `comprobanteKey`), anti-duplicados por tenant, barra uniforme de filtros/totales y ampliar `keys().size() <= 20` de `viaticos` en `firestore.rules`. |
+| **Fase 2 — Bloque 2B (`V1.2`)** — Viáticos Automáticos (Doble Candado) + Doble Conformidad Efectivo `VE-AAAA-NNNN` | **PENDIENTE** | Solo existe rendición manual por calendario en `viaticos_request_screen.dart` y `contadores` para `cotizaciones_` / `liquidaciones_`. | Añadir `modalidadViatico`, `modalidadViaticoPendiente`, `modalidadVigenteDesde` en `UserModel` (solo editable por `ADMIN`/`SUPER_ADMIN` con auditoría), consolidación determinista `auto_{idEmpresa}_{idChofer}_{ini}_{fin}`, Doble Candado UI + `firestore.rules`, correlativo `VE-AAAA-NNNN` y estados `ENTREGADO_POR_CONFIRMAR` / `CONFIRMADO_APK` / `CONFIRMADO_FISICO`. |
+| **Fase 2 — Bloque 2C (`V1.2`)** — `RCV_COMPRAS` (CxP) y Flujo de Caja Real (CxC vs. CxP) | **PENDIENTE** | `KpiData.flujoCajaReal` (`admin_provider.dart`) calcula solo margen operativo mensual sobre `viajes` y `gastos` internos. | Implementar importador CSV `RCV_COMPRAS` del SII, libro espejo de Cuentas por Pagar (proveedores, combustible, talleres, leasing, nómina, viáticos) y vista de Flujo de Caja Real (CxC vs. CxP) + IVA Neto Estimado. |
+| **Adenda `v2.1` (`8.2`–`8.5`)** — Habilitación Pre-Beta, Contención Firebase, Paridad Web y Cabina Híbrida | **PARCIAL / EN HOJA DE RUTA** | Base existente: caché Firestore 100 MB single-tab (`lib/main.dart`), `RouteLiveMonitorEngine` dual en vivo (`route_live_monitor.dart`), `RouteTariffBaselineService` en APK y `Editar Viaje`, PWA base en `web/manifest.json`. | Persistencia IndexedDB multi-pestaña + reducción de ~32 listeners + Idle Timeout (`8.3`), bloqueo duro `maxCamiones` + PWA iOS 180×180 + test Empresa B (`8.2`), fix bug decimal `kmEstimados` + peajes en `Editar Viaje` + sugerencia tarifa en Despacho Web + layout 3 quiebres (`8.4`), y GPS Híbrido con respaldo obligatorio en teléfono + Ficha de Faena (`8.5`). |
 
 ---
 
@@ -255,3 +267,104 @@ Ninguna fase se considera cerrada sin cumplir estos 6 puntos en orden:
 - **Identidad visual oficial:** Logo Opción 1 (Monograma `H` con doble carril blanco `#FFFFFF` y flecha de ruta ámbar `#F97316` sobre fondo carbón `#181A1F`).
 - **Arquitectura Push FCM:** Cloud Functions v2 (en reemplazo de Cloudflare Worker), disparadas únicamente por eventos reales (sin jobs programados / Cloud Scheduler).
 - **Checklist base iOS (pruebas nativas en Mac/iPhone/iPad):** `cl.heirlog.tms`, `GoogleService-Info.plist`, permisos en `ios/Runner/Info.plist`, guarda `Platform.isAndroid` en descargador OTA y futura llave APNs `.p8`.
+
+---
+
+## 8. Adenda Estratégica y Operativa v2.1 (Pre-Beta Comercial, Contención Firebase, Paridad Web y Cabina Híbrida)
+
+Esta adenda consolida los requisitos verificados tras el cierre de Fase 1 (`6aaa1d9`) para habilitar la operación comercial multi-empresa a costo controlado, corregir brechas detectadas en auditoría de código y articular las mejoras operativas de Web y Cabina con las Fases 2 a 6 sin alterar los compromisos de `v2.0`.
+
+### 8.1 (A) Pendientes Inmediatos de Cierre (Verificación Operativa y Consola)
+
+Antes de incrementar versión y publicar una nueva release OTA sobre `v1.1.27+38`:
+1. **Validación Push FCM con app cerrada:** Verificar en dispositivo físico Android con la APK local (`v1.1.27+38` + commits `558619c`/`36e8caa`/`8e6a43b`) la recepción sonora y apertura de notificaciones en frío (`onViajeAsignadoPush`, `onAvisoMasivoPush` y `onOtaAndroidReleasePush` sobre canal `heirlog_operacion`).
+2. **Revisión tributaria puntual SII:** Auditar y conciliar el folio `#667` correspondiente al período anterior del SII en el módulo de Cuenta Corriente / Validador `DTE_EMITIDOS`.
+3. **Activos definitivos del Logo Opción 1 pre-OTA:** Reemplazar y verificar todos los activos finales por el **Logo Opción 1** oficial (monograma `H` doble carril blanco `#FFFFFF`, flecha de ruta ámbar `#F97316` sobre fondo carbón `#181A1F`), incluyendo la actualización del splash HTML inicial en `web/index.html` (que aún conserva el monograma temporal `"HT"` en `#F59E0B` sobre `#090A0D`), íconos Web/PWA y launcher Android antes de subir `version` y liberar OTA.
+4. **Verificaciones en Consola Firebase / Google Cloud (fuera de código):**
+   * Confirmar la reducción efectiva de almacenamiento en **Firebase Hosting** desde `2,89 GB` hacia `~61,26 MB` tras aplicar la política de retención de máximo 5 versiones.
+   * Confirmar ubicación regional de **Cloud Firestore** en `us-central1` (coincidente con Cloud Functions v2 Tier 1 para `$0` egress inter-región).
+   * Activar alerta temprana de presupuesto en **Google Cloud Billing** para monitoreo preventivo bajo disciplina Spark sobre Blaze.
+
+---
+
+### 8.2 (B) Habilitación Comercial para Terceros (Pre-Beta)
+
+Requisitos obligatorios antes de entregar credenciales productivas a flotas externas:
+
+1. **Bloqueo duro de cupo contratado (`maxCamiones`):**
+   * Incorporar en `empresas/{idEmpresa}` (`CompanyModel`) el campo aditivo `maxCamiones` (entero opcional con fallback seguro para tenants existentes) y el control de unidades motorizadas activas de la empresa.
+   * **Blindaje en `firestore.rules`:** `maxCamiones` solo puede ser establecido o modificado por `SUPER_ADMIN` (explícitamente excluido de las claves editables por `ADMIN` de empresa en `empresas/{empresaId}.update`).
+   * **Regla operativa elástica:** Bloquear el alta o reactivación de tractocamiones cuando `unidadesActivas >= maxCamiones`; dar de baja o archivar un camión (`estadoCicloVida != 'ACTIVO'` / inactivo) libera el cupo automáticamente sin intervención de soporte.
+2. **PWA lista para iPhone / iPad (`$0` vs. Apple Developer Program):**
+   * Completar en `web/index.html` y `web/manifest.json`: meta tags explícitos para Safari iOS (`apple-mobile-web-app-capable`, `viewport-fit=cover`, barra de estado acorde a `#181A1F`), ícono `apple-touch-icon` **opaco de `180×180` px** con el Logo Opción 1, orientación adaptable en iPad (evitar bloqueo forzado `portrait-primary` en tablets), arranque sin pantallazo blanco sincronizado con el tema y soporte **Web Push** mediante Service Worker local compatible con la `Content-Security-Policy` estricta de `firebase.json`.
+3. **Prueba formal de aislamiento multi-empresa:**
+   * Ejecutar validación E2E completa creando una **Empresa B ficticia** (onboarding atómico, choferes, invitaciones, vehículos, viajes, gastos, liquidaciones, Cuenta Corriente y Push FCM) verificando `0` filtraciones cruzadas de datos, catálogos, sugerencias o notificaciones respecto del tenant principal antes de entregar accesos externos.
+4. **Alcance congelado en este ciclo:**
+   * **CONGELADO (no implementar en este ciclo):** Sistema de *Feature flags* granulares por empresa.
+5. **Borrador comercial de referencia (abierto, no vinculante):**
+   * Tramos orientativos para validación de mercado: **Plan Lite** (`<= 2` camiones, `~0,75 UF/mes`), **Plan Flota** (`<= 5` camiones, `1,5 UF/mes`), **Plan Empresas** (`<= 10` camiones, `2,5 UF/mes`), **Camión adicional** (`~0,25 UF/mes`), contemplando esquema de marcha blanca controlada y condición preferencial de *Flota Fundadora*.
+
+---
+
+### 8.3 (C) Arquitectura de Contención Firebase (Escala 20–30 empresas / ~90 PCs + 150 APKs)
+
+* **Principio rector:** Optimizar lecturas, escrituras, *egress* y conexiones concurrentes empleando capacidades nativas de Firebase/Firestore **sin comprometer fluidez operativa, usabilidad ni aislamiento multi-tenant (`idEmpresa`)**.
+* **Diagnóstico base auditado en `v2.1`:** El repositorio registra 31 puntos `.snapshots()`; en Web, `lib/main.dart` activa caché de 100 MB sin sincronización multi-pestaña y la navegación entre módulos del panel lateral acumula 8 streams permanentes más suscripciones solapadas sobre `viajes`, `gastos` y `viaticos` (pico observado en consola: ~32 listeners y 4 conexiones activas).
+
+Medidas arquitectónicas obligatorias de contención:
+1. **Persistencia local multi-pestaña en Web (IndexedDB):** Habilitar sincronización multi-pestaña nativa en la inicialización Web de Firestore para reutilizar caché local entre pestañas abiertas del mismo navegador y evitar lecturas completas por recarga o segunda pestaña.
+2. **Memoria de sesión compartida en el Panel Web:** Mantener en memoria Riverpod por sesión de tenant (`idEmpresa`) los conjuntos ya resueltos al cambiar entre vistas del menú lateral, eliminando re-suscripciones repetidas (`monthlyTripsProvider` vs. `allTripsProvider` vs. `dispatchTripsProvider`, o triples streams de `gastos`).
+3. **Tiempo real estrictamente selectivo:**
+   * **Con `.snapshots()` en vivo:** Reservado únicamente para la operación activa del día (`Despacho Central`, `Torre de Control` y el viaje/jornada activa del propio conductor en Cabina).
+   * **Con `.get()` bajo demanda:** Todas las vistas históricas, analíticas y contables (`Analítica`, `Matriz Eficiencia`, `Informes Mensuales`, `Liquidaciones`, `Remuneraciones`, `Rendimiento & Diésel`, `Cuenta Corriente`) deben operar con lecturas `.get()` acotadas por rango de fechas, cacheadas en sesión y con sincronización incremental basada en `updatedAt`.
+4. **Pausa automática por inactividad en Web (*Idle Timeout*):** Detectar visibilidad de pestaña (`document.visibilityState == 'hidden'`) e inactividad prolongada (~15 minutos) para pausar/desconectar listeners activos en segundo plano, re-sincronizando incrementalmente al retomar foco.
+5. **Empaquetado de catálogos y resúmenes mensuales pre-calculados:**
+   * Consolidar catálogos maestros de lectura frecuente del tenant en un documento compacto por empresa (`empresas/{idEmpresa}/meta/catalogos`), reduciendo `N` lecturas de inicialización a `1` lectura cacheable.
+   * Materializar agregados mensuales en documentos de resumen (`resumenes/YYYY-MM` / `cierres_mensuales`) para que tableros y comparativos lean `1` documento por mes cerrado en lugar de re-escanear cientos de viajes y gastos históricos.
+6. **Blindaje estricto en APK:** Cada cabina se suscribe exclusivamente a su jornada abierta y sus viajes propios activos; las escrituras a Firestore ocurren únicamente en hitos operativos reales (inicio, tramos/llegadas, gastos/peajes, cierre), manteniendo **cero pings GPS continuos a Firestore**.
+
+---
+
+### 8.4 (D) Paridad Web, Peajes, Tarifario y Diseño Responsivo
+
+1. **Sugerencia histórica de precio en `Despacho Central` Web:**
+   * Paridad funcional con APK (`RouteTariffBaselineService` en `trip_form_screen.dart`) cuando el despachador opera en modo **`Ingreso manual`** sin tramo contratado seleccionado.
+   * Mostrar chip interactivo aplicable en **1 clic** junto a `Tarifa Flete ($)` que complete el monto sugerido y recalcule **`Rentabilidad Proyectada`** al instante, resolviendo desde el baseline ya cargado en memoria (o con *debounce* local, **cero lecturas a Firestore por tecla**).
+2. **Peajes completos en modal `Editar Viaje` (Web — `kpi_dashboard_view.dart`):**
+   * *Nota de arquitectura:* Hoy los peajes viven en la colección `gastos` (`type == 'Peaje'`, vinculados por `tripId` y `peajeFingerprint`), ya cargada en memoria por `monthlyExpensesProvider` dentro del mismo modal (**`0` lecturas extra**), complementada con el cruce geométrico local sobre `GpsHistoricalTrip` cuando hay traza GPS.
+   * Incorporar: (a) cuarta tarjeta **`Costo Peajes`** en la cabecera `TELEMETRÍA E HITOS DE RUTA` con `0` lecturas adicionales, (b) **desglose auditable de plazas de peaje** detectadas/registradas debajo de `Permanencia en Geocercas GPS`, y (c) **campo editable de ajuste manual de peajes** en la columna comercial izquierda sincronizado con los costos del viaje.
+3. **Sobre-estadías, Falso Posicionamiento y Falso Flete (Global vs. Tramo — alineado con Jerarquía de 3 Capas de Fase 4):**
+   * **Herencia limpia sin doble cobro:** Configuración **Nivel Global** en la Ficha de Cliente (`ClientTariffModel`, para contratos directos) y **override opcional desplegable** en `Editar Tramo Contratado` (`ContractedRouteTariff`, para mandantes intermedios como Medlog). Si un tramo define valores propios, **reemplaza por completo** la regla global del cliente (**jamás se suman**).
+   * **Estructura de campos:** `Horas libres` para sobre-estadía + interruptor único mutuamente excluyente **`% del flete inicial`** o **`$ CLP`** aplicable a los tres conceptos (*Sobre-estadía*, *Falso Posicionamiento* y *Falso Flete*).
+   * **Reglas anti doble `%` y leyenda obligatoria en UI:** *Falso Posicionamiento* y *Falso Flete* **reemplazan** la tarifa flete normal del viaje (no se agregan encima de ella), y todo cálculo porcentual (`%`) se aplica **una sola vez sobre la Tarifa Flete base** (excluyendo peajes y cualquier otro recargo), exhibiendo esta regla como leyenda explícita en la interfaz.
+   * **Corrección de `KM Estimados (Total)` en Tarifario:** Corregir en `clientes_tarifario_view.dart` el parseo actual `replaceAll('.', '')` (que transforma `274.2` en `2742`) adoptando `NumberUtils.parseClDecimal` y preservando 1 decimal en visualización y edición cuando exista fracción (`274,2 km`) en lugar de truncar con `toStringAsFixed(0)`.
+4. **Capturador de tramos desde historial (bajo demanda):**
+   * Botón bajo demanda en `Clientes & Tarifario` que agrupa viajes históricos ya cargados/acotados por la clave compuesta `Mandante + Operación + Origen + Planta/Cliente + Destino` y despliega una **bandeja de aprobación anti-duplicados** proponiendo la tarifa más reciente junto al promedio real de KM y peajes.
+   * Casilla discreta **`"Guardar como tramo en Tarifario"`** dentro del flujo `Ingreso manual` de Despacho Central para catalogar rutas nuevas al despachar sin salir de la pantalla.
+5. **Selector de `Tramo Contratado` mejorado en Despacho Central:**
+   * Ampliar a ancho completo o *popover* buscable renderizando cada opción en **2 líneas** al desplegarse (Línea 1: título del tramo + precio fijo alineado a la derecha; Línea 2: subtítulo autogenerado `origen → planta → destino`), colapsando nuevamente a **1 línea compacta** al seleccionarse y cerrarse.
+6. **Diseño Responsivo Web (`LayoutBuilder` en 3 quiebres explícitos):**
+   * **Escritorio (`>= 1360 px`):** Mover el panel `Flota y Conductores` desde su columna fija izquierda hacia un **botón/panel desplegable superior**, dejando **3 columnas limpias** con amplitud real para formulario, mapa y cronograma.
+   * **Notebook (`900 – 1359 px`):** Barra de navegación lateral colapsable a **tira compacta de íconos** (`NavigationRail`) + área de trabajo en **2 columnas** (*Formulario* / *Mapa y Cronograma*).
+   * **Teléfono y Tablet vertical (`< 900 px`):** Menú principal en **Drawer hamburguesa**, formularios en **1 columna** limpia y `Despacho Central` organizado en **3 pestañas superiores** (`Asignar` · `Mapa` · `Cronograma`).
+
+---
+
+### 8.5 (E) Identidad Operativa, Cabina y GPS Híbrido (Integrado en Fases 4–6)
+
+Estas definiciones precisan y aterrizan la ejecución de **Fase 4 (`V1.4`)**, **Fase 5 (`V1.5`)** y **Fase 6 (`V1.6+`)**:
+
+1. **GPS Híbrido con respaldo obligatorio en teléfono (extiende Fase 4 — Automatización de Hitos y Peajes):**
+   * **Jerarquía automática de fuentes:** Si el camión cuenta con API GPS satelital activa (ModoGPS/Wialon), esta se utiliza como fuente primaria para métricas de motor, odómetro de hardware y ralentí. Si la unidad **no tiene API GPS configurada o pierde señal**, el **GPS del teléfono toma el relevo automáticamente** tanto en ruta (`RouteLiveMonitorEngine` y `SilentNavigatorService`) como al cierre del viaje (`EndTripDialog`), evaluando geocercas (peajes, romanas, plantas y puertos) de manera **100% local en el dispositivo sin enviar pings GPS continuos a Firestore**.
+   * **Control de integridad y transparencia en Cabina:** Bloquear el inicio de viaje si el camión carece de telemetría API activa **y** el GPS del teléfono está apagado o sin permisos, mostrando permanentemente en la tarjeta activa un indicador claro de fuente vigente (**`GPS Camión`** vs. **`GPS Teléfono`**).
+2. **Motor de protocolo en Cabina — cero "pensamiento mágico" (extiende Fase 4):**
+   * Flujo operativo guiado paso a paso para el conductor según tipo de operación: detección/sugerencia automática de peajes, transición estructurada de tramos `Vacío` / `Cargado`, y exigencia contextual de N° de Contenedor validado (ISO 6346) y N° de Guía antes de permitir el cierre operativo.
+3. **WhatsApp como aliado operativo a `$0` (`share_plus` nativo + OCR local Google ML Kit — articula con Fase 5 R2):**
+   * Separación inteligente de peso documental: los datos estructurados del viaje y la imagen comprimida de la **Guía de Despacho / EIR (`~150 KB`)** con extracción asistida por **OCR local en dispositivo (Google ML Kit, `$0` API)** viven auditables en HEIRLOG; las ráfagas de **fotos operativas pesadas** (sellos, contenedor vacío, estiba, daños) se empaquetan mediante compartir nativo (`share_plus`) directo al grupo de WhatsApp de la flota etiquetadas automáticamente con un código único trazable **`#HL-XXXX`**.
+4. **Enlace único auditable por viaje para mandantes (extiende Fases 4–6):**
+   * Vista web pública de **solo lectura** acotada por token/código único de servicio (sin exigir creación de cuentas ni integraciones IT a los mandantes), exhibiendo estado actual de la misión, unidad asignada e historial de reemplazos/relevos, respaldos fotográficos ordenados por etapa y tiempos reales auditables de llegada, carga/descarga y espera.
+5. **Ficha de Faena / Reglamento de Recinto (integrada en Capa 2 — *Recinto / Planta / Puerto* de Fase 4):**
+   * Administrada y poblada progresivamente desde el panel Web (con instructivos formales del cliente o levantamiento en visitas a terreno) y **consultable en modo solo lectura desde la Cabina** mientras el conductor tiene un viaje asignado o activo hacia dicho recinto.
+   * **Contenido estructurado:** (a) georreferencia exacta del **portón de ingreso de camiones**, (b) **checklist de EPP exigido** (casco, chaleco reflectante, antiparras, cubre lentes, calzado de seguridad, etc.), (c) **requisitos de recepción/portería** (cédula de identidad, licencia profesional vigente, carpeta/documentos del camión), (d) **servicios disponibles para el conductor** (baños habilitados, duchas, zona de descanso), y (e) **restricciones internas de seguridad** (limpieza de unidad/rampla, prohibición de descender en patio, velocidad interna), contemplando opción futura para que el chofer reporte novedades desde terreno sujetas a validación administrativa en Web.
+6. **Foco estratégico y poda (PTT / Canal de Voz):**
+   * Congelar el módulo **PTT (Push-to-Talk)** dejándolo operativo **únicamente como respaldo silencioso de contingencia**, sin destinarle nuevas horas de desarrollo ni presupuesto adicional de lecturas/escrituras en Firestore.
