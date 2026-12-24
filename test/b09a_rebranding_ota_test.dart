@@ -289,6 +289,12 @@ void main() {
       final indexHtml = File('web/index.html').readAsStringSync();
       expect(indexHtml, contains('<title>HEIRLOG TMS</title>'));
       expect(indexHtml, isNot(contains('A new Flutter project.')));
+      expect(indexHtml, contains('icons/apple-touch-icon-180.png'));
+      expect(indexHtml, contains('#181A1F'));
+      expect(indexHtml, isNot(contains('<div class="splash-monogram">HT</div>')));
+      expect(File('assets/branding/heirlog_icon_1024.png').existsSync(), isTrue);
+      expect(File('assets/branding/heirlog_logo_horizontal.png').existsSync(), isTrue);
+      expect(File('web/icons/apple-touch-icon-180.png').existsSync(), isTrue);
 
       final webManifest = jsonDecode(File('web/manifest.json').readAsStringSync()) as Map<String, dynamic>;
       expect(webManifest['name'], equals('HEIRLOG TMS'));

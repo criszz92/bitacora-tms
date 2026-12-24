@@ -3,6 +3,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:intl/intl.dart';
 import 'package:uuid/uuid.dart';
 import 'package:bitacora/core/theme/app_theme.dart';
+import 'package:bitacora/core/utils/number_utils.dart';
 import 'package:bitacora/core/utils/rut_validator.dart';
 import 'admin_responsive_header.dart';
 import '../../../auth/presentation/providers/auth_provider.dart';
@@ -210,9 +211,7 @@ class _ClientesTarifarioViewState extends ConsumerState<ClientesTarifarioView> {
         TextEditingController(text: existing != null ? existing.comisionConductor.toStringAsFixed(0) : '');
     final peajesCtrl = TextEditingController(text: existing != null ? existing.peajesEstimados.toStringAsFixed(0) : '');
     final kmEstimadosCtrl = TextEditingController(
-      text: (existing?.kmEstimados != null && existing!.kmEstimados! > 0)
-          ? existing.kmEstimados!.toStringAsFixed(0)
-          : '',
+      text: ContractedRouteTariff.formatKmEstimados(existing?.kmEstimados),
     );
     String tipoOperacion = existing?.tipoOperacion ?? 'carga_general';
     String? traccionReq = VehicleSpecCatalog.traccionesRequeridas.contains(existing?.traccionRequerida)
@@ -290,12 +289,19 @@ class _ClientesTarifarioViewState extends ConsumerState<ClientesTarifarioView> {
                           required: false,
                           isNumber: true,
                         ),
-                        _field(
-                          ctx,
-                          kmEstimadosCtrl,
-                          'KM Estimados (Total)',
-                          required: false,
-                          isNumber: true,
+                        TextFormField(
+                          controller: kmEstimadosCtrl,
+                          keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                          inputFormatters: const [DecimalTextInputFormatter()],
+                          style: TextStyle(color: ctx.palette.textPrimary, fontSize: 13.5),
+                          decoration: _inputDeco(ctx, 'KM Estimados (Total)'),
+                          validator: (v) {
+                            if (v == null || v.trim().isEmpty) return null;
+                            if (ContractedRouteTariff.parseKmEstimados(v) == null) {
+                              return 'KM inválidos (ej: 274,2)';
+                            }
+                            return null;
+                          },
                         ),
                       ],
                     ),
@@ -530,7 +536,7 @@ class _ClientesTarifarioViewState extends ConsumerState<ClientesTarifarioView> {
                   comisionConductor:
                       double.tryParse(comisionCtrl.text.replaceAll('.', '').replaceAll(',', '.')) ?? 0.0,
                   peajesEstimados: double.tryParse(peajesCtrl.text.replaceAll('.', '').replaceAll(',', '.')) ?? 0.0,
-                  kmEstimados: double.tryParse(kmEstimadosCtrl.text.replaceAll('.', '').replaceAll(',', '.')),
+                  kmEstimados: ContractedRouteTariff.parseKmEstimados(kmEstimadosCtrl.text),
                   traccionRequerida: traccionReq,
                   subtipoRamplaRequerido: subtipoRamplaReq,
                   ejesRamplaRequeridos: ejesRamplaReq,
@@ -1083,7 +1089,7 @@ class _ClientesTarifarioViewState extends ConsumerState<ClientesTarifarioView> {
                                     ),
                                     if (t.kmEstimados != null && t.kmEstimados! > 0)
                                       Text(
-                                        'KM est.: ${t.kmEstimados!.toStringAsFixed(0)} km',
+                                        'KM est.: ${ContractedRouteTariff.formatKmEstimados(t.kmEstimados)} km',
                                         style: TextStyle(
                                           color: context.palette.infoText,
                                           fontWeight: FontWeight.w600,

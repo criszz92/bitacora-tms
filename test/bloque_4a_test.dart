@@ -272,5 +272,34 @@ PUERTO CORONEL,-37.025872,-73.149208,alta
       expect(roundTrip.kmEstimados, 245.0);
     });
   });
+
+  group('Bloque 1 v2.1 - ContractedRouteTariff.parseKmEstimados y formatKmEstimados', () {
+    test('parseKmEstimados preserva decimales con punto o coma y miles chilenos', () {
+      expect(ContractedRouteTariff.parseKmEstimados('274.2'), 274.2);
+      expect(ContractedRouteTariff.parseKmEstimados('274,2'), 274.2);
+      expect(ContractedRouteTariff.parseKmEstimados('274'), 274.0);
+      expect(ContractedRouteTariff.parseKmEstimados('1.250,5'), 1250.5);
+      expect(ContractedRouteTariff.parseKmEstimados('1.250'), 1250.0);
+    });
+
+    test('parseKmEstimados rechaza vacíos, cero, negativos y texto inválido', () {
+      expect(ContractedRouteTariff.parseKmEstimados(''), isNull);
+      expect(ContractedRouteTariff.parseKmEstimados('   '), isNull);
+      expect(ContractedRouteTariff.parseKmEstimados('0'), isNull);
+      expect(ContractedRouteTariff.parseKmEstimados('-12'), isNull);
+      expect(ContractedRouteTariff.parseKmEstimados('abc'), isNull);
+    });
+
+    test('formatKmEstimados preserva decimales significativos y round-trip exacto', () {
+      expect(ContractedRouteTariff.formatKmEstimados(274.2), '274,2');
+      expect(ContractedRouteTariff.formatKmEstimados(274.0), '274');
+      expect(
+        ContractedRouteTariff.parseKmEstimados(
+          ContractedRouteTariff.formatKmEstimados(274.2),
+        ),
+        274.2,
+      );
+    });
+  });
 }
 

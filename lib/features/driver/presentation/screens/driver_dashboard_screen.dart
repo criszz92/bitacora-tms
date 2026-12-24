@@ -494,6 +494,17 @@ class _DriverDashboardScreenState extends ConsumerState<DriverDashboardScreen> {
               ),
         title: Row(
           children: [
+            ClipRRect(
+              borderRadius: BorderRadius.circular(7),
+              child: Image.asset(
+                AppBranding.iconAsset,
+                width: 26,
+                height: 26,
+                fit: BoxFit.contain,
+                errorBuilder: (_, _, _) => const SizedBox.shrink(),
+              ),
+            ),
+            const SizedBox(width: 8),
             Expanded(
               child: FittedBox(
                 fit: BoxFit.scaleDown,
@@ -1323,6 +1334,27 @@ class _DriverDashboardScreenState extends ConsumerState<DriverDashboardScreen> {
           child: ListView(
             padding: EdgeInsets.only(bottom: MediaQuery.viewPaddingOf(context).bottom + 12),
             children: [
+              // Identidad Oficial HEIRLOG TMS · CABINA
+              Container(
+                width: double.infinity,
+                padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+                decoration: BoxDecoration(
+                  color: const Color(0xFF181A1F),
+                  border: Border(
+                    bottom: BorderSide(color: colors.border, width: 1),
+                  ),
+                ),
+                child: Align(
+                  alignment: Alignment.centerLeft,
+                  child: Image.asset(
+                    AppBranding.logoHorizontalAsset,
+                    height: 44,
+                    fit: BoxFit.contain,
+                    alignment: Alignment.centerLeft,
+                    errorBuilder: (_, _, _) => const SizedBox.shrink(),
+                  ),
+                ),
+              ),
               // Cabecera de Perfil
               Container(
                 padding: const EdgeInsets.fromLTRB(18, 20, 18, 16),

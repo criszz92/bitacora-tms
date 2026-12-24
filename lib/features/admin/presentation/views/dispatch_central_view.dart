@@ -824,7 +824,7 @@ class _DispatchCentralViewState extends ConsumerState<DispatchCentralView> {
       geofenceCoords: _geofenceCoords,
     );
     if (estimate != null && estimate.distanceKm > 0) {
-      _kmEstimadosCtrl.text = estimate.distanceKm.toStringAsFixed(0);
+      _kmEstimadosCtrl.text = ContractedRouteTariff.formatKmEstimados(estimate.distanceKm);
       _kmSourceLabel = estimate.source;
       _estimatedDurationMinutes = estimate.durationMinutes;
     }
@@ -916,7 +916,7 @@ class _DispatchCentralViewState extends ConsumerState<DispatchCentralView> {
         geofenceCoords: _geofenceCoords,
       );
       if (localEstimate != null && localEstimate.distanceKm > 0) {
-        _kmEstimadosCtrl.text = localEstimate.distanceKm.toStringAsFixed(0);
+        _kmEstimadosCtrl.text = ContractedRouteTariff.formatKmEstimados(localEstimate.distanceKm);
         _kmSourceLabel = localEstimate.source;
         _estimatedDurationMinutes = localEstimate.durationMinutes;
       } else {

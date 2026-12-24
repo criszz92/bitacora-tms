@@ -1,3 +1,5 @@
+import '../../../../core/utils/number_utils.dart';
+
 class ContractedRouteTariff {
   final String id;
   final String nombreTramo;
@@ -31,6 +33,31 @@ class ContractedRouteTariff {
     this.ejesRamplaRequeridos,
     this.capacidadContenedorRequerida,
   });
+
+  /// Parsea `KM Estimados` aceptando tanto punto decimal (`"274.2"`) como coma decimal (`"274,2"`)
+  /// o agrupación de miles chilena (`"1.250,5"`, `"1.250"`), evitando que `"274.2"` se convierta en `2742`.
+  /// Retorna `null` si está vacío, es `<= 0` o tiene formato inválido.
+  static double? parseKmEstimados(String? raw) {
+    if (raw == null || raw.trim().isEmpty) return null;
+    final parsed = NumberUtils.parseClDecimal(raw, allowNegative: false);
+    if (parsed == null || !parsed.isFinite || parsed <= 0) return null;
+    return double.parse(parsed.toStringAsFixed(2));
+  }
+
+  /// Formatea `KM Estimados` preservando decimales significativos en formato chileno (`274,2`)
+  /// y omitiendo `,0` cuando es entero exacto (`274`).
+  static String formatKmEstimados(double? km) {
+    if (km == null || !km.isFinite || km <= 0) return '';
+    final rounded2 = (km * 100).round() / 100.0;
+    if ((rounded2 - rounded2.roundToDouble()).abs() < 1e-6) {
+      return rounded2.round().toString();
+    }
+    final rounded1 = (km * 10).round() / 10.0;
+    if ((rounded2 - rounded1).abs() < 1e-6) {
+      return rounded1.toStringAsFixed(1).replaceAll('.', ',');
+    }
+    return rounded2.toStringAsFixed(2).replaceAll('.', ',');
+  }
 
   factory ContractedRouteTariff.fromMap(Map<String, dynamic> map) {
     return ContractedRouteTariff(
