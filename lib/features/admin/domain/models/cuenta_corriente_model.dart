@@ -90,6 +90,7 @@ class MovimientoCuentaCorriente {
   final String folioDte;
   final String? folioReferencia;
   final String? referenciaOperativa; // LIQ / OT
+  final String? liquidacionId; // Vínculo auditable con liquidaciones/{id} al emitir FACTURA_EMITIDA (Bloque 3C)
   final double montoNeto;
   final double montoIva;
   final double montoTotal;
@@ -115,6 +116,7 @@ class MovimientoCuentaCorriente {
     this.folioDte = '',
     this.folioReferencia,
     this.referenciaOperativa,
+    this.liquidacionId,
     required this.montoNeto,
     required this.montoIva,
     required this.montoTotal,
@@ -174,6 +176,7 @@ class MovimientoCuentaCorriente {
       folioDte: (map['folioDte'] ?? '').toString().trim(),
       folioReferencia: _cleanOptional(map['folioReferencia']),
       referenciaOperativa: _cleanOptional(map['referenciaOperativa']),
+      liquidacionId: _cleanOptional(map['liquidacionId']),
       montoNeto: (map['montoNeto'] as num?)?.toDouble() ?? 0.0,
       montoIva: (map['montoIva'] as num?)?.toDouble() ?? 0.0,
       montoTotal: (map['montoTotal'] as num?)?.toDouble() ?? 0.0,
@@ -205,6 +208,8 @@ class MovimientoCuentaCorriente {
         'folioReferencia': folioReferencia!.trim(),
       if (referenciaOperativa != null && referenciaOperativa!.trim().isNotEmpty)
         'referenciaOperativa': referenciaOperativa!.trim(),
+      if (liquidacionId != null && liquidacionId!.trim().isNotEmpty)
+        'liquidacionId': liquidacionId!.trim(),
       'montoNeto': montoNeto,
       'montoIva': montoIva,
       'montoTotal': montoTotal,
@@ -234,6 +239,7 @@ class MovimientoCuentaCorriente {
     String? folioDte,
     String? folioReferencia,
     String? referenciaOperativa,
+    String? liquidacionId,
     double? montoNeto,
     double? montoIva,
     double? montoTotal,
@@ -259,6 +265,7 @@ class MovimientoCuentaCorriente {
       folioDte: folioDte ?? this.folioDte,
       folioReferencia: folioReferencia ?? this.folioReferencia,
       referenciaOperativa: referenciaOperativa ?? this.referenciaOperativa,
+      liquidacionId: liquidacionId ?? this.liquidacionId,
       montoNeto: montoNeto ?? this.montoNeto,
       montoIva: montoIva ?? this.montoIva,
       montoTotal: montoTotal ?? this.montoTotal,

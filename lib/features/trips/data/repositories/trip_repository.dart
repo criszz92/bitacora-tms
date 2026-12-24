@@ -2854,12 +2854,20 @@ class TripRepository {
         candidateTripId: candidateTripId,
       );
       if (signal != null) {
-        await _logAction(
-          accion: AntiFraudSignalType.auditAction,
-          coleccion: signal.coleccion,
-          documentoId: signal.documentoId,
-          detalles: signal.toAuditDetails(),
-        );
+        final signalId = const Uuid().v4();
+        final actorUid = currentUser?.uid ?? currentChoferId;
+        await _firestore
+            .collection(AntiFraudSignalType.collectionName)
+            .doc(signalId)
+            .set(
+              signal.toSignalDocument(
+                id: signalId,
+                idEmpresa: empresaId,
+                actorUid: actorUid.trim().isNotEmpty ? actorUid.trim() : 'SYSTEM',
+                actorNombre: currentUser?.nombre ?? 'Cabina',
+                createdAtValue: FieldValue.serverTimestamp(),
+              ),
+            );
       }
     } catch (_) {}
   }

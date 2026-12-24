@@ -328,7 +328,22 @@ class AdminRepository {
     return payload;
   }
 
-  /// Registra una señal silenciosa antifraude (`ANTI_FRAUD_SIGNAL`) en `auditoria` sin bloquear al usuario.
+  /// Valida que la suscripción de la empresa permita escrituras operativas (Bloque 3C).
+  Future<CompanyModel?> _assertSubscriptionWritable(
+    String idEmpresa, {
+    bool isSuperAdmin = false,
+  }) async {
+    final cleanEmpresa = idEmpresa.trim();
+    if (cleanEmpresa.isEmpty || isSuperAdmin) return null;
+    final empSnap = await _db.collection('empresas').doc(cleanEmpresa).get();
+    if (!empSnap.exists || empSnap.data() == null) return null;
+    final company = CompanyModel.fromMap(empSnap.data()!, empSnap.id);
+    FleetQuotaService.assertSubscriptionWritable(company, isSuperAdmin: isSuperAdmin);
+    return company;
+  }
+
+  /// Registra una señal silenciosa antifraude (`ANTI_FRAUD_SIGNAL`) en la colección dedicada
+  /// `antifraud_signals/{docId}` (visible exclusivamente para `SUPER_ADMIN`) sin bloquear al usuario.
   Future<void> recordAntiFraudSignal({
     required String idEmpresa,
     required AntiFraudSignalEvent signal,
@@ -338,17 +353,14 @@ class AdminRepository {
     final cleanEmpresa = idEmpresa.trim();
     if (cleanEmpresa.isEmpty) return;
     try {
-      final auditId = const Uuid().v4();
-      await _db.collection('auditoria').doc(auditId).set(
-            _buildAuditPayload(
-              id: auditId,
+      final signalId = const Uuid().v4();
+      await _db.collection(AntiFraudSignalType.collectionName).doc(signalId).set(
+            signal.toSignalDocument(
+              id: signalId,
               idEmpresa: cleanEmpresa,
-              adminUid: actorUid.trim().isNotEmpty ? actorUid.trim() : 'SYSTEM',
-              adminNombre: actorNombre ?? 'Radar Antifraude',
-              accion: AntiFraudSignalType.auditAction,
-              coleccion: signal.coleccion,
-              documentoId: signal.documentoId,
-              detalles: signal.toAuditDetails(),
+              actorUid: actorUid.trim().isNotEmpty ? actorUid.trim() : 'SYSTEM',
+              actorNombre: actorNombre ?? 'Radar Antifraude',
+              createdAtValue: FieldValue.serverTimestamp(),
             ),
           );
     } catch (_) {
@@ -632,6 +644,7 @@ class AdminRepository {
   }
 
   Future<void> saveTrip(TripModel trip) async {
+    await _assertSubscriptionWritable(trip.idEmpresa);
     ContainerValidator.assertValidIfPresent(trip.containerNumber);
     await _assertDriverLaborallyActive(trip.idChofer, status: trip.status);
 
@@ -898,6 +911,7 @@ class AdminRepository {
     if (cleanEmpresa.isEmpty) {
       throw ArgumentError('No se puede despachar un servicio sin idEmpresa válido.');
     }
+    await _assertSubscriptionWritable(cleanEmpresa);
 
     final tipoOp = TripModel.normalizeTipoOperacion(trip.tipoOperacion);
     final isContainerOp = tipoOp != TripModel.opCargaGeneral;
@@ -1181,6 +1195,7 @@ class AdminRepository {
     if (cleanEmpresa.isEmpty) {
       throw ArgumentError('El borrador no tiene idEmpresa válido.');
     }
+    await _assertSubscriptionWritable(cleanEmpresa);
     final cleanDriverId = draft.idChofer.trim();
     if (cleanDriverId.isEmpty) {
       throw ArgumentError('Debe asignar un conductor antes de despachar el borrador.');
@@ -1857,6 +1872,7 @@ class AdminRepository {
     if (cleanEmpresa.isEmpty) {
       throw ArgumentError('idEmpresa es obligatorio para registrar un viaje desde Web.');
     }
+    await _assertSubscriptionWritable(cleanEmpresa);
     if (trip.idChofer.trim().isEmpty) {
       throw ArgumentError('Debe asignar un conductor válido al viaje.');
     }
@@ -2277,6 +2293,7 @@ class AdminRepository {
     String? adminUid,
     String? adminNombre,
   }) async {
+    await _assertSubscriptionWritable(expense.idEmpresa);
     final typeLower = expense.type.trim().toLowerCase();
     final ExpenseModel normalizedExpense;
     if (typeLower == 'peaje') {
@@ -2403,6 +2420,7 @@ class AdminRepository {
     if (cleanEmpresa.isEmpty) {
       throw ArgumentError('idEmpresa es obligatorio para registrar un gasto desde Web.');
     }
+    await _assertSubscriptionWritable(cleanEmpresa);
     final cleanAdmin = adminUid.trim();
     if (cleanAdmin.isEmpty) {
       throw ArgumentError('adminUid es obligatorio para registrar un gasto desde Web.');
@@ -3875,6 +3893,7 @@ class AdminRepository {
     bool isSuperAdmin = false,
   }) async {
     final cleanEmpresa = v.idEmpresa.trim();
+    await _assertSubscriptionWritable(cleanEmpresa, isSuperAdmin: isSuperAdmin);
     final existingVehicles =
         cleanEmpresa.isNotEmpty ? await _fetchTenantVehicles(cleanEmpresa) : const <VehicleModel>[];
 
@@ -3994,6 +4013,7 @@ class AdminRepository {
     String? adminNombre,
   }) async {
     final cleanEmpresa = v.idEmpresa.trim();
+    await _assertSubscriptionWritable(cleanEmpresa, isSuperAdmin: isSuperAdmin);
     final vehRef = _db.collection('vehiculos').doc(v.id);
     final empRef = _db.collection('empresas').doc(cleanEmpresa);
 
@@ -4160,20 +4180,17 @@ class AdminRepository {
       }
 
       if (deactivationSignal != null) {
-        final auditId = const Uuid().v4();
+        final signalId = const Uuid().v4();
         tx.set(
-          _db.collection('auditoria').doc(auditId),
-          _buildAuditPayload(
-            id: auditId,
+          _db.collection(AntiFraudSignalType.collectionName).doc(signalId),
+          deactivationSignal.toSignalDocument(
+            id: signalId,
             idEmpresa: cleanEmpresa,
-            adminUid: (adminUid != null && adminUid.trim().isNotEmpty)
+            actorUid: (adminUid != null && adminUid.trim().isNotEmpty)
                 ? adminUid.trim()
                 : 'ADMIN',
-            adminNombre: adminNombre ?? 'Radar Antifraude',
-            accion: AntiFraudSignalType.auditAction,
-            coleccion: deactivationSignal.coleccion,
-            documentoId: deactivationSignal.documentoId,
-            detalles: deactivationSignal.toAuditDetails(),
+            actorNombre: adminNombre ?? 'Radar Antifraude',
+            createdAtValue: FieldValue.serverTimestamp(),
           ),
         );
       }
@@ -4423,20 +4440,17 @@ class AdminRepository {
         tx.update(empRef, empPatch);
       }
       if (deactivationSignal != null) {
-        final auditId = const Uuid().v4();
+        final signalId = const Uuid().v4();
         tx.set(
-          _db.collection('auditoria').doc(auditId),
-          _buildAuditPayload(
-            id: auditId,
+          _db.collection(AntiFraudSignalType.collectionName).doc(signalId),
+          deactivationSignal.toSignalDocument(
+            id: signalId,
             idEmpresa: resolvedEmpresa,
-            adminUid: (adminUid != null && adminUid.trim().isNotEmpty)
+            actorUid: (adminUid != null && adminUid.trim().isNotEmpty)
                 ? adminUid.trim()
                 : 'ADMIN',
-            adminNombre: adminNombre ?? 'Radar Antifraude',
-            accion: AntiFraudSignalType.auditAction,
-            coleccion: deactivationSignal.coleccion,
-            documentoId: deactivationSignal.documentoId,
-            detalles: deactivationSignal.toAuditDetails(),
+            actorNombre: adminNombre ?? 'Radar Antifraude',
+            createdAtValue: FieldValue.serverTimestamp(),
           ),
         );
       }
@@ -4523,7 +4537,8 @@ class AdminRepository {
       throw ArgumentError('El nombre completo del conductor es obligatorio (mínimo 2 caracteres).');
     }
 
-    // Bloque 3B: validar tope elástico maxChoferes (default (maxCamiones * 2) + 1)
+    // Bloque 3C: validar suscripción activa + tope elástico maxChoferes
+    await _assertSubscriptionWritable(cleanEmpresa);
     await _assertDriverQuotaForNewActive(cleanEmpresa);
 
     String? formattedRut;
@@ -4606,11 +4621,30 @@ class AdminRepository {
     payload['createdAt'] = FieldValue.serverTimestamp();
     payload['creadoPorAdminUid'] = adminUid;
 
+    final empRef = _db.collection('empresas').doc(cleanEmpresa);
     await _db.runTransaction<void>((tx) async {
       // TODAS las lecturas (tx.get) ANTES de cualquier escritura
       final existingSnap = await tx.get(userRef);
+      final empSnap = await tx.get(empRef);
       if (existingSnap.exists) {
         throw StateError('Ya existe un registro de usuario con ID $docId.');
+      }
+
+      if (empSnap.exists && empSnap.data() != null) {
+        final company = CompanyModel.fromMap(empSnap.data()!, empSnap.id);
+        FleetQuotaService.assertSubscriptionWritable(company);
+        final currentChoferes = company.choferesActivosCount ?? 0;
+        FleetQuotaService.assertDriverTransitionAllowed(
+          idEmpresa: cleanEmpresa,
+          maxChoferes: company.effectiveMaxChoferes,
+          currentCount: currentChoferes,
+          requestedDelta: 1,
+        );
+        tx.update(empRef, {
+          'choferesActivosCount': currentChoferes + 1,
+          'quotaReleaseChoferId': null,
+          'updatedAt': FieldValue.serverTimestamp(),
+        });
       }
 
       tx.set(userRef, payload);
@@ -4651,7 +4685,8 @@ class AdminRepository {
         .map((s) => s.docs.map((d) => UserModel.fromMap(d.data(), d.id)).toList());
   }
 
-  /// Actualiza los datos extendidos de un chofer (Nombre, RUT, Licencias, Sueldo, Modo, Estado, etc.).
+  /// Actualiza los datos extendidos de un chofer (Nombre, RUT, Licencias, Sueldo, Modo, Estado, etc.)
+  /// sincronizando atómicamente `choferesActivosCount` ante activaciones o bajas lógicas (`desvinculado`).
   Future<void> updateChoferProfile(UserModel user) async {
     if (user.rol == 'SUPER_ADMIN' || user.isSuperAdminFlag) {
       throw StateError('No se permite elevar privilegios de un conductor a SUPER_ADMIN.');
@@ -4659,6 +4694,11 @@ class AdminRepository {
     final cleanNombre = SecurityUtils.sanitizeText(user.nombre.trim());
     if (cleanNombre.length < 2) {
       throw ArgumentError('El nombre completo del conductor es obligatorio.');
+    }
+
+    final cleanEmpresa = user.idEmpresa.trim();
+    if (cleanEmpresa.isNotEmpty) {
+      await _assertSubscriptionWritable(cleanEmpresa);
     }
 
     String? formattedRut;
@@ -4669,42 +4709,178 @@ class AdminRepository {
         throw ArgumentError(rutErr);
       }
       formattedRut = RutValidator.format(rawRut);
-      if (user.idEmpresa.trim().isNotEmpty) {
+      if (cleanEmpresa.isNotEmpty) {
         await _assertUniqueDriverRut(
-          idEmpresa: user.idEmpresa.trim(),
+          idEmpresa: cleanEmpresa,
           canonicalRut: RutValidator.canonical(rawRut),
           excludeUid: user.uid,
         );
       }
     }
 
+    // Baja lógica coherente: activo == false -> estadoLaboral 'desvinculado'
+    final normalizedEstadoLaboral = !user.activo
+        ? 'desvinculado'
+        : (user.estadoLaboral.trim().toLowerCase() == 'desvinculado'
+            ? 'activo'
+            : user.estadoLaboral);
+
     final sanitizedUser = user.copyWith(
       nombre: cleanNombre,
       rut: formattedRut,
       rol: 'CHOFER',
+      estadoLaboral: normalizedEstadoLaboral,
       isSuperAdminFlag: false,
     );
-
-    // Bloque 3B: al reactivar un conductor inactivo/desvinculado validar maxChoferes
-    if (sanitizedUser.isActiveAccount && sanitizedUser.idEmpresa.trim().isNotEmpty) {
-      final beforeSnap = await _db.collection('usuarios').doc(user.uid).get();
-      if (beforeSnap.exists && beforeSnap.data() != null) {
-        final beforeUser = UserModel.fromMap(beforeSnap.data()!, beforeSnap.id);
-        if (!beforeUser.isActiveAccount) {
-          await _assertDriverQuotaForNewActive(sanitizedUser.idEmpresa);
-        }
-      }
-    }
 
     final payload = sanitizedUser.toMap();
     if (formattedRut == null) {
       payload['rut'] = null;
     }
     payload.remove('isSuperAdmin');
-    await _db.collection('usuarios').doc(user.uid).update(payload);
+
+    if (cleanEmpresa.isEmpty) {
+      await _db.collection('usuarios').doc(user.uid).update(payload);
+      AdminCacheSyncBus.notify(
+        idEmpresa: user.idEmpresa,
+        topics: const {AdminCacheTopic.choferes},
+      );
+      return;
+    }
+
+    final userRef = _db.collection('usuarios').doc(user.uid);
+    final empRef = _db.collection('empresas').doc(cleanEmpresa);
+
+    // Pre-chequeo de cuota incluyendo invitaciones pendientes si es reactivación
+    final preSnap = await userRef.get();
+    final preActive = preSnap.exists && preSnap.data() != null
+        ? UserModel.fromMap(preSnap.data()!, preSnap.id).isActiveAccount
+        : true;
+    if (!preActive && sanitizedUser.isActiveAccount) {
+      await _assertDriverQuotaForNewActive(cleanEmpresa);
+    }
+
+    await _db.runTransaction<void>((tx) async {
+      // TODAS las lecturas (tx.get) ANTES de cualquier escritura
+      final beforeSnap = await tx.get(userRef);
+      final empSnap = await tx.get(empRef);
+
+      final wasActive = beforeSnap.exists && beforeSnap.data() != null
+          ? UserModel.fromMap(beforeSnap.data()!, beforeSnap.id).isActiveAccount
+          : true;
+      final nowActive = sanitizedUser.isActiveAccount;
+
+      if (empSnap.exists && empSnap.data() != null) {
+        final company = CompanyModel.fromMap(empSnap.data()!, empSnap.id);
+        FleetQuotaService.assertSubscriptionWritable(company);
+
+        if (!wasActive && nowActive) {
+          final currentChoferes = company.choferesActivosCount ?? 0;
+          FleetQuotaService.assertDriverTransitionAllowed(
+            idEmpresa: cleanEmpresa,
+            maxChoferes: company.effectiveMaxChoferes,
+            currentCount: currentChoferes,
+            requestedDelta: 1,
+          );
+          tx.update(empRef, {
+            'choferesActivosCount': currentChoferes + 1,
+            'quotaReleaseChoferId': null,
+            'updatedAt': FieldValue.serverTimestamp(),
+          });
+        } else if (wasActive && !nowActive) {
+          final currentChoferes = company.choferesActivosCount ?? 0;
+          final nextChoferes = currentChoferes > 0 ? currentChoferes - 1 : 0;
+          tx.update(empRef, {
+            'choferesActivosCount': nextChoferes,
+            'quotaReleaseChoferId': user.uid,
+            'updatedAt': FieldValue.serverTimestamp(),
+          });
+        }
+      }
+
+      tx.update(userRef, payload);
+    });
+
     AdminCacheSyncBus.notify(
       idEmpresa: user.idEmpresa,
-      topics: const {AdminCacheTopic.choferes},
+      topics: const {AdminCacheTopic.choferes, AdminCacheTopic.empresa},
+    );
+  }
+
+  /// Baja lógica obligatoria de un conductor (`activo: false`, `estadoLaboral: 'desvinculado'`),
+  /// liberando `choferesActivosCount` de forma atómica sin borrado físico del historial (Bloque 3C).
+  Future<void> deactivateDriverSoftDelete({
+    required String idEmpresa,
+    required String driverUid,
+    required String adminUid,
+    String? adminNombre,
+    String? motivo,
+  }) async {
+    final cleanEmpresa = idEmpresa.trim();
+    final cleanDriverUid = driverUid.trim();
+    final cleanAdminUid = adminUid.trim();
+    if (cleanEmpresa.isEmpty || cleanDriverUid.isEmpty) {
+      throw ArgumentError('idEmpresa y driverUid son obligatorios para desvincular un conductor.');
+    }
+
+    final userRef = _db.collection('usuarios').doc(cleanDriverUid);
+    final empRef = _db.collection('empresas').doc(cleanEmpresa);
+    final auditId = const Uuid().v4();
+    final auditRef = _db.collection('auditoria').doc(auditId);
+
+    await _db.runTransaction<void>((tx) async {
+      final userSnap = await tx.get(userRef);
+      final empSnap = await tx.get(empRef);
+      if (!userSnap.exists || userSnap.data() == null) {
+        throw StateError('El conductor $cleanDriverUid no existe.');
+      }
+      final driver = UserModel.fromMap(userSnap.data()!, userSnap.id);
+      if (driver.idEmpresa.trim() != cleanEmpresa) {
+        throw StateError('Acceso denegado: el conductor pertenece a otra empresa.');
+      }
+      if (driver.rol.trim().toUpperCase() != 'CHOFER') {
+        throw StateError('Solo se puede aplicar baja lógica operativa sobre cuentas de rol CHOFER.');
+      }
+
+      if (empSnap.exists && empSnap.data() != null) {
+        final company = CompanyModel.fromMap(empSnap.data()!, empSnap.id);
+        FleetQuotaService.assertSubscriptionWritable(company);
+        if (driver.isActiveAccount) {
+          final currentChoferes = company.choferesActivosCount ?? 0;
+          final nextChoferes = currentChoferes > 0 ? currentChoferes - 1 : 0;
+          tx.update(empRef, {
+            'choferesActivosCount': nextChoferes,
+            'quotaReleaseChoferId': cleanDriverUid,
+            'updatedAt': FieldValue.serverTimestamp(),
+          });
+        }
+      }
+
+      tx.update(userRef, {
+        'activo': false,
+        'estadoLaboral': 'desvinculado',
+      });
+      tx.set(
+        auditRef,
+        _buildAuditPayload(
+          id: auditId,
+          idEmpresa: cleanEmpresa,
+          adminUid: cleanAdminUid.isNotEmpty ? cleanAdminUid : 'admin',
+          adminNombre: adminNombre,
+          accion: 'BAJA_LOGICA_CONDUCTOR',
+          coleccion: 'usuarios',
+          documentoId: cleanDriverUid,
+          detalles: {
+            'nombre': driver.nombre,
+            if (motivo != null && motivo.trim().isNotEmpty) 'motivo': motivo.trim(),
+          },
+        ),
+      );
+    });
+
+    AdminCacheSyncBus.notify(
+      idEmpresa: cleanEmpresa,
+      topics: const {AdminCacheTopic.choferes, AdminCacheTopic.empresa},
     );
   }
 

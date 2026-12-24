@@ -22,8 +22,9 @@ class AntiFraudCode {
   static const String scheduleOverlap = 'VEHICLE_SCHEDULE_OVERLAP';
 }
 
-/// Códigos canónicos de alertas silenciosas (`auditoria` con `accion: 'ANTI_FRAUD_SIGNAL'`).
+/// Códigos canónicos de alertas silenciosas en colección dedicada `antifraud_signals/{docId}`.
 class AntiFraudSignalType {
+  static const String collectionName = 'antifraud_signals';
   static const String auditAction = 'ANTI_FRAUD_SIGNAL';
   static const String modoGpsMovingOverQuota = 'MODOGPS_MOVING_OVER_QUOTA';
   static const String excessiveDailyKm = 'EXCESSIVE_DAILY_KM';
@@ -92,7 +93,7 @@ class ZiyuVehicleFilterResult {
   bool get hasRejections => rejectedRecords.isNotEmpty;
 }
 
-/// Evento estructurado listo para escribirse en `auditoria` sin bloquear al usuario honesto.
+/// Evento estructurado listo para escribirse en `antifraud_signals/{docId}` sin bloquear al usuario honesto.
 class AntiFraudSignalEvent {
   final String signalType;
   final String severity; // 'MEDIUM' | 'HIGH' | 'CRITICAL'
@@ -112,6 +113,30 @@ class AntiFraudSignalEvent {
         'signalType': signalType,
         'severity': severity,
         ...detalles,
+      };
+
+  /// Construye el documento canónico para la colección privada `antifraud_signals/{docId}`
+  /// (visible exclusivamente por `SUPER_ADMIN`).
+  Map<String, dynamic> toSignalDocument({
+    required String id,
+    required String idEmpresa,
+    required String actorUid,
+    String? actorNombre,
+    Object? createdAtValue,
+  }) =>
+      {
+        'id': id,
+        'idEmpresa': idEmpresa,
+        'accion': AntiFraudSignalType.auditAction,
+        'signalType': signalType,
+        'severity': severity,
+        'coleccion': coleccion,
+        'documentoId': documentoId,
+        'actorUid': actorUid,
+        if (actorNombre != null && actorNombre.trim().isNotEmpty)
+          'actorNombre': actorNombre.trim(),
+        'detalles': toAuditDetails(),
+        'createdAt': createdAtValue ?? DateTime.now().toIso8601String(),
       };
 }
 

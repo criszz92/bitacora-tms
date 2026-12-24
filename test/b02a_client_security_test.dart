@@ -103,6 +103,12 @@ void main() {
 
     test('AuthRepository valida vigencia, rechaza expiradas y canjea atómicamente una sola vez (TOCTOU)', () async {
       final db = FakeFirebaseFirestore();
+      await db.collection('empresas').doc('emp_a').set({
+        'nombre': 'Empresa A Test',
+        'idAdmin': 'admin_a',
+        'creadaEn': '2026-12-12T00:00:00.000Z',
+        'activo': true,
+      });
       var clock = DateTime(2026, 12, 12, 10, 0);
       final repo = AuthRepository(firestore: db, now: () => clock);
 

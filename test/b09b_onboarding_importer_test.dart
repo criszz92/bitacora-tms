@@ -334,6 +334,12 @@ void main() {
   group('B09B-2 — Invitaciones blindadas (docId = código normalizado) y firestore.rules', () {
     test('generateInvitationCode usa código normalizado como docId y canje guarda invitationId + usadaAt', () async {
       final db = FakeFirebaseFirestore();
+      await db.collection('empresas').doc('emp_b_valpo').set({
+        'nombre': 'Empresa B Valpo',
+        'idAdmin': 'admin-b',
+        'creadaEn': '2026-12-17T00:00:00.000Z',
+        'activo': true,
+      });
       var clock = DateTime(2026, 12, 17, 12, 0);
       final repo = AuthRepository(firestore: db, now: () => clock);
 

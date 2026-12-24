@@ -155,7 +155,8 @@ class CuentaCorrienteRepository {
         .toSet();
   }
 
-  /// Registra un nuevo movimiento validando integridad contable y bloqueo de `PERIODO_CERRADO`.
+  /// Registra un nuevo movimiento validando integridad contable, bloqueo de `PERIODO_CERRADO`
+  /// y trazabilidad opcional de `liquidacionId` dentro de la misma empresa (Bloque 3C).
   Future<String> registrarMovimiento(MovimientoCuentaCorriente movimiento) async {
     final cerrado = await isPeriodoCerrado(
       idEmpresa: movimiento.idEmpresa,
@@ -165,6 +166,20 @@ class CuentaCorrienteRepository {
       movimiento,
       periodosCerrados: cerrado ? {movimiento.periodoContable} : const {},
     );
+
+    final liqId = (movimiento.liquidacionId ?? '').trim();
+    if (liqId.isNotEmpty) {
+      final liqSnap = await _db.collection('liquidaciones').doc(liqId).get();
+      if (!liqSnap.exists || liqSnap.data() == null) {
+        throw StateError('La liquidación referenciada ($liqId) no existe.');
+      }
+      final liqEmpresa = (liqSnap.data()!['idEmpresa'] ?? '').toString().trim();
+      if (liqEmpresa != movimiento.idEmpresa.trim()) {
+        throw StateError(
+          'Acceso denegado: la liquidación $liqId pertenece a otra empresa.',
+        );
+      }
+    }
 
     final docRef = movimiento.id.trim().isNotEmpty
         ? _db.collection(movimientosCollection).doc(movimiento.id.trim())
@@ -454,23 +469,78 @@ class CuentaCorrienteRepository {
     return snap.docs.map((d) => ViaticoModel.fromMap(d.data(), d.id)).toList();
   }
 
-  /// Persiste la reversa por NC o re-liquidación de un viaje actualizando `historialLiquidaciones`,
-  /// `liquidacionId` y `status` (respetando aislamiento `idEmpresa` y tope `keys().size() <= 85`).
+  /// Persiste la reversa por NC o re-liquidación de un viaje en `runTransaction`,
+  /// verificando `cierres_contables` (`PERIODO_CERRADO`) y registrando traza en `auditoria`
+  /// (Bloque 3C — respetando aislamiento `idEmpresa` y tope `keys().size() <= 85`).
   Future<void> persistirReliquidacionViaje({
     required TripModel updatedTrip,
     required String idEmpresa,
+    String? adminUid,
+    String? adminNombre,
   }) async {
     final emp = idEmpresa.trim();
-    if (updatedTrip.idEmpresa.trim() != emp) {
+    if (emp.isEmpty || updatedTrip.idEmpresa.trim() != emp) {
       throw StateError('Acceso denegado: el viaje pertenece a otra empresa.');
     }
-    final docRef = _db.collection('viajes').doc(updatedTrip.id.trim());
-    final patch = <String, dynamic>{
-      'status': updatedTrip.status,
-      'historialLiquidaciones': updatedTrip.historialLiquidaciones ?? const [],
-      'liquidacionId': updatedTrip.liquidacionId,
-    };
-    await docRef.update(patch);
+    final tripId = updatedTrip.id.trim();
+    if (tripId.isEmpty) {
+      throw ArgumentError('El viaje debe tener un ID válido para reliquidar.');
+    }
+
+    final periodo =
+        '${updatedTrip.startDate.year.toString().padLeft(4, '0')}-${updatedTrip.startDate.month.toString().padLeft(2, '0')}';
+    final docRef = _db.collection('viajes').doc(tripId);
+    final cierreRef = _db
+        .collection(cierresCollection)
+        .doc(CierreContableModel.buildDocId(emp, periodo));
+    final auditId = 'audit_reliq_${tripId}_${DateTime.now().millisecondsSinceEpoch}';
+    final auditRef = _db.collection('auditoria').doc(auditId);
+
+    await _db.runTransaction<void>((tx) async {
+      // TODAS las lecturas (tx.get) ANTES de cualquier escritura
+      final tripSnap = await tx.get(docRef);
+      final cierreSnap = await tx.get(cierreRef);
+
+      if (!tripSnap.exists || tripSnap.data() == null) {
+        throw StateError('El viaje $tripId no existe.');
+      }
+      final existing = tripSnap.data()!;
+      if ((existing['idEmpresa'] ?? '').toString().trim() != emp) {
+        throw StateError('Acceso denegado: el viaje pertenece a otra empresa.');
+      }
+      if (cierreSnap.exists &&
+          (cierreSnap.data()?['estado'] ?? '') == CierreContableModel.estadoCerrado) {
+        throw PeriodoContableCerradoException(periodo);
+      }
+
+      final previousStatus = (existing['status'] ?? '').toString();
+      final patch = <String, dynamic>{
+        'status': updatedTrip.status,
+        'historialLiquidaciones': updatedTrip.historialLiquidaciones ?? const [],
+        'liquidacionId': updatedTrip.liquidacionId,
+        'updatedAt': FieldValue.serverTimestamp(),
+      };
+
+      tx.update(docRef, patch);
+      tx.set(auditRef, {
+        'id': auditId,
+        'idEmpresa': emp,
+        'adminUid': (adminUid ?? 'admin').trim().isNotEmpty ? (adminUid ?? 'admin').trim() : 'admin',
+        'adminNombre': (adminNombre ?? 'Cuenta Corriente').trim(),
+        'accion': 'RELIQUIDACION_VIAJE_CXC',
+        'coleccion': 'viajes',
+        'documentoId': tripId,
+        'detalles': {
+          'periodoContable': periodo,
+          'statusAnterior': previousStatus,
+          'statusNuevo': updatedTrip.status,
+          'liquidacionId': updatedTrip.liquidacionId,
+          'historialCount': (updatedTrip.historialLiquidaciones ?? const []).length,
+        },
+        'fecha': FieldValue.serverTimestamp(),
+      });
+    });
+
     AdminCacheSyncBus.notify(
       idEmpresa: emp,
       topics: const {AdminCacheTopic.viajes},

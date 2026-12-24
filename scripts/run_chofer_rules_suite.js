@@ -2,7 +2,7 @@
 /**
  * Suite real de Firestore Emulator para HEIRLOG TMS (sin dependencias npm).
  * Ejecuta 29 escenarios base de seguridad/CHOFER/multi-tenant + 9 escenarios Bloque 3
- * + 14 escenarios Bloque 3B (Blindaje Antifraude Operativo y Comercial) = 52/52.
+ * + 14 escenarios Bloque 3B + 12 escenarios Bloque 3C (Puerta Cerrada + Suscripción + Red-Team) = 64/64.
  *
  * Uso: node scripts/run_chofer_rules_suite.js
  */
@@ -419,7 +419,7 @@ async function runSuite() {
     const tokChoferOff = makeJwt('chofer_a_off', 'off@alpha.cl');
     const tokChoferB = makeJwt('chofer_b', 'chofer@beta.cl');
 
-    console.log('\nHEIRLOG Firestore Rules Emulator Suite (52 escenarios)');
+    console.log('\nHEIRLOG Firestore Rules Emulator Suite (64 escenarios)');
 
     // ─── 1–29: Base CHOFER / Seguridad / Multi-Tenant ────────────────────────
     await check('01. CHOFER A lee su propio perfil', async () => {
@@ -1032,6 +1032,624 @@ async function runSuite() {
           tokAdminA
         ),
         'admin update bajasTrimestreFechas'
+      );
+    });
+
+    // ─── BLOQUE 3C: PUERTA CERRADA COMERCIAL + SUSCRIPCIÓN + CIERRE RED-TEAM (53..66) ───
+
+    const tokNewUser = makeJwt('new_user_3c', 'nuevo@empresa.cl');
+    const tokNewAdmin = makeJwt('new_admin_3c', 'admin_nuevo@pacifico.cl');
+    const tokNewAdmin2 = makeJwt('new_admin_3c_2', 'admin2@pacifico.cl');
+    const tokNewAdmin3 = makeJwt('new_admin_3c_3', 'admin3@pacifico.cl');
+    const tokNewChofer = makeJwt('new_chofer_3c', 'chofer_nuevo@pacifico.cl');
+
+    await check('53. [B3C] Puerta Cerrada: empresas.create bloqueado para público/ADMIN y permitido solo a SUPER_ADMIN con maxCamiones>=1 y contadores 0', async () => {
+      assertDeny(
+        await createDoc(
+          'empresas',
+          'emp_public_hack',
+          {
+            nombre: 'Empresa Hack',
+            idAdmin: 'new_user_3c',
+            creadaEn: '2026-12-24T00:00:00.000Z',
+            activo: true,
+            maxCamiones: 10,
+            camionesActivosCount: 0,
+            semirremolquesActivosCount: 0,
+            choferesActivosCount: 0,
+            adminsActivosCount: 0,
+          },
+          tokNewUser
+        ),
+        'public user cannot create empresa'
+      );
+      assertDeny(
+        await createDoc(
+          'empresas',
+          'emp_admin_hack',
+          {
+            nombre: 'Empresa Admin Hack',
+            idAdmin: 'admin_a',
+            creadaEn: '2026-12-24T00:00:00.000Z',
+            activo: true,
+            maxCamiones: 1,
+            camionesActivosCount: 0,
+            semirremolquesActivosCount: 0,
+            choferesActivosCount: 0,
+            adminsActivosCount: 0,
+          },
+          tokAdminA
+        ),
+        'admin cannot create empresa'
+      );
+      assertDeny(
+        await createDoc(
+          'empresas',
+          'emp_super_bad',
+          {
+            nombre: 'Sin Cupo',
+            idAdmin: '',
+            creadaEn: '2026-12-24T00:00:00.000Z',
+            activo: true,
+            maxCamiones: 0,
+            camionesActivosCount: 0,
+            semirremolquesActivosCount: 0,
+            choferesActivosCount: 0,
+            adminsActivosCount: 0,
+          },
+          tokSuper
+        ),
+        'super cannot create empresa with maxCamiones=0'
+      );
+      assertAllow(
+        await createDoc(
+          'empresas',
+          'emp_pacifico',
+          {
+            nombre: 'Transportes Pacífico SpA',
+            idAdmin: '',
+            creadaEn: '2026-12-24T00:00:00.000Z',
+            activo: true,
+            maxCamiones: 2,
+            maxAdmins: 2,
+            camionesActivosCount: 0,
+            semirremolquesActivosCount: 0,
+            choferesActivosCount: 0,
+            adminsActivosCount: 0,
+            estadoSuscripcion: 'activa',
+          },
+          tokSuper
+        ),
+        'super creates emp_pacifico with Puerta Cerrada'
+      );
+    });
+
+    await check('54. [B3C] Invitación ADMIN 1-uso exclusiva SUPER_ADMIN + canje atómico + tope maxAdmins', async () => {
+      const futureExp = new Date(Date.now() + 48 * 3600 * 1000);
+      assertDeny(
+        await createDoc(
+          'invitaciones',
+          'BIT-ADMN-HACK-0001',
+          {
+            codigo: 'BIT-ADMN-HACK-0001',
+            idEmpresa: 'emp_a',
+            rol: 'ADMIN',
+            usada: false,
+            revocada: false,
+            creadaEn: '2026-12-24T00:00:00.000Z',
+            expiresAt: futureExp,
+            creadoPor: 'admin_a',
+          },
+          tokAdminA
+        ),
+        'ADMIN cannot issue ADMIN invitation'
+      );
+      assertAllow(
+        await createDoc(
+          'invitaciones',
+          'BIT-ADMN-PACI-0001',
+          {
+            codigo: 'BIT-ADMN-PACI-0001',
+            idEmpresa: 'emp_pacifico',
+            rol: 'ADMIN',
+            usada: false,
+            revocada: false,
+            creadaEn: '2026-12-24T00:00:00.000Z',
+            expiresAt: futureExp,
+            creadoPor: 'super_1',
+          },
+          tokSuper
+        ),
+        'SUPER_ADMIN issues 1-use ADMIN invite'
+      );
+      assertAllow(
+        await commitBatch(
+          [
+            writeSet('usuarios/new_admin_3c', {
+              uid: 'new_admin_3c',
+              idEmpresa: 'emp_pacifico',
+              nombre: 'Admin Pacífico 1',
+              email: 'admin_nuevo@pacifico.cl',
+              rol: 'ADMIN',
+              activo: true,
+              estadoLaboral: 'activo',
+              invitationId: 'BIT-ADMN-PACI-0001',
+            }),
+            writeUpdate('invitaciones/BIT-ADMN-PACI-0001', {
+              usada: true,
+              usadaPor: 'new_admin_3c',
+              usadaEn: new Date().toISOString(),
+            }),
+            writeUpdate('empresas/emp_pacifico', { adminsActivosCount: 1 }),
+          ],
+          tokNewAdmin
+        ),
+        'new user redeems ADMIN invite atomically'
+      );
+
+      // 2° admin ok (2/2), 3° admin bloqueado por maxAdmins=2
+      await createDoc(
+        'invitaciones',
+        'BIT-ADMN-PACI-0002',
+        {
+          codigo: 'BIT-ADMN-PACI-0002',
+          idEmpresa: 'emp_pacifico',
+          rol: 'ADMIN',
+          usada: false,
+          revocada: false,
+          creadaEn: '2026-12-24T00:00:00.000Z',
+          expiresAt: futureExp,
+          creadoPor: 'super_1',
+        },
+        tokSuper
+      );
+      assertAllow(
+        await commitBatch(
+          [
+            writeSet('usuarios/new_admin_3c_2', {
+              uid: 'new_admin_3c_2',
+              idEmpresa: 'emp_pacifico',
+              nombre: 'Admin Pacífico 2',
+              email: 'admin2@pacifico.cl',
+              rol: 'ADMIN',
+              activo: true,
+              estadoLaboral: 'activo',
+              invitationId: 'BIT-ADMN-PACI-0002',
+            }),
+            writeUpdate('invitaciones/BIT-ADMN-PACI-0002', {
+              usada: true,
+              usadaPor: 'new_admin_3c_2',
+              usadaEn: new Date().toISOString(),
+            }),
+            writeUpdate('empresas/emp_pacifico', { adminsActivosCount: 2 }),
+          ],
+          tokNewAdmin2
+        ),
+        'second admin redeems up to maxAdmins=2'
+      );
+
+      await createDoc(
+        'invitaciones',
+        'BIT-ADMN-PACI-0003',
+        {
+          codigo: 'BIT-ADMN-PACI-0003',
+          idEmpresa: 'emp_pacifico',
+          rol: 'ADMIN',
+          usada: false,
+          revocada: false,
+          creadaEn: '2026-12-24T00:00:00.000Z',
+          expiresAt: futureExp,
+          creadoPor: 'super_1',
+        },
+        tokSuper
+      );
+      assertDeny(
+        await commitBatch(
+          [
+            writeSet('usuarios/new_admin_3c_3', {
+              uid: 'new_admin_3c_3',
+              idEmpresa: 'emp_pacifico',
+              nombre: 'Admin Extra',
+              email: 'admin3@pacifico.cl',
+              rol: 'ADMIN',
+              activo: true,
+              estadoLaboral: 'activo',
+              invitationId: 'BIT-ADMN-PACI-0003',
+            }),
+            writeUpdate('invitaciones/BIT-ADMN-PACI-0003', {
+              usada: true,
+              usadaPor: 'new_admin_3c_3',
+              usadaEn: new Date().toISOString(),
+            }),
+            writeUpdate('empresas/emp_pacifico', { adminsActivosCount: 3 }),
+          ],
+          tokNewAdmin3
+        ),
+        'third admin blocked by maxAdmins=2'
+      );
+    });
+
+    await check('55. [B3C] Control de suscripción editable solo por SUPER_ADMIN (ADMIN bloqueado en estadoSuscripcion, suscripcionVenceEn y maxAdmins)', async () => {
+      assertDeny(
+        await patchDoc('empresas/emp_pacifico', { estadoSuscripcion: 'activa', maxAdmins: 10 }, tokNewAdmin),
+        'admin cannot edit subscription or maxAdmins'
+      );
+      assertAllow(
+        await patchDoc(
+          'empresas/emp_pacifico',
+          { estadoSuscripcion: 'suspendida', suscripcionVenceEn: new Date(Date.now() + 86400000) },
+          tokSuper
+        ),
+        'super can suspend subscription'
+      );
+    });
+
+    await check('56. [B3C] Modo Solo Lectura en estadoSuscripcion=suspendida bloquea escrituras operativas y preserva lecturas', async () => {
+      // Lectura preservada
+      assertAllow(await getDoc('empresas/emp_pacifico', tokNewAdmin), 'read empresa allowed while suspended');
+      // Escrituras bloqueadas en vehiculos, viajes, jornadas, gastos, invitaciones, usuarios
+      assertDeny(
+        await commitBatch(
+          [
+            writeSet('vehiculos/emp_pacifico_PA1111', {
+              idEmpresa: 'emp_pacifico',
+              patente: 'PA1111',
+              tipoUnidad: 'tractocamion',
+              estadoOperativo: 'disponible',
+            }),
+            writeUpdate('empresas/emp_pacifico', { camionesActivosCount: 1 }),
+          ],
+          tokNewAdmin
+        ),
+        'create vehicle blocked while suspended'
+      );
+      assertDeny(
+        await createDoc(
+          'invitaciones',
+          'BIT-SUSP-0001-0001',
+          {
+            codigo: 'BIT-SUSP-0001-0001',
+            idEmpresa: 'emp_pacifico',
+            rol: 'CHOFER',
+            usada: false,
+            revocada: false,
+            creadaEn: '2026-12-24T00:00:00.000Z',
+            expiresAt: new Date(Date.now() + 86400000),
+            creadoPor: 'new_admin_3c',
+          },
+          tokNewAdmin
+        ),
+        'create invite blocked while suspended'
+      );
+      assertDeny(
+        await createDoc(
+          'viajes',
+          'trip_susp_1',
+          {
+            idEmpresa: 'emp_pacifico',
+            idChofer: 'new_admin_3c',
+            origin: 'A',
+            destination: 'B',
+            value: 100000,
+            status: 'Borrador',
+          },
+          tokNewAdmin
+        ),
+        'create trip blocked while suspended'
+      );
+      // Reactivar para pruebas siguientes
+      assertAllow(
+        await patchDoc(
+          'empresas/emp_pacifico',
+          { estadoSuscripcion: 'activa', suscripcionVenceEn: new Date(Date.now() + 30 * 86400000) },
+          tokSuper
+        ),
+        'super reactivates emp_pacifico'
+      );
+    });
+
+    await check('57. [B3C] Modo Solo Lectura por suscripcionVenceEn vencida (< request.time) bloquea escrituras y permite lecturas', async () => {
+      await patchDoc(
+        'empresas/emp_pacifico',
+        { estadoSuscripcion: 'activa', suscripcionVenceEn: new Date(Date.now() - 3600 * 1000) },
+        tokSuper
+      );
+      assertAllow(await getDoc('empresas/emp_pacifico', tokNewAdmin), 'read allowed when expired');
+      assertDeny(
+        await createDoc(
+          'gastos',
+          'gas_exp_1',
+          {
+            idEmpresa: 'emp_pacifico',
+            idChofer: 'new_admin_3c',
+            type: 'Varios',
+            amount: 10000,
+          },
+          tokNewAdmin
+        ),
+        'create expense blocked when subscription expired'
+      );
+      await patchDoc(
+        'empresas/emp_pacifico',
+        { suscripcionVenceEn: new Date(Date.now() + 30 * 86400000) },
+        tokSuper
+      );
+    });
+
+    await check('58. [B3C] Inmutabilidad financiera en viajes.delete: ADMIN bloqueado en Liquidada/Facturada/Pagada, SUPER_ADMIN permitido', async () => {
+      await seedDoc('viajes/trip_liq_del', {
+        idEmpresa: 'emp_a',
+        idChofer: 'chofer_a',
+        vehicleId: 'AA1111',
+        origin: 'Valpo',
+        destination: 'Stgo',
+        value: 300000,
+        status: 'Liquidada',
+        liquidacionId: 'LIQ-1',
+      });
+      await seedDoc('viajes/trip_pag_del', {
+        idEmpresa: 'emp_a',
+        idChofer: 'chofer_a',
+        vehicleId: 'AA1111',
+        origin: 'Valpo',
+        destination: 'Stgo',
+        value: 300000,
+        status: 'Pagada',
+        liquidacionId: 'LIQ-2',
+      });
+      assertDeny(await deleteDoc('viajes/trip_liq_del', tokAdminA), 'admin cannot delete Liquidada trip');
+      assertDeny(await deleteDoc('viajes/trip_pag_del', tokAdminA), 'admin cannot delete Pagada trip');
+      assertAllow(await deleteDoc('viajes/trip_liq_del', tokSuper), 'super can delete Liquidada trip');
+    });
+
+    await check('59. [B3C] Inmutabilidad financiera en viajes.update: ADMIN no puede alterar montos/unidad en Liquidada/Facturada ni editar Pagada', async () => {
+      await seedDoc('viajes/trip_fact_upd', {
+        idEmpresa: 'emp_a',
+        idChofer: 'chofer_a',
+        vehicleId: 'AA1111',
+        origin: 'Valpo',
+        destination: 'Stgo',
+        value: 350000,
+        tarifaFlete: 350000,
+        status: 'Facturada',
+        liquidacionId: 'LIQ-F1',
+      });
+      assertDeny(
+        await patchDoc('viajes/trip_fact_upd', { value: 999999 }, tokAdminA),
+        'admin cannot alter value on Facturada'
+      );
+      assertDeny(
+        await patchDoc('viajes/trip_fact_upd', { vehicleId: 'BB2222' }, tokAdminA),
+        'admin cannot alter vehicleId on Facturada'
+      );
+      assertDeny(
+        await patchDoc('viajes/trip_fact_upd', { status: 'En Ruta' }, tokAdminA),
+        'admin cannot freely revert Facturada to En Ruta'
+      );
+      assertDeny(
+        await patchDoc('viajes/trip_pag_del', { status: 'Finalizado', liquidacionId: null }, tokAdminA),
+        'admin cannot modify Pagada trip'
+      );
+      // Transición formal Facturada -> Finalizado con liquidacionId=null (reversa NC) permitida
+      assertAllow(
+        await patchDoc('viajes/trip_fact_upd', { status: 'Finalizado', liquidacionId: null }, tokAdminA),
+        'admin formal NC reversal allowed'
+      );
+    });
+
+    await check('60. [B3C] Blindaje maxChoferes y choferesActivosCount + usuarios.delete bloqueado para ADMIN', async () => {
+      await patchDoc('empresas/emp_pacifico', { maxChoferes: 1, choferesActivosCount: 0 }, tokSuper);
+      const futureExp = new Date(Date.now() + 48 * 3600 * 1000);
+      assertAllow(
+        await createDoc(
+          'invitaciones',
+          'BIT-CHOF-PACI-0001',
+          {
+            codigo: 'BIT-CHOF-PACI-0001',
+            idEmpresa: 'emp_pacifico',
+            rol: 'CHOFER',
+            usada: false,
+            revocada: false,
+            creadaEn: '2026-12-24T00:00:00.000Z',
+            expiresAt: futureExp,
+            creadoPor: 'new_admin_3c',
+          },
+          tokNewAdmin
+        ),
+        'admin issues CHOFER invite with Timestamp expiresAt'
+      );
+      assertAllow(
+        await commitBatch(
+          [
+            writeSet('usuarios/new_chofer_3c', {
+              uid: 'new_chofer_3c',
+              idEmpresa: 'emp_pacifico',
+              nombre: 'Chofer Pacífico 1',
+              email: 'chofer_nuevo@pacifico.cl',
+              rol: 'CHOFER',
+              activo: true,
+              estadoLaboral: 'activo',
+              invitationId: 'BIT-CHOF-PACI-0001',
+            }),
+            writeUpdate('invitaciones/BIT-CHOF-PACI-0001', {
+              usada: true,
+              usadaPor: 'new_chofer_3c',
+              usadaEn: new Date().toISOString(),
+            }),
+            writeUpdate('empresas/emp_pacifico', { choferesActivosCount: 1 }),
+          ],
+          tokNewChofer
+        ),
+        'chofer redeems invite incrementing choferesActivosCount=1'
+      );
+      // 2° chofer pasivo excede maxChoferes=1 -> DENY
+      assertDeny(
+        await commitBatch(
+          [
+            writeSet('usuarios/pasivo_pacifico_2', {
+              uid: 'pasivo_pacifico_2',
+              idEmpresa: 'emp_pacifico',
+              nombre: 'Chofer Extra',
+              email: 'extra@pacifico.cl',
+              rol: 'CHOFER',
+              activo: true,
+              estadoLaboral: 'activo',
+              modoOperacion: 'pasivo_web',
+            }),
+            writeUpdate('empresas/emp_pacifico', { choferesActivosCount: 2 }),
+          ],
+          tokNewAdmin
+        ),
+        'second driver blocked by maxChoferes=1'
+      );
+      // Borrado físico de usuario bloqueado para ADMIN; baja lógica con prueba permitida
+      assertDeny(await deleteDoc('usuarios/new_chofer_3c', tokNewAdmin), 'admin cannot physically delete user');
+      assertAllow(
+        await commitBatch(
+          [
+            writeUpdate('usuarios/new_chofer_3c', { activo: false, estadoLaboral: 'desvinculado' }),
+            writeUpdate('empresas/emp_pacifico', {
+              choferesActivosCount: 0,
+              quotaReleaseChoferId: 'new_chofer_3c',
+            }),
+          ],
+          tokNewAdmin
+        ),
+        'admin soft-deletes driver releasing choferesActivosCount'
+      );
+      assertAllow(await deleteDoc('usuarios/new_chofer_3c', tokSuper), 'super can physically delete user');
+    });
+
+    await check('61. [B3C] Expiración real de invitaciones: rechaza string ISO y Timestamp vencido', async () => {
+      assertDeny(
+        await createDoc(
+          'invitaciones',
+          'BIT-STRG-HACK-0001',
+          {
+            codigo: 'BIT-STRG-HACK-0001',
+            idEmpresa: 'emp_pacifico',
+            rol: 'CHOFER',
+            usada: false,
+            revocada: false,
+            creadaEn: '2026-12-24T00:00:00.000Z',
+            expiresAt: '2099-01-01T00:00:00.000Z',
+            creadoPor: 'new_admin_3c',
+          },
+          tokNewAdmin
+        ),
+        'ISO string expiresAt rejected on invite create'
+      );
+      await seedDoc('invitaciones/BIT-EXPD-0001-0001', {
+        codigo: 'BIT-EXPD-0001-0001',
+        idEmpresa: 'emp_pacifico',
+        rol: 'CHOFER',
+        usada: false,
+        revocada: false,
+        creadaEn: '2026-12-01T00:00:00.000Z',
+        expiresAt: new Date(Date.now() - 3600 * 1000),
+      });
+      assertDeny(
+        await getDoc('invitaciones/BIT-EXPD-0001-0001', tokNewUser),
+        'expired Timestamp invite cannot be read by new user'
+      );
+    });
+
+    await check('62. [B3C] Colección dedicada antifraud_signals: create permitido a tenant, get/list bloqueados a ADMIN, exclusivos de SUPER_ADMIN', async () => {
+      assertAllow(
+        await createDoc(
+          'antifraud_signals',
+          'sig_ded_1',
+          {
+            id: 'sig_ded_1',
+            idEmpresa: 'emp_a',
+            accion: 'ANTI_FRAUD_SIGNAL',
+            signalType: 'EXCESSIVE_DAILY_KM',
+            severity: 'HIGH',
+            coleccion: 'viajes',
+            documentoId: 'trip_a1',
+            actorUid: 'chofer_a',
+            actorNombre: 'Cabina',
+          },
+          tokChoferA
+        ),
+        'tenant user writes structured signal to antifraud_signals'
+      );
+      assertDeny(await getDoc('antifraud_signals/sig_ded_1', tokAdminA), 'admin cannot get antifraud_signals');
+      assertDeny(await listCol('antifraud_signals', 'emp_a', tokAdminA), 'admin cannot list antifraud_signals');
+      assertDeny(await getDoc('antifraud_signals/sig_ded_1', tokChoferA), 'chofer cannot get antifraud_signals');
+      assertAllow(await getDoc('antifraud_signals/sig_ded_1', tokSuper), 'super can get antifraud_signals');
+      assertAllow(await listCol('antifraud_signals', 'emp_a', tokSuper), 'super can list antifraud_signals');
+    });
+
+    await check('63. [B3C] Anti-manipulación de reloj en cupoBloqueadoHasta (< request.time bloqueado para ADMIN y CHOFER)', async () => {
+      const pastTs = new Date(Date.now() - 24 * 3600 * 1000);
+      const futureTs = new Date(Date.now() + 15 * 24 * 3600 * 1000);
+      await seedDoc('vehiculos/emp_a_CLCK01', {
+        idEmpresa: 'emp_a',
+        patente: 'CLCK01',
+        tipoUnidad: 'tractocamion',
+        estadoOperativo: 'disponible',
+      });
+      assertDeny(
+        await patchDoc('vehiculos/emp_a_CLCK01', { cupoBloqueadoHasta: pastTs }, tokAdminA),
+        'admin cannot stamp past cupoBloqueadoHasta'
+      );
+      assertDeny(
+        await patchDoc('vehiculos/emp_a_CLCK01', { cupoBloqueadoHasta: pastTs }, tokChoferA),
+        'chofer cannot stamp past cupoBloqueadoHasta'
+      );
+      assertAllow(
+        await patchDoc('vehiculos/emp_a_CLCK01', { cupoBloqueadoHasta: futureTs }, tokChoferA),
+        'chofer can stamp future cupoBloqueadoHasta >= request.time'
+      );
+    });
+
+    await check('64. [B3C] CxC movimientos_cuenta_corriente valida liquidacionId del mismo tenant', async () => {
+      await seedDoc('liquidaciones/LIQ-A-3C', { idEmpresa: 'emp_a', estado: 'facturada' });
+      await seedDoc('liquidaciones/LIQ-B-3C', { idEmpresa: 'emp_b', estado: 'facturada' });
+      assertAllow(
+        await createDoc(
+          'movimientos_cuenta_corriente',
+          'mov_liq_ok',
+          {
+            idEmpresa: 'emp_a',
+            clienteId: 'cli_a',
+            clienteNombre: 'Mandante A',
+            tipoMovimiento: 'FACTURA_EMITIDA',
+            folioDte: '5501',
+            liquidacionId: 'LIQ-A-3C',
+            montoNeto: 100000,
+            montoIva: 19000,
+            montoTotal: 119000,
+            periodoContable: '2026-12',
+            estadoDocumento: 'PENDIENTE',
+            creadoPor: 'admin_a',
+          },
+          tokAdminA
+        ),
+        'valid same-tenant liquidacionId allowed'
+      );
+      assertDeny(
+        await createDoc(
+          'movimientos_cuenta_corriente',
+          'mov_liq_cross',
+          {
+            idEmpresa: 'emp_a',
+            clienteId: 'cli_a',
+            clienteNombre: 'Mandante A',
+            tipoMovimiento: 'FACTURA_EMITIDA',
+            folioDte: '5502',
+            liquidacionId: 'LIQ-B-3C',
+            montoNeto: 100000,
+            montoIva: 19000,
+            montoTotal: 119000,
+            periodoContable: '2026-12',
+            estadoDocumento: 'PENDIENTE',
+            creadoPor: 'admin_a',
+          },
+          tokAdminA
+        ),
+        'cross-tenant liquidacionId denied'
       );
     });
 

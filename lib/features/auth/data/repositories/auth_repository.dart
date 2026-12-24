@@ -225,8 +225,8 @@ class AuthRepository {
     );
   }
 
-  /// Valida el tope elástico `maxChoferes` (default `(maxCamiones * 2) + 1`) antes de emitir
-  /// invitaciones o activar nuevos conductores (Bloque 3B).
+  /// Valida suscripción vigente y tope elástico `maxChoferes` (default `(maxCamiones * 2) + 1`)
+  /// antes de emitir invitaciones o activar nuevos conductores (Bloques 3B / 3C).
   Future<void> _assertDriverQuotaAvailable({
     required String idEmpresa,
     required bool includePendingInvitations,
@@ -235,6 +235,8 @@ class AuthRepository {
     final empSnap = await _firestore.collection('empresas').doc(idEmpresa).get();
     if (!empSnap.exists || empSnap.data() == null) return;
     final company = CompanyModel.fromMap(empSnap.data()!, empSnap.id);
+    FleetQuotaService.assertSubscriptionWritable(company, now: _now());
+
     final maxChoferes = company.effectiveMaxChoferes;
     if (maxChoferes == null) return;
 
@@ -260,7 +262,7 @@ class AuthRepository {
       pendingInvites = invSnap.docs
           .where((d) => excludeInvitationId == null || d.id != excludeInvitationId)
           .map((d) => InvitationModel.fromMap(d.data(), d.id))
-          .where((inv) => inv.isValidForRedemption(now))
+          .where((inv) => inv.isChoferInvitation && inv.isValidForRedemption(now))
           .length;
     }
 
@@ -274,10 +276,11 @@ class AuthRepository {
   }
 
   /// Ejecuta el canje atómico en transacción Firestore estricta (TODAS las lecturas `tx.get`
-  /// antes de cualquier escritura), validando `!usada`, `!revocada`, vigencia y perfil inexistente.
+  /// antes de cualquier escritura), soportando invitaciones de 1 uso tanto `CHOFER` como `ADMIN`
+  /// emitidas por `SUPER_ADMIN` (Puerta Cerrada — Opción 1, Bloque 3C).
   ///
-  /// Guarda `invitationId: codigoNormalizado` en `usuarios/{uid}` y marca `invitaciones/{codigoNormalizado}`
-  /// con `usada: true`, `usadaPor: uid`, `usadaEn` y `usadaAt: FieldValue.serverTimestamp()`.
+  /// Guarda `invitationId: codigoNormalizado` en `usuarios/{uid}`, marca `invitaciones/{codigoNormalizado}`
+  /// como usada e incrementa atómicamente `choferesActivosCount` o `adminsActivosCount` en `empresas/{idEmpresa}`.
   Future<void> redeemInvitationTransaction({
     required String uid,
     required String email,
@@ -292,28 +295,33 @@ class AuthRepository {
     final cleanNombre = SecurityUtils.sanitizeText(nombre.trim());
     final cleanEmail = SecurityUtils.sanitizeText(email.trim());
     if (cleanUid.isEmpty || cleanNombre.isEmpty) {
-      throw ArgumentError('Datos de conductor incompletos para canjear la invitación.');
+      throw ArgumentError('Datos de usuario incompletos para canjear la invitación.');
     }
 
     final invRef = _firestore.collection('invitaciones').doc(normalizedCode);
     final userRef = _firestore.collection('usuarios').doc(cleanUid);
 
-    // Pre-validación del cupo maxChoferes del tenant (sin bloquear si el perfil sin empresa no puede leer usuarios)
+    // Pre-validación de suscripción y cupo cuando el entorno permite leer la empresa
     try {
-      final preInv = await invRef.get();
-      final preEmpresa = (preInv.data()?['idEmpresa'] ?? '').toString().trim();
-      if (preEmpresa.isNotEmpty) {
-        await _assertDriverQuotaAvailable(
-          idEmpresa: preEmpresa,
-          includePendingInvitations: false,
-          excludeInvitationId: normalizedCode,
-        );
+      final preInvSnap = await invRef.get();
+      if (preInvSnap.exists && preInvSnap.data() != null) {
+        final preInv = InvitationModel.fromMap(preInvSnap.data()!, preInvSnap.id);
+        final preEmpresa = preInv.idEmpresa.trim();
+        if (preEmpresa.isNotEmpty && preInv.isChoferInvitation) {
+          await _assertDriverQuotaAvailable(
+            idEmpresa: preEmpresa,
+            includePendingInvitations: false,
+            excludeInvitationId: normalizedCode,
+          );
+        }
       }
     } on FleetQuotaExceededException {
       rethrow;
+    } on SubscriptionReadOnlyException {
+      rethrow;
     } catch (_) {
-      // Un usuario nuevo sin perfil aún no puede listar usuarios/empresas; el control
-      // estricto ya bloqueó al ADMIN al generar invitaciones y al reactivar cuentas.
+      // Un usuario nuevo sin perfil no puede listar usuarios/empresas; firestore.rules
+      // valida suscripción y cupo de forma atómica durante la transacción.
     }
 
     await _firestore.runTransaction((tx) async {
@@ -334,16 +342,18 @@ class AuthRepository {
           'El código de invitación ya fue utilizado, fue revocado o expiró.',
         );
       }
-      if (liveInv.idEmpresa.trim().isEmpty) {
+      final cleanEmpresa = liveInv.idEmpresa.trim();
+      if (cleanEmpresa.isEmpty) {
         throw StateError('La invitación no tiene una empresa válida asociada.');
       }
 
+      final targetRol = liveInv.rol;
       final userProfile = UserModel(
         uid: cleanUid,
-        idEmpresa: liveInv.idEmpresa,
+        idEmpresa: cleanEmpresa,
         email: cleanEmail,
         nombre: cleanNombre,
-        rol: 'CHOFER',
+        rol: targetRol,
         activo: true,
         estadoLaboral: 'activo',
         isSuperAdminFlag: false,
@@ -355,6 +365,8 @@ class AuthRepository {
       final userPayload = userProfile.toMap();
       userPayload.remove('isSuperAdmin');
 
+      final empRef = _firestore.collection('empresas').doc(cleanEmpresa);
+
       // TODAS las escrituras después de las lecturas
       tx.set(userRef, userPayload);
       tx.update(invRef, {
@@ -362,6 +374,12 @@ class AuthRepository {
         'usadaPor': cleanUid,
         'usadaEn': _now().toIso8601String(),
         'usadaAt': FieldValue.serverTimestamp(),
+      });
+      tx.update(empRef, {
+        if (targetRol == InvitationModel.rolAdmin)
+          'adminsActivosCount': FieldValue.increment(1)
+        else
+          'choferesActivosCount': FieldValue.increment(1),
       });
     });
   }

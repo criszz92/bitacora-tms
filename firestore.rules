@@ -124,12 +124,41 @@ service cloud.firestore {
     }
 
     function isNotExpiredInvitation(invData) {
-      // InvitationModel.toMap() almacena expiresAt como ISO-8601 string;
-      // también soportamos Timestamp nativo si se migra o prueba con Timestamp.
-      return !('expiresAt' in invData) ||
-        invData.expiresAt == null ||
-        (invData.expiresAt is timestamp && invData.expiresAt > request.time) ||
-        (invData.expiresAt is string && invData.expiresAt.size() >= 10 && invData.expiresAt.size() <= 40);
+      // Bloque 3C: expiración estricta por Timestamp nativo de Firestore (cero bypass por string ISO).
+      return ('expiresAt' in invData) &&
+        invData.expiresAt is timestamp &&
+        invData.expiresAt > request.time;
+    }
+
+    // Bloque 3C: control de suscripción SaaS (modo solo lectura si pendiente, suspendida, inactiva o vencida).
+    function isCompanySubscriptionActive(emp) {
+      return emp != '' &&
+        exists(/databases/$(database)/documents/empresas/$(emp)) &&
+        get(/databases/$(database)/documents/empresas/$(emp)).data.get('activo', true) == true &&
+        !(get(/databases/$(database)/documents/empresas/$(emp)).data.get('estadoSuscripcion', 'activa') in ['pendiente', 'suspendida']) &&
+        (
+          !('suscripcionVenceEn' in get(/databases/$(database)/documents/empresas/$(emp)).data) ||
+          get(/databases/$(database)/documents/empresas/$(emp)).data.suscripcionVenceEn == null ||
+          (
+            get(/databases/$(database)/documents/empresas/$(emp)).data.suscripcionVenceEn is timestamp &&
+            request.time <= get(/databases/$(database)/documents/empresas/$(emp)).data.suscripcionVenceEn
+          )
+        );
+    }
+
+    // Bloque 3C (anti-reloj): al estampar o modificar cupoBloqueadoHasta desde cliente,
+    // exigir Timestamp nativo >= request.time.
+    function validCupoBloqueadoTimestamp(r, d) {
+      return !('cupoBloqueadoHasta' in d) ||
+        d.cupoBloqueadoHasta == null ||
+        (
+          ('cupoBloqueadoHasta' in r) &&
+          d.cupoBloqueadoHasta == r.cupoBloqueadoHasta
+        ) ||
+        (
+          d.cupoBloqueadoHasta is timestamp &&
+          d.cupoBloqueadoHasta >= request.time
+        );
     }
 
     function validOptionalNonNegativeInt(data, field) {
@@ -194,6 +223,82 @@ service cloud.firestore {
         : (empData.get('maxCamiones', null) != null ? empData.maxCamiones * 3 : null);
     }
 
+    function effectiveMaxChoferes(empData) {
+      return empData.get('maxChoferes', null) != null
+        ? empData.maxChoferes
+        : (empData.get('maxCamiones', null) != null ? (empData.maxCamiones * 2) + 1 : null);
+    }
+
+    function effectiveMaxAdmins(empData) {
+      return empData.get('maxAdmins', null) != null ? empData.maxAdmins : 2;
+    }
+
+    function isActiveRoleUserDoc(data, roleName) {
+      return data.get('rol', '') == roleName &&
+        data.get('activo', true) == true &&
+        data.get('estadoLaboral', 'activo') != 'desvinculado';
+    }
+
+    function validChoferReleaseProof(empresaId, relUid) {
+      return relUid is string &&
+        relUid.size() > 0 &&
+        exists(/databases/$(database)/documents/usuarios/$(relUid)) &&
+        get(/databases/$(database)/documents/usuarios/$(relUid)).data.get('idEmpresa', '') == empresaId &&
+        isActiveRoleUserDoc(get(/databases/$(database)/documents/usuarios/$(relUid)).data, 'CHOFER') &&
+        existsAfter(/databases/$(database)/documents/usuarios/$(relUid)) &&
+        !isActiveRoleUserDoc(getAfter(/databases/$(database)/documents/usuarios/$(relUid)).data, 'CHOFER');
+    }
+
+    function validAdminReleaseProof(empresaId, relUid) {
+      return relUid is string &&
+        relUid.size() > 0 &&
+        exists(/databases/$(database)/documents/usuarios/$(relUid)) &&
+        get(/databases/$(database)/documents/usuarios/$(relUid)).data.get('idEmpresa', '') == empresaId &&
+        isActiveRoleUserDoc(get(/databases/$(database)/documents/usuarios/$(relUid)).data, 'ADMIN') &&
+        existsAfter(/databases/$(database)/documents/usuarios/$(relUid)) &&
+        !isActiveRoleUserDoc(getAfter(/databases/$(database)/documents/usuarios/$(relUid)).data, 'ADMIN');
+    }
+
+    function validChoferCountTransition(empresaId, diffKeys, oldCh, newCh, maxCh, relChId) {
+      return !diffKeys.hasAny(['choferesActivosCount']) || (
+        newCh is int &&
+        newCh >= 0 && (
+          (newCh == 0 && !('choferesActivosCount' in resource.data)) ||
+          (newCh > oldCh && (maxCh == null || newCh <= maxCh)) ||
+          (newCh == oldCh - 1 && validChoferReleaseProof(empresaId, relChId))
+        )
+      );
+    }
+
+    function validAdminCountTransition(empresaId, diffKeys, oldAdm, newAdm, maxAdm, relAdmId) {
+      return !diffKeys.hasAny(['adminsActivosCount']) || (
+        newAdm is int &&
+        newAdm >= 0 && (
+          (newAdm == 0 && !('adminsActivosCount' in resource.data)) ||
+          (newAdm > oldAdm && newAdm <= maxAdm) ||
+          (newAdm == oldAdm - 1 && validAdminReleaseProof(empresaId, relAdmId))
+        )
+      );
+    }
+
+    function withinEmpresaChoferQuotaForNewSlot(empresaId) {
+      return effectiveMaxChoferes(get(/databases/$(database)/documents/empresas/$(empresaId)).data) == null || (
+        getAfter(/databases/$(database)/documents/empresas/$(empresaId)).data.get('choferesActivosCount', -1) is int &&
+        getAfter(/databases/$(database)/documents/empresas/$(empresaId)).data.get('choferesActivosCount', -1) >=
+          get(/databases/$(database)/documents/empresas/$(empresaId)).data.get('choferesActivosCount', 0) + 1 &&
+        getAfter(/databases/$(database)/documents/empresas/$(empresaId)).data.get('choferesActivosCount', -1) <=
+          effectiveMaxChoferes(get(/databases/$(database)/documents/empresas/$(empresaId)).data)
+      );
+    }
+
+    function withinEmpresaAdminQuotaForNewSlot(empresaId) {
+      return getAfter(/databases/$(database)/documents/empresas/$(empresaId)).data.get('adminsActivosCount', -1) is int &&
+        getAfter(/databases/$(database)/documents/empresas/$(empresaId)).data.get('adminsActivosCount', -1) >=
+          get(/databases/$(database)/documents/empresas/$(empresaId)).data.get('adminsActivosCount', 0) + 1 &&
+        getAfter(/databases/$(database)/documents/empresas/$(empresaId)).data.get('adminsActivosCount', -1) <=
+          effectiveMaxAdmins(get(/databases/$(database)/documents/empresas/$(empresaId)).data);
+    }
+
     function validQuotaReleaseProof(empresaId, relId) {
       return relId is string &&
         relId.size() > 0 &&
@@ -245,10 +350,24 @@ service cloud.firestore {
       let newCount = request.resource.data.get('camionesActivosCount', oldCount);
       let oldSemi = resource.data.get('semirremolquesActivosCount', 0);
       let newSemi = request.resource.data.get('semirremolquesActivosCount', oldSemi);
+      let oldCh = resource.data.get('choferesActivosCount', 0);
+      let newCh = request.resource.data.get('choferesActivosCount', oldCh);
+      let oldAdm = resource.data.get('adminsActivosCount', 0);
+      let newAdm = request.resource.data.get('adminsActivosCount', oldAdm);
       return isCompanyAdminData(u) &&
         u.get('idEmpresa', '') == empresaId &&
-        request.resource.data.keys().size() <= 25 &&
-        !diffKeys.hasAny(['maxCamiones', 'maxSemirremolques', 'maxChoferes', 'idAdmin', 'creadaEn']) &&
+        isCompanySubscriptionActive(empresaId) &&
+        request.resource.data.keys().size() <= 32 &&
+        !diffKeys.hasAny([
+          'maxCamiones',
+          'maxSemirremolques',
+          'maxChoferes',
+          'maxAdmins',
+          'estadoSuscripcion',
+          'suscripcionVenceEn',
+          'idAdmin',
+          'creadaEn'
+        ]) &&
         validOptionalString(request.resource.data, 'nombre', 120) &&
         validOptionalString(request.resource.data, 'rut', 30) &&
         validOptionalString(request.resource.data, 'nombreFantasia', 160) &&
@@ -257,8 +376,12 @@ service cloud.firestore {
         validOptionalString(request.resource.data, 'tipoOperacion', 80) &&
         validOptionalString(request.resource.data, 'quotaReleaseVehicleId', 120) &&
         validOptionalString(request.resource.data, 'quotaReleaseSemirremolqueId', 120) &&
+        validOptionalString(request.resource.data, 'quotaReleaseChoferId', 128) &&
+        validOptionalString(request.resource.data, 'quotaReleaseAdminId', 128) &&
         validOptionalNonNegativeInt(request.resource.data, 'camionesActivosCount') &&
         validOptionalNonNegativeInt(request.resource.data, 'semirremolquesActivosCount') &&
+        validOptionalNonNegativeInt(request.resource.data, 'choferesActivosCount') &&
+        validOptionalNonNegativeInt(request.resource.data, 'adminsActivosCount') &&
         validOptionalList(request.resource.data, 'bajasTrimestreFechas', 20) &&
         validMotorizedCountTransition(
           empresaId,
@@ -275,6 +398,56 @@ service cloud.firestore {
           newSemi,
           effectiveMaxSemirremolques(resource.data),
           request.resource.data.get('quotaReleaseSemirremolqueId', '')
+        ) &&
+        validChoferCountTransition(
+          empresaId,
+          diffKeys,
+          oldCh,
+          newCh,
+          effectiveMaxChoferes(resource.data),
+          request.resource.data.get('quotaReleaseChoferId', '')
+        ) &&
+        validAdminCountTransition(
+          empresaId,
+          diffKeys,
+          oldAdm,
+          newAdm,
+          effectiveMaxAdmins(resource.data),
+          request.resource.data.get('quotaReleaseAdminId', '')
+        );
+    }
+
+    function canIncrementCompanyUserCountOnInviteRedeem(empresaId) {
+      let diffKeys = request.resource.data.diff(resource.data).affectedKeys();
+      let r = resource.data;
+      let d = request.resource.data;
+      return isSignedIn() &&
+        !userExists() &&
+        isCompanySubscriptionActive(empresaId) &&
+        d.keys().size() <= 32 &&
+        existsAfter(userDocPath()) &&
+        getAfter(userDocPath()).data.get('idEmpresa', '') == empresaId &&
+        getAfter(userDocPath()).data.get('invitationId', '') is string &&
+        getAfter(userDocPath()).data.get('invitationId', '').size() >= 7 &&
+        exists(/databases/$(database)/documents/invitaciones/$(getAfter(userDocPath()).data.get('invitationId', ''))) &&
+        get(/databases/$(database)/documents/invitaciones/$(getAfter(userDocPath()).data.get('invitationId', ''))).data.get('idEmpresa', '') == empresaId &&
+        get(/databases/$(database)/documents/invitaciones/$(getAfter(userDocPath()).data.get('invitationId', ''))).data.get('usada', true) == false &&
+        getAfter(/databases/$(database)/documents/invitaciones/$(getAfter(userDocPath()).data.get('invitationId', ''))).data.get('usada', false) == true &&
+        getAfter(/databases/$(database)/documents/invitaciones/$(getAfter(userDocPath()).data.get('invitationId', ''))).data.get('usadaPor', '') == request.auth.uid && (
+          (
+            getAfter(userDocPath()).data.get('rol', '') == 'CHOFER' &&
+            diffKeys.hasOnly(['choferesActivosCount']) &&
+            d.choferesActivosCount is int &&
+            d.choferesActivosCount == r.get('choferesActivosCount', 0) + 1 &&
+            (effectiveMaxChoferes(r) == null || d.choferesActivosCount <= effectiveMaxChoferes(r))
+          ) ||
+          (
+            getAfter(userDocPath()).data.get('rol', '') == 'ADMIN' &&
+            diffKeys.hasOnly(['adminsActivosCount']) &&
+            d.adminsActivosCount is int &&
+            d.adminsActivosCount == r.get('adminsActivosCount', 0) + 1 &&
+            d.adminsActivosCount <= effectiveMaxAdmins(r)
+          )
         );
     }
 
@@ -360,6 +533,7 @@ service cloud.firestore {
         : (
             isCompanyAdminData(u) &&
             emp != '' &&
+            isCompanySubscriptionActive(emp) &&
             r.get('idEmpresa', '') == emp &&
             d.get('idEmpresa', '') == emp &&
             d.keys().size() <= 65 &&
@@ -372,8 +546,9 @@ service cloud.firestore {
                 d.get('tipoUnidad', 'tractocamion') == r.get('tipoUnidad', 'tractocamion')
               )
             ) &&
-            // Candado 4: historial operativo, sello mensual y creadoEn no reversibles por ADMIN
+            // Candado 4 y Bloque 3C anti-reloj: historial operativo, sello mensual (>= request.time) y creadoEn no reversibles
             (r.get('tieneHistorialOperativo', false) != true || d.get('tieneHistorialOperativo', false) == true) &&
+            validCupoBloqueadoTimestamp(r, d) &&
             (
               !isVehicleQuotaLockedNow(r) || (
                 ('cupoBloqueadoHasta' in d) &&
@@ -406,6 +581,7 @@ service cloud.firestore {
           isSuperAdminData(u) || (
             isCompanyAdminData(u) &&
             emp != '' &&
+            isCompanySubscriptionActive(emp) &&
             d.get('idEmpresa', '') == emp && (
               isMotorizedActiveVehicle(d)
                 ? withinEmpresaTruckQuotaForNewActiveSlot(emp)
@@ -449,25 +625,25 @@ service cloud.firestore {
         validOptionalString(request.resource.data, 'authUid', 128) &&
         validOptionalString(request.resource.data, 'creadoPorAdminUid', 128) &&
         validOptionalString(request.resource.data, 'invitationId', 40) && (
-          // (a) Admin de empresa creando perfil dentro de su propia empresa (incluye Chofer Pasivo sin invitationId)
-          (isCompanyAdmin() && isCreatingForSameEmpresa()) ||
-          // (b) Onboarding ADMIN (WriteBatch atómico en auth_repository.createAdminProfile):
-          //     la empresa NO existía antes y se crea en el mismo batch con idAdmin == uid.
+          // (a) SUPER_ADMIN o Admin de empresa (con suscripción activa y cupo de choferes/admins)
+          isSuperAdmin() ||
           (
-            request.auth.uid == userId &&
-            !userExists() &&
-            request.resource.data.rol == 'ADMIN' &&
-            !exists(/databases/$(database)/documents/empresas/$(request.resource.data.idEmpresa)) &&
-            existsAfter(/databases/$(database)/documents/empresas/$(request.resource.data.idEmpresa)) &&
-            getAfter(/databases/$(database)/documents/empresas/$(request.resource.data.idEmpresa)).data.get('idAdmin', '') == request.auth.uid
+            (isCompanyAdmin() && isCreatingForSameEmpresa()) &&
+            isCompanySubscriptionActive(request.resource.data.idEmpresa) &&
+            (
+              request.resource.data.rol == 'CHOFER'
+                ? withinEmpresaChoferQuotaForNewSlot(request.resource.data.idEmpresa)
+                : withinEmpresaAdminQuotaForNewSlot(request.resource.data.idEmpresa)
+            )
           ) ||
-          // (c) Onboarding CHOFER (B09B — cierre brecha B02B con prueba transaccional get/getAfter de invitationId):
-          //     la invitación debe existir sin usar/revocar/expirar para la misma empresa y marcarse usada en el mismo tx.
+          // (b) Canje atómico de invitación 1-uso (CHOFER o ADMIN emitido por SUPER_ADMIN — Puerta Cerrada Opción 1):
+          //     la invitación debe existir sin usar/revocar/expirar (Timestamp > request.time),
+          //     la empresa debe tener suscripción activa y el contador atómico debe incrementarse en el mismo tx.
           (
             request.auth.uid == userId &&
             !userExists() &&
-            request.resource.data.rol == 'CHOFER' &&
             exists(/databases/$(database)/documents/empresas/$(request.resource.data.idEmpresa)) &&
+            isCompanySubscriptionActive(request.resource.data.idEmpresa) &&
             request.resource.data.invitationId is string &&
             request.resource.data.invitationId.size() >= 7 &&
             request.resource.data.invitationId.size() <= 32 &&
@@ -476,8 +652,14 @@ service cloud.firestore {
             get(/databases/$(database)/documents/invitaciones/$(request.resource.data.invitationId)).data.get('revocada', false) != true &&
             isNotExpiredInvitation(get(/databases/$(database)/documents/invitaciones/$(request.resource.data.invitationId)).data) &&
             get(/databases/$(database)/documents/invitaciones/$(request.resource.data.invitationId)).data.idEmpresa == request.resource.data.idEmpresa &&
+            request.resource.data.rol == get(/databases/$(database)/documents/invitaciones/$(request.resource.data.invitationId)).data.get('rol', 'CHOFER') &&
             getAfter(/databases/$(database)/documents/invitaciones/$(request.resource.data.invitationId)).data.usada == true &&
             getAfter(/databases/$(database)/documents/invitaciones/$(request.resource.data.invitationId)).data.usadaPor == request.auth.uid &&
+            (
+              request.resource.data.rol == 'CHOFER'
+                ? withinEmpresaChoferQuotaForNewSlot(request.resource.data.idEmpresa)
+                : withinEmpresaAdminQuotaForNewSlot(request.resource.data.idEmpresa)
+            ) &&
             request.resource.data.get('tipoComision', 'empresa') == 'empresa' &&
             (!('porcentajeComisionPersonalizado' in request.resource.data) || request.resource.data.porcentajeComisionPersonalizado == null) &&
             (!('sueldoBase' in request.resource.data) || request.resource.data.sueldoBase == null) &&
@@ -492,8 +674,20 @@ service cloud.firestore {
         (
           isCompanyAdmin() &&
           isEmpresaImmutable() &&
+          isCompanySubscriptionActive(resource.data.idEmpresa) &&
           !request.resource.data.diff(resource.data).affectedKeys().hasAny(['isSuperAdmin']) &&
           request.resource.data.get('rol', '') != 'SUPER_ADMIN' &&
+          // Al reactivar o promover a CHOFER/ADMIN activo, exigir cupo atómico en empresas/{id}
+          (
+            isActiveRoleUserDoc(resource.data, 'CHOFER') ||
+            !isActiveRoleUserDoc(request.resource.data, 'CHOFER') ||
+            withinEmpresaChoferQuotaForNewSlot(resource.data.idEmpresa)
+          ) &&
+          (
+            isActiveRoleUserDoc(resource.data, 'ADMIN') ||
+            !isActiveRoleUserDoc(request.resource.data, 'ADMIN') ||
+            withinEmpresaAdminQuotaForNewSlot(resource.data.idEmpresa)
+          ) &&
           validOptionalString(request.resource.data, 'nombre', 120) &&
           validOptionalString(request.resource.data, 'email', 160) &&
           validOptionalString(request.resource.data, 'rut', 30) &&
@@ -512,6 +706,7 @@ service cloud.firestore {
           isActiveUser() &&
           request.auth.uid == userId &&
           isEmpresaImmutable() &&
+          isCompanySubscriptionActive(resource.data.idEmpresa) &&
           request.resource.data.diff(resource.data).affectedKeys().hasOnly([
             'fcmToken',
             'fcmTokenWeb',
@@ -536,46 +731,50 @@ service cloud.firestore {
         )
       );
 
-      allow delete: if isSuperAdmin() || (
-        isCompanyAdmin() &&
-        isSameEmpresa() &&
-        request.auth.uid != userId
-      );
+      // Bloque 3C: borrado físico de usuarios reservado exclusivamente a SUPER_ADMIN (ADMIN usa baja lógica)
+      allow delete: if isSuperAdmin();
     }
 
-    // ─── 2. EMPRESAS Y CANAL DE FLOTA (SEC-003, SEC-005, SEC-028) ───────────
+    // ─── 2. EMPRESAS Y CANAL DE FLOTA (SEC-003, SEC-005, SEC-028, BLOQUE 3C PUERTA CERRADA) ───
 
     match /empresas/{empresaId} {
       allow read: if (isActiveUser() && getUserEmpresa() == empresaId) || isSuperAdmin();
 
-      // Solo usuario recién autenticado sin perfil creando una empresa inexistente en WriteBatch atómico
-      allow create: if isSignedIn() &&
-        !userExists() &&
+      // Bloque 3C — Puerta Cerrada Comercial (Opción 1): alta de empresas exclusiva de SUPER_ADMIN,
+      // exigiendo maxCamiones >= 1 y contadores iniciales en 0.
+      allow create: if isSuperAdmin() &&
         !exists(/databases/$(database)/documents/empresas/$(empresaId)) &&
         empresaId.lower() != 'heirlog' &&
         empresaId.size() >= 3 &&
         empresaId.size() <= 80 &&
-        request.resource.data.keys().size() <= 25 &&
-        request.resource.data.get('idAdmin', '') == request.auth.uid &&
+        request.resource.data.keys().size() <= 32 &&
         validString(request.resource.data, 'nombre', 120) &&
         validOptionalString(request.resource.data, 'rut', 30) &&
         validOptionalString(request.resource.data, 'nombreFantasia', 160) &&
         validOptionalString(request.resource.data, 'giro', 200) &&
         validOptionalString(request.resource.data, 'direccion', 240) &&
         validOptionalString(request.resource.data, 'tipoOperacion', 80) &&
-        (!('maxCamiones' in request.resource.data) || request.resource.data.maxCamiones == null) &&
-        (!('maxSemirremolques' in request.resource.data) || request.resource.data.maxSemirremolques == null) &&
-        (!('maxChoferes' in request.resource.data) || request.resource.data.maxChoferes == null) &&
-        (!('camionesActivosCount' in request.resource.data) || (request.resource.data.camionesActivosCount is int && request.resource.data.camionesActivosCount == 0)) &&
-        (!('semirremolquesActivosCount' in request.resource.data) || (request.resource.data.semirremolquesActivosCount is int && request.resource.data.semirremolquesActivosCount == 0)) &&
-        existsAfter(userDocPath()) &&
-        getAfter(userDocPath()).data.get('idEmpresa', '') == empresaId &&
-        getAfter(userDocPath()).data.get('rol', '') == 'ADMIN';
+        ('maxCamiones' in request.resource.data) &&
+        request.resource.data.maxCamiones is int &&
+        request.resource.data.maxCamiones >= 1 &&
+        validOptionalNonNegativeInt(request.resource.data, 'maxSemirremolques') &&
+        validOptionalNonNegativeInt(request.resource.data, 'maxChoferes') &&
+        (!('maxAdmins' in request.resource.data) || (request.resource.data.maxAdmins is int && request.resource.data.maxAdmins >= 1)) &&
+        request.resource.data.get('camionesActivosCount', -1) is int &&
+        request.resource.data.get('camionesActivosCount', -1) == 0 &&
+        request.resource.data.get('semirremolquesActivosCount', -1) is int &&
+        request.resource.data.get('semirremolquesActivosCount', -1) == 0 &&
+        request.resource.data.get('choferesActivosCount', -1) is int &&
+        request.resource.data.get('choferesActivosCount', -1) == 0 &&
+        request.resource.data.get('adminsActivosCount', -1) is int &&
+        request.resource.data.get('adminsActivosCount', -1) == 0 &&
+        request.resource.data.get('estadoSuscripcion', 'activa') in ['activa', 'pendiente', 'suspendida'] &&
+        (!('suscripcionVenceEn' in request.resource.data) || request.resource.data.suscripcionVenceEn == null || request.resource.data.suscripcionVenceEn is timestamp);
 
-      allow update: if userExists() && (
+      allow update: if (userExists() && (
         isSuperAdminData(userData()) ||
         canUpdateEmpresaDoc(empresaId, userData())
-      );
+      )) || canIncrementCompanyUserCountOnInviteRedeem(empresaId);
 
       allow delete: if false;
 
@@ -639,29 +838,45 @@ service cloud.firestore {
         (isCompanyAdmin() && isSameEmpresa())
       );
 
-      allow create: if isCompanyAdmin() &&
-        isCreatingForSameEmpresa() &&
-        request.resource.data.keys().size() <= 16 &&
+      allow create: if request.resource.data.keys().size() <= 16 &&
         request.resource.data.get('usada', true) == false &&
         request.resource.data.get('revocada', false) != true &&
+        isNotExpiredInvitation(request.resource.data) &&
         validString(request.resource.data, 'codigo', 32) &&
         request.resource.data.codigo.size() >= 7 &&
         docId == request.resource.data.codigo &&
-        validOptionalString(request.resource.data, 'creadoPor', 128);
+        validOptionalString(request.resource.data, 'creadoPor', 128) && (
+          // SUPER_ADMIN puede emitir invitaciones ADMIN o CHOFER hacia empresas existentes o creadas en el mismo tx
+          (
+            isSuperAdmin() &&
+            request.resource.data.get('rol', 'CHOFER') in ['CHOFER', 'ADMIN'] &&
+            validString(request.resource.data, 'idEmpresa', 80)
+          ) ||
+          // ADMIN solo puede emitir invitaciones CHOFER para su propia empresa con suscripción activa
+          (
+            isCompanyAdmin() &&
+            isCreatingForSameEmpresa() &&
+            isCompanySubscriptionActive(getUserEmpresa()) &&
+            request.resource.data.get('rol', 'CHOFER') == 'CHOFER'
+          )
+        );
 
-      allow update: if (
-        // Admin revocando código de su propia empresa
+      allow update: if isSuperAdmin() || (
+        // Admin revocando código de su propia empresa (con suscripción activa)
         isCompanyAdmin() &&
         isEmpresaImmutable() &&
+        isCompanySubscriptionActive(resource.data.idEmpresa) &&
         request.resource.data.keys().size() <= 18
       ) || (
-        // Canje atómico en runTransaction (auth_repository.redeemInvitationTransaction)
+        // Canje atómico en runTransaction (auth_repository.redeemInvitationTransaction — soporta CHOFER y ADMIN)
         isSignedIn() &&
         !userExists() &&
         resource != null &&
         resource.data.get('usada', false) == false &&
         resource.data.get('revocada', false) != true &&
         isNotExpiredInvitation(resource.data) &&
+        isCompanySubscriptionActive(resource.data.idEmpresa) &&
+        resource.data.get('rol', 'CHOFER') in ['CHOFER', 'ADMIN'] &&
         request.resource.data.keys().size() <= 18 &&
         request.resource.data.idEmpresa == resource.data.idEmpresa &&
         request.resource.data.diff(resource.data).affectedKeys().hasOnly(['usada', 'usadaPor', 'usadaEn', 'usadaAt']) &&
@@ -671,11 +886,15 @@ service cloud.firestore {
         (!('usadaAt' in request.resource.data) || request.resource.data.usadaAt is timestamp) &&
         existsAfter(userDocPath()) &&
         getAfter(userDocPath()).data.get('idEmpresa', '') == resource.data.idEmpresa &&
-        getAfter(userDocPath()).data.get('rol', '') == 'CHOFER' &&
+        getAfter(userDocPath()).data.get('rol', '') == resource.data.get('rol', 'CHOFER') &&
         getAfter(userDocPath()).data.get('invitationId', '') == docId
       );
 
-      allow delete: if isCompanyAdmin() && isSameEmpresa();
+      allow delete: if isSuperAdmin() || (
+        isCompanyAdmin() &&
+        isSameEmpresa() &&
+        isCompanySubscriptionActive(resource.data.idEmpresa)
+      );
     }
 
     // ─── 4. CONFIGURACIONES DE EMPRESA ──────────────────────────────────────
@@ -772,6 +991,29 @@ service cloud.firestore {
         validOptionalList(d, 'participantesUids', 20);
     }
 
+    function validAdminImmutableTripUpdate(r, d, changed) {
+      return !(r.get('status', '') in ['Liquidada', 'Facturada', 'Pagada']) || (
+        r.get('status', '') != 'Pagada' &&
+        !changed.hasAny([
+          'value',
+          'tarifaFlete',
+          'vehicleId',
+          'vehicleDocId',
+          'patente',
+          'idChofer',
+          'idEmpresa',
+          'extraCostos',
+          'sobreEstadia',
+          'totalKm'
+        ]) &&
+        d.get('status', '') in ['Liquidada', 'Facturada', 'Pagada', 'Finalizado'] &&
+        (
+          d.get('status', '') != 'Finalizado' ||
+          d.get('liquidacionId', null) == null
+        )
+      );
+    }
+
     function canCreateViaje(u) {
       let d = request.resource.data;
       let emp = u.get('idEmpresa', '');
@@ -780,6 +1022,7 @@ service cloud.firestore {
       return isActiveData(u) &&
         emp != '' &&
         d.get('idEmpresa', '') == emp &&
+        (isSuperAdminData(u) || isCompanySubscriptionActive(emp)) &&
         validViajeBounds(d) &&
         (!isNonDraft || isAllowedOperationalVehicle(emp, d.get('vehicleDocId', ''), d.get('vehicleId', ''), strictWebVeh)) &&
         ('value' in d) &&
@@ -820,8 +1063,10 @@ service cloud.firestore {
         emp != '' &&
         r.get('idEmpresa', '') == emp &&
         d.get('idEmpresa', '') == emp &&
+        (isSuperAdminData(u) || isCompanySubscriptionActive(emp)) &&
         validViajeBounds(d) && (
-          isCompanyAdminData(u) ||
+          isSuperAdminData(u) ||
+          (isCompanyAdminData(u) && validAdminImmutableTripUpdate(r, d, changed)) ||
           (
             r.get('idChofer', '') == request.auth.uid &&
             !(r.get('status', '') in ['Finalizado', 'Cancelado', 'Liquidada', 'Facturada', 'Pagada', 'Pendiente_Aprobacion']) &&
@@ -893,7 +1138,13 @@ service cloud.firestore {
 
       allow update: if userExists() && canUpdateViaje(userData());
 
-      allow delete: if isCompanyAdmin() && isSameEmpresa();
+      // Bloque 3C: borrado físico de viajes Liquidada/Facturada/Pagada reservado exclusivamente a SUPER_ADMIN
+      allow delete: if isSuperAdmin() || (
+        isCompanyAdmin() &&
+        isSameEmpresa() &&
+        isCompanySubscriptionActive(resource.data.idEmpresa) &&
+        !(resource.data.get('status', '') in ['Liquidada', 'Facturada', 'Pagada'])
+      );
 
       // Subcolección de traza GPS del viaje (apagada con usaGpsSatelital=true; lotes empaquetados <=25 pts en B08A)
       match /puntos/{puntoId} {
@@ -925,6 +1176,7 @@ service cloud.firestore {
 
       allow create: if isActiveUser() &&
         isCreatingForSameEmpresa() &&
+        (isSuperAdmin() || isCompanySubscriptionActive(getUserEmpresa())) &&
         request.resource.data.keys().size() <= 35 &&
         isAllowedExpenseVehicle(getUserEmpresa(), request.resource.data, request.resource.data.get('vehicleId', '')) &&
         ('amount' in request.resource.data) &&
@@ -956,6 +1208,7 @@ service cloud.firestore {
 
       allow update: if isCompanyAdmin() &&
         isEmpresaImmutable() &&
+        (isSuperAdmin() || isCompanySubscriptionActive(resource.data.idEmpresa)) &&
         request.resource.data.keys().size() <= 35 &&
         ('amount' in request.resource.data) &&
         request.resource.data.amount is number &&
@@ -982,6 +1235,7 @@ service cloud.firestore {
 
       allow create: if isActiveUser() &&
         isCreatingForSameEmpresa() &&
+        (isSuperAdmin() || isCompanySubscriptionActive(getUserEmpresa())) &&
         request.resource.data.keys().size() <= 25 &&
         (isCompanyAdmin() || request.resource.data.get('idChofer', '') == request.auth.uid) &&
         validString(request.resource.data, 'patenteCamion', 20) &&
@@ -992,6 +1246,7 @@ service cloud.firestore {
 
       allow update: if isActiveUser() &&
         isEmpresaImmutable() &&
+        (isSuperAdmin() || isCompanySubscriptionActive(resource.data.idEmpresa)) &&
         request.resource.data.keys().size() <= 25 &&
         (isCompanyAdmin() || (isOwner() && request.resource.data.get('idChofer', '') == resource.data.idChofer)) &&
         validOptionalString(request.resource.data, 'unregisteredReason', 300) &&
@@ -1052,6 +1307,7 @@ service cloud.firestore {
         let changed = d.diff(r).affectedKeys();
         return isActiveData(u) &&
           emp != '' &&
+          isCompanySubscriptionActive(emp) &&
           r.get('idEmpresa', '') == emp &&
           d.get('idEmpresa', '') == emp &&
           request.resource.data.keys().size() <= 65 &&
@@ -1120,6 +1376,7 @@ service cloud.firestore {
           (
             !changed.hasAny(['cupoBloqueadoHasta']) || (
               d.cupoBloqueadoHasta is timestamp &&
+              d.cupoBloqueadoHasta >= request.time &&
               (!('cupoBloqueadoHasta' in r) || r.cupoBloqueadoHasta == null || d.cupoBloqueadoHasta >= r.cupoBloqueadoHasta)
             )
           ) &&
@@ -1152,6 +1409,7 @@ service cloud.firestore {
         isSuperAdminData(userData()) || (
           isCompanyAdminData(userData()) &&
           isSameEmpresa() &&
+          isCompanySubscriptionActive(resource.data.idEmpresa) &&
           resource.data.get('tieneHistorialOperativo', false) != true &&
           !isVehicleQuotaLockedNow(resource.data)
         )
@@ -1354,6 +1612,23 @@ service cloud.firestore {
       allow update, delete: if false;
     }
 
+    // Bloque 3C: colección privada dedicada para señales silenciosas del Radar Antifraude.
+    // Escritura acotada al propio tenant; lectura, gestión y listado exclusivos de SUPER_ADMIN.
+    match /antifraud_signals/{docId} {
+      allow read, update, delete: if isSuperAdmin();
+
+      allow create: if isActiveUser() &&
+        isCreatingForSameEmpresa() &&
+        request.resource.data.keys().size() <= 16 &&
+        validString(request.resource.data, 'signalType', 80) &&
+        validString(request.resource.data, 'severity', 20) &&
+        validString(request.resource.data, 'coleccion', 80) &&
+        validString(request.resource.data, 'documentoId', 120) &&
+        validOptionalString(request.resource.data, 'accion', 60) &&
+        validOptionalString(request.resource.data, 'actorUid', 128) &&
+        validOptionalString(request.resource.data, 'actorNombre', 120);
+    }
+
     // ─── 7. SECRETOS, OTA Y CATÁLOGOS VIALES (SEC-006, SEC-013, SEC-028) ────
 
     match /secrets/{docId} {
@@ -1494,6 +1769,16 @@ service cloud.firestore {
         validOptionalString(d, 'folioDte', 60) &&
         validOptionalString(d, 'folioReferencia', 60) &&
         validOptionalString(d, 'referenciaOperativa', 120) &&
+        validOptionalString(d, 'liquidacionId', 120) &&
+        (
+          !('liquidacionId' in d) ||
+          d.liquidacionId == null ||
+          d.liquidacionId == '' ||
+          (
+            exists(/databases/$(database)/documents/liquidaciones/$(d.liquidacionId)) &&
+            get(/databases/$(database)/documents/liquidaciones/$(d.liquidacionId)).data.get('idEmpresa', '') == d.idEmpresa
+          )
+        ) &&
         validOptionalString(d, 'numeroOperacion', 80) &&
         validOptionalString(d, 'motivo', 500) &&
         !exists(/databases/$(database)/documents/cierres_contables/$(d.idEmpresa + '_' + d.periodoContable));

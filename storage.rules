@@ -50,9 +50,21 @@ service firebase.storage {
         request.resource.contentType.matches('image/.*|audio/.*|application/pdf');
     }
 
+    // Bloque 3C: CHOFER solo puede subir (create inmutable, sin update/delete) dentro de su
+    // propia carpeta `empresas/{empresaId}/usuarios/{uid}/**`. ADMIN/SUPER_ADMIN gestionan todo el tenant.
+    match /empresas/{empresaId}/usuarios/{uid}/{allPaths=**} {
+      allow read: if isSameCompanyActiveUser(empresaId);
+      allow create: if isValidUpload() && (
+        isCompanyAdmin(empresaId) ||
+        isSuperAdmin() ||
+        (isSameCompanyActiveUser(empresaId) && request.auth.uid == uid)
+      );
+      allow update, delete: if isCompanyAdmin(empresaId) || isSuperAdmin();
+    }
+
     match /empresas/{empresaId}/{allPaths=**} {
       allow read: if isSameCompanyActiveUser(empresaId);
-      allow create, update: if isSameCompanyActiveUser(empresaId) && isValidUpload();
+      allow create, update: if (isCompanyAdmin(empresaId) || isSuperAdmin()) && isValidUpload();
       allow delete: if isCompanyAdmin(empresaId) || isSuperAdmin();
     }
 

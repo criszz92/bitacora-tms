@@ -1,6 +1,19 @@
+import 'package:cloud_firestore/cloud_firestore.dart';
+
 import '../../../../core/utils/tms_backbone.dart';
 
 class CompanyModel {
+  static const String suscripcionActiva = 'activa';
+  static const String suscripcionPendiente = 'pendiente';
+  static const String suscripcionSuspendida = 'suspendida';
+  static const int defaultMaxAdmins = 2;
+
+  static const List<String> estadosSuscripcionValidos = [
+    suscripcionActiva,
+    suscripcionPendiente,
+    suscripcionSuspendida,
+  ];
+
   final String id;              // mismo valor que idEmpresa (slug auto-generado)
   final String nombre;          // Razón Social: "Transportes Inostroza SpA"
   final String idAdmin;         // uid del administrador que la creó
@@ -16,6 +29,11 @@ class CompanyModel {
   final int? maxSemirremolques; // Tope duro de semirremolques (default maxCamiones * 3; solo editable por SUPER_ADMIN)
   final int? semirremolquesActivosCount; // Contador atómico de semirremolques activos (fallback seguro en legacy)
   final int? maxChoferes;       // Tope elástico de conductores (default (maxCamiones * 2) + 1; solo editable por SUPER_ADMIN)
+  final int? choferesActivosCount; // Contador atómico de conductores activos (Bloque 3C; fallback seguro en legacy)
+  final int? maxAdmins;         // Tope de cuentas ADMIN por empresa (default 2; solo editable por SUPER_ADMIN)
+  final int? adminsActivosCount; // Contador atómico de cuentas ADMIN activas (Bloque 3C)
+  final String? estadoSuscripcion; // 'activa' | 'pendiente' | 'suspendida' (null legacy -> 'activa'; solo SUPER_ADMIN)
+  final DateTime? suscripcionVenceEn; // Timestamp de vencimiento comercial (null = sin vencimiento; solo SUPER_ADMIN)
 
   /// Tope efectivo de semirremolques: override explícito o `maxCamiones * 3` si existe cupo contratado.
   int? get effectiveMaxSemirremolques =>
@@ -24,6 +42,35 @@ class CompanyModel {
   /// Tope efectivo de conductores: override explícito o `(maxCamiones * 2) + 1` si existe cupo contratado.
   int? get effectiveMaxChoferes =>
       maxChoferes ?? (maxCamiones != null ? (maxCamiones! * 2) + 1 : null);
+
+  /// Tope efectivo de administradores: override explícito o `2` por defecto.
+  int get effectiveMaxAdmins => maxAdmins ?? defaultMaxAdmins;
+
+  /// Estado de suscripción normalizado (retrocompatible: `null` o vacío en docs legacy equivale a `'activa'`).
+  String get effectiveEstadoSuscripcion {
+    final normalized = (estadoSuscripcion ?? '').trim().toLowerCase();
+    if (estadosSuscripcionValidos.contains(normalized)) return normalized;
+    return suscripcionActiva;
+  }
+
+  /// Indica si la empresa puede ejecutar operaciones de escritura (no suspendida, no pendiente y no vencida).
+  bool isSubscriptionWritable([DateTime? now]) {
+    if (!activo) return false;
+    final state = effectiveEstadoSuscripcion;
+    if (state == suscripcionPendiente || state == suscripcionSuspendida) {
+      return false;
+    }
+    if (suscripcionVenceEn != null) {
+      final ref = now ?? DateTime.now();
+      if (ref.isAfter(suscripcionVenceEn!)) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  /// Indica si la empresa está restringida a modo solo lectura por mora/suspensión o vencimiento.
+  bool isReadOnlyBySubscription([DateTime? now]) => !isSubscriptionWritable(now);
 
   CompanyModel({
     required this.id,
@@ -41,6 +88,11 @@ class CompanyModel {
     this.maxSemirremolques,
     this.semirremolquesActivosCount,
     this.maxChoferes,
+    this.choferesActivosCount,
+    this.maxAdmins,
+    this.adminsActivosCount,
+    this.estadoSuscripcion,
+    this.suscripcionVenceEn,
   });
 
   static int? _parseOptionalNonNegativeInt(dynamic raw) {
@@ -57,12 +109,19 @@ class CompanyModel {
     return (s != null && s.isNotEmpty) ? s : null;
   }
 
+  static String? _parseOptionalEstadoSuscripcion(dynamic raw) {
+    final s = raw?.toString().trim().toLowerCase();
+    if (s == null || s.isEmpty) return null;
+    return estadosSuscripcionValidos.contains(s) ? s : null;
+  }
+
   Map<String, dynamic> toMap() {
     final cleanRut = _cleanOptional(rut);
     final cleanFantasia = _cleanOptional(nombreFantasia);
     final cleanGiro = _cleanOptional(giro);
     final cleanDireccion = _cleanOptional(direccion);
     final cleanTipoOp = _cleanOptional(tipoOperacion);
+    final cleanEstadoSuscripcion = _parseOptionalEstadoSuscripcion(estadoSuscripcion);
     return {
       'nombre': nombre,
       'idAdmin': idAdmin,
@@ -82,6 +141,14 @@ class CompanyModel {
         'semirremolquesActivosCount':
             semirremolquesActivosCount! < 0 ? 0 : semirremolquesActivosCount!,
       if (maxChoferes != null) 'maxChoferes': maxChoferes! < 0 ? 0 : maxChoferes!,
+      if (choferesActivosCount != null)
+        'choferesActivosCount': choferesActivosCount! < 0 ? 0 : choferesActivosCount!,
+      if (maxAdmins != null) 'maxAdmins': maxAdmins! < 0 ? 0 : maxAdmins!,
+      if (adminsActivosCount != null)
+        'adminsActivosCount': adminsActivosCount! < 0 ? 0 : adminsActivosCount!,
+      'estadoSuscripcion': ?cleanEstadoSuscripcion,
+      if (suscripcionVenceEn != null)
+        'suscripcionVenceEn': Timestamp.fromDate(suscripcionVenceEn!),
     };
   }
 
@@ -103,6 +170,11 @@ class CompanyModel {
       semirremolquesActivosCount:
           _parseOptionalNonNegativeInt(map['semirremolquesActivosCount']),
       maxChoferes: _parseOptionalNonNegativeInt(map['maxChoferes']),
+      choferesActivosCount: _parseOptionalNonNegativeInt(map['choferesActivosCount']),
+      maxAdmins: _parseOptionalNonNegativeInt(map['maxAdmins']),
+      adminsActivosCount: _parseOptionalNonNegativeInt(map['adminsActivosCount']),
+      estadoSuscripcion: _parseOptionalEstadoSuscripcion(map['estadoSuscripcion']),
+      suscripcionVenceEn: TmsBackbone.parseNullableDate(map['suscripcionVenceEn']),
     );
   }
 
@@ -132,6 +204,16 @@ class CompanyModel {
     bool clearSemirremolquesActivosCount = false,
     int? maxChoferes,
     bool clearMaxChoferes = false,
+    int? choferesActivosCount,
+    bool clearChoferesActivosCount = false,
+    int? maxAdmins,
+    bool clearMaxAdmins = false,
+    int? adminsActivosCount,
+    bool clearAdminsActivosCount = false,
+    String? estadoSuscripcion,
+    bool clearEstadoSuscripcion = false,
+    DateTime? suscripcionVenceEn,
+    bool clearSuscripcionVenceEn = false,
   }) {
     return CompanyModel(
       id: id ?? this.id,
@@ -155,6 +237,19 @@ class CompanyModel {
           ? null
           : (semirremolquesActivosCount ?? this.semirremolquesActivosCount),
       maxChoferes: clearMaxChoferes ? null : (maxChoferes ?? this.maxChoferes),
+      choferesActivosCount: clearChoferesActivosCount
+          ? null
+          : (choferesActivosCount ?? this.choferesActivosCount),
+      maxAdmins: clearMaxAdmins ? null : (maxAdmins ?? this.maxAdmins),
+      adminsActivosCount: clearAdminsActivosCount
+          ? null
+          : (adminsActivosCount ?? this.adminsActivosCount),
+      estadoSuscripcion: clearEstadoSuscripcion
+          ? null
+          : (estadoSuscripcion ?? this.estadoSuscripcion),
+      suscripcionVenceEn: clearSuscripcionVenceEn
+          ? null
+          : (suscripcionVenceEn ?? this.suscripcionVenceEn),
     );
   }
 }

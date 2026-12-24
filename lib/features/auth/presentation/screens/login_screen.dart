@@ -359,7 +359,7 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
                               color: colors.onAccent,
                             )
                           : Text(
-                              _isLogin ? 'INICIAR SESIÓN' : 'CREAR CUENTA',
+                              _isLogin ? 'INICIAR SESIÓN' : 'CREAR CUENTA CON INVITACIÓN',
                               style: const TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
                             ),
                     ),
@@ -368,7 +368,9 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
                   TextButton(
                     onPressed: _isLoading ? null : () => setState(() => _isLogin = !_isLogin),
                     child: Text(
-                      _isLogin ? '¿No tienes cuenta? Regístrate aquí' : '¿Ya tienes cuenta? Inicia sesión',
+                      _isLogin
+                          ? '¿Tienes código de invitación? Crear cuenta'
+                          : '¿Ya tienes cuenta? Inicia sesión',
                       style: TextStyle(color: colors.textSecondary),
                     ),
                   ),

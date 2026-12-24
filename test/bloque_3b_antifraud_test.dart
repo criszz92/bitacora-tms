@@ -960,18 +960,17 @@ void main() {
         adminUid: 'adm_sig',
       );
 
-      final audits = await db
-          .collection('auditoria')
+      final signalsSnap = await db
+          .collection(AntiFraudSignalType.collectionName)
           .where('idEmpresa', isEqualTo: emp)
-          .where('accion', isEqualTo: AntiFraudSignalType.auditAction)
           .get();
-      final signalTypes = audits.docs
-          .map((d) => (d.data()['detalles'] as Map)['signalType'])
+      final signalTypes = signalsSnap.docs
+          .map((d) => d.data()['signalType'])
           .toSet();
       expect(signalTypes, contains(AntiFraudSignalType.excessiveDailyKm));
       expect(signalTypes, contains(AntiFraudSignalType.repeatedUnregisteredPlates));
       expect(signalTypes, contains(AntiFraudSignalType.frequentQuarterlyDeactivations));
-      expect(audits.docs.first.data()['fecha'], isA<Timestamp>());
+      expect(signalsSnap.docs.first.data()['createdAt'], isA<Timestamp>());
     });
 
     test('Compatibilidad producción: 0 índices nuevos (24 exactos) y VehicleModel default en 53 claves', () {

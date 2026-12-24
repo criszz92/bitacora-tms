@@ -4,11 +4,31 @@ import '../../../auth/domain/models/invitation_model.dart';
 import '../../../auth/domain/models/user_model.dart';
 import '../../../trips/domain/models/vehicle_model.dart';
 
-/// Tipo de recurso sujeto a cupo por tenant (Bloque 3B).
+/// Tipo de recurso sujeto a cupo por tenant (Bloque 3B / 3C).
 enum QuotaResourceType {
   motorized,
   semirremolque,
   driver,
+  admin,
+}
+
+/// Excepción determinista lanzada cuando una empresa está en modo solo lectura
+/// por suscripción `pendiente`, `suspendida` o vencida (`suscripcionVenceEn`).
+class SubscriptionReadOnlyException implements Exception {
+  final String idEmpresa;
+  final String estadoSuscripcion;
+  final DateTime? suscripcionVenceEn;
+  final String message;
+
+  const SubscriptionReadOnlyException({
+    required this.idEmpresa,
+    required this.estadoSuscripcion,
+    this.suscripcionVenceEn,
+    required this.message,
+  });
+
+  @override
+  String toString() => message;
 }
 
 /// Excepción determinista lanzada cuando una operación supera el cupo
@@ -278,6 +298,70 @@ class FleetQuotaService {
         message:
             'Tope de semirremolques alcanzado ($currentActiveCount/$maxSemirremolques semirremolques activos). '
             'Marca una rampla como Fuera de Servicio o solicita a SUPER_ADMIN ampliar maxSemirremolques.',
+      );
+    }
+  }
+
+  static int resolveEffectiveMaxAdmins({int? maxAdminsOverride}) {
+    if (maxAdminsOverride != null) {
+      return maxAdminsOverride < 1 ? 1 : maxAdminsOverride;
+    }
+    return CompanyModel.defaultMaxAdmins;
+  }
+
+  /// Valida que la empresa posea suscripción vigente y activa para operaciones de escritura.
+  /// `SUPER_ADMIN` omite esta restricción para tareas de gobernanza y soporte.
+  static void assertSubscriptionWritable(
+    CompanyModel? company, {
+    DateTime? now,
+    bool isSuperAdmin = false,
+  }) {
+    if (isSuperAdmin || company == null) return;
+    final refNow = now ?? DateTime.now();
+    if (company.isSubscriptionWritable(refNow)) return;
+
+    final state = company.effectiveEstadoSuscripcion;
+    final vencida = company.suscripcionVenceEn != null &&
+        refNow.isAfter(company.suscripcionVenceEn!);
+    final motivo = !company.activo
+        ? 'la cuenta de la empresa se encuentra desactivada'
+        : state == CompanyModel.suscripcionSuspendida
+            ? 'la suscripción se encuentra suspendida'
+            : state == CompanyModel.suscripcionPendiente
+                ? 'la suscripción se encuentra pendiente de activación'
+                : vencida
+                    ? 'la suscripción venció el ${company.suscripcionVenceEn!.toIso8601String().substring(0, 10)}'
+                    : 'la suscripción no permite escrituras';
+
+    throw SubscriptionReadOnlyException(
+      idEmpresa: company.id,
+      estadoSuscripcion: state,
+      suscripcionVenceEn: company.suscripcionVenceEn,
+      message:
+          'Modo solo lectura activo: $motivo. Puedes consultar historial y descargas, '
+          'pero las creaciones y ediciones operativas están bloqueadas hasta regularizar el plan.',
+    );
+  }
+
+  static void assertAdminTransitionAllowed({
+    required String idEmpresa,
+    required int maxAdmins,
+    required int currentCount,
+    required int requestedDelta,
+  }) {
+    if (requestedDelta <= 0) return;
+    final safeMax = maxAdmins < 1 ? 1 : maxAdmins;
+    final nextCount = currentCount + requestedDelta;
+    if (nextCount > safeMax) {
+      throw FleetQuotaExceededException(
+        idEmpresa: idEmpresa,
+        activeCount: currentCount,
+        maxCamiones: safeMax,
+        requestedDelta: requestedDelta,
+        resourceType: QuotaResourceType.admin,
+        message:
+            'Tope de administradores alcanzado ($currentCount/$safeMax cuentas ADMIN). '
+            'Solicita a SUPER_ADMIN ampliar maxAdmins si necesitas cuentas administrativas adicionales.',
       );
     }
   }

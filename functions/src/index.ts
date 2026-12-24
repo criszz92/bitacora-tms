@@ -71,6 +71,25 @@ function resolveDriverUid(data: Record<string, unknown> | undefined): string {
 }
 
 /**
+ * Bloque 3C: valida aislamiento estricto multi-tenant y estado activo/laboral
+ * antes de despachar cualquier notificación Push FCM.
+ */
+function isActiveTenantUser(
+  userData: Record<string, unknown> | undefined,
+  expectedEmpresa: string,
+): boolean {
+  if (!userData || !expectedEmpresa) return false;
+  const userEmpresa = String(userData.idEmpresa ?? "").trim();
+  if (userEmpresa !== expectedEmpresa) return false;
+  if (userData.activo === false) return false;
+  const estadoLaboral = String(userData.estadoLaboral ?? "activo")
+    .trim()
+    .toLowerCase();
+  if (estadoLaboral === "desvinculado") return false;
+  return true;
+}
+
+/**
  * 1) Push de alta prioridad cuando se asigna o reasigna un viaje a un conductor.
  * Trigger estrictamente solo lectura sobre `viajes/{viajeId}` (cero bucles).
  */
@@ -89,12 +108,27 @@ export const onViajeAsignadoPush = onDocumentWritten(
       return;
     }
 
+    const tripEmpresa = String(afterData.idEmpresa ?? "").trim();
+    if (!tripEmpresa) {
+      logger.warn(
+        `Viaje ${event.params.viajeId} sin idEmpresa; push bloqueado por aislamiento.`,
+      );
+      return;
+    }
+
     const userSnap = await getFirestore()
       .collection("usuarios")
       .doc(newDriverUid)
       .get();
 
-    const userData = userSnap.data();
+    const userData = userSnap.data() as Record<string, unknown> | undefined;
+    if (!isActiveTenantUser(userData, tripEmpresa)) {
+      logger.warn(
+        `Push bloqueado para viaje ${event.params.viajeId}: usuario ${newDriverUid} inactivo, desvinculado o fuera de empresa ${tripEmpresa}.`,
+      );
+      return;
+    }
+
     const token =
       typeof userData?.fcmToken === "string" ? userData.fcmToken.trim() : "";
     if (!token) {
@@ -171,7 +205,10 @@ export const onAvisoMasivoPush = onDocumentCreated(
 
     const targets: Array<{ uid: string; token: string }> = [];
     usersSnap.forEach((doc) => {
-      const u = doc.data();
+      const u = doc.data() as Record<string, unknown>;
+      if (!isActiveTenantUser(u, companyId)) {
+        return;
+      }
       const token = typeof u.fcmToken === "string" ? u.fcmToken.trim() : "";
       if (token) {
         targets.push({ uid: doc.id, token });

@@ -785,6 +785,11 @@ class _ConductoresViewState extends ConsumerState<ConductoresView> {
                     ScaffoldMessenger.of(context).showSnackBar(
                       SnackBar(content: Text(e.message), backgroundColor: Colors.red));
                   }
+                } on SubscriptionReadOnlyException catch (e) {
+                  if (mounted) {
+                    ScaffoldMessenger.of(context).showSnackBar(
+                      SnackBar(content: Text(e.message), backgroundColor: Colors.red));
+                  }
                 } catch (e) {
                   if (mounted) {
                     ScaffoldMessenger.of(context).showSnackBar(
@@ -1880,10 +1885,10 @@ class _DriverEditFormState extends State<_DriverEditForm> {
         fechaVencimientoLicencia: _fechaVencimientoLicencia,
         fechaVencimientoCedula: _fechaVencimientoCedula,
         fotoPerfilUrl: widget.chofer.fotoPerfilUrl,
-        estadoLaboral: _estadoLaboral,
-        ausenciaDesde: _estadoLaboral == 'activo' ? null : _ausenciaDesde,
-        ausenciaHasta: _estadoLaboral == 'activo' ? null : _ausenciaHasta,
-        motivoAusencia: _estadoLaboral == 'activo'
+        estadoLaboral: _activo ? _estadoLaboral : 'desvinculado',
+        ausenciaDesde: (_activo && _estadoLaboral != 'activo') ? _ausenciaDesde : null,
+        ausenciaHasta: (_activo && _estadoLaboral != 'activo') ? _ausenciaHasta : null,
+        motivoAusencia: (!_activo || _estadoLaboral == 'activo')
             ? null
             : (_motivoAusenciaController.text.trim().isEmpty ? null : _motivoAusenciaController.text.trim()),
         tipoComision: _tipoComision,
