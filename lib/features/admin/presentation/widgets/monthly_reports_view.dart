@@ -3,6 +3,7 @@ import '../../../auth/presentation/providers/auth_provider.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:intl/intl.dart';
+import '../../data/repositories/admin_repository.dart';
 import '../providers/admin_provider.dart';
 import '../../domain/services/cierre_mensual_service.dart';
 import '../../domain/services/tax_indicator_service.dart';
@@ -352,6 +353,10 @@ class _MonthlyReportsViewState extends ConsumerState<MonthlyReportsView> with Si
             adminUid: user.uid,
             adminNombre: user.nombre,
           );
+      AdminCacheSyncBus.notify(
+        idEmpresa: user.idEmpresa,
+        topics: const {AdminCacheTopic.cierres},
+      );
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
@@ -444,6 +449,10 @@ class _MonthlyReportsViewState extends ConsumerState<MonthlyReportsView> with Si
             motivo: motivo,
             adminNombre: user.nombre,
           );
+      AdminCacheSyncBus.notify(
+        idEmpresa: user.idEmpresa,
+        topics: const {AdminCacheTopic.cierres},
+      );
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(

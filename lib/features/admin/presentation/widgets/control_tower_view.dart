@@ -92,11 +92,23 @@ class RefreshTriggerNotifier extends Notifier<int> {
 
 final refreshTriggerProvider = NotifierProvider<RefreshTriggerNotifier, int>(() => RefreshTriggerNotifier());
 
+final Map<String, List<GpsUnit>> _lastKnownFleetUnitsByEmpresa = {};
+
 final fleetStreamProvider = StreamProvider.autoDispose<List<GpsUnit>>((ref) {
   final service = ref.read(modoGpsServiceProvider);
   final idEmpresa = ref.watch(currentUserProfileProvider.select((u) => u.value?.idEmpresa));
+  final isPaused = ref.watch(isWebIdlePausedProvider);
   ref.watch(refreshTriggerProvider);
-  return service.fleetStream(idEmpresa: idEmpresa);
+  final cacheKey = (idEmpresa ?? '').trim();
+
+  if (isPaused) {
+    return Stream.value(_lastKnownFleetUnitsByEmpresa[cacheKey] ?? const <GpsUnit>[]);
+  }
+
+  return service.fleetStream(idEmpresa: idEmpresa).map((units) {
+    _lastKnownFleetUnitsByEmpresa[cacheKey] = List<GpsUnit>.unmodifiable(units);
+    return units;
+  });
 });
 
 class _UnitMotionState {

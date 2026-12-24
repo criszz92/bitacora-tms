@@ -6,13 +6,13 @@ import '../../../trips/domain/models/vehicle_model.dart';
 import '../../../auth/domain/models/user_model.dart';
 import '../../../../core/utils/chilean_financial_calculator.dart';
 
-// Stream de historial de cotizaciones para la empresa actual (autoDispose al salir de la pestaña)
+// Historial de cotizaciones respaldado por AdminSessionStore (.get() acotado/incremental, 0 .snapshots()).
 final cotizacionesProvider = StreamProvider.autoDispose<List<CotizacionModel>>((ref) {
   final idEmpresa = ref.watch(
     currentUserProfileProvider.select((u) => u.value?.idEmpresa ?? ''),
   );
   if (idEmpresa.isEmpty) return Stream.value(const <CotizacionModel>[]);
-  return ref.read(adminRepositoryProvider).watchCotizaciones(idEmpresa);
+  return ref.watch(adminSessionStoreProvider).watchCotizaciones();
 });
 
 // Estado para el formulario del cotizador

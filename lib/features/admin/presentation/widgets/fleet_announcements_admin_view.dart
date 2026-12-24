@@ -3,6 +3,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:intl/intl.dart';
 import '../../../../core/theme/app_theme.dart';
 import 'admin_responsive_header.dart';
+import '../../data/repositories/admin_repository.dart';
 import '../providers/admin_provider.dart';
 import '../../../auth/domain/models/user_model.dart';
 import '../../../auth/presentation/providers/auth_provider.dart';
@@ -46,6 +47,10 @@ class _FleetAnnouncementsAdminViewState extends ConsumerState<FleetAnnouncements
       );
 
       if (!mounted) return;
+      AdminCacheSyncBus.notify(
+        idEmpresa: companyId,
+        topics: const {AdminCacheTopic.anuncios},
+      );
       _announcementController.clear();
       setState(() => _isUrgent = false);
 
@@ -72,9 +77,7 @@ class _FleetAnnouncementsAdminViewState extends ConsumerState<FleetAnnouncements
     final user = userAsync.value;
     final companyId = user?.idEmpresa ?? '';
 
-    final messagesAsync = ref.watch(
-      fleetMessagesStreamProvider((companyId: companyId, channelType: 'announcements')),
-    );
+    final messagesAsync = ref.watch(adminAnnouncementsProvider);
     final drivers = ref.watch(choferesProvider).value ?? const <UserModel>[];
 
     return Scaffold(

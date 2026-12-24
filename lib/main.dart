@@ -21,19 +21,35 @@ import 'features/auth/presentation/providers/auth_provider.dart';
 const int kFirestoreOfflineCacheBytes = 100 * 1024 * 1024;
 
 /// Configura persistencia offline explícita con caché acotado de 100 MB en móvil y Web (`PRF-026`).
-/// Envuelto en `try/catch` para tolerar múltiples pestañas en Web o instancias mock en tests.
+/// En Flutter Web habilita sincronización multi-pestaña vía IndexedDB (`WebPersistentMultipleTabManager`)
+/// sin afectar móvil (`webPersistentTabManager: null`). Envuelto en `try/catch` para degradar de forma
+/// segura en navegadores sin soporte multi-pestaña o instancias mock en tests.
 bool configureFirestoreOfflinePersistence({
   FirebaseFirestore? firestore,
   int cacheSizeBytes = kFirestoreOfflineCacheBytes,
+  bool? isWebOverride,
 }) {
+  final isWeb = isWebOverride ?? kIsWeb;
   try {
     final db = firestore ?? FirebaseFirestore.instance;
     db.settings = Settings(
       persistenceEnabled: true,
       cacheSizeBytes: cacheSizeBytes,
+      webPersistentTabManager:
+          isWeb ? const WebPersistentMultipleTabManager() : null,
     );
     return true;
   } catch (_) {
+    if (isWeb) {
+      try {
+        final db = firestore ?? FirebaseFirestore.instance;
+        db.settings = Settings(
+          persistenceEnabled: true,
+          cacheSizeBytes: cacheSizeBytes,
+        );
+        return true;
+      } catch (_) {}
+    }
     return false;
   }
 }

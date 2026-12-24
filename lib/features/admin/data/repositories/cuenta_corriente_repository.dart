@@ -3,6 +3,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../../trips/domain/models/expense_model.dart';
 import '../../../trips/domain/models/trip_model.dart';
 import '../../../trips/domain/models/viatico_model.dart';
+import 'admin_repository.dart';
 import '../../domain/models/cuenta_corriente_model.dart';
 import '../../domain/services/bank_payroll_parser.dart';
 import '../../domain/services/cuenta_corriente_service.dart';
@@ -470,5 +471,10 @@ class CuentaCorrienteRepository {
       'liquidacionId': updatedTrip.liquidacionId,
     };
     await docRef.update(patch);
+    AdminCacheSyncBus.notify(
+      idEmpresa: emp,
+      topics: const {AdminCacheTopic.viajes},
+      affectedDates: [updatedTrip.startDate],
+    );
   }
 }

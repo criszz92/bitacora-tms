@@ -1,10 +1,13 @@
 import 'package:cloud_firestore/cloud_firestore.dart';
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import '../../../chat/domain/models/fleet_message_model.dart';
 import '../../../trips/domain/services/fuzzy_search_service.dart';
 import '../../../trips/domain/services/route_mission_service.dart';
 import '../../../trips/domain/services/route_tariff_baseline_service.dart';
 import '../../data/repositories/admin_repository.dart';
 import '../../domain/services/cierre_mensual_service.dart';
+import '../../domain/services/web_idle_detector.dart';
 import '../../../auth/presentation/providers/auth_provider.dart';
 import '../../../trips/domain/models/trip_model.dart';
 import '../../../trips/domain/models/expense_model.dart';
@@ -25,6 +28,99 @@ import '../../domain/models/analytics_models.dart';
 
 import '../../domain/services/tax_indicator_service.dart';
 import '../../domain/services/ai_analytic_service.dart';
+import 'admin_session_store.dart';
+
+export 'admin_session_store.dart';
+
+/// Índices de pestañas del Panel Admin que requieren tiempo real en vivo (Bloque 2 — Sección 8.3).
+const int kAdminTabDashboard = 0;
+const int kAdminTabDispatchCentral = 1;
+const int kAdminTabControlTower = 2;
+
+/// Instancia de Firestore inyectable para pruebas de contención y conteo exacto de listeners.
+final adminFirestoreProvider = Provider<FirebaseFirestore>(
+  (ref) => FirebaseFirestore.instance,
+);
+
+/// Índice de la pestaña activa del Panel Admin.
+class ActiveAdminTabNotifier extends Notifier<int> {
+  @override
+  int build() => kAdminTabDashboard;
+
+  void setTab(int index) {
+    if (state != index) {
+      state = index;
+    }
+  }
+}
+
+final activeAdminTabIndexProvider =
+    NotifierProvider<ActiveAdminTabNotifier, int>(ActiveAdminTabNotifier.new);
+
+/// Activa el *Idle Timeout* en Flutter Web (`kIsWeb`). Sobreescribible en tests VM.
+final webIdleEnabledProvider = Provider<bool>((ref) => kIsWeb);
+
+/// Tiempo de inactividad prolongada antes de pausar listeners en Web (~15 min).
+final webIdleInactivityDurationProvider = Provider<Duration>(
+  (ref) => const Duration(minutes: 15),
+);
+
+/// Reloj inyectable para pruebas determinísticas con `fakeAsync`.
+final webIdleNowProvider = Provider<DateTime Function()>((ref) => DateTime.now);
+
+/// Monitor Riverpod de visibilidad de pestaña (`visibilityState == 'hidden'`) e inactividad Web.
+class WebIdleMonitorNotifier extends Notifier<WebIdleState> {
+  WebIdleController? _controller;
+
+  @override
+  WebIdleState build() {
+    final enabled = ref.watch(webIdleEnabledProvider);
+    final timeout = ref.watch(webIdleInactivityDurationProvider);
+    final nowProvider = ref.watch(webIdleNowProvider);
+
+    final ctrl = WebIdleController(
+      enabled: enabled,
+      inactivityTimeout: timeout,
+      nowProvider: nowProvider,
+      onStateChanged: (next) {
+        state = next;
+      },
+    );
+    _controller = ctrl;
+    ctrl.start(attachDomListeners: kIsWeb);
+    ref.onDispose(() {
+      ctrl.dispose();
+      _controller = null;
+    });
+    return ctrl.state;
+  }
+
+  void handleVisibilityChanged(bool isHidden) {
+    _controller?.handleVisibilityChanged(isHidden);
+  }
+
+  void recordUserActivity({bool force = false}) {
+    _controller?.recordUserActivity(force: force);
+  }
+}
+
+final webIdleMonitorProvider =
+    NotifierProvider<WebIdleMonitorNotifier, WebIdleState>(
+  WebIdleMonitorNotifier.new,
+);
+
+/// Indica si el panel Web está pausado por pestaña oculta o inactividad prolongada.
+final isWebIdlePausedProvider = Provider<bool>(
+  (ref) => ref.watch(webIdleMonitorProvider.select((s) => s.isPaused)),
+);
+
+/// `true` únicamente cuando la pestaña activa es `Despacho Central` (1) o `Torre de Control` (2)
+/// y el navegador NO está pausado por *Idle Timeout*.
+final isAdminRealtimeTabActiveProvider = Provider<bool>((ref) {
+  final tab = ref.watch(activeAdminTabIndexProvider);
+  final paused = ref.watch(isWebIdlePausedProvider);
+  return !paused && (tab == kAdminTabDispatchCentral || tab == kAdminTabControlTower);
+});
 
 /// Stream que permanece en estado loading sin emitir datos falsos ni cerrarse mientras
 /// resuelve `currentUserProfileProvider` durante el cold-start.
@@ -33,14 +129,49 @@ Stream<T> _pendingProfileStream<T>() => Stream<T>.multi((_) {});
 // Repositorio singleton del admin
 final adminRepositoryProvider = Provider<AdminRepository>((ref) {
   return AdminRepository(
+    db: ref.watch(adminFirestoreProvider),
     cierreService: ref.watch(cierreMensualServiceProvider),
   );
 });
 
 final cierreMensualServiceProvider = Provider<CierreMensualService>((ref) {
-  final service = CierreMensualService();
+  final service = CierreMensualService(
+    firestore: ref.watch(adminFirestoreProvider),
+  );
   ref.onDispose(service.dispose);
   return service;
+});
+
+/// Caché de sesión compartida por `idEmpresa` para eliminar re-suscripciones y lecturas repetidas
+/// al navegar entre módulos del Panel Web (Bloque 2 — Sección 8.3).
+final adminSessionStoreProvider = Provider<AdminSessionStore>((ref) {
+  final idEmpresa = ref.watch(
+    currentUserProfileProvider.select((u) => u.value?.idEmpresa ?? ''),
+  );
+  final repo = ref.watch(adminRepositoryProvider);
+  final fuzzy = ref.watch(fuzzySearchProvider);
+  final store = AdminSessionStore(
+    idEmpresa: idEmpresa,
+    repo: repo,
+    fuzzySearchService: fuzzy,
+    onClientsSynced: (clients) {
+      syncTenantClientCatalogs(clients: clients, fuzzySearchService: fuzzy);
+    },
+  );
+
+  // Resincronización incremental selectiva solo al volver de una pausa (Idle Timeout).
+  ref.listen<int>(
+    webIdleMonitorProvider.select((s) => s.resumeEpoch),
+    (prev, next) {
+      if (prev != null && next > prev) {
+        final pauseDuration = ref.read(webIdleMonitorProvider).lastPauseDuration;
+        store.handleIdleResumed(pauseDuration);
+      }
+    },
+  );
+
+  ref.onDispose(store.dispose);
+  return store;
 });
 
 final cierresMensualesProvider = StreamProvider<Map<String, CierreMensualModel>>((ref) {
@@ -53,14 +184,7 @@ final cierresMensualesProvider = StreamProvider<Map<String, CierreMensualModel>>
     return _pendingProfileStream<Map<String, CierreMensualModel>>();
   }
   if (userScope.idEmpresa.isEmpty) return Stream.value(const {});
-  return FirebaseFirestore.instance
-      .collection('cierres_mensuales')
-      .where('idEmpresa', isEqualTo: userScope.idEmpresa)
-      .snapshots()
-      .map((snap) => CierreMensualService.normalizeCierresDocs(
-            snap.docs.map((d) => MapEntry(d.id, d.data())),
-          ))
-      .distinct(CierreMensualService.areCierresMapsEqual);
+  return ref.watch(adminSessionStoreProvider).watchCierresSession();
 });
 
 final aiAnalyticServiceProvider = Provider<AIAnalyticService>((ref) {
@@ -200,7 +324,7 @@ class SelectedVehicleNotifier extends Notifier<String?> {
 
 final selectedVehicleProvider = NotifierProvider<SelectedVehicleNotifier, String?>(() => SelectedVehicleNotifier());
 
-// ─── STREAMS DE DATOS BASE ───────────────────────────────────────────────────
+// ─── STREAMS DE DATOS BASE (respaldados por AdminSessionStore .get() en sesión) ───
 
 final monthlyTripsProvider = StreamProvider<List<TripModel>>((ref) {
   final userScope = ref.watch(
@@ -213,7 +337,7 @@ final monthlyTripsProvider = StreamProvider<List<TripModel>>((ref) {
     return _pendingProfileStream<List<TripModel>>();
   }
   if (userScope.idEmpresa.isEmpty) return Stream.value(const <TripModel>[]);
-  return ref.read(adminRepositoryProvider).watchMonthlyTrips(userScope.idEmpresa, month);
+  return ref.watch(adminSessionStoreProvider).watchMonthlyTrips(month);
 });
 
 final monthlyExpensesProvider = StreamProvider<List<ExpenseModel>>((ref) {
@@ -227,11 +351,11 @@ final monthlyExpensesProvider = StreamProvider<List<ExpenseModel>>((ref) {
     return _pendingProfileStream<List<ExpenseModel>>();
   }
   if (userScope.idEmpresa.isEmpty) return Stream.value(const <ExpenseModel>[]);
-  return ref.read(adminRepositoryProvider).watchMonthlyExpenses(userScope.idEmpresa, month);
+  return ref.watch(adminSessionStoreProvider).watchMonthlyExpenses(month);
 });
 
 /// Ventana acotada de gastos de los últimos 90 días para Estanque Digital (`CNT-034`),
-/// evitando cortar cargas parciales cuando el último Full Tank ocurrió el mes anterior.
+/// deduplicada en memoria con `monthlyExpensesProvider` vía `AdminSessionStore` (0 `.snapshots()`).
 final recentFuelExpensesProvider = StreamProvider.autoDispose<List<ExpenseModel>>((ref) {
   final userScope = ref.watch(
     currentUserProfileProvider.select(
@@ -242,11 +366,7 @@ final recentFuelExpensesProvider = StreamProvider.autoDispose<List<ExpenseModel>
     return _pendingProfileStream<List<ExpenseModel>>();
   }
   if (userScope.idEmpresa.isEmpty) return Stream.value(const <ExpenseModel>[]);
-  return ref.read(adminRepositoryProvider).watchRecentExpensesWindow(
-        userScope.idEmpresa,
-        days: 90,
-        limit: 400,
-      );
+  return ref.watch(adminSessionStoreProvider).watchRecentFuelExpenses();
 });
 
 final monthlyShiftsProvider = StreamProvider.autoDispose<List<ShiftModel>>((ref) {
@@ -255,20 +375,24 @@ final monthlyShiftsProvider = StreamProvider.autoDispose<List<ShiftModel>>((ref)
   );
   final month = ref.watch(selectedMonthProvider);
   if (idEmpresa.isEmpty) return Stream.value(const <ShiftModel>[]);
-  return ref.read(adminRepositoryProvider).watchMonthlyShifts(idEmpresa, month);
+  return ref.watch(adminSessionStoreProvider).watchMonthlyShifts(month);
 });
 
+/// Deprecated en Panel Web: mantiene compatibilidad reutilizando el mes seleccionado en sesión
+/// sin abrir un listener ilimitado sobre toda la colección `viajes`.
 final allTripsProvider = StreamProvider.autoDispose<List<TripModel>>((ref) {
   final idEmpresa = ref.watch(
     currentUserProfileProvider.select((u) => u.value?.idEmpresa ?? ''),
   );
+  final month = ref.watch(selectedMonthProvider);
   if (idEmpresa.isEmpty) return Stream.value(const <TripModel>[]);
-  return ref.read(adminRepositoryProvider).watchAllTrips(idEmpresa);
+  return ref.watch(adminSessionStoreProvider).watchMonthlyTrips(month);
 });
 
 /// Línea base histórica acotada (últimos 90 días, máx. 200 viajes) de tarifas por ruta
 /// (ORIGEN ➔ CLIENTE ➔ DESTINO) para detección de fraude.
 /// Para choferes (no ADMIN/SUPER_ADMIN), filtra estrictamente por `idChofer == uid`.
+/// Cacheada en `AdminSessionStore` para evitar releer 200 docs al navegar entre pestañas.
 final routeTariffBaselineProvider =
     FutureProvider.autoDispose<Map<String, RouteTariffStats>>((ref) async {
   final scope = ref.watch(
@@ -283,23 +407,21 @@ final routeTariffBaselineProvider =
   if (scope.idEmpresa.isEmpty) return const <String, RouteTariffStats>{};
   final isAdmin = scope.rol == 'ADMIN' || scope.rol == 'SUPER_ADMIN';
   if (!isAdmin && scope.uid.isEmpty) return const <String, RouteTariffStats>{};
-  final trips = await ref
-      .read(adminRepositoryProvider)
-      .getRecentTripsForBaseline(
-        scope.idEmpresa,
+  return ref.watch(adminSessionStoreProvider).getRouteTariffBaseline(
         driverUid: isAdmin ? null : scope.uid,
         days: 90,
         limit: 200,
       );
-  return RouteTariffBaselineService.buildRouteBaseline(trips);
 });
 
+/// Deprecated en Panel Web: reutiliza la ventana acotada de 90 días en `AdminSessionStore`
+/// sin abrir un tercer listener `.snapshots()` sobre `gastos`.
 final allExpensesProvider = StreamProvider.autoDispose<List<ExpenseModel>>((ref) {
   final idEmpresa = ref.watch(
     currentUserProfileProvider.select((u) => u.value?.idEmpresa ?? ''),
   );
   if (idEmpresa.isEmpty) return Stream.value(const <ExpenseModel>[]);
-  return ref.read(adminRepositoryProvider).watchAllExpenses(idEmpresa);
+  return ref.watch(adminSessionStoreProvider).watchRecentFuelExpenses();
 });
 
 final choferesProvider = StreamProvider<List<UserModel>>((ref) {
@@ -312,7 +434,7 @@ final choferesProvider = StreamProvider<List<UserModel>>((ref) {
     return _pendingProfileStream<List<UserModel>>();
   }
   if (userScope.idEmpresa.isEmpty) return Stream.value(const <UserModel>[]);
-  return ref.read(adminRepositoryProvider).watchChoferes(userScope.idEmpresa);
+  return ref.watch(adminSessionStoreProvider).watchChoferesSession();
 });
 
 /// Invitaciones recientes de la empresa (usa índice `invitaciones: idEmpresa ASC, creadaEn DESC`).
@@ -322,9 +444,12 @@ final companyInvitationsProvider =
     currentUserProfileProvider.select((u) => u.value?.idEmpresa ?? ''),
   );
   if (idEmpresa.isEmpty) return Stream.value(const <InvitationModel>[]);
-  return ref.read(authRepositoryProvider).watchInvitationCodes(idEmpresa);
+  return ref.watch(adminSessionStoreProvider).watchInvitations();
 });
 
+/// Vehículos de la empresa: `.snapshots()` en vivo SOLO en `Despacho Central` (Tab 1) y
+/// `Torre de Control` (Tab 2) con pestaña activa. En el resto de vistas o durante *Idle Timeout*
+/// sirve desde `AdminSessionStore` (`0` listeners Firestore).
 final adminVehiclesProvider = StreamProvider<List<VehicleModel>>((ref) {
   final userScope = ref.watch(
     currentUserProfileProvider.select(
@@ -335,7 +460,32 @@ final adminVehiclesProvider = StreamProvider<List<VehicleModel>>((ref) {
     return _pendingProfileStream<List<VehicleModel>>();
   }
   if (userScope.idEmpresa.isEmpty) return Stream.value(const <VehicleModel>[]);
-  return ref.read(adminRepositoryProvider).watchVehicles(userScope.idEmpresa);
+
+  final store = ref.watch(adminSessionStoreProvider);
+  final useLiveRealtime = ref.watch(isAdminRealtimeTabActiveProvider);
+  if (!useLiveRealtime) {
+    return store.watchVehiclesSession();
+  }
+
+  final repo = ref.read(adminRepositoryProvider);
+  return Stream<List<VehicleModel>>.multi((emitter) {
+    final cached = store.cachedVehicles;
+    if (cached != null) {
+      emitter.add(cached);
+    }
+    store.registerLiveSnapshotStart();
+    final sub = repo.watchVehicles(userScope.idEmpresa).listen(
+      (list) {
+        store.seedLiveVehicles(list);
+        emitter.add(list);
+      },
+      onError: emitter.addError,
+    );
+    emitter.onCancel = () {
+      store.registerLiveSnapshotStop();
+      return sub.cancel();
+    };
+  });
 });
 
 final adminViaticosProvider = StreamProvider.autoDispose<List<ViaticoModel>>((ref) {
@@ -343,17 +493,17 @@ final adminViaticosProvider = StreamProvider.autoDispose<List<ViaticoModel>>((re
     currentUserProfileProvider.select((u) => u.value?.idEmpresa ?? ''),
   );
   if (idEmpresa.isEmpty) return Stream.value(const <ViaticoModel>[]);
-  return ref.read(adminRepositoryProvider).watchAllViaticos(idEmpresa);
+  return ref.watch(adminSessionStoreProvider).watchViaticos();
 });
 
 /// Conteo acotado de viáticos pendientes para el badge lateral del Admin (`PRF-012`).
-/// Solo igualdad (`idEmpresa`, `estado`) con `.limit(100)`: no requiere índice compuesto.
+/// Deduplicado en memoria con `adminViaticosProvider` vía `AdminSessionStore` (0 `.snapshots()`).
 final pendingViaticosCountProvider = StreamProvider.autoDispose<int>((ref) {
   final idEmpresa = ref.watch(
     currentUserProfileProvider.select((u) => u.value?.idEmpresa ?? ''),
   );
   if (idEmpresa.isEmpty) return Stream.value(0);
-  return ref.read(adminRepositoryProvider).watchPendingViaticosCount(idEmpresa);
+  return ref.watch(adminSessionStoreProvider).watchPendingViaticosCount();
 });
 
 final adminIncidenciasProvider = StreamProvider.autoDispose<List<IncidenciaModel>>((ref) {
@@ -361,7 +511,18 @@ final adminIncidenciasProvider = StreamProvider.autoDispose<List<IncidenciaModel
     currentUserProfileProvider.select((u) => u.value?.idEmpresa ?? ''),
   );
   if (idEmpresa.isEmpty) return Stream.value(const <IncidenciaModel>[]);
-  return ref.read(adminRepositoryProvider).watchIncidencias(idEmpresa);
+  return ref.watch(adminSessionStoreProvider).watchIncidencias();
+});
+
+/// Avisos masivos del panel Web (`empresas/{idEmpresa}/mensajes`, `channelType == 'announcements'`)
+/// servidos vía `.get()` acotado/incremental desde `AdminSessionStore` sin tocar el chat móvil.
+final adminAnnouncementsProvider =
+    StreamProvider.autoDispose<List<FleetMessageModel>>((ref) {
+  final idEmpresa = ref.watch(
+    currentUserProfileProvider.select((u) => u.value?.idEmpresa ?? ''),
+  );
+  if (idEmpresa.isEmpty) return Stream.value(const <FleetMessageModel>[]);
+  return ref.watch(adminSessionStoreProvider).watchAnnouncements();
 });
 
 // ─── STREAMS AUTO-DISPOSE DE DESPACHO CENTRAL Y CLIENTES ─────────────────────
@@ -399,7 +560,7 @@ void syncTenantClientCatalogs({
 
 /// Stream memoizado por empresa de clientes y tarifarios (reutilizado en Despacho y Tarifario).
 /// Alimenta automáticamente [FuzzySearchService] y [RouteMissionService] con los clientes del tenant
-/// sin abrir suscripciones adicionales a Firestore (`B09B`).
+/// desde `AdminSessionStore` (`.get()` acotado en sesión, 0 `.snapshots()`).
 final companyClientsProvider =
     StreamProvider.autoDispose.family<List<ClientTariffModel>, String>((ref, idEmpresa) {
   final fuzzy = ref.read(fuzzySearchProvider);
@@ -408,19 +569,7 @@ final companyClientsProvider =
     RouteMissionService.clearTenantCatalog();
     return Stream.value(const <ClientTariffModel>[]);
   }
-  return FirebaseFirestore.instance
-      .collection('clientes')
-      .where('idEmpresa', isEqualTo: idEmpresa)
-      .limit(500)
-      .snapshots()
-      .map((snap) {
-    final list = snap.docs
-        .map((d) => ClientTariffModel.fromMap(d.data(), d.id))
-        .toList()
-      ..sort((a, b) => a.razonSocial.toLowerCase().compareTo(b.razonSocial.toLowerCase()));
-    syncTenantClientCatalogs(clients: list, fuzzySearchService: fuzzy);
-    return list;
-  });
+  return ref.watch(adminSessionStoreProvider).watchClientsSession();
 });
 
 /// Notifier del mes evaluado en Despacho Central para la ventana mensual de jornadas Art. 25 bis (`CNT-017`).
@@ -478,34 +627,88 @@ Query<Map<String, dynamic>> buildDispatchShiftsQuery(
       .limit(limit);
 }
 
-/// Stream memoizado por empresa de jornadas del mes evaluado (+ margen previo de 7 días)
-/// para disponibilidad Art. 25 bis en Despacho Central (`CNT-017`).
-/// Usa el índice compuesto `jornadas (idEmpresa ASC, startTime DESC)` con límite seguro Spark.
+/// Stream EN VIVO (exclusivo de Despacho Central) de jornadas del mes evaluado (+ margen previo de 7 días)
+/// para disponibilidad Art. 25 bis (`CNT-017`). Se pausa automáticamente durante *Idle Timeout* Web.
 final dispatchShiftsProvider =
     StreamProvider.autoDispose.family<List<ShiftModel>, String>((ref, idEmpresa) {
   if (idEmpresa.isEmpty) return Stream.value(const <ShiftModel>[]);
   final evaluatedMonth = ref.watch(dispatchAvailabilityMonthProvider);
-  return buildDispatchShiftsQuery(
-    FirebaseFirestore.instance,
-    idEmpresa: idEmpresa,
-    evaluatedMonth: evaluatedMonth,
-  )
-      .snapshots()
-      .map((snap) => snap.docs.map((d) => ShiftModel.fromMap(d.data(), d.id)).toList());
+  final store = ref.watch(adminSessionStoreProvider);
+  final isPaused = ref.watch(isWebIdlePausedProvider);
+  final db = ref.watch(adminFirestoreProvider);
+
+  if (isPaused) {
+    return Stream.value(
+      store.cachedDispatchShiftsFor(evaluatedMonth) ?? const <ShiftModel>[],
+    );
+  }
+
+  return Stream<List<ShiftModel>>.multi((emitter) {
+    final cached = store.cachedDispatchShiftsFor(evaluatedMonth);
+    if (cached != null) {
+      emitter.add(cached);
+    }
+    store.registerLiveSnapshotStart();
+    final sub = buildDispatchShiftsQuery(
+      db,
+      idEmpresa: idEmpresa,
+      evaluatedMonth: evaluatedMonth,
+    )
+        .snapshots()
+        .map((snap) => snap.docs.map((d) => ShiftModel.fromMap(d.data(), d.id)).toList())
+        .listen(
+      (list) {
+        store.ingestLiveDispatchShifts(evaluatedMonth, list);
+        emitter.add(list);
+      },
+      onError: emitter.addError,
+    );
+    emitter.onCancel = () {
+      store.registerLiveSnapshotStop();
+      return sub.cancel();
+    };
+  });
 });
 
-/// Stream memoizado por empresa de viajes recientes para disponibilidad, cronograma y borradores en Despacho Central.
-/// Usa el índice compuesto `viajes (idEmpresa ASC, startDate DESC)` para priorizar servicios y borradores recientes.
+/// Stream EN VIVO (exclusivo de Despacho Central) de viajes recientes para disponibilidad,
+/// cronograma y borradores. Se pausa automáticamente durante *Idle Timeout* Web e hidrata
+/// la memoria compartida de `AdminSessionStore`.
 final dispatchTripsProvider =
     StreamProvider.autoDispose.family<List<TripModel>, String>((ref, idEmpresa) {
   if (idEmpresa.isEmpty) return Stream.value(const <TripModel>[]);
-  return FirebaseFirestore.instance
-      .collection('viajes')
-      .where('idEmpresa', isEqualTo: idEmpresa)
-      .orderBy('startDate', descending: true)
-      .limit(150)
-      .snapshots()
-      .map((snap) => snap.docs.map((d) => TripModel.fromMap(d.data(), d.id)).toList());
+  final store = ref.watch(adminSessionStoreProvider);
+  final isPaused = ref.watch(isWebIdlePausedProvider);
+  final db = ref.watch(adminFirestoreProvider);
+
+  if (isPaused) {
+    return Stream.value(store.cachedDispatchTrips ?? const <TripModel>[]);
+  }
+
+  return Stream<List<TripModel>>.multi((emitter) {
+    final cached = store.cachedDispatchTrips;
+    if (cached != null) {
+      emitter.add(cached);
+    }
+    store.registerLiveSnapshotStart();
+    final sub = db
+        .collection('viajes')
+        .where('idEmpresa', isEqualTo: idEmpresa)
+        .orderBy('startDate', descending: true)
+        .limit(150)
+        .snapshots()
+        .map((snap) => snap.docs.map((d) => TripModel.fromMap(d.data(), d.id)).toList())
+        .listen(
+      (list) {
+        store.ingestLiveDispatchTrips(list);
+        emitter.add(list);
+      },
+      onError: emitter.addError,
+    );
+    emitter.onCancel = () {
+      store.registerLiveSnapshotStop();
+      return sub.cancel();
+    };
+  });
 });
 
 // ─── CONFIGURACIÓN ───────────────────────────────────────────────────────────
@@ -520,7 +723,7 @@ final companyConfigProvider = StreamProvider<CompanyConfigModel?>((ref) {
     return _pendingProfileStream<CompanyConfigModel?>();
   }
   if (userScope.idEmpresa.isEmpty) return Stream.value(null);
-  return ref.read(adminRepositoryProvider).watchCompanyConfig(userScope.idEmpresa);
+  return ref.watch(adminSessionStoreProvider).watchCompanyConfigSession();
 });
 
 /// Indica si los gastos fijos del mes seleccionado ya fueron aplicados.
@@ -578,7 +781,7 @@ Future<({double remanenteClp, double? remanenteUtm, bool sinReajusteUtm})>
   required Map<String, CierreMensualModel> cierresMap,
   required List<UserModel> choferes,
   required List<VehicleModel> vehicles,
-  required AdminRepository repo,
+  required AdminSessionStore store,
   required CierreMensualService cierreService,
 }) async {
   final targetUtm = config.getUtmForMonth(targetMonthKey);
@@ -665,8 +868,8 @@ Future<({double remanenteClp, double? remanenteUtm, bool sinReajusteUtm})>
         monthRemClp = clpFallback;
       }
 
-      final mTrips = await repo.getTripsForMonth(idEmpresa, mDate);
-      final mExpenses = await repo.getExpensesForMonth(idEmpresa, mDate);
+      final mTrips = await store.getMonthlyTrips(mDate);
+      final mExpenses = await store.getMonthlyExpenses(mDate);
       final pDiesel = config.getDieselManualForMonth(pKey) ?? config.precioDieselNeto;
 
       final mSummary = ChileanFinancialCalculator.calculateCompanySummary(
@@ -744,7 +947,7 @@ final unclosedCarryoverProvider = FutureProvider.autoDispose<double>((ref) async
     cierresMap: cierresMap,
     choferes: choferes,
     vehicles: vehicles,
-    repo: ref.read(adminRepositoryProvider),
+    store: ref.read(adminSessionStoreProvider),
     cierreService: ref.read(cierreMensualServiceProvider),
   );
   return resolved.remanenteClp;
@@ -804,7 +1007,7 @@ final threeMonthsWindowProvider = FutureProvider.autoDispose<
 
   final startWindowMonth = DateTime(month.year, month.month - 2, 1);
   final startWindowKey = CierreMensualService.monthKeyFromDate(startWindowMonth);
-  final repo = ref.read(adminRepositoryProvider);
+  final store = ref.read(adminSessionStoreProvider);
 
   final resolvedInitial = await _resolveCarryoverUpToMonth(
     idEmpresa: idEmpresa,
@@ -813,7 +1016,7 @@ final threeMonthsWindowProvider = FutureProvider.autoDispose<
     cierresMap: cierresMap,
     choferes: choferes,
     vehicles: vehicles,
-    repo: repo,
+    store: store,
     cierreService: ref.read(cierreMensualServiceProvider),
   );
 
@@ -822,12 +1025,12 @@ final threeMonthsWindowProvider = FutureProvider.autoDispose<
   for (int i = 2; i >= 0; i--) {
     final m = DateTime(month.year, month.month - i, 1);
     if (i == 0) {
-      // Reutilizar streams vivos del mes seleccionado sin repetir .get()
+      // Reutilizar memoria de sesión del mes seleccionado sin repetir .get()
       windowTrips.addAll(selectedMonthTrips);
       windowExpenses.addAll(selectedMonthExpenses);
     } else {
-      windowTrips.addAll(await repo.getTripsForMonth(idEmpresa, m));
-      windowExpenses.addAll(await repo.getExpensesForMonth(idEmpresa, m));
+      windowTrips.addAll(await store.getMonthlyTrips(m));
+      windowExpenses.addAll(await store.getMonthlyExpenses(m));
     }
   }
 
@@ -850,7 +1053,7 @@ final currentCompanyProvider = StreamProvider<CompanyModel?>((ref) {
     return _pendingProfileStream<CompanyModel?>();
   }
   if (userScope.idEmpresa.isEmpty) return Stream.value(null);
-  return ref.read(adminRepositoryProvider).watchCompany(userScope.idEmpresa);
+  return ref.watch(adminSessionStoreProvider).watchCompanySession();
 });
 
 final financialSummaryProvider = Provider<AsyncValue<Map<String, double>>>((ref) {
@@ -1094,7 +1297,7 @@ final trendProvider = FutureProvider.autoDispose<List<TrendData>>((ref) async {
 
   final config = configRaw ?? CompanyConfigModel(idEmpresa: idEmpresa);
   final vehicles = allVehicles.where((v) => v.isTractocamion).toList();
-  final repo = ref.read(adminRepositoryProvider);
+  final store = ref.read(adminSessionStoreProvider);
   final cierreService = ref.read(cierreMensualServiceProvider);
   final results = <TrendData>[];
   final months = ['Ene', 'Feb', 'Mar', 'Abr', 'May', 'Jun', 'Jul', 'Ago', 'Sep', 'Oct', 'Nov', 'Dic'];
@@ -1108,7 +1311,7 @@ final trendProvider = FutureProvider.autoDispose<List<TrendData>>((ref) async {
     cierresMap: cierresMap,
     choferes: choferes,
     vehicles: vehicles,
-    repo: repo,
+    store: store,
     cierreService: cierreService,
   );
   double runningClpFallback = initialTrendCarry.remanenteClp;
@@ -1143,8 +1346,8 @@ final trendProvider = FutureProvider.autoDispose<List<TrendData>>((ref) async {
       trips = liveSelectedTrips;
       expenses = liveSelectedExpenses;
     } else {
-      trips = await repo.getTripsForMonth(idEmpresa, month);
-      expenses = await repo.getExpensesForMonth(idEmpresa, month);
+      trips = await store.getMonthlyTrips(month);
+      expenses = await store.getMonthlyExpenses(month);
     }
 
     final utmValue = config.utmHistory[monthKey];
@@ -1209,8 +1412,8 @@ List<LiquidacionModel> filterLiquidacionesByVehicle(
       .toList();
 }
 
-/// Stream mensual de liquidaciones desacoplado de `selectedVehicleProvider` (`PRF-012`).
-/// Cambiar de vehículo ya no destruye ni re-abre el stream de Firestore.
+/// Stream mensual de liquidaciones desacoplado de `selectedVehicleProvider` (`PRF-012`),
+/// respaldado por `AdminSessionStore` (`.get()` acotado/cacheado, 0 `.snapshots()`).
 final monthlyLiquidacionesProvider =
     StreamProvider.autoDispose<List<LiquidacionModel>>((ref) {
   final idEmpresa = ref.watch(
@@ -1218,7 +1421,7 @@ final monthlyLiquidacionesProvider =
   );
   final month = ref.watch(selectedMonthProvider);
   if (idEmpresa.isEmpty) return Stream.value(const <LiquidacionModel>[]);
-  return ref.read(adminRepositoryProvider).watchLiquidaciones(idEmpresa, month: month);
+  return ref.watch(adminSessionStoreProvider).watchMonthlyLiquidaciones(month);
 });
 
 final liquidacionesProvider =

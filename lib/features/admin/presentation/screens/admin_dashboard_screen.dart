@@ -21,6 +21,7 @@ import 'package:bitacora/features/admin/presentation/widgets/mantenimiento_admin
 import 'package:bitacora/features/admin/presentation/widgets/fuel_performance_view.dart';
 import 'package:bitacora/features/admin/presentation/screens/cotizador_screen.dart';
 import 'package:bitacora/features/admin/presentation/widgets/clientes_tarifario_view.dart';
+import 'package:bitacora/features/admin/data/repositories/admin_repository.dart';
 import 'package:bitacora/features/admin/presentation/providers/admin_provider.dart';
 import 'package:bitacora/features/admin/domain/services/cierre_mensual_service.dart';
 import 'package:intl/intl.dart';
@@ -82,7 +83,11 @@ class _AdminDashboardScreenState extends ConsumerState<AdminDashboardScreen> {
         );
       }
     });
-    WidgetsBinding.instance.addPostFrameCallback((_) => _runCierreStartupFlow());
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      ref.read(activeAdminTabIndexProvider.notifier).setTab(_selectedIndex);
+      _runCierreStartupFlow();
+    });
     unawaited(_loadAppVersion());
   }
 
@@ -120,6 +125,10 @@ class _AdminDashboardScreenState extends ConsumerState<AdminDashboardScreen> {
       final retried = await service.processPendingRecalculation(user.idEmpresa);
       _runningStartupRecalc = false;
       if (retried > 0 && mounted) {
+        AdminCacheSyncBus.notify(
+          idEmpresa: user.idEmpresa,
+          topics: const {AdminCacheTopic.cierres},
+        );
         ref.invalidate(financialSummaryProvider);
         ref.invalidate(trendProvider);
         ref.invalidate(unclosedCarryoverProvider);
@@ -136,6 +145,10 @@ class _AdminDashboardScreenState extends ConsumerState<AdminDashboardScreen> {
       if (bootstrap.needsAnchorPrompt && mounted && !_anchorDialogVisible) {
         await _showBlockingAnchorModal(user.idEmpresa, bootstrap.initialRemanente);
       } else if (bootstrap.migratedCount > 0 && mounted) {
+        AdminCacheSyncBus.notify(
+          idEmpresa: user.idEmpresa,
+          topics: const {AdminCacheTopic.cierres},
+        );
         ref.invalidate(financialSummaryProvider);
         ref.invalidate(trendProvider);
         ref.invalidate(unclosedCarryoverProvider);
@@ -277,6 +290,9 @@ class _AdminDashboardScreenState extends ConsumerState<AdminDashboardScreen> {
 
   @override
   Widget build(BuildContext context) {
+    // Mantener activo el monitor de visibilidad/inactividad Web mientras el panel esté montado.
+    ref.watch(webIdleMonitorProvider);
+
     final userProfile = ref.watch(currentUserProfileProvider).value;
     if (userProfile != null &&
         userProfile.idEmpresa.isNotEmpty &&
@@ -316,7 +332,13 @@ class _AdminDashboardScreenState extends ConsumerState<AdminDashboardScreen> {
     final currentTitle = moduleTitles[_selectedIndex.clamp(0, moduleTitles.length - 1)];
     final isCompactShell = MediaQuery.sizeOf(context).width < 1280;
 
-    return Scaffold(
+    return Listener(
+      behavior: HitTestBehavior.translucent,
+      onPointerDown: (_) =>
+          ref.read(webIdleMonitorProvider.notifier).recordUserActivity(),
+      onPointerSignal: (_) =>
+          ref.read(webIdleMonitorProvider.notifier).recordUserActivity(),
+      child: Scaffold(
       appBar: isCompactShell
           ? AppBar(
               toolbarHeight: 48,
@@ -392,6 +414,7 @@ class _AdminDashboardScreenState extends ConsumerState<AdminDashboardScreen> {
           ),
         ],
       ),
+    ),
     );
   }
 
@@ -562,6 +585,7 @@ class _AdminDashboardScreenState extends ConsumerState<AdminDashboardScreen> {
                         : null,
                     onTap: () {
                       setState(() => _selectedIndex = index);
+                      ref.read(activeAdminTabIndexProvider.notifier).setTab(index);
                       if (isDrawer) Navigator.pop(context);
                     },
                   ),
@@ -599,7 +623,8 @@ class _AdminDashboardScreenState extends ConsumerState<AdminDashboardScreen> {
 
   void _handleOpenControlTower() {
     final targetPlate = ref.read(selectedControlTowerPlateProvider);
-    setState(() => _selectedIndex = 2);
+    setState(() => _selectedIndex = kAdminTabControlTower);
+    ref.read(activeAdminTabIndexProvider.notifier).setTab(kAdminTabControlTower);
     if (targetPlate != null && targetPlate.trim().isNotEmpty) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (!mounted) return;

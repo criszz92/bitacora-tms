@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
+import '../../data/repositories/admin_repository.dart';
 import '../providers/admin_provider.dart';
 import '../../../auth/domain/models/invitation_model.dart';
 import '../../../auth/domain/models/user_model.dart';
@@ -1158,6 +1159,10 @@ class _ConductoresViewState extends ConsumerState<ConductoresView> {
       final code = await ref
           .read(authRepositoryProvider)
           .generateInvitationCode(user.idEmpresa, creadoPor: user.uid);
+      AdminCacheSyncBus.notify(
+        idEmpresa: user.idEmpresa,
+        topics: const {AdminCacheTopic.invitaciones},
+      );
       if (mounted) setState(() => _lastGeneratedCode = code);
     } catch (_) {
       if (mounted) {
@@ -1176,6 +1181,10 @@ class _ConductoresViewState extends ConsumerState<ConductoresView> {
   Future<void> _revocarCodigo(InvitationModel inv) async {
     try {
       await ref.read(authRepositoryProvider).revokeInvitationCode(inv.id);
+      AdminCacheSyncBus.notify(
+        idEmpresa: inv.idEmpresa,
+        topics: const {AdminCacheTopic.invitaciones},
+      );
       if (mounted) {
         if (_lastGeneratedCode == inv.codigo) {
           setState(() => _lastGeneratedCode = null);
