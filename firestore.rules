@@ -132,6 +132,106 @@ service cloud.firestore {
         (invData.expiresAt is string && invData.expiresAt.size() >= 10 && invData.expiresAt.size() <= 40);
     }
 
+    function validOptionalNonNegativeInt(data, field) {
+      return !(field in data) ||
+        data[field] == null ||
+        (data[field] is int && data[field] >= 0);
+    }
+
+    function isMotorizedActiveVehicle(data) {
+      return data.get('tipoUnidad', 'tractocamion') != 'semirremolque' &&
+        data.get('estadoOperativo', 'disponible') != 'fuera_servicio' &&
+        data.get('estadoOperativo', 'disponible') != 'inactivo' &&
+        data.get('estadoOperativo', 'disponible') != 'baja' &&
+        data.get('estadoCicloVida', 'ACTIVO') in [null, '', 'ACTIVO'];
+    }
+
+    function validQuotaReleaseProof(empresaId) {
+      let relId = request.resource.data.get('quotaReleaseVehicleId', '');
+      let relPath = /databases/$(database)/documents/vehiculos/$(relId);
+      return relId is string &&
+        relId.size() > 0 &&
+        exists(relPath) &&
+        get(relPath).data.get('idEmpresa', '') == empresaId &&
+        isMotorizedActiveVehicle(get(relPath).data) && (
+          !existsAfter(relPath) ||
+          !isMotorizedActiveVehicle(getAfter(relPath).data)
+        );
+    }
+
+    function canUpdateEmpresaDoc(empresaId) {
+      let diffKeys = request.resource.data.diff(resource.data).affectedKeys();
+      let maxCap = resource.data.get('maxCamiones', null);
+      let oldCount = resource.data.get('camionesActivosCount', 0);
+      let newCount = request.resource.data.get('camionesActivosCount', oldCount);
+      return isCompanyAdmin() &&
+        getUserEmpresa() == empresaId &&
+        request.resource.data.keys().size() <= 20 &&
+        !diffKeys.hasAny(['maxCamiones', 'idAdmin', 'creadaEn']) &&
+        validOptionalString(request.resource.data, 'nombre', 120) &&
+        validOptionalString(request.resource.data, 'rut', 30) &&
+        validOptionalString(request.resource.data, 'nombreFantasia', 160) &&
+        validOptionalString(request.resource.data, 'giro', 200) &&
+        validOptionalString(request.resource.data, 'direccion', 240) &&
+        validOptionalString(request.resource.data, 'tipoOperacion', 80) &&
+        validOptionalString(request.resource.data, 'quotaReleaseVehicleId', 120) &&
+        validOptionalNonNegativeInt(request.resource.data, 'camionesActivosCount') &&
+        (
+          !diffKeys.hasAny(['camionesActivosCount']) || (
+            newCount is int &&
+            newCount >= 0 && (
+              (
+                newCount > oldCount &&
+                (maxCap == null || newCount <= maxCap)
+              ) || (
+                newCount == oldCount - 1 &&
+                validQuotaReleaseProof(empresaId)
+              )
+            )
+          )
+        );
+    }
+
+    function withinEmpresaTruckQuotaForNewActiveSlot(empresaId) {
+      let empPath = /databases/$(database)/documents/empresas/$(empresaId);
+      let empBefore = get(empPath).data;
+      let maxCap = empBefore.get('maxCamiones', null);
+      let prevCount = empBefore.get('camionesActivosCount', 0);
+      let empAfter = getAfter(empPath).data;
+      let nextCount = empAfter.get('camionesActivosCount', -1);
+      return maxCap == null || (
+        nextCount is int &&
+        nextCount >= prevCount + 1 &&
+        nextCount <= maxCap
+      );
+    }
+
+    function canAdminUpdateVehiculo() {
+      let u = userData();
+      let emp = u.get('idEmpresa', '');
+      return isCompanyAdminData(u) &&
+        emp != '' &&
+        resource.data.get('idEmpresa', '') == emp &&
+        request.resource.data.get('idEmpresa', '') == emp &&
+        request.resource.data.keys().size() <= 65 &&
+        validString(request.resource.data, 'patente', 20) && (
+          isMotorizedActiveVehicle(resource.data) ||
+          !isMotorizedActiveVehicle(request.resource.data) ||
+          withinEmpresaTruckQuotaForNewActiveSlot(emp)
+        );
+    }
+
+    function canAdminCreateVehiculo() {
+      let emp = getUserEmpresa();
+      return isCompanyAdmin() &&
+        isCreatingForSameEmpresa() &&
+        request.resource.data.keys().size() <= 65 &&
+        validString(request.resource.data, 'patente', 20) && (
+          !isMotorizedActiveVehicle(request.resource.data) ||
+          withinEmpresaTruckQuotaForNewActiveSlot(emp)
+        );
+    }
+
     // ─── 1. USUARIOS (SEC-001, SEC-002, SEC-004, SEC-024) ───────────────────
 
     match /usuarios/{userId} {
@@ -276,21 +376,13 @@ service cloud.firestore {
         validOptionalString(request.resource.data, 'giro', 200) &&
         validOptionalString(request.resource.data, 'direccion', 240) &&
         validOptionalString(request.resource.data, 'tipoOperacion', 80) &&
+        (!('maxCamiones' in request.resource.data) || request.resource.data.maxCamiones == null) &&
+        (!('camionesActivosCount' in request.resource.data) || (request.resource.data.camionesActivosCount is int && request.resource.data.camionesActivosCount == 0)) &&
         existsAfter(userDocPath()) &&
         getAfter(userDocPath()).data.get('idEmpresa', '') == empresaId &&
         getAfter(userDocPath()).data.get('rol', '') == 'ADMIN';
 
-      allow update: if (
-        isCompanyAdmin() &&
-        getUserEmpresa() == empresaId &&
-        request.resource.data.keys().size() <= 20 &&
-        validOptionalString(request.resource.data, 'nombre', 120) &&
-        validOptionalString(request.resource.data, 'rut', 30) &&
-        validOptionalString(request.resource.data, 'nombreFantasia', 160) &&
-        validOptionalString(request.resource.data, 'giro', 200) &&
-        validOptionalString(request.resource.data, 'direccion', 240) &&
-        validOptionalString(request.resource.data, 'tipoOperacion', 80)
-      ) || isSuperAdmin();
+      allow update: if isSuperAdmin() || canUpdateEmpresaDoc(empresaId);
 
       allow delete: if false;
 
@@ -749,17 +841,9 @@ service cloud.firestore {
       allow get: if isActiveUser() && (resource == null || isSameEmpresa());
       allow list: if isActiveUser() && isSameEmpresa();
 
-      allow create: if isCompanyAdmin() &&
-        isCreatingForSameEmpresa() &&
-        request.resource.data.keys().size() <= 65 &&
-        validString(request.resource.data, 'patente', 20);
+      allow create: if canAdminCreateVehiculo();
 
-      allow update: if (
-        isCompanyAdmin() &&
-        isEmpresaImmutable() &&
-        request.resource.data.keys().size() <= 65 &&
-        validString(request.resource.data, 'patente', 20)
-      ) || (
+      allow update: if (userExists() && canAdminUpdateVehiculo()) || (
         // Lista blanca exacta de campos operativos que actualiza la APK al iniciar/cerrar jornada,
         // cerrar viaje o registrar cargas de combustible (tracto / auxiliar — B05B)
         isActiveUser() &&

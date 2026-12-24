@@ -7,6 +7,7 @@ import '../../../../core/utils/rut_validator.dart';
 import '../../../../core/utils/security_utils.dart';
 import '../../../../core/utils/tms_backbone.dart';
 import '../../domain/services/cierre_mensual_service.dart';
+import '../../domain/services/fleet_quota_service.dart';
 import '../../domain/services/tenant_excel_importer_service.dart';
 import '../../../trips/data/repositories/trip_repository.dart';
 import '../../../trips/domain/services/container_validator.dart';
@@ -3251,18 +3252,139 @@ class AdminRepository {
   }
 
   Future<void> addVehicle(VehicleModel v) async {
-    await _db.collection('vehiculos').doc(v.id).set(v.toMap());
+    final cleanEmpresa = v.idEmpresa.trim();
+    final counts = FleetQuotaService.countsTowardMotorizedQuota(v);
+    final vehRef = _db.collection('vehiculos').doc(v.id);
+    final empRef = _db.collection('empresas').doc(cleanEmpresa);
+
+    if (cleanEmpresa.isEmpty || !counts) {
+      await vehRef.set(v.toMap());
+      AdminCacheSyncBus.notify(
+        idEmpresa: cleanEmpresa.isNotEmpty ? cleanEmpresa : '*',
+        topics: const {AdminCacheTopic.vehiculos},
+      );
+      return;
+    }
+
+    await _db.runTransaction<void>((tx) async {
+      final empSnap = await tx.get(empRef);
+      final empData = empSnap.data();
+      final maxCamiones = (empData?['maxCamiones'] as num?)?.toInt();
+
+      int currentActiveCount = 0;
+      if (empData != null && empData['camionesActivosCount'] is num) {
+        currentActiveCount = (empData['camionesActivosCount'] as num).toInt();
+        if (currentActiveCount < 0) currentActiveCount = 0;
+      } else {
+        final vehSnap = await _db
+            .collection('vehiculos')
+            .where('idEmpresa', isEqualTo: cleanEmpresa)
+            .get();
+        currentActiveCount = vehSnap.docs
+            .where((d) =>
+                d.id != v.id &&
+                FleetQuotaService.mapCountsTowardMotorizedQuota(d.data()))
+            .length;
+      }
+
+      FleetQuotaService.assertTransitionAllowed(
+        idEmpresa: cleanEmpresa,
+        maxCamiones: maxCamiones,
+        currentActiveCount: currentActiveCount,
+        requestedDelta: 1,
+      );
+
+      tx.set(vehRef, v.toMap());
+      if (empSnap.exists) {
+        tx.update(empRef, {
+          'camionesActivosCount': currentActiveCount + 1,
+          'quotaReleaseVehicleId': null,
+          'updatedAt': FieldValue.serverTimestamp(),
+        });
+      }
+    });
+
     AdminCacheSyncBus.notify(
-      idEmpresa: v.idEmpresa,
-      topics: const {AdminCacheTopic.vehiculos},
+      idEmpresa: cleanEmpresa,
+      topics: const {AdminCacheTopic.vehiculos, AdminCacheTopic.empresa},
     );
   }
 
   Future<void> updateVehicle(VehicleModel v) async {
-    await _db.collection('vehiculos').doc(v.id).update(v.toMap());
+    final cleanEmpresa = v.idEmpresa.trim();
+    final vehRef = _db.collection('vehiculos').doc(v.id);
+    final empRef = _db.collection('empresas').doc(cleanEmpresa);
+
+    if (cleanEmpresa.isEmpty) {
+      await vehRef.update(v.toMap());
+      AdminCacheSyncBus.notify(
+        idEmpresa: '*',
+        topics: const {AdminCacheTopic.vehiculos},
+      );
+      return;
+    }
+
+    await _db.runTransaction<void>((tx) async {
+      final beforeSnap = await tx.get(vehRef);
+      final beforeData = beforeSnap.data();
+      final wasActive = beforeData != null &&
+          FleetQuotaService.mapCountsTowardMotorizedQuota(beforeData);
+      final willBeActive = FleetQuotaService.countsTowardMotorizedQuota(v);
+
+      if (wasActive == willBeActive) {
+        tx.update(vehRef, v.toMap());
+        return;
+      }
+
+      final empSnap = await tx.get(empRef);
+      final empData = empSnap.data();
+      final maxCamiones = (empData?['maxCamiones'] as num?)?.toInt();
+
+      int currentActiveCount = 0;
+      if (empData != null && empData['camionesActivosCount'] is num) {
+        currentActiveCount = (empData['camionesActivosCount'] as num).toInt();
+        if (currentActiveCount < 0) currentActiveCount = 0;
+      } else {
+        final vehSnap = await _db
+            .collection('vehiculos')
+            .where('idEmpresa', isEqualTo: cleanEmpresa)
+            .get();
+        currentActiveCount = vehSnap.docs
+            .where((d) => FleetQuotaService.mapCountsTowardMotorizedQuota(d.data()))
+            .length;
+      }
+
+      if (!wasActive && willBeActive) {
+        FleetQuotaService.assertTransitionAllowed(
+          idEmpresa: cleanEmpresa,
+          maxCamiones: maxCamiones,
+          currentActiveCount: currentActiveCount,
+          requestedDelta: 1,
+        );
+        tx.update(vehRef, v.toMap());
+        if (empSnap.exists) {
+          tx.update(empRef, {
+            'camionesActivosCount': currentActiveCount + 1,
+            'quotaReleaseVehicleId': null,
+            'updatedAt': FieldValue.serverTimestamp(),
+          });
+        }
+      } else {
+        final nextCount = (currentActiveCount - 1).clamp(0, 1 << 30);
+        tx.update(vehRef, v.toMap());
+        if (empSnap.exists) {
+          tx.update(empRef, {
+            'camionesActivosCount': nextCount,
+            'quotaReleaseVehicleId': v.id,
+            'updatedAt': FieldValue.serverTimestamp(),
+          });
+        }
+      }
+    });
+
     AdminCacheSyncBus.notify(
-      idEmpresa: v.idEmpresa,
-      topics: const {AdminCacheTopic.vehiculos},
+      idEmpresa: cleanEmpresa,
+      topics: const {AdminCacheTopic.vehiculos, AdminCacheTopic.empresa},
     );
   }
 
@@ -3387,11 +3509,55 @@ class AdminRepository {
     );
   }
 
-  Future<void> deleteVehicle(String vehicleId) async {
-    await _db.collection('vehiculos').doc(vehicleId).delete();
+  Future<void> deleteVehicle(String vehicleId, {String? idEmpresa}) async {
+    final vehRef = _db.collection('vehiculos').doc(vehicleId);
+    String resolvedEmpresa = idEmpresa?.trim() ?? '';
+
+    await _db.runTransaction<void>((tx) async {
+      final beforeSnap = await tx.get(vehRef);
+      if (!beforeSnap.exists) return;
+      final beforeData = beforeSnap.data() ?? const <String, dynamic>{};
+      if (resolvedEmpresa.isEmpty) {
+        resolvedEmpresa = (beforeData['idEmpresa'] ?? '').toString().trim();
+      }
+      final wasActive = FleetQuotaService.mapCountsTowardMotorizedQuota(beforeData);
+      if (!wasActive || resolvedEmpresa.isEmpty) {
+        tx.delete(vehRef);
+        return;
+      }
+
+      final empRef = _db.collection('empresas').doc(resolvedEmpresa);
+      final empSnap = await tx.get(empRef);
+      final empData = empSnap.data();
+
+      int currentActiveCount = 0;
+      if (empData != null && empData['camionesActivosCount'] is num) {
+        currentActiveCount = (empData['camionesActivosCount'] as num).toInt();
+        if (currentActiveCount < 0) currentActiveCount = 0;
+      } else {
+        final vehSnap = await _db
+            .collection('vehiculos')
+            .where('idEmpresa', isEqualTo: resolvedEmpresa)
+            .get();
+        currentActiveCount = vehSnap.docs
+            .where((d) => FleetQuotaService.mapCountsTowardMotorizedQuota(d.data()))
+            .length;
+      }
+
+      final nextCount = (currentActiveCount - 1).clamp(0, 1 << 30);
+      tx.delete(vehRef);
+      if (empSnap.exists) {
+        tx.update(empRef, {
+          'camionesActivosCount': nextCount,
+          'quotaReleaseVehicleId': vehicleId,
+          'updatedAt': FieldValue.serverTimestamp(),
+        });
+      }
+    });
+
     AdminCacheSyncBus.notify(
-      idEmpresa: '*',
-      topics: const {AdminCacheTopic.vehiculos},
+      idEmpresa: resolvedEmpresa.isNotEmpty ? resolvedEmpresa : '*',
+      topics: const {AdminCacheTopic.vehiculos, AdminCacheTopic.empresa},
     );
   }
 
@@ -3693,6 +3859,28 @@ class AdminRepository {
     return CompanyModel.fromMap(doc.data()!, doc.id);
   }
 
+  /// Actualiza el cupo contratado `maxCamiones` de una empresa (blindado en reglas para SUPER_ADMIN).
+  Future<void> setCompanyMaxCamiones({
+    required String idEmpresa,
+    required int? maxCamiones,
+  }) async {
+    final cleanEmpresa = idEmpresa.trim();
+    if (cleanEmpresa.isEmpty) {
+      throw ArgumentError('idEmpresa obligatorio para actualizar maxCamiones.');
+    }
+    if (maxCamiones != null && maxCamiones < 0) {
+      throw ArgumentError('maxCamiones no puede ser negativo.');
+    }
+    await _db.collection('empresas').doc(cleanEmpresa).update({
+      'maxCamiones': maxCamiones,
+      'updatedAt': FieldValue.serverTimestamp(),
+    });
+    AdminCacheSyncBus.notify(
+      idEmpresa: cleanEmpresa,
+      topics: const {AdminCacheTopic.empresa},
+    );
+  }
+
   /// Guarda o actualiza la configuración de la empresa.
   Future<void> updateCompanyConfig(CompanyConfigModel config) async {
     final payload = config.toMap();
@@ -3872,7 +4060,51 @@ class AdminRepository {
       companyUpdated = true;
     }
 
-    // 3) Vehículos (ID determinístico ${idEmpresa}_${PATENTE})
+    // 3) Vehículos (ID determinístico ${idEmpresa}_${PATENTE}) con validación de cupo maxCamiones
+    int projectedActiveVehicles = 0;
+    if (plan.vehicles.isNotEmpty) {
+      final empRef = _db.collection('empresas').doc(cleanEmpresa);
+      final empSnap = await empRef.get();
+      final maxCamiones = (empSnap.data()?['maxCamiones'] as num?)?.toInt();
+
+      final existingVehSnap = await _db
+          .collection('vehiculos')
+          .where('idEmpresa', isEqualTo: cleanEmpresa)
+          .get();
+      final existingActiveByDocId = <String, bool>{
+        for (final doc in existingVehSnap.docs)
+          doc.id: FleetQuotaService.mapCountsTowardMotorizedQuota(doc.data()),
+      };
+      final currentActiveCount =
+          existingActiveByDocId.values.where((isActive) => isActive).length;
+      final simulatedActiveByDocId = Map<String, bool>.from(existingActiveByDocId);
+
+      for (final v in plan.vehicles) {
+        final plate = TenantExcelImporterService.normalizePlate(v.patente);
+        final docId = TenantExcelImporterService.buildVehicleDocId(cleanEmpresa, plate);
+        simulatedActiveByDocId[docId] =
+            FleetQuotaService.countsTowardMotorizedQuota(v);
+      }
+
+      projectedActiveVehicles =
+          simulatedActiveByDocId.values.where((isActive) => isActive).length;
+      final delta = projectedActiveVehicles - currentActiveCount;
+      FleetQuotaService.assertTransitionAllowed(
+        idEmpresa: cleanEmpresa,
+        maxCamiones: maxCamiones,
+        currentActiveCount: currentActiveCount,
+        requestedDelta: delta,
+      );
+
+      if (empSnap.exists && delta != 0) {
+        writeOps.add((batch) => batch.update(empRef, {
+              'camionesActivosCount': projectedActiveVehicles,
+              'quotaReleaseVehicleId': null,
+              'updatedAt': FieldValue.serverTimestamp(),
+            }));
+      }
+    }
+
     for (final v in plan.vehicles) {
       final plate = TenantExcelImporterService.normalizePlate(v.patente);
       final docId = TenantExcelImporterService.buildVehicleDocId(cleanEmpresa, plate);

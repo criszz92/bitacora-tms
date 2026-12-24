@@ -1,0 +1,685 @@
+/* eslint-disable no-console */
+/**
+ * Suite real de Firestore Emulator para HEIRLOG TMS (sin dependencias npm).
+ * Ejecuta 29 escenarios base de seguridad/CHOFER/multi-tenant + 9 escenarios Bloque 3
+ * (maxCamiones, liberación de cupo con prueba atómica y aislamiento Empresa A vs. Empresa B) = 38/38.
+ *
+ * Uso: node scripts/run_chofer_rules_suite.js
+ */
+
+const fs = require('fs');
+const path = require('path');
+const http = require('http');
+const os = require('os');
+const { spawn } = require('child_process');
+
+const PROJECT_ID = 'heirlog-rules-test';
+const HOST = '127.0.0.1';
+const PORT = 8099;
+const RULES_PATH = path.resolve(__dirname, '..', 'firestore.rules');
+
+function findJava() {
+  const candidates = [
+    process.env.JAVA_HOME ? path.join(process.env.JAVA_HOME, 'bin', 'java.exe') : null,
+    'C:\\Program Files\\Java\\jdk-26\\bin\\java.exe',
+    'java',
+  ].filter(Boolean);
+  for (const c of candidates) {
+    if (c === 'java' || fs.existsSync(c)) return c;
+  }
+  return 'java';
+}
+
+function findEmulatorJar() {
+  const base = path.join(os.homedir(), '.cache', 'firebase', 'emulators');
+  const exact = path.join(base, 'cloud-firestore-emulator-v1.20.4.jar');
+  if (fs.existsSync(exact)) return exact;
+  if (fs.existsSync(base)) {
+    const jars = fs
+      .readdirSync(base)
+      .filter((f) => f.startsWith('cloud-firestore-emulator-') && f.endsWith('.jar'))
+      .sort()
+      .reverse();
+    if (jars.length > 0) return path.join(base, jars[0]);
+  }
+  throw new Error(`No se encontró cloud-firestore-emulator JAR en ${base}`);
+}
+
+function makeJwt(uid, email = null) {
+  const header = Buffer.from(JSON.stringify({ alg: 'none', typ: 'JWT' })).toString('base64url');
+  const payloadObj = {
+    user_id: uid,
+    sub: uid,
+    aud: PROJECT_ID,
+    iss: `https://securetoken.google.com/${PROJECT_ID}`,
+    iat: Math.floor(Date.now() / 1000),
+    exp: Math.floor(Date.now() / 1000) + 3600,
+    ...(email ? { email, email_verified: true } : {}),
+  };
+  const payload = Buffer.from(JSON.stringify(payloadObj)).toString('base64url');
+  return `${header}.${payload}.`;
+}
+
+function encodeValue(val) {
+  if (val === null || val === undefined) return { nullValue: null };
+  if (typeof val === 'boolean') return { booleanValue: val };
+  if (typeof val === 'number') {
+    return Number.isInteger(val) ? { integerValue: String(val) } : { doubleValue: val };
+  }
+  if (typeof val === 'string') return { stringValue: val };
+  if (val instanceof Date) return { timestampValue: val.toISOString() };
+  if (Array.isArray(val)) return { arrayValue: { values: val.map(encodeValue) } };
+  if (typeof val === 'object') {
+    const fields = {};
+    for (const [k, v] of Object.entries(val)) {
+      if (v !== undefined) fields[k] = encodeValue(v);
+    }
+    return { mapValue: { fields } };
+  }
+  return { stringValue: String(val) };
+}
+
+function toDocFields(obj) {
+  const fields = {};
+  for (const [k, v] of Object.entries(obj)) {
+    if (v !== undefined) fields[k] = encodeValue(v);
+  }
+  return fields;
+}
+
+function docName(docPath) {
+  return `projects/${PROJECT_ID}/databases/(default)/documents/${docPath}`;
+}
+
+function request(method, reqPath, { body = null, token = null, contentType = 'application/json' } = {}) {
+  return new Promise((resolve, reject) => {
+    const headers = {};
+    if (token) headers.Authorization = `Bearer ${token}`;
+    let payload = null;
+    if (body !== null) {
+      payload = typeof body === 'string' ? body : JSON.stringify(body);
+      headers['Content-Type'] = contentType;
+      headers['Content-Length'] = Buffer.byteLength(payload);
+    }
+    const req = http.request({ host: HOST, port: PORT, method, path: reqPath, headers }, (res) => {
+      let data = '';
+      res.on('data', (chunk) => (data += chunk));
+      res.on('end', () => resolve({ status: res.statusCode, body: data }));
+    });
+    req.on('error', reject);
+    if (payload !== null) req.write(payload);
+    req.end();
+  });
+}
+
+async function waitForEmulator(timeoutMs = 20000) {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    try {
+      const res = await request('GET', '/');
+      if (res.status >= 200 && res.status < 500) return;
+    } catch (_) {
+      // retry
+    }
+    await new Promise((r) => setTimeout(r, 250));
+  }
+  throw new Error('Firestore Emulator no respondió a tiempo.');
+}
+
+async function loadRules() {
+  const source = fs.readFileSync(RULES_PATH, 'utf8');
+  const res = await request('PUT', `/emulator/v1/projects/${PROJECT_ID}:securityRules`, {
+    body: {
+      rules: {
+        files: [{ name: 'firestore.rules', content: source }],
+      },
+    },
+  });
+  if (res.status !== 200) {
+    throw new Error(`Error cargando firestore.rules (${res.status}): ${res.body}`);
+  }
+}
+
+async function clearDb() {
+  await request('DELETE', `/emulator/v1/projects/${PROJECT_ID}/databases/(default)/documents`);
+}
+
+async function seedDoc(docPath, data) {
+  const res = await request('PATCH', `/v1/${docName(docPath)}`, {
+    token: 'owner',
+    body: { fields: toDocFields(data) },
+  });
+  if (res.status !== 200) {
+    throw new Error(`Seed failed for ${docPath} (${res.status}): ${res.body}`);
+  }
+}
+
+async function getDoc(docPath, token) {
+  return request('GET', `/v1/${docName(docPath)}`, { token });
+}
+
+async function listCol(colPath, empId, token) {
+  return request('POST', `/v1/projects/${PROJECT_ID}/databases/(default)/documents:runQuery`, {
+    token,
+    body: {
+      structuredQuery: {
+        from: [{ collectionId: colPath }],
+        where: {
+          fieldFilter: {
+            field: { fieldPath: 'idEmpresa' },
+            op: 'EQUAL',
+            value: { stringValue: empId },
+          },
+        },
+      },
+    },
+  });
+}
+
+async function createDoc(colPath, docId, data, token) {
+  return request(
+    'POST',
+    `/v1/projects/${PROJECT_ID}/databases/(default)/documents/${colPath}?documentId=${encodeURIComponent(docId)}`,
+    { token, body: { fields: toDocFields(data) } }
+  );
+}
+
+async function patchDoc(docPath, data, token) {
+  const keys = Object.keys(data);
+  const qs = keys.map((k) => `updateMask.fieldPaths=${encodeURIComponent(k)}`).join('&');
+  return request('PATCH', `/v1/${docName(docPath)}?${qs}`, {
+    token,
+    body: { fields: toDocFields(data) },
+  });
+}
+
+async function deleteDoc(docPath, token) {
+  return request('DELETE', `/v1/${docName(docPath)}`, { token });
+}
+
+async function commitBatch(writes, token) {
+  return request('POST', `/v1/projects/${PROJECT_ID}/databases/(default)/documents:commit`, {
+    token,
+    body: { writes },
+  });
+}
+
+function writeSet(docPath, data) {
+  return { update: { name: docName(docPath), fields: toDocFields(data) } };
+}
+
+function writeUpdate(docPath, data) {
+  return {
+    update: { name: docName(docPath), fields: toDocFields(data) },
+    updateMask: { fieldPaths: Object.keys(data) },
+  };
+}
+
+function writeDelete(docPath) {
+  return { delete: docName(docPath) };
+}
+
+async function runSuite() {
+  const javaBin = findJava();
+  const jarPath = findEmulatorJar();
+  const proc = spawn(javaBin, ['-jar', jarPath, '--host', HOST, '--port', String(PORT)], {
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+
+  let stderrBuf = '';
+  proc.stderr.on('data', (d) => (stderrBuf += d.toString()));
+
+  const results = [];
+  async function check(name, fn) {
+    try {
+      await fn();
+      results.push({ name, ok: true });
+      console.log(`  PASS  ${name}`);
+    } catch (err) {
+      results.push({ name, ok: false, err: err.message });
+      console.error(`  FAIL  ${name}: ${err.message}`);
+    }
+  }
+
+  function assertAllow(res, label) {
+    if (res.status !== 200) {
+      throw new Error(`${label}: expected ALLOW (200), got ${res.status} — ${res.body.slice(0, 260)}`);
+    }
+  }
+
+  function assertDeny(res, label) {
+    if (res.status !== 403 && res.status !== 401) {
+      throw new Error(`${label}: expected DENY (403/401), got ${res.status} — ${res.body.slice(0, 260)}`);
+    }
+  }
+
+  try {
+    await waitForEmulator();
+    await loadRules();
+    await clearDb();
+
+    // Seed baseline multi-tenant data
+    await seedDoc('empresas/emp_a', {
+      nombre: 'Empresa Alpha SpA',
+      idAdmin: 'admin_a',
+      creadaEn: '2026-01-01T00:00:00.000Z',
+      activo: true,
+      maxCamiones: 2,
+      camionesActivosCount: 1,
+    });
+    await seedDoc('empresas/emp_b', {
+      nombre: 'Empresa Beta SpA',
+      idAdmin: 'admin_b',
+      creadaEn: '2026-01-01T00:00:00.000Z',
+      activo: true,
+      maxCamiones: 1,
+      camionesActivosCount: 0,
+    });
+
+    await seedDoc('usuarios/super_1', {
+      uid: 'super_1',
+      nombre: 'Super Admin',
+      email: 'super@heirlog.cl',
+      rol: 'SUPER_ADMIN',
+      idEmpresa: 'emp_a',
+      activo: true,
+      isSuperAdmin: true,
+    });
+    await seedDoc('usuarios/admin_a', {
+      uid: 'admin_a',
+      nombre: 'Admin Alpha',
+      email: 'admin@alpha.cl',
+      rol: 'ADMIN',
+      idEmpresa: 'emp_a',
+      activo: true,
+    });
+    await seedDoc('usuarios/admin_b', {
+      uid: 'admin_b',
+      nombre: 'Admin Beta',
+      email: 'admin@beta.cl',
+      rol: 'ADMIN',
+      idEmpresa: 'emp_b',
+      activo: true,
+    });
+    await seedDoc('usuarios/chofer_a', {
+      uid: 'chofer_a',
+      nombre: 'Chofer Alpha',
+      email: 'chofer@alpha.cl',
+      rol: 'CHOFER',
+      idEmpresa: 'emp_a',
+      activo: true,
+      estadoLaboral: 'activo',
+    });
+    await seedDoc('usuarios/chofer_a_off', {
+      uid: 'chofer_a_off',
+      nombre: 'Chofer Desvinculado',
+      email: 'off@alpha.cl',
+      rol: 'CHOFER',
+      idEmpresa: 'emp_a',
+      activo: false,
+      estadoLaboral: 'desvinculado',
+    });
+    await seedDoc('usuarios/chofer_b', {
+      uid: 'chofer_b',
+      nombre: 'Chofer Beta',
+      email: 'chofer@beta.cl',
+      rol: 'CHOFER',
+      idEmpresa: 'emp_b',
+      activo: true,
+      estadoLaboral: 'activo',
+    });
+
+    await seedDoc('vehiculos/emp_a_AA1111', {
+      idEmpresa: 'emp_a',
+      patente: 'AA1111',
+      tipoUnidad: 'tractocamion',
+      estadoOperativo: 'disponible',
+      currentOdometer: 100000,
+    });
+    await seedDoc('vehiculos/emp_a_RAMPLA1', {
+      idEmpresa: 'emp_a',
+      patente: 'RAMPLA1',
+      tipoUnidad: 'semirremolque',
+      estadoOperativo: 'disponible',
+    });
+    await seedDoc('viajes/trip_a1', {
+      idEmpresa: 'emp_a',
+      idChofer: 'chofer_a',
+      status: 'En Ruta',
+      value: 150000,
+      tarifaFlete: 150000,
+      client: 'Mandante Alpha',
+      mandante: 'Mandante Alpha',
+      osNumber: 'OS-100',
+      origin: 'San Antonio',
+      destination: 'Santiago',
+      vehiclePatente: 'AA1111',
+      kmEstimados: 110,
+      kmRecorridos: 10,
+    });
+    await seedDoc('viajes/trip_a_manual', {
+      idEmpresa: 'emp_a',
+      idChofer: 'chofer_a',
+      status: 'En Ruta',
+      value: 0,
+      tarifaFlete: 0,
+      client: 'Mandante Alpha',
+      mandante: 'Mandante Alpha',
+      osNumber: 'OS-101',
+      origin: 'Valparaíso',
+      destination: 'Rancagua',
+      vehiclePatente: 'AA1111',
+    });
+    await seedDoc('viajes/trip_b1', {
+      idEmpresa: 'emp_b',
+      idChofer: 'chofer_b',
+      status: 'En Ruta',
+      value: 200000,
+      tarifaFlete: 200000,
+      client: 'Mandante Beta',
+    });
+    await seedDoc('secrets/modogps', {
+      idEmpresa: 'emp_a',
+      token: 'secret-token',
+    });
+    await seedDoc('app_version/android_driver', {
+      version: '1.1.27',
+      buildNumber: 38,
+    });
+    await seedDoc('viaticos/viat_a1', {
+      idEmpresa: 'emp_a',
+      idChofer: 'chofer_a',
+      estado: 'pendiente',
+      montoTotal: 25000,
+    });
+    await seedDoc('clientes/cli_a1', {
+      idEmpresa: 'emp_a',
+      razonSocial: 'Mandante Alpha SpA',
+    });
+    await seedDoc('clientes/cli_b1', {
+      idEmpresa: 'emp_b',
+      razonSocial: 'Mandante Beta SpA',
+    });
+    await seedDoc('movimientos_cuenta_corriente/mov_a1', {
+      idEmpresa: 'emp_a',
+      clienteId: 'cli_a1',
+      tipo: 'FACTURA_EMITIDA',
+      montoBruto: 119000,
+    });
+
+    const tokSuper = makeJwt('super_1', 'super@heirlog.cl');
+    const tokAdminA = makeJwt('admin_a', 'admin@alpha.cl');
+    const tokAdminB = makeJwt('admin_b', 'admin@beta.cl');
+    const tokChoferA = makeJwt('chofer_a', 'chofer@alpha.cl');
+    const tokChoferOff = makeJwt('chofer_a_off', 'off@alpha.cl');
+    const tokChoferB = makeJwt('chofer_b', 'chofer@beta.cl');
+
+    console.log('\nHEIRLOG Firestore Rules Emulator Suite (38 escenarios)');
+
+    // ─── 1–29: Base CHOFER / Seguridad / Multi-Tenant ────────────────────────
+    await check('01. CHOFER A lee su propio perfil', async () => {
+      assertAllow(await getDoc('usuarios/chofer_a', tokChoferA), 'get own user');
+    });
+    await check('02. CHOFER A no puede leer perfil de Empresa B', async () => {
+      assertDeny(await getDoc('usuarios/chofer_b', tokChoferA), 'get user emp_b');
+    });
+    await check('03. CHOFER A no puede escalar rol a ADMIN', async () => {
+      assertDeny(await patchDoc('usuarios/chofer_a', { rol: 'ADMIN' }, tokChoferA), 'escalate rol');
+    });
+    await check('04. CHOFER A no puede activar isSuperAdmin', async () => {
+      assertDeny(await patchDoc('usuarios/chofer_a', { isSuperAdmin: true }, tokChoferA), 'set isSuperAdmin');
+    });
+    await check('05. CHOFER A puede actualizar su fcmToken', async () => {
+      assertAllow(await patchDoc('usuarios/chofer_a', { fcmToken: 'tok-abc-123' }, tokChoferA), 'update fcmToken');
+    });
+    await check('06. CHOFER desvinculado no puede leer viajes', async () => {
+      assertDeny(await getDoc('viajes/trip_a1', tokChoferOff), 'off driver read trip');
+    });
+    await check('07. CHOFER A lee su propio viaje', async () => {
+      assertAllow(await getDoc('viajes/trip_a1', tokChoferA), 'chofer read own trip');
+    });
+    await check('08. CHOFER A no puede leer viaje de Empresa B', async () => {
+      assertDeny(await getDoc('viajes/trip_b1', tokChoferA), 'chofer read trip emp_b');
+    });
+    await check('09. CHOFER A no puede modificar value de viaje', async () => {
+      assertDeny(await patchDoc('viajes/trip_a1', { value: 999999 }, tokChoferA), 'modify value');
+    });
+    await check('10. CHOFER A no puede modificar tarifaFlete en viaje asignado', async () => {
+      assertDeny(await patchDoc('viajes/trip_a1', { tarifaFlete: 999999 }, tokChoferA), 'modify tarifaFlete');
+    });
+    await check('11. CHOFER A no puede modificar client de viaje', async () => {
+      assertDeny(await patchDoc('viajes/trip_a1', { client: 'Hack SA' }, tokChoferA), 'modify client');
+    });
+    await check('12. CHOFER A no puede modificar mandante de viaje', async () => {
+      assertDeny(await patchDoc('viajes/trip_a1', { mandante: 'Hack SA' }, tokChoferA), 'modify mandante');
+    });
+    await check('13. CHOFER A no puede modificar osNumber de viaje', async () => {
+      assertDeny(await patchDoc('viajes/trip_a1', { osNumber: 'HACK-1' }, tokChoferA), 'modify osNumber');
+    });
+    await check('14. CHOFER A no puede modificar comision de viaje', async () => {
+      assertDeny(await patchDoc('viajes/trip_a1', { comision: 99999 }, tokChoferA), 'modify comision');
+    });
+    await check('15. CHOFER A no puede reasignar idChofer', async () => {
+      assertDeny(await patchDoc('viajes/trip_a1', { idChofer: 'chofer_b' }, tokChoferA), 'modify idChofer');
+    });
+    await check('16. CHOFER A no puede cambiar idEmpresa de viaje', async () => {
+      assertDeny(await patchDoc('viajes/trip_a1', { idEmpresa: 'emp_b' }, tokChoferA), 'modify idEmpresa');
+    });
+    await check('17. CHOFER A no puede eliminar viajes', async () => {
+      assertDeny(await deleteDoc('viajes/trip_a1', tokChoferA), 'delete trip');
+    });
+    await check('18. CHOFER A puede actualizar kmRecorridos en su viaje', async () => {
+      assertAllow(await patchDoc('viajes/trip_a1', { kmRecorridos: 120 }, tokChoferA), 'update kmRecorridos');
+    });
+    await check('19. CHOFER A puede sincronizar tarifaFlete 0==0 en cierre manual', async () => {
+      assertAllow(
+        await patchDoc('viajes/trip_a_manual', { tarifaFlete: 0, status: 'Finalizado' }, tokChoferA),
+        'sync 0==0 manual close'
+      );
+    });
+    await check('20. CHOFER A no puede leer secrets/modogps', async () => {
+      assertDeny(await getDoc('secrets/modogps', tokChoferA), 'read secrets');
+    });
+    await check('21. CHOFER A lee app_version/android_driver', async () => {
+      assertAllow(await getDoc('app_version/android_driver', tokChoferA), 'read app_version');
+    });
+    await check('22. ADMIN A no puede escribir app_version/android_driver', async () => {
+      assertDeny(await patchDoc('app_version/android_driver', { version: '9.9.9' }, tokAdminA), 'admin write app_version');
+    });
+    await check('23. SUPER_ADMIN puede escribir app_version/android_driver', async () => {
+      assertAllow(await patchDoc('app_version/android_driver', { version: '1.1.28' }, tokSuper), 'super write app_version');
+    });
+    await check('24. CHOFER A puede actualizar odómetro en vehículo propio', async () => {
+      assertAllow(
+        await patchDoc('vehiculos/emp_a_AA1111', { currentOdometer: 100500 }, tokChoferA),
+        'update odometer'
+      );
+    });
+    await check('25. CHOFER A no puede modificar estadoOperativo de vehículo', async () => {
+      assertDeny(
+        await patchDoc('vehiculos/emp_a_AA1111', { estadoOperativo: 'fuera_servicio' }, tokChoferA),
+        'chofer change estadoOperativo'
+      );
+    });
+    await check('26. CHOFER A puede crear viático pendiente propio', async () => {
+      assertAllow(
+        await createDoc(
+          'viaticos',
+          'viat_a_new',
+          { idEmpresa: 'emp_a', idChofer: 'chofer_a', estado: 'pendiente', montoTotal: 15000 },
+          tokChoferA
+        ),
+        'create viatico'
+      );
+    });
+    await check('27. CHOFER A no puede crear viático ya pagado', async () => {
+      assertDeny(
+        await createDoc(
+          'viaticos',
+          'viat_a_hack',
+          { idEmpresa: 'emp_a', idChofer: 'chofer_a', estado: 'pagado', montoTotal: 99999 },
+          tokChoferA
+        ),
+        'create paid viatico'
+      );
+    });
+    await check('28. ADMIN A lista solo clientes de Empresa A', async () => {
+      assertAllow(await listCol('clientes', 'emp_a', tokAdminA), 'list clientes emp_a');
+    });
+    await check('29. Nadie puede borrar movimientos_cuenta_corriente', async () => {
+      assertDeny(await deleteDoc('movimientos_cuenta_corriente/mov_a1', tokAdminA), 'delete cc');
+      assertDeny(await deleteDoc('movimientos_cuenta_corriente/mov_a1', tokSuper), 'super delete cc');
+    });
+
+    // ─── 30–38: Bloque 3 (maxCamiones + Empresa B aislamiento estricto) ──────
+    await check('30. [B3] ADMIN A no puede modificar maxCamiones', async () => {
+      assertDeny(await patchDoc('empresas/emp_a', { maxCamiones: 99 }, tokAdminA), 'admin edit maxCamiones');
+    });
+    await check('31. [B3] SUPER_ADMIN sí puede modificar maxCamiones', async () => {
+      assertAllow(await patchDoc('empresas/emp_a', { maxCamiones: 2 }, tokSuper), 'super edit maxCamiones');
+    });
+    await check('32. [B3] ADMIN A crea 2do camión (1→2/2) con batch atómico', async () => {
+      assertAllow(
+        await commitBatch(
+          [
+            writeSet('vehiculos/emp_a_BB2222', {
+              idEmpresa: 'emp_a',
+              patente: 'BB2222',
+              tipoUnidad: 'tractocamion',
+              estadoOperativo: 'disponible',
+            }),
+            writeUpdate('empresas/emp_a', {
+              camionesActivosCount: 2,
+              quotaReleaseVehicleId: null,
+            }),
+          ],
+          tokAdminA
+        ),
+        'create 2nd truck within quota'
+      );
+    });
+    await check('33. [B3] ADMIN A NO puede crear 3er camión sobre cupo (2/2)', async () => {
+      assertDeny(
+        await commitBatch(
+          [
+            writeSet('vehiculos/emp_a_CC3333', {
+              idEmpresa: 'emp_a',
+              patente: 'CC3333',
+              tipoUnidad: 'tractocamion',
+              estadoOperativo: 'disponible',
+            }),
+            writeUpdate('empresas/emp_a', {
+              camionesActivosCount: 3,
+              quotaReleaseVehicleId: null,
+            }),
+          ],
+          tokAdminA
+        ),
+        'block 3rd truck over quota'
+      );
+    });
+    await check('34. [B3] ADMIN A NO puede eludir cupo creando camión sin incrementar contador', async () => {
+      assertDeny(
+        await createDoc(
+          'vehiculos',
+          'emp_a_CC3333_bypass',
+          {
+            idEmpresa: 'emp_a',
+            patente: 'CC3333',
+            tipoUnidad: 'tractocamion',
+            estadoOperativo: 'disponible',
+          },
+          tokAdminA
+        ),
+        'block bypass without counter update'
+      );
+    });
+    await check('35. [B3] ADMIN A SÍ puede agregar semirremolque con cupo lleno (2/2)', async () => {
+      assertAllow(
+        await createDoc(
+          'vehiculos',
+          'emp_a_RAMPLA2',
+          {
+            idEmpresa: 'emp_a',
+            patente: 'RAMPLA2',
+            tipoUnidad: 'semirremolque',
+            estadoOperativo: 'disponible',
+          },
+          tokAdminA
+        ),
+        'allow semirremolque at full quota'
+      );
+    });
+    await check('36. [B3] ADMIN A NO puede decrementar camionesActivosCount sin liberar unidad real', async () => {
+      assertDeny(
+        await patchDoc(
+          'empresas/emp_a',
+          { camionesActivosCount: 1, quotaReleaseVehicleId: 'emp_a_AA1111' },
+          tokAdminA
+        ),
+        'block fake quota release'
+      );
+    });
+    await check('37. [B3] ADMIN A libera cupo marcando fuera_servicio + puede crear reemplazo', async () => {
+      assertAllow(
+        await commitBatch(
+          [
+            writeUpdate('vehiculos/emp_a_BB2222', { estadoOperativo: 'fuera_servicio' }),
+            writeUpdate('empresas/emp_a', {
+              camionesActivosCount: 1,
+              quotaReleaseVehicleId: 'emp_a_BB2222',
+            }),
+          ],
+          tokAdminA
+        ),
+        'release quota slot'
+      );
+      assertAllow(
+        await commitBatch(
+          [
+            writeSet('vehiculos/emp_a_CC3333', {
+              idEmpresa: 'emp_a',
+              patente: 'CC3333',
+              tipoUnidad: 'tractocamion',
+              estadoOperativo: 'disponible',
+            }),
+            writeUpdate('empresas/emp_a', {
+              camionesActivosCount: 2,
+              quotaReleaseVehicleId: null,
+            }),
+          ],
+          tokAdminA
+        ),
+        'create replacement truck'
+      );
+    });
+    await check('38. [B3] Aislamiento estricto Empresa A vs Empresa B (cero lectura/escritura cruzada)', async () => {
+      assertDeny(await getDoc('empresas/emp_a', tokAdminB), 'admin_b get emp_a');
+      assertDeny(await getDoc('vehiculos/emp_a_AA1111', tokAdminB), 'admin_b get veh emp_a');
+      assertDeny(await getDoc('clientes/cli_a1', tokAdminB), 'admin_b get cli emp_a');
+      assertDeny(await getDoc('movimientos_cuenta_corriente/mov_a1', tokAdminB), 'admin_b get cc emp_a');
+      assertDeny(await listCol('vehiculos', 'emp_a', tokAdminB), 'admin_b list veh emp_a');
+      assertDeny(await getDoc('empresas/emp_b', tokAdminA), 'admin_a get emp_b');
+      assertDeny(await getDoc('viajes/trip_b1', tokChoferA), 'chofer_a get trip emp_b');
+      assertDeny(await getDoc('viajes/trip_a1', tokChoferB), 'chofer_b get trip emp_a');
+    });
+
+    const passed = results.filter((r) => r.ok).length;
+    const failed = results.filter((r) => !r.ok).length;
+    console.log(`\nResultado Emulator Suite: ${passed}/${results.length} PASS, ${failed} FAIL`);
+    if (failed > 0) {
+      process.exitCode = 1;
+    }
+  } finally {
+    proc.kill();
+    if (stderrBuf && process.exitCode) {
+      const lines = stderrBuf.split(/\r?\n/).filter((l) => /Exception|Error|error|Caused by|L\d+:/i.test(l));
+      console.error('--- Emulator error lines ---\n' + lines.slice(0, 35).join('\n'));
+    }
+  }
+}
+
+runSuite().catch((err) => {
+  console.error('Fatal error running rules suite:', err);
+  process.exit(1);
+});

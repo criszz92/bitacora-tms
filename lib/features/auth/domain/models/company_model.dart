@@ -11,6 +11,8 @@ class CompanyModel {
   final String? direccion;      // Dirección comercial / base operativa (opcional)
   final String? tipoOperacion;  // Ej: 'Contenedores / Puerto', 'Carga General', 'Mixto' (opcional)
   final bool activo;            // Estado activo del tenant (default true)
+  final int? maxCamiones;       // Cupo máximo contratado de unidades motorizadas activas (solo editable por SUPER_ADMIN)
+  final int? camionesActivosCount; // Contador operativo sincronizado para validación atómica de cupo en reglas
 
   CompanyModel({
     required this.id,
@@ -23,7 +25,18 @@ class CompanyModel {
     this.direccion,
     this.tipoOperacion,
     this.activo = true,
+    this.maxCamiones,
+    this.camionesActivosCount,
   });
+
+  static int? _parseOptionalNonNegativeInt(dynamic raw) {
+    if (raw is int) return raw < 0 ? 0 : raw;
+    if (raw is num) {
+      final v = raw.toInt();
+      return v < 0 ? 0 : v;
+    }
+    return null;
+  }
 
   static String? _cleanOptional(dynamic raw) {
     final s = raw?.toString().trim();
@@ -46,6 +59,9 @@ class CompanyModel {
       'giro': ?cleanGiro,
       'direccion': ?cleanDireccion,
       'tipoOperacion': ?cleanTipoOp,
+      if (maxCamiones != null) 'maxCamiones': maxCamiones! < 0 ? 0 : maxCamiones!,
+      if (camionesActivosCount != null)
+        'camionesActivosCount': camionesActivosCount! < 0 ? 0 : camionesActivosCount!,
     };
   }
 
@@ -61,6 +77,8 @@ class CompanyModel {
       direccion: _cleanOptional(map['direccion']),
       tipoOperacion: _cleanOptional(map['tipoOperacion']),
       activo: map['activo'] is bool ? map['activo'] as bool : true,
+      maxCamiones: _parseOptionalNonNegativeInt(map['maxCamiones']),
+      camionesActivosCount: _parseOptionalNonNegativeInt(map['camionesActivosCount']),
     );
   }
 
@@ -80,6 +98,10 @@ class CompanyModel {
     String? tipoOperacion,
     bool clearTipoOperacion = false,
     bool? activo,
+    int? maxCamiones,
+    bool clearMaxCamiones = false,
+    int? camionesActivosCount,
+    bool clearCamionesActivosCount = false,
   }) {
     return CompanyModel(
       id: id ?? this.id,
@@ -92,6 +114,10 @@ class CompanyModel {
       direccion: clearDireccion ? null : (direccion ?? this.direccion),
       tipoOperacion: clearTipoOperacion ? null : (tipoOperacion ?? this.tipoOperacion),
       activo: activo ?? this.activo,
+      maxCamiones: clearMaxCamiones ? null : (maxCamiones ?? this.maxCamiones),
+      camionesActivosCount: clearCamionesActivosCount
+          ? null
+          : (camionesActivosCount ?? this.camionesActivosCount),
     );
   }
 }

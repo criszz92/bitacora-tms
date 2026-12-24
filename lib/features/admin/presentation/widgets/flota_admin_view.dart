@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import 'package:bitacora/features/admin/domain/services/fleet_quota_service.dart';
 import 'package:bitacora/features/admin/presentation/providers/admin_provider.dart';
 
 import 'package:bitacora/features/auth/presentation/providers/auth_provider.dart';
@@ -40,9 +41,14 @@ class _FlotaAdminViewState extends ConsumerState<FlotaAdminView> {
   Widget build(BuildContext context) {
     final vehiclesAsync = ref.watch(adminVehiclesProvider);
     final user = ref.watch(currentUserProfileProvider).value;
+    final company = ref.watch(currentCompanyProvider).value;
     final allVehicles = vehiclesAsync.value ?? const <VehicleModel>[];
     final tractocamiones = allVehicles.where((v) => v.isTractocamion).toList();
     final semirremolques = allVehicles.where((v) => v.isSemirremolque).toList();
+    final quota = FleetQuotaService.evaluate(
+      company: company,
+      vehicles: allVehicles,
+    );
 
     return Padding(
       padding: EdgeInsets.all(MediaQuery.sizeOf(context).width < 1100 ? 20 : 32),
@@ -100,12 +106,35 @@ class _FlotaAdminViewState extends ConsumerState<FlotaAdminView> {
                   padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 14),
                   shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
                 ),
-                onPressed: user == null ? null : () => _showAddDialog(context, ref, user.idEmpresa),
-                icon: const Icon(Icons.add, size: 18),
-                label: const Text('Agregar Camión', style: TextStyle(fontWeight: FontWeight.bold)),
+                onPressed: user == null
+                    ? null
+                    : () {
+                        if (quota.isAtLimit) {
+                          ScaffoldMessenger.of(context).showSnackBar(
+                            SnackBar(
+                              content: Text(
+                                'Cupo contratado alcanzado (${quota.activeMotorizedCount}/${quota.maxCamiones} camiones activos). '
+                                'Marca una unidad como Fuera de Servicio para liberar cupo o solicita ampliar tu plan.',
+                              ),
+                              backgroundColor: context.palette.dangerText,
+                            ),
+                          );
+                          return;
+                        }
+                        _showAddDialog(context, ref, user.idEmpresa);
+                      },
+                icon: Icon(quota.isAtLimit ? Icons.lock_outline : Icons.add, size: 18),
+                label: Text(
+                  quota.isAtLimit ? 'Cupo Completo' : 'Agregar Camión',
+                  style: const TextStyle(fontWeight: FontWeight.bold),
+                ),
               ),
             ],
           ),
+          if (quota.hasLimit) ...[
+            const SizedBox(height: 16),
+            _buildQuotaBanner(context, quota),
+          ],
           const SizedBox(height: 20),
           Wrap(
             spacing: 8,
@@ -174,9 +203,66 @@ class _FlotaAdminViewState extends ConsumerState<FlotaAdminView> {
     );
   }
 
+  Widget _buildQuotaBanner(BuildContext context, FleetQuotaStatus quota) {
+    final color = quota.isAtLimit
+        ? context.palette.dangerText
+        : context.palette.accentText;
+    final bg = quota.isAtLimit
+        ? context.palette.dangerSoft
+        : context.palette.accentSoft;
+    final border = quota.isAtLimit
+        ? context.palette.dangerText.withValues(alpha: 0.45)
+        : context.palette.accent.withValues(alpha: 0.4);
+    final label = quota.isAtLimit
+        ? 'Cupo contratado completo: ${quota.activeMotorizedCount}/${quota.maxCamiones} camiones activos. '
+            'Las ramplas no consumen cupo.'
+        : 'Cupo contratado: ${quota.activeMotorizedCount}/${quota.maxCamiones} camiones activos '
+            '(${quota.remainingSlots} disponibles).';
+
+    return Container(
+      width: double.infinity,
+      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+      decoration: BoxDecoration(
+        color: bg,
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: border),
+      ),
+      child: Row(
+        children: [
+          Icon(
+            quota.isAtLimit ? Icons.lock_outline : Icons.local_shipping_outlined,
+            size: 18,
+            color: color,
+          ),
+          const SizedBox(width: 10),
+          Expanded(
+            child: Text(
+              label,
+              style: TextStyle(
+                color: color,
+                fontSize: 12.5,
+                fontWeight: FontWeight.w600,
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
   Future<void> _toggleEstadoOperativo(WidgetRef ref, VehicleModel v) async {
     final nextEstado = v.estadoOperativo == 'disponible' ? 'en_taller' : 'disponible';
-    await ref.read(adminRepositoryProvider).updateVehicle(v.copyWith(estadoOperativo: nextEstado));
+    try {
+      await ref.read(adminRepositoryProvider).updateVehicle(v.copyWith(estadoOperativo: nextEstado));
+    } on FleetQuotaExceededException catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(e.message),
+          backgroundColor: context.palette.dangerText,
+        ),
+      );
+    }
   }
 
   Widget _buildVehicleCard(
@@ -461,9 +547,14 @@ class _FlotaAdminViewState extends ConsumerState<FlotaAdminView> {
                   ),
                 ),
               ),
-              Text(
-                'Tocar para cambiar estado',
-                style: TextStyle(color: context.palette.textMuted, fontSize: 10),
+              const SizedBox(width: 8),
+              Flexible(
+                child: Text(
+                  'Tocar para cambiar estado',
+                  textAlign: TextAlign.end,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(color: context.palette.textMuted, fontSize: 10),
+                ),
               ),
             ],
           ),
@@ -1653,6 +1744,10 @@ class _FlotaAdminViewState extends ConsumerState<FlotaAdminView> {
 
 
     String selectedCategoria = vehiculoAEditar?.categoriaPeaje ?? 'camion_mas_2_ejes';
+    String selectedEstadoOperativo = const ['disponible', 'en_taller', 'fuera_servicio']
+            .contains(vehiculoAEditar?.estadoOperativo)
+        ? vehiculoAEditar!.estadoOperativo
+        : 'disponible';
     final existingSpecs = vehiculoAEditar?.especificacionesTecnicas ?? const <String, dynamic>{};
     String selectedSubtipoVehiculo = VehicleSpecCatalog.subtiposMotorizado.contains(vehiculoAEditar?.subtipoVehiculo)
         ? vehiculoAEditar!.subtipoVehiculo
@@ -1755,6 +1850,23 @@ class _FlotaAdminViewState extends ConsumerState<FlotaAdminView> {
                             .toList(),
                         onChanged: (v) {
                           if (v != null) setState(() => selectedSubtipoVehiculo = v);
+                        },
+                      ),
+                      const SizedBox(height: 12),
+                      _compactDropdown<String>(
+                        context,
+                        label: 'Estado Operativo',
+                        value: selectedEstadoOperativo,
+                        items: const [
+                          DropdownMenuItem(value: 'disponible', child: Text('Disponible')),
+                          DropdownMenuItem(value: 'en_taller', child: Text('En Taller')),
+                          DropdownMenuItem(
+                            value: 'fuera_servicio',
+                            child: Text('Fuera de Servicio (libera cupo)'),
+                          ),
+                        ],
+                        onChanged: (v) {
+                          if (v != null) setState(() => selectedEstadoOperativo = v);
                         },
                       ),
                       const SizedBox(height: 12),
@@ -2492,6 +2604,7 @@ class _FlotaAdminViewState extends ConsumerState<FlotaAdminView> {
                       capacidadCargaTon: capTon,
                       taraKg: tara,
                       tipoSuspension: selectedSuspension,
+                      estadoOperativo: selectedEstadoOperativo,
                       habilitadoCargasPeligrosas: habilitadoPeligrosas,
                       claseCargaPeligrosa: habilitadoPeligrosas ? clasePeligrosaCtrl.text.trim() : null,
                       especificacionesTecnicas: motorSpecs,
@@ -2518,6 +2631,7 @@ class _FlotaAdminViewState extends ConsumerState<FlotaAdminView> {
                       capacidadCargaTon: capTon,
                       taraKg: tara,
                       tipoSuspension: selectedSuspension,
+                      estadoOperativo: selectedEstadoOperativo,
                       habilitadoCargasPeligrosas: habilitadoPeligrosas,
                       claseCargaPeligrosa: habilitadoPeligrosas ? clasePeligrosaCtrl.text.trim() : null,
                       especificacionesTecnicas: motorSpecs,
@@ -2525,17 +2639,22 @@ class _FlotaAdminViewState extends ConsumerState<FlotaAdminView> {
 
 
 
-              if (vehiculoAEditar == null) {
-
-                await ref.read(adminRepositoryProvider).addVehicle(vehicle);
-
-              } else {
-
-                await ref.read(adminRepositoryProvider).updateVehicle(vehicle);
-
+              try {
+                if (vehiculoAEditar == null) {
+                  await ref.read(adminRepositoryProvider).addVehicle(vehicle);
+                } else {
+                  await ref.read(adminRepositoryProvider).updateVehicle(vehicle);
+                }
+                if (ctx.mounted) Navigator.pop(ctx);
+              } on FleetQuotaExceededException catch (e) {
+                if (!ctx.mounted) return;
+                ScaffoldMessenger.of(ctx).showSnackBar(
+                  SnackBar(
+                    content: Text(e.message),
+                    backgroundColor: context.palette.dangerText,
+                  ),
+                );
               }
-
-              if (ctx.mounted) Navigator.pop(ctx);
 
             },
 
@@ -2644,7 +2763,7 @@ class _FlotaAdminViewState extends ConsumerState<FlotaAdminView> {
 
             onPressed: () async {
 
-              await ref.read(adminRepositoryProvider).deleteVehicle(v.id);
+              await ref.read(adminRepositoryProvider).deleteVehicle(v.id, idEmpresa: v.idEmpresa);
 
               if (ctx.mounted) Navigator.pop(ctx);
 

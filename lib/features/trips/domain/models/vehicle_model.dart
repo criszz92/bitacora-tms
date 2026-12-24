@@ -60,6 +60,7 @@ class VehicleModel {
   final String? subtipoRampla;          // 'Portacontenedor' | 'Plana / Abierta' | 'Furgón / Cerrado' | ...
   final String? tractoVinculadoPatente; // Patente del tractocamión habitual (null = pool libre)
   final String estadoOperativo;         // 'disponible' | 'en_taller' | 'fuera_servicio'
+  final String? estadoCicloVida;        // Opcional: 'ACTIVO' | 'BAJA' | 'VENDIDO' (solo se serializa si no es null)
 
   // Ficha técnica dinámica por rubro (100% retrocompatible)
   final String subtipoVehiculo;         // Default 'Tractocamión' para motorizados
@@ -74,6 +75,14 @@ class VehicleModel {
 
   bool get isSemirremolque => tipoUnidad == 'semirremolque';
   bool get isTractocamion => !isSemirremolque;
+  bool get isUnidadMotorizadaActiva {
+    if (isSemirremolque) return false;
+    final op = estadoOperativo.trim().toLowerCase();
+    if (op == 'fuera_servicio' || op == 'inactivo' || op == 'baja') return false;
+    final ciclo = estadoCicloVida?.trim().toUpperCase();
+    if (ciclo != null && ciclo.isNotEmpty && ciclo != 'ACTIVO') return false;
+    return true;
+  }
   double? get effectiveUltimoLlenadoHorometroAuxiliar =>
       ultimoLlenadoHorometroAuxiliar ?? ultimoLlenadoHorometroAux;
   bool get isOcupado => (ocupadoPorUid ?? '').trim().isNotEmpty;
@@ -124,6 +133,7 @@ class VehicleModel {
     this.subtipoRampla,
     this.tractoVinculadoPatente,
     this.estadoOperativo = 'disponible',
+    this.estadoCicloVida,
     this.subtipoVehiculo = 'Tractocamión',
     this.cantidadEjes,
     this.configuracionTraccion,
@@ -190,6 +200,8 @@ class VehicleModel {
       'habilitadoCargasPeligrosas': habilitadoCargasPeligrosas,
       'claseCargaPeligrosa': habilitadoCargasPeligrosas ? claseCargaPeligrosa : null,
       'especificacionesTecnicas': especificacionesTecnicas,
+      if (estadoCicloVida != null && estadoCicloVida!.trim().isNotEmpty)
+        'estadoCicloVida': estadoCicloVida!.trim().toUpperCase(),
     };
   }
 
@@ -252,6 +264,9 @@ class VehicleModel {
       estadoOperativo: (map['estadoOperativo'] as String?)?.trim().isNotEmpty == true
           ? (map['estadoOperativo'] as String).trim()
           : 'disponible',
+      estadoCicloVida: (map['estadoCicloVida'] as String?)?.trim().isNotEmpty == true
+          ? (map['estadoCicloVida'] as String).trim().toUpperCase()
+          : null,
       subtipoVehiculo: (map['subtipoVehiculo'] as String?)?.trim().isNotEmpty == true
           ? (map['subtipoVehiculo'] as String).trim()
           : 'Tractocamión',
@@ -316,6 +331,8 @@ class VehicleModel {
     String? tractoVinculadoPatente,
     bool clearTractoVinculado = false,
     String? estadoOperativo,
+    String? estadoCicloVida,
+    bool clearEstadoCicloVida = false,
     String? subtipoVehiculo,
     int? cantidadEjes,
     String? configuracionTraccion,
@@ -378,6 +395,7 @@ class VehicleModel {
           ? null
           : (tractoVinculadoPatente ?? this.tractoVinculadoPatente),
       estadoOperativo: estadoOperativo ?? this.estadoOperativo,
+      estadoCicloVida: clearEstadoCicloVida ? null : (estadoCicloVida ?? this.estadoCicloVida),
       subtipoVehiculo: subtipoVehiculo ?? this.subtipoVehiculo,
       cantidadEjes: cantidadEjes ?? this.cantidadEjes,
       configuracionTraccion: configuracionTraccion ?? this.configuracionTraccion,

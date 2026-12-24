@@ -59,6 +59,7 @@ Todo desarrollo, refactorización o agente de IA (ver protocolo operativo en `AG
 5. **Entorno Windows / Flutter:** Ejecutar comandos Flutter (`analyze`, `test`, `build`) estrictamente de forma secuencial (nunca en paralelo) para evitar bloqueos de *startup lock*.
 6. **Diseño energético agnóstico (aditivo):** Toda evolución de gastos o telemetría de unidades contempla soporte aditivo para matriz energética `DIESEL` | `EV` | `GNL`.
 7. **Radar de Hallazgos obligatorio:** Cada intervención técnica reporta hallazgos en 4 ejes (*Seguridad/Reglas*, *Spark/Batería*, *Deuda Técnica al Paso* y *Alineación con el Norte*) sin tocar código fuera del alcance aprobado.
+8. **Principio de Operación Híbrida (Manual + Agentes IA — API-First):** Toda lógica de negocio, validaciones, cupos y mutaciones viven en servicios y repositorios puros, deterministas e idempotentes desacoplados de la UI Flutter, dejando la plataforma preparada para ser operada indistintamente por humanos o por agentes/sub-agentes autónomos (vía API, Cloud Functions o MCP).
 
 ---
 
@@ -322,6 +323,12 @@ Medidas arquitectónicas obligatorias de contención:
    * Consolidar catálogos maestros de lectura frecuente del tenant en un documento compacto por empresa (`empresas/{idEmpresa}/meta/catalogos`), reduciendo `N` lecturas de inicialización a `1` lectura cacheable.
    * Materializar agregados mensuales en documentos de resumen (`resumenes/YYYY-MM` / `cierres_mensuales`) para que tableros y comparativos lean `1` documento por mes cerrado en lugar de re-escanear cientos de viajes y gastos históricos.
 6. **Blindaje estricto en APK:** Cada cabina se suscribe exclusivamente a su jornada abierta y sus viajes propios activos; las escrituras a Firestore ocurren únicamente en hitos operativos reales (inicio, tramos/llegadas, gastos/peajes, cierre), manteniendo **cero pings GPS continuos a Firestore**.
+
+#### 8.3.1 Backlog Técnico Registrado tras Bloque 2
+
+* Exigir `idEmpresa` explícito en firmas de `deleteVehicle`, `deleteViatico` y `softDeleteCotizacion` (reemplazar `AdminCacheSyncBus.notify(idEmpresa: '*')`).
+* Implementar `empresas/{idEmpresa}/meta/catalogos` y resúmenes `resumenes/YYYY-MM` (Sección 8.3.5) + reconciliación de eliminaciones >600 docs al escalar.
+* Auditar y limpiar los métodos `watch*` sin consumidores activos en Web en `admin_repository.dart` (verificando previamente que la APK no los utilice).
 
 ---
 
