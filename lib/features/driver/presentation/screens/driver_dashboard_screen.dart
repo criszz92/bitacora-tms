@@ -27,7 +27,8 @@ import '../../../../core/widgets/app_update_dialog.dart';
 import '../../../../core/services/push_notification_service.dart';
 import '../../../../core/services/location_service.dart';
 import '../../../trips/domain/services/fuzzy_search_service.dart';
-import 'package:flutter/foundation.dart' show TargetPlatform, defaultTargetPlatform, kIsWeb;
+import 'package:flutter/foundation.dart'
+    show TargetPlatform, defaultTargetPlatform, kIsWeb, visibleForTesting;
 import 'package:package_info_plus/package_info_plus.dart';
 import 'package:url_launcher/url_launcher.dart';
 import '../../../../core/constants/app_branding.dart';
@@ -303,6 +304,7 @@ class _DriverDashboardScreenState extends ConsumerState<DriverDashboardScreen> {
   }
 
   Future<void> _openVerifiedOfficialApk() async {
+    if (WebPlatformApkPolicy.isAppleWeb()) return;
     final release = await AppUpdateService.fetchLatestVerifiedRelease();
     if (!mounted) return;
     if (release == null || !AppUpdateService.isAllowedOtaUrl(release.apkUrl)) {
@@ -1542,7 +1544,7 @@ class _DriverDashboardScreenState extends ConsumerState<DriverDashboardScreen> {
                             ? (result.isWeb ? colors.info : colors.success)
                             : colors.warning,
                         duration: Duration(seconds: result.isWeb ? 7 : 4),
-                        action: result.isWeb
+                        action: result.canDownloadAndroidApk
                             ? SnackBarAction(
                                 label: 'DESCARGAR APK',
                                 textColor: Colors.white,
@@ -1601,86 +1603,12 @@ class _DriverDashboardScreenState extends ConsumerState<DriverDashboardScreen> {
               ],
 
               const SizedBox(height: 14),
-              // Tarjeta informativa de plataforma
+              // Tarjeta informativa de plataforma (sin aviso naranja .apk en iOS/iPadOS Web/PWA)
               Padding(
                 padding: const EdgeInsets.symmetric(horizontal: 14.0),
-                child: Container(
-                  padding: const EdgeInsets.all(12),
-                  decoration: BoxDecoration(
-                    color: kIsWeb ? colors.infoSoft : colors.successSoft,
-                    borderRadius: BorderRadius.circular(12),
-                    border: Border.all(
-                      color: (kIsWeb ? colors.info : colors.success).withValues(alpha: 0.35),
-                      width: 0.9,
-                    ),
-                  ),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Row(
-                        children: [
-                          Icon(
-                            kIsWeb ? Icons.language_rounded : Icons.android_rounded,
-                            size: 16,
-                            color: kIsWeb ? colors.info : colors.success,
-                          ),
-                          const SizedBox(width: 8),
-                          Expanded(
-                            child: Text(
-                              kIsWeb ? 'Acceso Web / PWA' : 'APK Nativa Android',
-                              style: TextStyle(
-                                color: kIsWeb ? colors.info : colors.success,
-                                fontSize: 12,
-                                fontWeight: FontWeight.bold,
-                              ),
-                            ),
-                          ),
-                          Container(
-                            padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-                            decoration: BoxDecoration(
-                              color: colors.cardBg,
-                              borderRadius: BorderRadius.circular(6),
-                              border: Border.all(color: colors.border),
-                            ),
-                            child: Text(
-                              _appVersionLabel,
-                              style: TextStyle(color: colors.textSecondary, fontSize: 10, fontWeight: FontWeight.bold),
-                            ),
-                          ),
-                        ],
-                      ),
-                      const SizedBox(height: 6),
-                      Text(
-                        kIsWeb
-                            ? 'Estás conectado desde el navegador. Para habilitar GPS continuo en segundo plano y alertas con altavoz, instala la APK.'
-                            : 'Instalación nativa con motor GPS en segundo plano y alertas prioritarias activas.',
-                        style: TextStyle(color: colors.textSecondary, fontSize: 11),
-                      ),
-                      if (kIsWeb) ...[
-                        const SizedBox(height: 8),
-                        InkWell(
-                          onTap: () => unawaited(_openVerifiedOfficialApk()),
-                          child: Row(
-                            children: [
-                              Icon(Icons.download_for_offline_rounded, size: 14, color: colors.accentDeep),
-                              const SizedBox(width: 6),
-                              Flexible(
-                                child: Text(
-                                  'Descargar APK Nativo Oficial ➔',
-                                  style: TextStyle(
-                                    color: colors.accentDeep,
-                                    fontSize: 11,
-                                    fontWeight: FontWeight.bold,
-                                    decoration: TextDecoration.underline,
-                                  ),
-                                ),
-                              ),
-                            ],
-                          ),
-                        ),
-                      ],
-                    ],
-                  ),
+                child: DriverPlatformInfoCard(
+                  appVersionLabel: _appVersionLabel,
+                  onDownloadApk: () => unawaited(_openVerifiedOfficialApk()),
                 ),
               ),
               const SizedBox(height: 8),
@@ -4262,6 +4190,137 @@ class _DriverDashboardScreenState extends ConsumerState<DriverDashboardScreen> {
           ),
         ),
       ],
+    );
+  }
+}
+
+/// Tarjeta informativa de plataforma en el menú lateral de Cabina (`0A.3`).
+///
+/// Suprime el aviso y enlace naranja de descarga `.apk` cuando corre en
+/// navegadores/PWA Apple (`iOS` iPhone y `iPadOS`/`macOS`).
+@visibleForTesting
+class DriverPlatformInfoCard extends StatelessWidget {
+  final String appVersionLabel;
+  final VoidCallback onDownloadApk;
+  final bool? isWebOverride;
+  final TargetPlatform? platformOverride;
+
+  const DriverPlatformInfoCard({
+    super.key,
+    required this.appVersionLabel,
+    required this.onDownloadApk,
+    this.isWebOverride,
+    this.platformOverride,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = context.heirlogColors;
+    final isWeb = isWebOverride ?? kIsWeb;
+    final platform = platformOverride ?? defaultTargetPlatform;
+    final showApkPrompt = WebPlatformApkPolicy.shouldShowApkDownloadPrompt(
+      isWebOverride: isWeb,
+      platformOverride: platform,
+    );
+    final title = WebPlatformApkPolicy.platformCardTitle(
+      isWebOverride: isWeb,
+      platformOverride: platform,
+    );
+    final description = WebPlatformApkPolicy.platformCardDescription(
+      isWebOverride: isWeb,
+      platformOverride: platform,
+    );
+    final iconData = isWeb
+        ? Icons.language_rounded
+        : (platform == TargetPlatform.iOS
+            ? Icons.phone_iphone_rounded
+            : Icons.android_rounded);
+
+    return Container(
+      key: const Key('driver_platform_info_card'),
+      padding: const EdgeInsets.all(12),
+      decoration: BoxDecoration(
+        color: isWeb ? colors.infoSoft : colors.successSoft,
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(
+          color: (isWeb ? colors.info : colors.success).withValues(alpha: 0.35),
+          width: 0.9,
+        ),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Icon(
+                iconData,
+                size: 16,
+                color: isWeb ? colors.info : colors.success,
+              ),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Text(
+                  title,
+                  style: TextStyle(
+                    color: isWeb ? colors.info : colors.success,
+                    fontSize: 12,
+                    fontWeight: FontWeight.bold,
+                  ),
+                ),
+              ),
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                decoration: BoxDecoration(
+                  color: colors.cardBg,
+                  borderRadius: BorderRadius.circular(6),
+                  border: Border.all(color: colors.border),
+                ),
+                child: Text(
+                  appVersionLabel,
+                  style: TextStyle(
+                    color: colors.textSecondary,
+                    fontSize: 10,
+                    fontWeight: FontWeight.bold,
+                  ),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 6),
+          Text(
+            description,
+            style: TextStyle(color: colors.textSecondary, fontSize: 11),
+          ),
+          if (showApkPrompt) ...[
+            const SizedBox(height: 8),
+            InkWell(
+              key: const Key('driver_download_apk_link'),
+              onTap: onDownloadApk,
+              child: Row(
+                children: [
+                  Icon(
+                    Icons.download_for_offline_rounded,
+                    size: 14,
+                    color: colors.accentDeep,
+                  ),
+                  const SizedBox(width: 6),
+                  Flexible(
+                    child: Text(
+                      'Descargar APK Nativo Oficial ➔',
+                      style: TextStyle(
+                        color: colors.accentDeep,
+                        fontSize: 11,
+                        fontWeight: FontWeight.bold,
+                        decoration: TextDecoration.underline,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ],
+        ],
+      ),
     );
   }
 }

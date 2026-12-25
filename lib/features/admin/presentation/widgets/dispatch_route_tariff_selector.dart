@@ -189,31 +189,35 @@ class DispatchRouteTariffSelector extends StatelessWidget {
         ? 'Tramo Contratado (${tramos.length})'
         : 'Tramo Contratado';
 
-    return InkWell(
-      key: const Key('dispatch_tramo_selector_trigger'),
-      borderRadius: BorderRadius.circular(10),
-      onTap: isEnabled ? () => _openPickerDialog(context) : null,
-      child: InputDecorator(
-        isEmpty: selected == null,
-        decoration: InputDecoration(
-          labelText: labelText,
-          labelStyle: TextStyle(color: context.palette.textSecondary, fontSize: 12),
-          filled: true,
-          fillColor: context.palette.bgSurfaceElevated,
-          border: OutlineInputBorder(
-            borderRadius: BorderRadius.circular(10),
-            borderSide: BorderSide(color: cardBorder),
-          ),
-          enabledBorder: OutlineInputBorder(
-            borderRadius: BorderRadius.circular(10),
-            borderSide: BorderSide(
-              color: selected != null ? const Color(0xFFD97706).withValues(alpha: 0.55) : cardBorder,
+    return Padding(
+      padding: const EdgeInsets.only(top: 4),
+      child: InkWell(
+        key: const Key('dispatch_tramo_selector_trigger'),
+        borderRadius: BorderRadius.circular(10),
+        onTap: isEnabled ? () => _openPickerDialog(context) : null,
+        child: InputDecorator(
+          isEmpty: false,
+          decoration: InputDecoration(
+            labelText: labelText,
+            floatingLabelBehavior: FloatingLabelBehavior.always,
+            labelStyle: TextStyle(color: context.palette.textSecondary, fontSize: 12.5, height: 1.25),
+            floatingLabelStyle: TextStyle(color: context.palette.textSecondary, fontSize: 12.5, height: 1.25),
+            filled: true,
+            fillColor: context.palette.bgSurfaceElevated,
+            border: OutlineInputBorder(
+              borderRadius: BorderRadius.circular(10),
+              borderSide: BorderSide(color: cardBorder),
             ),
+            enabledBorder: OutlineInputBorder(
+              borderRadius: BorderRadius.circular(10),
+              borderSide: BorderSide(
+                color: selected != null ? const Color(0xFFD97706).withValues(alpha: 0.55) : cardBorder,
+              ),
+            ),
+            isDense: false,
+            contentPadding: const EdgeInsets.fromLTRB(12, 14, 12, 11),
           ),
-          isDense: true,
-          contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-        ),
-        child: selected == null
+          child: selected == null
             ? Row(
                 children: [
                   Expanded(
@@ -322,6 +326,7 @@ class DispatchRouteTariffSelector extends StatelessWidget {
                   );
                 },
               ),
+        ),
       ),
     );
   }

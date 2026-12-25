@@ -1,10 +1,8 @@
 import 'package:bitacora/core/theme/app_theme.dart';
-import 'package:bitacora/core/utils/chilean_financial_calculator.dart';
 import 'package:bitacora/features/admin/domain/models/client_tariff_model.dart';
 import 'package:bitacora/features/admin/domain/models/company_config_model.dart';
 import 'package:bitacora/features/admin/domain/models/infraestructura_vial_model.dart';
 import 'package:bitacora/features/admin/domain/services/dispatch_availability_service.dart';
-import 'package:bitacora/features/admin/domain/services/dispatch_pricing_service.dart';
 import 'package:bitacora/features/admin/domain/services/dispatch_toll_estimator_service.dart';
 import 'package:bitacora/features/admin/domain/services/modogps_service.dart';
 import 'package:bitacora/features/admin/presentation/providers/admin_provider.dart';
@@ -187,7 +185,7 @@ void main() {
       expect(DispatchTramoDisplayFormatter.formatTollsLabel(expo.peajesEstimados), isNull);
     });
 
-    testWidgets('selector enriquecido filtra tramos y al elegir autocompleta ruta, paradas, KM decimales, peajes, tarifa y paneles en vivo', (tester) async {
+    testWidgets('selector enriquecido evita colisión de label, filtra tramos y autocompleta ruta, paradas, KM decimales, peajes y tarifa sin sugerencia estilo Cotizador', (tester) async {
       tester.view.physicalSize = const Size(1600, 1400);
       tester.view.devicePixelRatio = 1.0;
       addTearDown(tester.view.resetPhysicalSize);
@@ -245,6 +243,16 @@ void main() {
       );
       await tester.pumpAndSettle();
 
+      // 0) Verifica que el InputDecorator del selector de tramo mantiene el label flotante arriba sin colisionar
+      final tramoDecorator = tester.widget<InputDecorator>(
+        find.descendant(
+          of: find.byKey(const Key('dispatch_tramo_selector_trigger')),
+          matching: find.byType(InputDecorator),
+        ),
+      );
+      expect(tramoDecorator.isEmpty, isFalse);
+      expect(tramoDecorator.decoration.floatingLabelBehavior, FloatingLabelBehavior.always);
+
       // 1) Seleccionar cliente
       await tester.tap(find.text('Ingreso manual'));
       await tester.pumpAndSettle();
@@ -285,12 +293,16 @@ void main() {
       expect(find.text('14500'), findsOneWidget);
       expect(find.text('167100'), findsOneWidget);
 
+      // Sin panel/botón de sugerencia estilo Cotizador en Despacho Central
+      expect(find.text('Aplicar sugerido'), findsNothing);
+      expect(find.textContaining('Sugerido:'), findsNothing);
+
       // Panel derecho Monitoreo y Corredor de Ruta actualizado al instante con decimales
       expect(find.byKey(const Key('corridor_km_summary_text')), findsOneWidget);
       expect(find.text('KM Est.: 274,2 km'), findsOneWidget);
       expect(find.text('Peajes: \$14.500'), findsOneWidget);
 
-      // Rentabilidad Proyectada refleja Ingreso Flete de $167.100 (desplazar ListView central si queda bajo el pliegue)
+      // Rentabilidad Proyectada refleja Ingreso Flete de $167.100 sin reemplazos de tarifa
       final centerList = find.ancestor(
         of: find.text('Nueva Asignación de Servicio'),
         matching: find.byType(ListView),
@@ -303,305 +315,9 @@ void main() {
   });
 
   // ═══════════════════════════════════════════════════════════════════════════
-  // 2. MOTOR DE SUGERENCIA DE VALOR (PARIDAD COTIZADOR + ALERTA + 1 CLIC)
+  // 2. ESTIMACIÓN DE PEAJES + CORREDOR + RENTABILIDAD EN VIVO
   // ═══════════════════════════════════════════════════════════════════════════
-  group('Bloque 4.2 — Motor de Sugerencia de Valor (API-First + Paridad Cotizador)', () {
-    test('mantiene paridad matemática 100% con ChileanFinancialCalculator.calculateTripQuote', () {
-      final config = _config(empId);
-      final driver = _driverUser(
-        uid: 'drv-1',
-        empId: empId,
-        nombre: 'Pedro López',
-        tipoComision: 'porcentaje_personalizado',
-        porcentajeComisionPersonalizado: 8.5,
-      );
-      final vehicle = VehicleModel(
-        id: 'veh-1',
-        idEmpresa: empId,
-        patente: 'BBCC12',
-        rendimientoKmPorLitro: 2.8,
-        costoMantenimientoPorKm: 120.0,
-      );
-      final refDate = DateTime(2026, 6, 15);
-
-      // A) Paridad en modo Despacho Central (margen de contribución directo: diasViaje = 0)
-      final quoteDirect = ChileanFinancialCalculator.calculateTripQuote(
-        driver: driver,
-        vehicle: vehicle,
-        config: config,
-        kmPosicionamiento: 0,
-        kmRuta: 274.2,
-        tarifaPropuesta: 260000,
-        precioDieselNeto: 910,
-        peajes: 14500,
-        viaticoManual: 0,
-        diasViaje: 0,
-        margenObjetivo: 25.0,
-        customUtmValue: 68000,
-        periodDate: refDate,
-      );
-      final dispatchDirect = DispatchPricingService.calculate(
-        config: config,
-        selectedVehicle: vehicle,
-        fleetVehicles: [vehicle],
-        selectedDriver: driver,
-        kmEstimados: 274.2,
-        peajesEstimados: 14500,
-        precioDieselNeto: 910,
-        tarifaIngresada: 260000,
-        margenObjetivoPct: 25.0,
-        customUtmValue: 68000,
-        periodDate: refDate,
-      );
-
-      expect(dispatchDirect.dieselEfectivo, closeTo(quoteDirect['costoEfectivoCombustible']!, 0.01));
-      expect(dispatchDirect.desgasteFlota, closeTo(quoteDirect['mantenimiento']!, 0.01));
-      expect(dispatchDirect.comisionChofer, closeTo(quoteDirect['comision']!, 0.01));
-      expect(dispatchDirect.costoDirectoTotal, closeTo(quoteDirect['costoNetoTotal']!, 0.01));
-      expect(dispatchDirect.margenNeto, closeTo(quoteDirect['utilidadNeta']!, 0.01));
-      expect(dispatchDirect.tarifaSugeridaPorCostos, closeTo(quoteDirect['tarifaMinimaSugerida']!, 0.01));
-      expect(dispatchDirect.tarifaSugerida, closeTo(quoteDirect['tarifaMinimaSugerida']!, 0.01));
-      expect(dispatchDirect.margenPctEnSugerida, closeTo(25.0, 0.01));
-
-      // B) Paridad completa con Cotizador incluyendo diasViaje = 1 y viático
-      final quoteFull = ChileanFinancialCalculator.calculateTripQuote(
-        driver: driver,
-        vehicle: vehicle,
-        config: config,
-        kmPosicionamiento: 0,
-        kmRuta: 274.2,
-        tarifaPropuesta: 320000,
-        precioDieselNeto: 910,
-        peajes: 14500,
-        viaticoManual: 20000,
-        diasViaje: 1,
-        margenObjetivo: 25.0,
-        customUtmValue: 68000,
-        periodDate: refDate,
-      );
-      final dispatchFull = DispatchPricingService.calculate(
-        config: config,
-        selectedVehicle: vehicle,
-        fleetVehicles: [vehicle],
-        selectedDriver: driver,
-        kmEstimados: 274.2,
-        peajesEstimados: 14500,
-        precioDieselNeto: 910,
-        tarifaIngresada: 320000,
-        margenObjetivoPct: 25.0,
-        viaticoManual: 20000,
-        diasViaje: 1,
-        customUtmValue: 68000,
-        periodDate: refDate,
-      );
-
-      expect(dispatchFull.costoFijoChofer, closeTo(quoteFull['costoFijoChofer']!, 0.01));
-      expect(dispatchFull.costoDirectoTotal, closeTo(quoteFull['costoNetoTotal']!, 0.01));
-      expect(dispatchFull.tarifaSugeridaPorCostos, closeTo(quoteFull['tarifaMinimaSugerida']!, 0.01));
-    });
-
-    test('usa promedio de flota motorizada activa cuando no se ha elegido unidad (excluyendo semirremolques y bajas)', () {
-      final config = _config(empId);
-      final tractoA = VehicleModel(
-        id: 'v-a',
-        idEmpresa: empId,
-        patente: 'TRAC01',
-        rendimientoKmPorLitro: 2.0,
-        costoMantenimientoPorKm: 100.0,
-      );
-      final rigidoB = VehicleModel(
-        id: 'v-b',
-        idEmpresa: empId,
-        patente: 'RIGI02',
-        subtipoVehiculo: 'Camión Rígido',
-        rendimientoKmPorLitro: 4.0,
-        costoMantenimientoPorKm: 60.0,
-      );
-      final ramplaIgnorada = VehicleModel(
-        id: 'r-1',
-        idEmpresa: empId,
-        patente: 'RAMP01',
-        tipoUnidad: 'semirremolque',
-        rendimientoKmPorLitro: 12.0,
-        costoMantenimientoPorKm: 10.0,
-      );
-      final unidadBajaIgnorada = VehicleModel(
-        id: 'v-old',
-        idEmpresa: empId,
-        patente: 'OLD999',
-        estadoCicloVida: 'BAJA',
-        rendimientoKmPorLitro: 10.0,
-        costoMantenimientoPorKm: 10.0,
-      );
-
-      final res = DispatchPricingService.calculate(
-        config: config,
-        selectedVehicle: null,
-        fleetVehicles: [tractoA, rigidoB, ramplaIgnorada, unidadBajaIgnorada],
-        selectedDriver: null,
-        kmEstimados: 300.0,
-        peajesEstimados: 15000.0,
-        tarifaIngresada: 0.0,
-      );
-
-      expect(res.usaPromedioFlota, isTrue);
-      // Promedio solo de tractoA (2.0) y rigidoB (4.0) => 3.0 km/L; desgaste (100+60)/2 => 80 $/km
-      expect(res.rendimientoKmPorLitro, closeTo(3.0, 0.001));
-      expect(res.costoMantenimientoPorKm, closeTo(80.0, 0.001));
-      expect(res.desgasteFlota, closeTo(24000.0, 0.01));
-      expect(res.hasSuggestion, isTrue);
-    });
-
-    test('detecta referencia complementaria histórica/tarifario y levanta alerta cuando la tarifa queda bajo equilibrio', () {
-      final config = _config(empId);
-      final histTrip = TripModel(
-        id: 't-hist-1',
-        idEmpresa: empId,
-        idChofer: 'drv-1',
-        idJornada: 'j-1',
-        origin: 'PUERTO CORONEL',
-        client: 'FORSAC CHILLAN',
-        mandante: 'MEDLOG',
-        destination: 'PUERTO CORONEL',
-        status: 'Finalizado',
-        startDate: DateTime(2026, 6, 1),
-        cargoType: 'completo',
-        value: 245000,
-        billingType: 'OS',
-        comments: '',
-      );
-
-      final resNegativo = DispatchPricingService.calculate(
-        config: config,
-        selectedVehicle: VehicleModel(
-          id: 'v-1',
-          idEmpresa: empId,
-          patente: 'TRAC01',
-          rendimientoKmPorLitro: 2.5,
-          costoMantenimientoPorKm: 120.0,
-        ),
-        fleetVehicles: const [],
-        kmEstimados: 274.2,
-        peajesEstimados: 14500.0,
-        tarifaIngresada: 100000.0, // Muy bajo el costo directo (~$148k)
-        historicalTrips: [histTrip],
-        mandante: 'MEDLOG',
-        origin: 'PUERTO CORONEL',
-        clientPlanta: 'FORSAC CHILLAN',
-        destination: 'PUERTO CORONEL',
-      );
-
-      expect(resNegativo.alertLevel, DispatchMarginAlertLevel.negative);
-      expect(resNegativo.hasNegativeMargin, isTrue);
-      expect(resNegativo.isBelowBreakEven, isTrue);
-      expect(resNegativo.alertMessage, contains('Bajo punto de equilibrio'));
-      expect(resNegativo.reference, isNotNull);
-      expect(resNegativo.reference!.source, 'Histórico');
-      expect(resNegativo.reference!.amount, 245000.0);
-
-      // Si tarifa aplicada es igual a tarifaSugerida, no hay alerta
-      final resOk = DispatchPricingService.calculate(
-        config: config,
-        selectedVehicle: VehicleModel(
-          id: 'v-1',
-          idEmpresa: empId,
-          patente: 'TRAC01',
-          rendimientoKmPorLitro: 2.5,
-          costoMantenimientoPorKm: 120.0,
-        ),
-        fleetVehicles: const [],
-        kmEstimados: 274.2,
-        peajesEstimados: 14500.0,
-        tarifaIngresada: resNegativo.tarifaSugerida,
-      );
-      expect(resOk.alertLevel, DispatchMarginAlertLevel.none);
-      expect(resOk.isHealthyMargin, isTrue);
-      expect(resOk.margenPorcentaje, closeTo(25.0, 0.1));
-    });
-
-    testWidgets('muestra alerta de margen negativo, nunca sobrescribe tarifa manual y "Aplicar sugerido" la aplica en 1 clic', (tester) async {
-      tester.view.physicalSize = const Size(1600, 1400);
-      tester.view.devicePixelRatio = 1.0;
-      addTearDown(tester.view.resetPhysicalSize);
-      addTearDown(tester.view.resetDevicePixelRatio);
-
-      final fakeDb = FakeFirebaseFirestore();
-      final vehicle = VehicleModel(
-        id: 'v-1',
-        idEmpresa: empId,
-        patente: 'ABCD12',
-        rendimientoKmPorLitro: 2.5,
-        costoMantenimientoPorKm: 120.0,
-      );
-
-      await tester.pumpWidget(
-        _buildDispatchHarness(
-          fakeDb: fakeDb,
-          empId: empId,
-          vehicles: [vehicle],
-          drivers: [_driverUser(uid: 'drv-1', empId: empId, nombre: 'Juan Pérez')],
-          clients: const [],
-          config: _config(empId),
-        ),
-      );
-      await tester.pumpAndSettle();
-
-      // 1) Ingresar tarifa manual baja ($100.000) y KM decimales (274,2)
-      final tarifaField = find.widgetWithText(TextField, 'Tarifa Flete (\$) *');
-      final kmField = find.widgetWithText(TextField, 'KM Estimados');
-      final peajesField = find.widgetWithText(TextField, 'Peajes Est. (\$)');
-
-      await tester.enterText(tarifaField, '100000');
-      await tester.enterText(kmField, '274,2');
-      await tester.enterText(peajesField, '14500');
-      await tester.pumpAndSettle();
-
-      // Jamás sobrescribe la tarifa manual ingresada al cambiar KM o peajes
-      expect(tester.widget<TextField>(tarifaField).controller!.text, '100000');
-
-      // Muestra panel de sugerencia + alerta de margen negativo / bajo equilibrio
-      expect(find.byKey(const Key('dispatch_tariff_suggestion_panel')), findsOneWidget);
-      expect(find.byKey(const Key('dispatch_suggested_tariff_text')), findsOneWidget);
-      expect(find.byKey(const Key('dispatch_margin_alert_banner')), findsOneWidget);
-      expect(find.textContaining('Bajo punto de equilibrio'), findsOneWidget);
-
-      // Al modificar peajes nuevamente, sigue sin pisar la tarifa manual
-      await tester.enterText(peajesField, '20000');
-      await tester.pumpAndSettle();
-      expect(tester.widget<TextField>(tarifaField).controller!.text, '100000');
-
-      // 2) Presionar "Aplicar sugerido" (1 clic) -> aplica sugerencia exacta y desaparece la alerta
-      final expected = DispatchPricingService.calculate(
-        config: _config(empId),
-        selectedVehicle: null,
-        fleetVehicles: [vehicle],
-        kmEstimados: 274.2,
-        peajesEstimados: 20000.0,
-        precioDieselNeto: 900.0,
-        tarifaIngresada: 100000.0,
-      );
-
-      final applyBtn = find.byKey(const Key('dispatch_apply_suggested_tariff_btn'));
-      await tester.ensureVisible(applyBtn);
-      await tester.tap(applyBtn);
-      await tester.pumpAndSettle();
-
-      expect(
-        tester.widget<TextField>(tarifaField).controller!.text,
-        expected.tarifaSugeridaClp.toString(),
-      );
-      expect(find.byKey(const Key('dispatch_margin_alert_banner')), findsNothing);
-      final marginWidget = tester.widget<Text>(
-        find.byKey(const Key('dispatch_profitability_margin_text')),
-      );
-      expect(marginWidget.data, contains('(25.0%)'));
-    });
-  });
-
-  // ═══════════════════════════════════════════════════════════════════════════
-  // 3. ESTIMACIÓN DE PEAJES + CORREDOR + RENTABILIDAD EN VIVO
-  // ═══════════════════════════════════════════════════════════════════════════
-  group('Bloque 4.3 — Estimación de peajes desde infraestructura vial y paridad Web', () {
+  group('Bloque 4.2 — Estimación de peajes desde infraestructura vial y rentabilidad en vivo', () {
     test('estima plazas en corredor ida y vuelta, desempata casetas paralelas y diferencia camion_2_ejes vs camion_mas_2_ejes', () {
       final peajeBidireccional = PuntoInfraestructuraModel(
         id: 'pj-agua-amarilla',
@@ -770,22 +486,22 @@ void main() {
       expect(find.textContaining('Plazas de peaje detectadas (2)'), findsOneWidget);
       expect(find.textContaining('Peaje Agua Amarilla ×2 · \$29.600 · TAG'), findsOneWidget);
 
-      // Edición manual libre de peajes actualiza Rentabilidad Proyectada al instante sin romperse
+      // Edición manual libre de tarifa y peajes actualiza Rentabilidad Proyectada al instante
       await tester.enterText(find.widgetWithText(TextField, 'Tarifa Flete (\$) *'), '300000');
       await tester.enterText(peajesField, '18000');
       await tester.pumpAndSettle();
 
       expect(tester.widget<TextField>(peajesField).controller!.text, '18000');
       expect(find.text('Peajes: \$18.000'), findsOneWidget);
-      // En Rentabilidad Proyectada refleja -$18.000 en Peajes
       expect(find.text('-\$18.000'), findsOneWidget);
+      expect(find.text('Aplicar sugerido'), findsNothing);
     });
   });
 
   // ═══════════════════════════════════════════════════════════════════════════
-  // 4. ALINEACIÓN BLOQUE 3B: UNIDAD MOTORIZADA * (SUBTIPOS + 0 SEMIRREMOLQUES)
+  // 3. ALINEACIÓN BLOQUE 3B: UNIDAD MOTORIZADA * (SUBTIPOS + 0 SEMIRREMOLQUES)
   // ═══════════════════════════════════════════════════════════════════════════
-  group('Bloque 4.4 — Unidad Motorizada * y filtrado estricto (Bloque 3B)', () {
+  group('Bloque 4.3 — Unidad Motorizada * y filtrado estricto (Bloque 3B)', () {
     test('DispatchAvailabilityService.evaluateFleet lista solo unidades motorizadas activas y excluye semirremolques y bajas', () {
       final vehicles = [
         VehicleModel(id: '1', idEmpresa: empId, patente: 'TRAC01', subtipoVehiculo: 'Tractocamión'),

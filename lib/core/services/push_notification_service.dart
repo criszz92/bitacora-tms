@@ -34,18 +34,83 @@ Future<void> firebaseMessagingBackgroundHandler(RemoteMessage message) async {
   }
 }
 
+/// Política pura y testeable de visibilidad de descarga `.apk` y textos Web/PWA (`0A.3`).
+///
+/// Suprime cualquier aviso o enlace de descarga `.apk` en navegadores/PWA Apple
+/// (`iOS` iPhone y `iPadOS`/`macOS` Safari en modo escritorio), evitando ofrecer
+/// instaladores Android incompatibles a usuarios de iPhone o iPad.
+class WebPlatformApkPolicy {
+  WebPlatformApkPolicy._();
+
+  /// `true` cuando el cliente corre en Web sobre plataforma Apple (iPhone, iPad o Mac).
+  static bool isAppleWeb({
+    bool? isWebOverride,
+    TargetPlatform? platformOverride,
+  }) {
+    final web = isWebOverride ?? kIsWeb;
+    if (!web) return false;
+    final platform = platformOverride ?? defaultTargetPlatform;
+    return platform == TargetPlatform.iOS || platform == TargetPlatform.macOS;
+  }
+
+  /// `true` únicamente cuando corresponde ofrecer descarga de `.apk` Android desde Web
+  /// (navegador Android o escritorio Windows/Linux; jamás en iOS/iPadOS/macOS ni en app nativa).
+  static bool shouldShowApkDownloadPrompt({
+    bool? isWebOverride,
+    TargetPlatform? platformOverride,
+  }) {
+    final web = isWebOverride ?? kIsWeb;
+    if (!web) return false;
+    return !isAppleWeb(isWebOverride: web, platformOverride: platformOverride);
+  }
+
+  /// Título de la tarjeta informativa de plataforma en el menú lateral de Cabina.
+  static String platformCardTitle({
+    bool? isWebOverride,
+    TargetPlatform? platformOverride,
+  }) {
+    final web = isWebOverride ?? kIsWeb;
+    final platform = platformOverride ?? defaultTargetPlatform;
+    if (web) {
+      return platform == TargetPlatform.iOS
+          ? 'Acceso Web / PWA (iOS)'
+          : 'Acceso Web / PWA';
+    }
+    return platform == TargetPlatform.iOS
+        ? 'App Nativa iOS'
+        : 'APK Nativa Android';
+  }
+
+  /// Descripción de la tarjeta informativa de plataforma en el menú lateral de Cabina.
+  static String platformCardDescription({
+    bool? isWebOverride,
+    TargetPlatform? platformOverride,
+  }) {
+    final web = isWebOverride ?? kIsWeb;
+    if (web) {
+      if (isAppleWeb(isWebOverride: web, platformOverride: platformOverride)) {
+        return 'Estás conectado en modo Web / PWA. Para experiencia a pantalla completa y avisos del navegador, añádela a tu pantalla de inicio.';
+      }
+      return 'Estás conectado desde el navegador. Para habilitar GPS continuo en segundo plano y alertas con altavoz, instala la APK.';
+    }
+    return 'Instalación nativa con motor GPS en segundo plano y alertas prioritarias activas.';
+  }
+}
+
 /// Resultado de la verificación de alertas y sonidos
 class PushTestResult {
   final bool isWeb;
   final bool success;
   final String message;
   final String? error;
+  final bool canDownloadAndroidApk;
 
   const PushTestResult({
     required this.isWeb,
     required this.success,
     required this.message,
     this.error,
+    this.canDownloadAndroidApk = false,
   });
 }
 
@@ -190,12 +255,31 @@ class PushNotificationService {
   }
 
   /// Emite una alerta de prueba en el altavoz / notificación local y sincroniza el token FCM.
-  static Future<PushTestResult> testAlertNotification() async {
-    if (kIsWeb) {
+  static Future<PushTestResult> testAlertNotification({
+    bool? isWebOverride,
+    TargetPlatform? platformOverride,
+  }) async {
+    final isWeb = isWebOverride ?? kIsWeb;
+    if (isWeb) {
+      final canOfferApk = WebPlatformApkPolicy.shouldShowApkDownloadPrompt(
+        isWebOverride: true,
+        platformOverride: platformOverride,
+      );
+      if (!canOfferApk) {
+        return const PushTestResult(
+          isWeb: true,
+          success: true,
+          canDownloadAndroidApk: false,
+          message:
+              'ℹ️ Acceso Web / PWA: En Safari / iOS las alertas usan notificaciones del navegador. Añade HEIRLOG TMS a tu pantalla de inicio para experiencia a pantalla completa.',
+        );
+      }
       return const PushTestResult(
         isWeb: true,
         success: true,
-        message: 'ℹ️ Acceso Web / PWA: Las notificaciones nativas en segundo plano y tonos con pantalla bloqueada requieren la APK instalada. Puedes descargar la APK oficial desde el menú.',
+        canDownloadAndroidApk: true,
+        message:
+            'ℹ️ Acceso Web / PWA: Las notificaciones nativas en segundo plano y tonos con pantalla bloqueada requieren la APK instalada. Puedes descargar la APK oficial desde el menú.',
       );
     }
 

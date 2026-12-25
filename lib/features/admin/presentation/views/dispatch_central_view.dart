@@ -12,6 +12,7 @@ import 'package:uuid/uuid.dart';
 import 'package:bitacora/core/theme/app_theme.dart';
 import '../../../../core/utils/chilean_financial_calculator.dart';
 import '../../../../core/utils/number_utils.dart';
+import '../../../../core/utils/tms_backbone.dart';
 import '../../../auth/domain/models/user_model.dart';
 import '../../../auth/presentation/providers/auth_provider.dart';
 import '../../../trips/domain/models/shift_model.dart';
@@ -21,14 +22,12 @@ import '../../../trips/domain/models/vehicle_model.dart';
 import '../../../trips/domain/models/vehicle_spec_catalog.dart';
 import '../../../trips/domain/services/container_validator.dart';
 import '../../../trips/domain/services/mop_compliance_service.dart';
-import '../../../trips/domain/services/route_tariff_baseline_service.dart';
 import '../../../trips/presentation/widgets/axle_schematic_widget.dart';
 import '../../../trips/presentation/providers/trip_provider.dart';
 import '../../domain/models/client_tariff_model.dart';
 import '../../domain/models/company_config_model.dart';
 import '../../domain/models/infraestructura_vial_model.dart';
 import '../../domain/services/dispatch_availability_service.dart';
-import '../../domain/services/dispatch_pricing_service.dart';
 import '../../domain/services/dispatch_toll_estimator_service.dart';
 import '../providers/admin_provider.dart';
 import '../providers/dispatch_draft_provider.dart';
@@ -502,9 +501,6 @@ class _DispatchCentralViewState extends ConsumerState<DispatchCentralView> {
   String? _manualPeajesCoordsKey;
   String _peajesSourceLabel = 'Manual';
   double? _selectedTramoPeajesEstimados;
-  double? _customMargenObjetivoPct;
-  List<TripModel>? _lastBaselineTripsRef;
-  Map<String, RouteTariffStats> _cachedRouteBaseline = const {};
   Timer? _routeDebounceTimer;
   int _routeRequestSeq = 0;
   String _kmSourceLabel = 'Manual';
@@ -847,14 +843,6 @@ class _DispatchCentralViewState extends ConsumerState<DispatchCentralView> {
         _loadingOfficialRoutesEmpresa = null;
       }
     }
-  }
-
-  Map<String, RouteTariffStats> _getOrBuildRouteBaseline(List<TripModel> trips) {
-    if (!identical(_lastBaselineTripsRef, trips)) {
-      _lastBaselineTripsRef = trips;
-      _cachedRouteBaseline = RouteTariffBaselineService.buildRouteBaseline(trips);
-    }
-    return _cachedRouteBaseline;
   }
 
   VehicleModel? _findSelectedVehicleInMemory() {
@@ -1418,7 +1406,6 @@ class _DispatchCentralViewState extends ConsumerState<DispatchCentralView> {
         _selectedTramoPeajesEstimados = null;
         _peajesSourceLabel = 'Manual';
         _manualPeajesCoordsKey = null;
-        _customMargenObjetivoPct = null;
         _osrmActivePoints = const [];
         _osrmActiveKey = null;
         _lastRoutedCoordsKey = null;
@@ -2484,39 +2471,15 @@ class _DispatchCentralViewState extends ConsumerState<DispatchCentralView> {
     bool embeddedInScroll = false,
   }) {
     final tarifa = NumberUtils.parseClpInt(_tarifaCtrl.text)?.toDouble() ?? 0.0;
+    final preview = _computeCommissionPreview(
+      tarifa: tarifa,
+      config: config,
+      driver: selectedDriverStatus?.driver,
+    );
     final selectedTrailerForMop = trailers.where((r) => r.patente == _selectedTrailerPlate).firstOrNull;
     final selectedTramoForMop = selectedClient?.tramosContratados
         .where((t) => t.id == _selectedTramoId)
         .firstOrNull;
-    final kmEstForPricing = ContractedRouteTariff.parseKmEstimados(_kmEstimadosCtrl.text) ?? 0.0;
-    final peajesForPricing = NumberUtils.parseClpInt(_peajesEstCtrl.text)?.toDouble() ?? 0.0;
-    final dieselForPricing = NumberUtils.parseClDecimal(_dieselRefCtrl.text);
-    final horasAuxForPricing = NumberUtils.parseClDecimal(_horasAuxCtrl.text) ?? 0.0;
-    final routeBaseline = _getOrBuildRouteBaseline(trips);
-    final pricingResult = DispatchPricingService.calculate(
-      config: config,
-      selectedVehicle: selectedUnitStatus?.vehicle,
-      fleetVehicles: vehicles,
-      selectedTrailer: selectedTrailerForMop,
-      selectedDriver: selectedDriverStatus?.driver,
-      kmEstimados: kmEstForPricing,
-      peajesEstimados: peajesForPricing,
-      precioDieselNeto: dieselForPricing,
-      horasAuxiliar: horasAuxForPricing,
-      tarifaIngresada: tarifa,
-      margenObjetivoPct: _customMargenObjetivoPct,
-      tramoComisionFija: _tramoComisionFija,
-      clients: clients,
-      historicalTrips: trips,
-      precomputedBaseline: routeBaseline,
-      selectedClientId: _selectedClientId,
-      selectedTramoId: _selectedTramoId,
-      mandante: selectedClient?.razonSocial ?? _clientPlantaCtrl.text.trim(),
-      origin: _originCtrl.text.trim(),
-      clientPlanta: _clientPlantaCtrl.text.trim(),
-      destination: _destinationCtrl.text.trim(),
-      periodDate: _fechaProgramada,
-    );
     final pesoCargaForMop = NumberUtils.parseClDecimal(_pesoCargaCtrl.text);
     final isContainerOp = _tipoOperacion != 'carga_general';
     final effectiveTipoContenedor = isContainerOp ? _tipoContenedor : null;
@@ -2700,7 +2663,7 @@ class _DispatchCentralViewState extends ConsumerState<DispatchCentralView> {
               _syncDraftToProvider();
             },
           ),
-          const SizedBox(height: 10),
+          const SizedBox(height: 14),
           DispatchRouteTariffSelector(
             client: selectedClient,
             selectedTramo: selectedTramoForMop,
@@ -2715,7 +2678,7 @@ class _DispatchCentralViewState extends ConsumerState<DispatchCentralView> {
             titleColor: titleColor,
           ),
 
-          const SizedBox(height: 12),
+          const SizedBox(height: 14),
           Row(
             children: [
               Expanded(
@@ -2743,7 +2706,7 @@ class _DispatchCentralViewState extends ConsumerState<DispatchCentralView> {
               ),
             ],
           ),
-          const SizedBox(height: 10),
+          const SizedBox(height: 14),
           _geoTxt(
             context,
             _destinationCtrl,
@@ -2755,10 +2718,10 @@ class _DispatchCentralViewState extends ConsumerState<DispatchCentralView> {
           ),
 
           // Paradas intermedias dinámicas
-          const SizedBox(height: 8),
+          const SizedBox(height: 10),
           for (int i = 0; i < _paradaCtrls.length; i++) ...[
             Padding(
-              padding: const EdgeInsets.only(bottom: 8),
+              padding: const EdgeInsets.only(bottom: 12),
               child: Row(
                 children: [
                   Expanded(child: _geoTxt(context, _paradaCtrls[i], 'Parada Intermedia #${i + 1}')),
@@ -2795,7 +2758,7 @@ class _DispatchCentralViewState extends ConsumerState<DispatchCentralView> {
           ),
 
           // Contenedor / Guía / Tarifa
-          const SizedBox(height: 8),
+          const SizedBox(height: 12),
           Builder(
             builder: (context) {
               final isContainerOp = _tipoOperacion != TripModel.opCargaGeneral;
@@ -2807,6 +2770,7 @@ class _DispatchCentralViewState extends ConsumerState<DispatchCentralView> {
                   ? '✓ ISO 6346: ${ContainerValidator.format(rawCont)}'
                   : null;
               return AdminResponsiveFormRow(
+                runSpacing: 14,
                 children: [
                   if (isContainerOp)
                     TextField(
@@ -2848,17 +2812,10 @@ class _DispatchCentralViewState extends ConsumerState<DispatchCentralView> {
               );
             },
           ),
-          _buildTariffSuggestionPanel(
-            context: context,
-            pricing: pricingResult,
-            config: config,
-            selectedTruck: selectedUnitStatus?.vehicle,
-            cardBorder: cardBorder,
-            titleColor: titleColor,
-          ),
-          const SizedBox(height: 10),
+          const SizedBox(height: 14),
           // N° OS + Tipo Facturación + Checkbox Documentos Pendientes (`ARQ-010`)
           AdminResponsiveFormRow(
+            runSpacing: 14,
             children: [
               TextField(
                 controller: _osNumberCtrl,
@@ -2902,9 +2859,10 @@ class _DispatchCentralViewState extends ConsumerState<DispatchCentralView> {
                 ),
             ],
           ),
-          const SizedBox(height: 10),
+          const SizedBox(height: 14),
           // Parámetros MOP D.S. 158: Peso Neto vs VGM, Tipo de Contenedor y Genset (`CNT-029`)
           AdminResponsiveFormRow(
+            runSpacing: 14,
             children: [
               if (_tipoOperacion != 'carga_general')
                 DropdownButtonFormField<String>(
@@ -3075,7 +3033,7 @@ class _DispatchCentralViewState extends ConsumerState<DispatchCentralView> {
             ],
           ),
 
-          const SizedBox(height: 12),
+          const SizedBox(height: 14),
           Row(
             children: [
               Expanded(
@@ -3500,7 +3458,7 @@ class _DispatchCentralViewState extends ConsumerState<DispatchCentralView> {
                         recalcBtn,
                       ],
                     ),
-                    const SizedBox(height: 10),
+                    const SizedBox(height: 14),
                     Row(
                       children: [
                         Expanded(child: peajesField),
@@ -3548,24 +3506,29 @@ class _DispatchCentralViewState extends ConsumerState<DispatchCentralView> {
               );
             },
           ),
-          const SizedBox(height: 12),
+          const SizedBox(height: 14),
           Builder(
             builder: (context) {
-              final p = pricingResult;
-              final Color marginColor;
-              if (p.alertLevel == DispatchMarginAlertLevel.negative) {
-                marginColor = context.palette.dangerText;
-              } else if (p.alertLevel == DispatchMarginAlertLevel.warning) {
-                marginColor = context.palette.accentText;
-              } else if (p.isHealthyMargin) {
-                marginColor = const Color(0xFF059669);
-              } else {
-                marginColor = context.palette.textSecondary;
-              }
-              final effText = p.rendimientoKmPorLitro.toStringAsFixed(1).replaceAll('.', ',');
-              final unitBasisLabel = p.usaPromedioFlota
-                  ? 'Base: prom. flota ($effText km/L)'
-                  : 'Base: ${selectedUnitStatus?.vehicle.patente ?? 'unidad'} ($effText km/L)';
+              final kmEst = ContractedRouteTariff.parseKmEstimados(_kmEstimadosCtrl.text) ?? 0.0;
+              final peajes = NumberUtils.parseClpInt(_peajesEstCtrl.text)?.toDouble() ?? 0.0;
+              final dieselPrice = NumberUtils.parseClDecimal(_dieselRefCtrl.text) ??
+                  (config?.precioDieselNeto ?? 800.0);
+              final selectedTruck = selectedUnitStatus?.vehicle;
+              final selectedTrailer = selectedTrailerForMop;
+              final rend = TmsBackbone.resolveVehicleEfficiency(selectedTruck).clamp(0.5, 20.0);
+              final dieselEst = kmEst > 0 ? (kmEst / rend) * dieselPrice : 0.0;
+              final horasAux = NumberUtils.parseClDecimal(_horasAuxCtrl.text) ?? 0.0;
+              final dieselAuxEst = (selectedTrailer != null && selectedTrailer.tieneEquipoAuxiliar && horasAux > 0)
+                  ? horasAux * selectedTrailer.consumoHoraAuxiliar * dieselPrice
+                  : 0.0;
+              final maintPerKm = config != null
+                  ? TmsBackbone.resolveMaintenanceCostPerKm(selectedTruck, config)
+                  : (selectedTruck?.costoMantenimientoPorKm ?? 49.0);
+              final desgasteEst = kmEst > 0 ? kmEst * maintPerKm : 0.0;
+              final margenNeto = tarifa - dieselEst - dieselAuxEst - peajes - preview.monto - desgasteEst;
+              final margenPct = tarifa > 0 ? (margenNeto / tarifa) * 100.0 : 0.0;
+              final isHealthy = margenNeto > 0 && margenPct >= 10.0;
+              final marginColor = isHealthy ? const Color(0xFF059669) : context.palette.dangerText;
 
               return Container(
                 key: const Key('dispatch_profitability_card'),
@@ -3573,11 +3536,7 @@ class _DispatchCentralViewState extends ConsumerState<DispatchCentralView> {
                 decoration: BoxDecoration(
                   color: context.palette.bgSurfaceElevated,
                   borderRadius: BorderRadius.circular(12),
-                  border: Border.all(
-                    color: p.alertLevel == DispatchMarginAlertLevel.negative
-                        ? context.palette.dangerText.withValues(alpha: 0.45)
-                        : cardBorder,
-                  ),
+                  border: Border.all(color: cardBorder),
                 ),
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
@@ -3585,20 +3544,9 @@ class _DispatchCentralViewState extends ConsumerState<DispatchCentralView> {
                     Row(
                       mainAxisAlignment: MainAxisAlignment.spaceBetween,
                       children: [
-                        Expanded(
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              Text(
-                                'Rentabilidad Proyectada',
-                                style: TextStyle(color: titleColor, fontSize: 13, fontWeight: FontWeight.bold),
-                              ),
-                              Text(
-                                '$unitBasisLabel · Paridad Cotizador',
-                                style: TextStyle(color: context.palette.textMuted, fontSize: 10.5),
-                              ),
-                            ],
-                          ),
+                        Text(
+                          'Rentabilidad Proyectada',
+                          style: TextStyle(color: titleColor, fontSize: 13, fontWeight: FontWeight.bold),
                         ),
                         Container(
                           padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
@@ -3607,7 +3555,7 @@ class _DispatchCentralViewState extends ConsumerState<DispatchCentralView> {
                             borderRadius: BorderRadius.circular(8),
                           ),
                           child: Text(
-                            p.comisionChipLabel,
+                            preview.chipLabel,
                             style: TextStyle(
                               color: context.palette.accentText,
                               fontSize: 11,
@@ -3622,13 +3570,13 @@ class _DispatchCentralViewState extends ConsumerState<DispatchCentralView> {
                       spacing: 14,
                       runSpacing: 6,
                       children: [
-                        _metricItem(context, 'Ingreso Flete', NumberUtils.formatClp(p.tarifaIngresada), titleColor),
-                        _metricItem(context, 'Diésel Est.', '-${NumberUtils.formatClp(p.dieselEfectivo)}', context.palette.textSecondary),
-                        if (p.dieselAuxiliar > 0)
-                          _metricItem(context, 'Diésel Auxiliar', '-${NumberUtils.formatClp(p.dieselAuxiliar)}', context.palette.infoText),
-                        _metricItem(context, 'Peajes', '-${NumberUtils.formatClp(p.peajes)}', context.palette.textSecondary),
-                        _metricItem(context, 'Comisión Chofer', '-${NumberUtils.formatClp(p.comisionChofer)}', context.palette.textSecondary),
-                        _metricItem(context, 'Desgaste Flota', '-${NumberUtils.formatClp(p.desgasteFlota)}', context.palette.textSecondary),
+                        _metricItem(context, 'Ingreso Flete', NumberUtils.formatClp(tarifa), titleColor),
+                        _metricItem(context, 'Diésel Est.', '-${NumberUtils.formatClp(dieselEst)}', context.palette.textSecondary),
+                        if (dieselAuxEst > 0)
+                          _metricItem(context, 'Diésel Auxiliar', '-${NumberUtils.formatClp(dieselAuxEst)}', context.palette.infoText),
+                        _metricItem(context, 'Peajes', '-${NumberUtils.formatClp(peajes)}', context.palette.textSecondary),
+                        _metricItem(context, 'Comisión Chofer', '-${NumberUtils.formatClp(preview.monto)}', context.palette.textSecondary),
+                        _metricItem(context, 'Desgaste Flota', '-${NumberUtils.formatClp(desgasteEst)}', context.palette.textSecondary),
                       ],
                     ),
                     Divider(color: cardBorder, height: 18),
@@ -3642,7 +3590,7 @@ class _DispatchCentralViewState extends ConsumerState<DispatchCentralView> {
                           ),
                         ),
                         Text(
-                          '${NumberUtils.formatClp(p.margenNeto)} (${p.margenPorcentaje.toStringAsFixed(1)}%)',
+                          '${NumberUtils.formatClp(margenNeto)} (${margenPct.toStringAsFixed(1)}%)',
                           key: const Key('dispatch_profitability_margin_text'),
                           style: TextStyle(
                             color: marginColor,
@@ -6003,264 +5951,6 @@ class _DispatchCentralViewState extends ConsumerState<DispatchCentralView> {
     );
   }
 
-  Widget _buildTariffSuggestionPanel({
-    required BuildContext context,
-    required DispatchPricingResult pricing,
-    required CompanyConfigModel? config,
-    required VehicleModel? selectedTruck,
-    required Color cardBorder,
-    required Color titleColor,
-  }) {
-    final hasAnyContent = pricing.hasSuggestion ||
-        pricing.tarifaSugeridaInviable ||
-        pricing.alertLevel != DispatchMarginAlertLevel.none ||
-        pricing.reference != null;
-    if (!hasAnyContent) return const SizedBox.shrink();
-
-    final configMargin = config?.margenObjetivoCotizacion ?? 25.0;
-    final ref = pricing.reference;
-    final bool showRefLine = ref != null &&
-        ref.amount > 0 &&
-        (pricing.sugerenciaFuente == 'Costos + Margen' ||
-            (ref.amount - pricing.tarifaSugerida).abs() >= 100);
-    final effStr = pricing.rendimientoKmPorLitro.toStringAsFixed(1).replaceAll('.', ',');
-    final fleetNote = pricing.usaPromedioFlota
-        ? 'Prom. flota ($effStr km/L)'
-        : '${selectedTruck?.patente ?? 'Unidad'} ($effStr km/L)';
-
-    return Padding(
-      padding: const EdgeInsets.only(top: 8),
-      child: Container(
-        key: const Key('dispatch_tariff_suggestion_panel'),
-        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-        decoration: BoxDecoration(
-          color: context.palette.bgSurfaceElevated,
-          borderRadius: BorderRadius.circular(11),
-          border: Border.all(
-            color: pricing.alertLevel == DispatchMarginAlertLevel.negative
-                ? context.palette.dangerText.withValues(alpha: 0.45)
-                : pricing.alertLevel == DispatchMarginAlertLevel.warning
-                    ? const Color(0xFFD97706).withValues(alpha: 0.45)
-                    : cardBorder,
-          ),
-        ),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            if (pricing.tarifaSugeridaInviable)
-              Row(
-                children: [
-                  Icon(Icons.error_outline, size: 15, color: context.palette.dangerText),
-                  const SizedBox(width: 6),
-                  Expanded(
-                    child: Text(
-                      'Margen objetivo (${pricing.margenObjetivoPct.toStringAsFixed(0)}%) + comisión (${pricing.pctComisionEfectivo.toStringAsFixed(1)}%) ≥ 100%: ajusta el margen objetivo.',
-                      style: TextStyle(
-                        color: context.palette.dangerText,
-                        fontSize: 11.5,
-                        fontWeight: FontWeight.w600,
-                      ),
-                    ),
-                  ),
-                ],
-              )
-            else if (pricing.hasSuggestion)
-              Wrap(
-                spacing: 10,
-                runSpacing: 8,
-                alignment: WrapAlignment.spaceBetween,
-                crossAxisAlignment: WrapCrossAlignment.center,
-                children: [
-                  Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      Wrap(
-                        spacing: 7,
-                        runSpacing: 4,
-                        crossAxisAlignment: WrapCrossAlignment.center,
-                        children: [
-                          Icon(
-                            Icons.auto_awesome_outlined,
-                            size: 14,
-                            color: context.palette.accentText,
-                          ),
-                          Text(
-                            'Sugerido: ${NumberUtils.formatClp(pricing.tarifaSugeridaClp)}',
-                            key: const Key('dispatch_suggested_tariff_text'),
-                            style: TextStyle(
-                              color: titleColor,
-                              fontSize: 12.5,
-                              fontWeight: FontWeight.w800,
-                              fontFeatures: const [FontFeature.tabularFigures()],
-                            ),
-                          ),
-                          PopupMenuButton<double?>(
-                            tooltip: 'Configurar margen objetivo (%)',
-                            onSelected: (val) {
-                              setState(() => _customMargenObjetivoPct = val);
-                            },
-                            itemBuilder: (_) => [
-                              PopupMenuItem<double?>(
-                                value: null,
-                                child: Text('Empresa (${configMargin.toStringAsFixed(0)}%)'),
-                              ),
-                              for (final pct in const [15.0, 20.0, 25.0, 30.0, 35.0, 40.0])
-                                PopupMenuItem<double?>(
-                                  value: pct,
-                                  child: Text('Margen objetivo ${pct.toStringAsFixed(0)}%'),
-                                ),
-                            ],
-                            child: Container(
-                              padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-                              decoration: BoxDecoration(
-                                color: context.palette.accentSoft,
-                                borderRadius: BorderRadius.circular(5),
-                              ),
-                              child: Row(
-                                mainAxisSize: MainAxisSize.min,
-                                children: [
-                                  Text(
-                                    pricing.sugerenciaFuente == 'Costos + Margen'
-                                        ? 'Obj. ${pricing.margenObjetivoPct.toStringAsFixed(0)}%'
-                                        : pricing.sugerenciaFuente,
-                                    style: TextStyle(
-                                      color: context.palette.accentText,
-                                      fontSize: 10,
-                                      fontWeight: FontWeight.w700,
-                                    ),
-                                  ),
-                                  Icon(
-                                    Icons.arrow_drop_down,
-                                    size: 14,
-                                    color: context.palette.accentText,
-                                  ),
-                                ],
-                              ),
-                            ),
-                          ),
-                          if (pricing.sugerenciaFuente == 'Costos + Margen')
-                            Text(
-                              fleetNote,
-                              style: TextStyle(color: context.palette.textMuted, fontSize: 10.5),
-                            ),
-                        ],
-                      ),
-                      const SizedBox(height: 3),
-                      Text(
-                        pricing.costoSinComision > 0
-                            ? 'Costo directo: ${NumberUtils.formatClp(pricing.costoDirectoEnSugerida)}'
-                                ' · Margen proy.: ${NumberUtils.formatClp(pricing.margenProyectadoEnSugerida)} (${pricing.margenPctEnSugerida.toStringAsFixed(1)}%)'
-                                ' · Equilibrio: ${NumberUtils.formatClp(pricing.puntoEquilibrio)}'
-                            : (ref != null ? '${ref.source}: ${ref.label}' : 'Referencia comercial disponible'),
-                        style: TextStyle(
-                          color: context.palette.textSecondary,
-                          fontSize: 11,
-                          fontFeatures: const [FontFeature.tabularFigures()],
-                        ),
-                      ),
-                    ],
-                  ),
-                  OutlinedButton.icon(
-                    key: const Key('dispatch_apply_suggested_tariff_btn'),
-                    style: OutlinedButton.styleFrom(
-                      foregroundColor: context.palette.accentText,
-                      backgroundColor: context.palette.accentSoft,
-                      side: BorderSide(color: const Color(0xFFD97706).withValues(alpha: 0.55)),
-                      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
-                      minimumSize: Size.zero,
-                      tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
-                    ),
-                    onPressed: () {
-                      setState(() {
-                        _tarifaCtrl.text = pricing.tarifaSugeridaClp.toString();
-                      });
-                      _syncDraftToProvider();
-                    },
-                    icon: const Icon(Icons.check_rounded, size: 14),
-                    label: const Text(
-                      'Aplicar sugerido',
-                      style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w700),
-                    ),
-                  ),
-                ],
-              ),
-
-            if (showRefLine) ...[
-              const SizedBox(height: 6),
-              Row(
-                children: [
-                  Icon(Icons.history_rounded, size: 13, color: context.palette.infoText),
-                  const SizedBox(width: 5),
-                  Expanded(
-                    child: Text(
-                      'Ref. ${ref.source}: ${NumberUtils.formatClp(ref.amount)} (${ref.label})'
-                      '${ref.lastTripAmount != null && (ref.lastTripAmount! - ref.amount).abs() >= 100 ? ' · Últ. viaje: ${NumberUtils.formatClp(ref.lastTripAmount)}' : ''}',
-                      style: TextStyle(
-                        color: context.palette.textSecondary,
-                        fontSize: 10.8,
-                        fontFeatures: const [FontFeature.tabularFigures()],
-                      ),
-                    ),
-                  ),
-                ],
-              ),
-            ],
-
-            if (pricing.alertLevel != DispatchMarginAlertLevel.none &&
-                pricing.alertMessage != null) ...[
-              const SizedBox(height: 7),
-              Container(
-                key: const Key('dispatch_margin_alert_banner'),
-                width: double.infinity,
-                padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 6),
-                decoration: BoxDecoration(
-                  color: pricing.alertLevel == DispatchMarginAlertLevel.negative
-                      ? context.palette.dangerSoft
-                      : context.palette.accentSoft,
-                  borderRadius: BorderRadius.circular(8),
-                  border: Border.all(
-                    color: (pricing.alertLevel == DispatchMarginAlertLevel.negative
-                            ? context.palette.dangerText
-                            : const Color(0xFFD97706))
-                        .withValues(alpha: 0.4),
-                  ),
-                ),
-                child: Row(
-                  children: [
-                    Icon(
-                      pricing.alertLevel == DispatchMarginAlertLevel.negative
-                          ? Icons.warning_amber_rounded
-                          : Icons.info_outline_rounded,
-                      size: 14,
-                      color: pricing.alertLevel == DispatchMarginAlertLevel.negative
-                          ? context.palette.dangerText
-                          : context.palette.accentText,
-                    ),
-                    const SizedBox(width: 6),
-                    Expanded(
-                      child: Text(
-                        pricing.alertMessage!,
-                        style: TextStyle(
-                          color: pricing.alertLevel == DispatchMarginAlertLevel.negative
-                              ? context.palette.dangerText
-                              : context.palette.accentText,
-                          fontSize: 11,
-                          fontWeight: FontWeight.w700,
-                        ),
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-            ],
-          ],
-        ),
-      ),
-    );
-  }
-
   Widget _metricItem(BuildContext context, String label, String value, Color valueColor) {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
@@ -6360,9 +6050,11 @@ class _DispatchCentralViewState extends ConsumerState<DispatchCentralView> {
     return InputDecoration(
       labelText: label,
       hintText: hint,
-      labelStyle: TextStyle(color: context.palette.textSecondary, fontSize: 12),
+      labelStyle: TextStyle(color: context.palette.textSecondary, fontSize: 12.5, height: 1.25),
+      floatingLabelStyle: TextStyle(color: context.palette.textSecondary, fontSize: 12.5, height: 1.25),
       filled: true,
       fillColor: context.palette.bgSurfaceElevated,
+      contentPadding: const EdgeInsets.fromLTRB(12, 16, 12, 12),
       border: OutlineInputBorder(
         borderRadius: BorderRadius.circular(10),
         borderSide: BorderSide(color: context.palette.borderSubtle),
@@ -6371,7 +6063,11 @@ class _DispatchCentralViewState extends ConsumerState<DispatchCentralView> {
         borderRadius: BorderRadius.circular(10),
         borderSide: BorderSide(color: context.palette.borderSubtle),
       ),
-      isDense: true,
+      focusedBorder: OutlineInputBorder(
+        borderRadius: BorderRadius.circular(10),
+        borderSide: BorderSide(color: context.palette.accent, width: 1.4),
+      ),
+      isDense: false,
     );
   }
 
