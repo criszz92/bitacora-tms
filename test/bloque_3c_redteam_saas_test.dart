@@ -469,8 +469,15 @@ void main() {
       expect(rules, contains('function validAdminImmutableTripUpdate(r, d, changed)'));
       expect(rules, contains('match /antifraud_signals/{docId}'));
       expect(rules, contains('allow delete: if isSuperAdmin();'));
-      // Ventana legacy VEH-* preservada abierta para APK v1.1.27+38
-      expect(rules, contains("d.get('origenRegistro', '') == 'web_despacho'"));
+      // Gate 0C-2: ventana legacy VEH-* cerrada (requireStrict = true en viajes y jornadas)
+      expect(
+        rules,
+        contains("isAllowedOperationalVehicle(emp, d.get('vehicleDocId', ''), d.get('vehicleId', ''), true)"),
+      );
+      expect(
+        rules,
+        contains("isAllowedOperationalVehicle(emp, d.get('vehicleDocId', ''), d.get('patenteCamion', ''), true)"),
+      );
 
       final storage = File('storage.rules').readAsStringSync();
       expect(storage, contains('match /empresas/{empresaId}/usuarios/{uid}/{allPaths=**}'));

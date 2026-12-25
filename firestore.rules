@@ -130,20 +130,26 @@ service cloud.firestore {
         invData.expiresAt > request.time;
     }
 
-    // Bloque 3C: control de suscripción SaaS (modo solo lectura si pendiente, suspendida, inactiva o vencida).
+    // Bloque 3C / 0C-2: control de suscripción SaaS con variable `let` (1 sola lectura get()).
+    // Permite operación normal si activo != false, estadoSuscripcion == 'activa' y
+    // suscripcionVenceEn está ausente, es null ("Sin fecha") o >= request.time.
+    function isCompanySubscriptionActiveData(e) {
+      return e.get('activo', true) == true &&
+        !(e.get('estadoSuscripcion', 'activa') in ['pendiente', 'suspendida']) &&
+        (
+          !('suscripcionVenceEn' in e) ||
+          e.suscripcionVenceEn == null ||
+          (
+            e.suscripcionVenceEn is timestamp &&
+            request.time <= e.suscripcionVenceEn
+          )
+        );
+    }
+
     function isCompanySubscriptionActive(emp) {
       return emp != '' &&
         exists(/databases/$(database)/documents/empresas/$(emp)) &&
-        get(/databases/$(database)/documents/empresas/$(emp)).data.get('activo', true) == true &&
-        !(get(/databases/$(database)/documents/empresas/$(emp)).data.get('estadoSuscripcion', 'activa') in ['pendiente', 'suspendida']) &&
-        (
-          !('suscripcionVenceEn' in get(/databases/$(database)/documents/empresas/$(emp)).data) ||
-          get(/databases/$(database)/documents/empresas/$(emp)).data.suscripcionVenceEn == null ||
-          (
-            get(/databases/$(database)/documents/empresas/$(emp)).data.suscripcionVenceEn is timestamp &&
-            request.time <= get(/databases/$(database)/documents/empresas/$(emp)).data.suscripcionVenceEn
-          )
-        );
+        isCompanySubscriptionActiveData(get(/databases/$(database)/documents/empresas/$(emp)).data);
     }
 
     // Bloque 3C (anti-reloj): al estampar o modificar cupoBloqueadoHasta desde cliente,
@@ -259,44 +265,55 @@ service cloud.firestore {
         !isActiveRoleUserDoc(getAfter(/databases/$(database)/documents/usuarios/$(relUid)).data, 'ADMIN');
     }
 
-    function validChoferCountTransition(empresaId, diffKeys, oldCh, newCh, maxCh, relChId) {
+    function validChoferCountTransition(empresaId, diffKeys) {
+      let r = resource.data;
+      let d = request.resource.data;
+      let oldCh = r.get('choferesActivosCount', 0);
+      let newCh = d.get('choferesActivosCount', oldCh);
+      let maxCh = effectiveMaxChoferes(r);
       return !diffKeys.hasAny(['choferesActivosCount']) || (
         newCh is int &&
         newCh >= 0 && (
-          (newCh == 0 && !('choferesActivosCount' in resource.data)) ||
+          (newCh == 0 && !('choferesActivosCount' in r)) ||
           (newCh > oldCh && (maxCh == null || newCh <= maxCh)) ||
-          (newCh == oldCh - 1 && validChoferReleaseProof(empresaId, relChId))
+          (newCh == oldCh - 1 && validChoferReleaseProof(empresaId, d.get('quotaReleaseChoferId', '')))
         )
       );
     }
 
-    function validAdminCountTransition(empresaId, diffKeys, oldAdm, newAdm, maxAdm, relAdmId) {
+    function validAdminCountTransition(empresaId, diffKeys) {
+      let r = resource.data;
+      let d = request.resource.data;
+      let oldAdm = r.get('adminsActivosCount', 0);
+      let newAdm = d.get('adminsActivosCount', oldAdm);
+      let maxAdm = effectiveMaxAdmins(r);
       return !diffKeys.hasAny(['adminsActivosCount']) || (
         newAdm is int &&
         newAdm >= 0 && (
-          (newAdm == 0 && !('adminsActivosCount' in resource.data)) ||
+          (newAdm == 0 && !('adminsActivosCount' in r)) ||
           (newAdm > oldAdm && newAdm <= maxAdm) ||
-          (newAdm == oldAdm - 1 && validAdminReleaseProof(empresaId, relAdmId))
+          (newAdm == oldAdm - 1 && validAdminReleaseProof(empresaId, d.get('quotaReleaseAdminId', '')))
         )
       );
     }
 
+    function checkChoferSlotAfter(empresaId, oldCount, maxCh) {
+      let afterCount = getAfter(/databases/$(database)/documents/empresas/$(empresaId)).data.get('choferesActivosCount', -1);
+      return afterCount is int && afterCount >= oldCount + 1 && afterCount <= maxCh;
+    }
+
     function withinEmpresaChoferQuotaForNewSlot(empresaId) {
-      return effectiveMaxChoferes(get(/databases/$(database)/documents/empresas/$(empresaId)).data) == null || (
-        getAfter(/databases/$(database)/documents/empresas/$(empresaId)).data.get('choferesActivosCount', -1) is int &&
-        getAfter(/databases/$(database)/documents/empresas/$(empresaId)).data.get('choferesActivosCount', -1) >=
-          get(/databases/$(database)/documents/empresas/$(empresaId)).data.get('choferesActivosCount', 0) + 1 &&
-        getAfter(/databases/$(database)/documents/empresas/$(empresaId)).data.get('choferesActivosCount', -1) <=
-          effectiveMaxChoferes(get(/databases/$(database)/documents/empresas/$(empresaId)).data)
-      );
+      let before = get(/databases/$(database)/documents/empresas/$(empresaId)).data;
+      let maxCh = effectiveMaxChoferes(before);
+      return maxCh == null || checkChoferSlotAfter(empresaId, before.get('choferesActivosCount', 0), maxCh);
     }
 
     function withinEmpresaAdminQuotaForNewSlot(empresaId) {
-      return getAfter(/databases/$(database)/documents/empresas/$(empresaId)).data.get('adminsActivosCount', -1) is int &&
-        getAfter(/databases/$(database)/documents/empresas/$(empresaId)).data.get('adminsActivosCount', -1) >=
-          get(/databases/$(database)/documents/empresas/$(empresaId)).data.get('adminsActivosCount', 0) + 1 &&
-        getAfter(/databases/$(database)/documents/empresas/$(empresaId)).data.get('adminsActivosCount', -1) <=
-          effectiveMaxAdmins(get(/databases/$(database)/documents/empresas/$(empresaId)).data);
+      let before = get(/databases/$(database)/documents/empresas/$(empresaId)).data;
+      let afterCount = getAfter(/databases/$(database)/documents/empresas/$(empresaId)).data.get('adminsActivosCount', -1);
+      return afterCount is int &&
+        afterCount >= before.get('adminsActivosCount', 0) + 1 &&
+        afterCount <= effectiveMaxAdmins(before);
     }
 
     function validQuotaReleaseProof(empresaId, relId) {
@@ -322,42 +339,47 @@ service cloud.firestore {
         );
     }
 
-    function validMotorizedCountTransition(empresaId, diffKeys, oldCount, newCount, maxCap, relId) {
+    function validMotorizedCountTransition(empresaId, diffKeys) {
+      let r = resource.data;
+      let d = request.resource.data;
+      let oldCount = r.get('camionesActivosCount', 0);
+      let newCount = d.get('camionesActivosCount', oldCount);
+      let maxCap = r.get('maxCamiones', null);
       return !diffKeys.hasAny(['camionesActivosCount']) || (
         newCount is int &&
         newCount >= 0 && (
-          (newCount == 0 && !('camionesActivosCount' in resource.data)) ||
+          (newCount == 0 && !('camionesActivosCount' in r)) ||
           (newCount > oldCount && (maxCap == null || newCount <= maxCap)) ||
-          (newCount == oldCount - 1 && validQuotaReleaseProof(empresaId, relId))
+          (newCount == oldCount - 1 && validQuotaReleaseProof(empresaId, d.get('quotaReleaseVehicleId', '')))
         )
       );
     }
 
-    function validSemiCountTransition(empresaId, diffKeys, oldSemi, newSemi, maxSemi, relSemiId) {
+    function validSemiCountTransition(empresaId, diffKeys) {
+      let r = resource.data;
+      let d = request.resource.data;
+      let oldSemi = r.get('semirremolquesActivosCount', 0);
+      let newSemi = d.get('semirremolquesActivosCount', oldSemi);
+      let maxSemi = effectiveMaxSemirremolques(r);
       return !diffKeys.hasAny(['semirremolquesActivosCount']) || (
         newSemi is int &&
         newSemi >= 0 && (
-          (newSemi == 0 && !('semirremolquesActivosCount' in resource.data)) ||
+          (newSemi == 0 && !('semirremolquesActivosCount' in r)) ||
           (newSemi > oldSemi && (maxSemi == null || newSemi <= maxSemi)) ||
-          (newSemi == oldSemi - 1 && validSemiQuotaReleaseProof(empresaId, relSemiId))
+          (newSemi == oldSemi - 1 && validSemiQuotaReleaseProof(empresaId, d.get('quotaReleaseSemirremolqueId', '')))
         )
       );
     }
 
-    function canUpdateEmpresaDoc(empresaId, u) {
-      let diffKeys = request.resource.data.diff(resource.data).affectedKeys();
-      let oldCount = resource.data.get('camionesActivosCount', 0);
-      let newCount = request.resource.data.get('camionesActivosCount', oldCount);
-      let oldSemi = resource.data.get('semirremolquesActivosCount', 0);
-      let newSemi = request.resource.data.get('semirremolquesActivosCount', oldSemi);
-      let oldCh = resource.data.get('choferesActivosCount', 0);
-      let newCh = request.resource.data.get('choferesActivosCount', oldCh);
-      let oldAdm = resource.data.get('adminsActivosCount', 0);
-      let newAdm = request.resource.data.get('adminsActivosCount', oldAdm);
-      return isCompanyAdminData(u) &&
+    function canUpdateEmpresaDoc(empresaId) {
+      let u = userData();
+      let d = request.resource.data;
+      let diffKeys = d.diff(resource.data).affectedKeys();
+      return isSuperAdminData(u) || (
+        isCompanyAdminData(u) &&
         u.get('idEmpresa', '') == empresaId &&
         isCompanySubscriptionActive(empresaId) &&
-        request.resource.data.keys().size() <= 32 &&
+        d.keys().size() <= 32 &&
         !diffKeys.hasAny([
           'maxCamiones',
           'maxSemirremolques',
@@ -368,53 +390,26 @@ service cloud.firestore {
           'idAdmin',
           'creadaEn'
         ]) &&
-        validOptionalString(request.resource.data, 'nombre', 120) &&
-        validOptionalString(request.resource.data, 'rut', 30) &&
-        validOptionalString(request.resource.data, 'nombreFantasia', 160) &&
-        validOptionalString(request.resource.data, 'giro', 200) &&
-        validOptionalString(request.resource.data, 'direccion', 240) &&
-        validOptionalString(request.resource.data, 'tipoOperacion', 80) &&
-        validOptionalString(request.resource.data, 'quotaReleaseVehicleId', 120) &&
-        validOptionalString(request.resource.data, 'quotaReleaseSemirremolqueId', 120) &&
-        validOptionalString(request.resource.data, 'quotaReleaseChoferId', 128) &&
-        validOptionalString(request.resource.data, 'quotaReleaseAdminId', 128) &&
-        validOptionalNonNegativeInt(request.resource.data, 'camionesActivosCount') &&
-        validOptionalNonNegativeInt(request.resource.data, 'semirremolquesActivosCount') &&
-        validOptionalNonNegativeInt(request.resource.data, 'choferesActivosCount') &&
-        validOptionalNonNegativeInt(request.resource.data, 'adminsActivosCount') &&
-        validOptionalList(request.resource.data, 'bajasTrimestreFechas', 20) &&
-        validMotorizedCountTransition(
-          empresaId,
-          diffKeys,
-          oldCount,
-          newCount,
-          resource.data.get('maxCamiones', null),
-          request.resource.data.get('quotaReleaseVehicleId', '')
-        ) &&
-        validSemiCountTransition(
-          empresaId,
-          diffKeys,
-          oldSemi,
-          newSemi,
-          effectiveMaxSemirremolques(resource.data),
-          request.resource.data.get('quotaReleaseSemirremolqueId', '')
-        ) &&
-        validChoferCountTransition(
-          empresaId,
-          diffKeys,
-          oldCh,
-          newCh,
-          effectiveMaxChoferes(resource.data),
-          request.resource.data.get('quotaReleaseChoferId', '')
-        ) &&
-        validAdminCountTransition(
-          empresaId,
-          diffKeys,
-          oldAdm,
-          newAdm,
-          effectiveMaxAdmins(resource.data),
-          request.resource.data.get('quotaReleaseAdminId', '')
-        );
+        validOptionalString(d, 'nombre', 120) &&
+        validOptionalString(d, 'rut', 30) &&
+        validOptionalString(d, 'nombreFantasia', 160) &&
+        validOptionalString(d, 'giro', 200) &&
+        validOptionalString(d, 'direccion', 240) &&
+        validOptionalString(d, 'tipoOperacion', 80) &&
+        validOptionalString(d, 'quotaReleaseVehicleId', 120) &&
+        validOptionalString(d, 'quotaReleaseSemirremolqueId', 120) &&
+        validOptionalString(d, 'quotaReleaseChoferId', 128) &&
+        validOptionalString(d, 'quotaReleaseAdminId', 128) &&
+        validOptionalNonNegativeInt(d, 'camionesActivosCount') &&
+        validOptionalNonNegativeInt(d, 'semirremolquesActivosCount') &&
+        validOptionalNonNegativeInt(d, 'choferesActivosCount') &&
+        validOptionalNonNegativeInt(d, 'adminsActivosCount') &&
+        validOptionalList(d, 'bajasTrimestreFechas', 20) &&
+        validMotorizedCountTransition(empresaId, diffKeys) &&
+        validSemiCountTransition(empresaId, diffKeys) &&
+        validChoferCountTransition(empresaId, diffKeys) &&
+        validAdminCountTransition(empresaId, diffKeys)
+      );
     }
 
     function canIncrementCompanyUserCountOnInviteRedeem(empresaId) {
@@ -595,7 +590,157 @@ service cloud.firestore {
         );
     }
 
-    // ─── 1. USUARIOS (SEC-001, SEC-002, SEC-004, SEC-024) ───────────────────
+    // ─── 1. USUARIOS (SEC-001, SEC-002, SEC-004, SEC-024, 0C-2 let-optimized) ──
+
+    function validUsuarioCreateBase(d) {
+      return d.keys().size() <= 40 &&
+        d.get('rol', '') in ['ADMIN', 'CHOFER'] &&
+        !('isSuperAdmin' in d) &&
+        ('idEmpresa' in d) &&
+        d.idEmpresa is string &&
+        d.idEmpresa.size() >= 3 &&
+        d.idEmpresa.size() <= 80 &&
+        d.idEmpresa.lower() != 'heirlog' &&
+        validString(d, 'nombre', 120) &&
+        validString(d, 'email', 160) &&
+        validOptionalString(d, 'modoOperacion', 30) &&
+        validOptionalString(d, 'authUid', 128) &&
+        validOptionalString(d, 'creadoPorAdminUid', 128) &&
+        validOptionalString(d, 'invitationId', 40);
+    }
+
+    function canExistingActorCreateUsuario() {
+      let d = request.resource.data;
+      let u = userData();
+      let emp = u.get('idEmpresa', '');
+      return isSuperAdminData(u) || (
+        isCompanyAdminData(u) &&
+        emp != '' &&
+        d.idEmpresa == emp &&
+        isCompanySubscriptionActive(emp) && (
+          d.rol == 'CHOFER'
+            ? withinEmpresaChoferQuotaForNewSlot(emp)
+            : withinEmpresaAdminQuotaForNewSlot(emp)
+        )
+      );
+    }
+
+    function validInviteRedeemForUsuario(invId) {
+      let d = request.resource.data;
+      let invBefore = get(/databases/$(database)/documents/invitaciones/$(invId)).data;
+      let invAfter = getAfter(/databases/$(database)/documents/invitaciones/$(invId)).data;
+      return invBefore.get('usada', true) == false &&
+        invBefore.get('revocada', false) != true &&
+        isNotExpiredInvitation(invBefore) &&
+        invBefore.idEmpresa == d.idEmpresa &&
+        d.rol == invBefore.get('rol', 'CHOFER') &&
+        invAfter.usada == true &&
+        invAfter.usadaPor == request.auth.uid && (
+          d.rol == 'CHOFER'
+            ? withinEmpresaChoferQuotaForNewSlot(d.idEmpresa)
+            : withinEmpresaAdminQuotaForNewSlot(d.idEmpresa)
+        );
+    }
+
+    function canRedeemInviteCreateUsuario(userId) {
+      let d = request.resource.data;
+      return request.auth.uid == userId &&
+        isCompanySubscriptionActive(d.idEmpresa) &&
+        ('invitationId' in d) &&
+        d.invitationId is string &&
+        d.invitationId.size() >= 7 &&
+        d.invitationId.size() <= 32 &&
+        exists(/databases/$(database)/documents/invitaciones/$(d.invitationId)) &&
+        validInviteRedeemForUsuario(d.invitationId) &&
+        d.get('tipoComision', 'empresa') == 'empresa' &&
+        (!('porcentajeComisionPersonalizado' in d) || d.porcentajeComisionPersonalizado == null) &&
+        (!('sueldoBase' in d) || d.sueldoBase == null) &&
+        (!('configuracionPagos' in d) || d.configuracionPagos == null) &&
+        d.get('estadoLaboral', 'activo') == 'activo' &&
+        d.get('activo', true) == true;
+    }
+
+    function canCreateUsuario(userId) {
+      let d = request.resource.data;
+      return validUsuarioCreateBase(d) && (
+        userExists()
+          ? canExistingActorCreateUsuario()
+          : canRedeemInviteCreateUsuario(userId)
+      );
+    }
+
+    function canAdminUpdateUserFields(emp, r, d, changed) {
+      return !changed.hasAny(['isSuperAdmin']) &&
+        d.get('rol', '') != 'SUPER_ADMIN' &&
+        (
+          isActiveRoleUserDoc(r, 'CHOFER') ||
+          !isActiveRoleUserDoc(d, 'CHOFER') ||
+          withinEmpresaChoferQuotaForNewSlot(emp)
+        ) &&
+        (
+          isActiveRoleUserDoc(r, 'ADMIN') ||
+          !isActiveRoleUserDoc(d, 'ADMIN') ||
+          withinEmpresaAdminQuotaForNewSlot(emp)
+        ) &&
+        validOptionalString(d, 'nombre', 120) &&
+        validOptionalString(d, 'email', 160) &&
+        validOptionalString(d, 'rut', 30) &&
+        validOptionalString(d, 'patenteAsignada', 20) &&
+        validOptionalString(d, 'motivoAusencia', 300) &&
+        validOptionalString(d, 'modoOperacion', 30) &&
+        validOptionalString(d, 'authUid', 128) &&
+        validOptionalString(d, 'invitationId', 40) &&
+        validOptionalList(d, 'licencias', 20) &&
+        (!('chatLastReadAt' in d) || d.chatLastReadAt == null || d.chatLastReadAt is timestamp);
+    }
+
+    function canSelfUpdateUserFields(d, changed) {
+      return changed.hasOnly([
+        'fcmToken',
+        'fcmTokenWeb',
+        'fcmUpdatedAt',
+        'fcmWebUpdatedAt',
+        'platform',
+        'lastActiveAt',
+        'telefono',
+        'fotoUrl',
+        'fotoPerfilUrl',
+        'chatLastReadAt'
+      ]) &&
+        validOptionalString(d, 'fcmToken', 512) &&
+        validOptionalString(d, 'fcmTokenWeb', 512) &&
+        validOptionalString(d, 'platform', 32) &&
+        validOptionalString(d, 'telefono', 40) &&
+        validOptionalString(d, 'fotoUrl', 500) &&
+        validOptionalString(d, 'fotoPerfilUrl', 500) &&
+        (!('chatLastReadAt' in d) || d.chatLastReadAt == null || d.chatLastReadAt is timestamp);
+    }
+
+    function canUpdateUsuario(userId) {
+      let u = userData();
+      let d = request.resource.data;
+      let r = resource.data;
+      let emp = u.get('idEmpresa', '');
+      let changed = d.diff(r).affectedKeys();
+      return d.keys().size() <= 50 && (
+        isSuperAdminData(u)
+          ? true
+          : (
+              emp != '' &&
+              r.get('idEmpresa', '') == emp &&
+              d.get('idEmpresa', '') == emp &&
+              isCompanySubscriptionActive(emp) && (
+                isCompanyAdminData(u)
+                  ? canAdminUpdateUserFields(emp, r, d, changed)
+                  : (
+                      request.auth.uid == userId &&
+                      isActiveData(u) &&
+                      canSelfUpdateUserFields(d, changed)
+                    )
+              )
+            )
+      );
+    }
 
     match /usuarios/{userId} {
       // El propio usuario puede leer su doc incluso recién creado o desactivado
@@ -609,127 +754,9 @@ service cloud.firestore {
         isSuperAdmin();
 
       // Prohibir elevar a SUPER_ADMIN, isSuperAdmin=true o reservar 'heirlog' desde cliente.
-      allow create: if isSignedIn() &&
-        request.resource.data.keys().size() <= 40 &&
-        request.resource.data.get('rol', '') in ['ADMIN', 'CHOFER'] &&
-        request.resource.data.get('isSuperAdmin', false) != true &&
-        !('isSuperAdmin' in request.resource.data) &&
-        ('idEmpresa' in request.resource.data) &&
-        request.resource.data.idEmpresa is string &&
-        request.resource.data.idEmpresa.size() >= 3 &&
-        request.resource.data.idEmpresa.size() <= 80 &&
-        request.resource.data.idEmpresa.lower() != 'heirlog' &&
-        validString(request.resource.data, 'nombre', 120) &&
-        validString(request.resource.data, 'email', 160) &&
-        validOptionalString(request.resource.data, 'modoOperacion', 30) &&
-        validOptionalString(request.resource.data, 'authUid', 128) &&
-        validOptionalString(request.resource.data, 'creadoPorAdminUid', 128) &&
-        validOptionalString(request.resource.data, 'invitationId', 40) && (
-          // (a) SUPER_ADMIN o Admin de empresa (con suscripción activa y cupo de choferes/admins)
-          isSuperAdmin() ||
-          (
-            (isCompanyAdmin() && isCreatingForSameEmpresa()) &&
-            isCompanySubscriptionActive(request.resource.data.idEmpresa) &&
-            (
-              request.resource.data.rol == 'CHOFER'
-                ? withinEmpresaChoferQuotaForNewSlot(request.resource.data.idEmpresa)
-                : withinEmpresaAdminQuotaForNewSlot(request.resource.data.idEmpresa)
-            )
-          ) ||
-          // (b) Canje atómico de invitación 1-uso (CHOFER o ADMIN emitido por SUPER_ADMIN — Puerta Cerrada Opción 1):
-          //     la invitación debe existir sin usar/revocar/expirar (Timestamp > request.time),
-          //     la empresa debe tener suscripción activa y el contador atómico debe incrementarse en el mismo tx.
-          (
-            request.auth.uid == userId &&
-            !userExists() &&
-            exists(/databases/$(database)/documents/empresas/$(request.resource.data.idEmpresa)) &&
-            isCompanySubscriptionActive(request.resource.data.idEmpresa) &&
-            request.resource.data.invitationId is string &&
-            request.resource.data.invitationId.size() >= 7 &&
-            request.resource.data.invitationId.size() <= 32 &&
-            exists(/databases/$(database)/documents/invitaciones/$(request.resource.data.invitationId)) &&
-            get(/databases/$(database)/documents/invitaciones/$(request.resource.data.invitationId)).data.get('usada', true) == false &&
-            get(/databases/$(database)/documents/invitaciones/$(request.resource.data.invitationId)).data.get('revocada', false) != true &&
-            isNotExpiredInvitation(get(/databases/$(database)/documents/invitaciones/$(request.resource.data.invitationId)).data) &&
-            get(/databases/$(database)/documents/invitaciones/$(request.resource.data.invitationId)).data.idEmpresa == request.resource.data.idEmpresa &&
-            request.resource.data.rol == get(/databases/$(database)/documents/invitaciones/$(request.resource.data.invitationId)).data.get('rol', 'CHOFER') &&
-            getAfter(/databases/$(database)/documents/invitaciones/$(request.resource.data.invitationId)).data.usada == true &&
-            getAfter(/databases/$(database)/documents/invitaciones/$(request.resource.data.invitationId)).data.usadaPor == request.auth.uid &&
-            (
-              request.resource.data.rol == 'CHOFER'
-                ? withinEmpresaChoferQuotaForNewSlot(request.resource.data.idEmpresa)
-                : withinEmpresaAdminQuotaForNewSlot(request.resource.data.idEmpresa)
-            ) &&
-            request.resource.data.get('tipoComision', 'empresa') == 'empresa' &&
-            (!('porcentajeComisionPersonalizado' in request.resource.data) || request.resource.data.porcentajeComisionPersonalizado == null) &&
-            (!('sueldoBase' in request.resource.data) || request.resource.data.sueldoBase == null) &&
-            (!('configuracionPagos' in request.resource.data) || request.resource.data.configuracionPagos == null) &&
-            request.resource.data.get('estadoLaboral', 'activo') == 'activo' &&
-            request.resource.data.get('activo', true) == true
-          )
-        );
+      allow create: if isSignedIn() && canCreateUsuario(userId);
 
-      allow update: if request.resource.data.keys().size() <= 50 && (
-        isSuperAdmin() ||
-        (
-          isCompanyAdmin() &&
-          isEmpresaImmutable() &&
-          isCompanySubscriptionActive(resource.data.idEmpresa) &&
-          !request.resource.data.diff(resource.data).affectedKeys().hasAny(['isSuperAdmin']) &&
-          request.resource.data.get('rol', '') != 'SUPER_ADMIN' &&
-          // Al reactivar o promover a CHOFER/ADMIN activo, exigir cupo atómico en empresas/{id}
-          (
-            isActiveRoleUserDoc(resource.data, 'CHOFER') ||
-            !isActiveRoleUserDoc(request.resource.data, 'CHOFER') ||
-            withinEmpresaChoferQuotaForNewSlot(resource.data.idEmpresa)
-          ) &&
-          (
-            isActiveRoleUserDoc(resource.data, 'ADMIN') ||
-            !isActiveRoleUserDoc(request.resource.data, 'ADMIN') ||
-            withinEmpresaAdminQuotaForNewSlot(resource.data.idEmpresa)
-          ) &&
-          validOptionalString(request.resource.data, 'nombre', 120) &&
-          validOptionalString(request.resource.data, 'email', 160) &&
-          validOptionalString(request.resource.data, 'rut', 30) &&
-          validOptionalString(request.resource.data, 'patenteAsignada', 20) &&
-          validOptionalString(request.resource.data, 'motivoAusencia', 300) &&
-          validOptionalString(request.resource.data, 'modoOperacion', 30) &&
-          validOptionalString(request.resource.data, 'authUid', 128) &&
-          validOptionalString(request.resource.data, 'invitationId', 40) &&
-          validOptionalList(request.resource.data, 'licencias', 20) &&
-          (!('chatLastReadAt' in request.resource.data) ||
-            request.resource.data.chatLastReadAt == null ||
-            request.resource.data.chatLastReadAt is timestamp)
-        ) ||
-        // Lista blanca estricta de campos editables por el propio usuario activo (FCM + chatLastReadAt PRF-004)
-        (
-          isActiveUser() &&
-          request.auth.uid == userId &&
-          isEmpresaImmutable() &&
-          isCompanySubscriptionActive(resource.data.idEmpresa) &&
-          request.resource.data.diff(resource.data).affectedKeys().hasOnly([
-            'fcmToken',
-            'fcmTokenWeb',
-            'fcmUpdatedAt',
-            'fcmWebUpdatedAt',
-            'platform',
-            'lastActiveAt',
-            'telefono',
-            'fotoUrl',
-            'fotoPerfilUrl',
-            'chatLastReadAt'
-          ]) &&
-          validOptionalString(request.resource.data, 'fcmToken', 512) &&
-          validOptionalString(request.resource.data, 'fcmTokenWeb', 512) &&
-          validOptionalString(request.resource.data, 'platform', 32) &&
-          validOptionalString(request.resource.data, 'telefono', 40) &&
-          validOptionalString(request.resource.data, 'fotoUrl', 500) &&
-          validOptionalString(request.resource.data, 'fotoPerfilUrl', 500) &&
-          (!('chatLastReadAt' in request.resource.data) ||
-            request.resource.data.chatLastReadAt == null ||
-            request.resource.data.chatLastReadAt is timestamp)
-        )
-      );
+      allow update: if userExists() && canUpdateUsuario(userId);
 
       // Bloque 3C: borrado físico de usuarios reservado exclusivamente a SUPER_ADMIN (ADMIN usa baja lógica)
       allow delete: if isSuperAdmin();
@@ -771,10 +798,9 @@ service cloud.firestore {
         request.resource.data.get('estadoSuscripcion', 'activa') in ['activa', 'pendiente', 'suspendida'] &&
         (!('suscripcionVenceEn' in request.resource.data) || request.resource.data.suscripcionVenceEn == null || request.resource.data.suscripcionVenceEn is timestamp);
 
-      allow update: if (userExists() && (
-        isSuperAdminData(userData()) ||
-        canUpdateEmpresaDoc(empresaId, userData())
-      )) || canIncrementCompanyUserCountOnInviteRedeem(empresaId);
+      allow update: if userExists()
+        ? canUpdateEmpresaDoc(empresaId)
+        : canIncrementCompanyUserCountOnInviteRedeem(empresaId);
 
       allow delete: if false;
 
@@ -969,7 +995,8 @@ service cloud.firestore {
 
     // ─── 5. OPERACIÓN MULTI-TENANT (SEC-003, SEC-005, SEC-007, SEC-008, SEC-024, SEC-028) ───
 
-    function validViajeBounds(d) {
+    function validViajeBounds() {
+      let d = request.resource.data;
       return d.keys().size() <= 85 &&
         validOptionalString(d, 'origin', 500) &&
         validOptionalString(d, 'destination', 500) &&
@@ -1014,47 +1041,91 @@ service cloud.firestore {
       );
     }
 
-    function canCreateViaje(u) {
+    function canChoferCreateViajeFields(d) {
+      return d.get('idChofer', '') == request.auth.uid &&
+        d.get('origenRegistro', 'manual_app') != 'web_despacho' &&
+        !(d.get('status', '') in ['Liquidada', 'Facturada', 'Pagada']) &&
+        d.get('comisionMontoCalculado', null) == null &&
+        d.get('comisionPorcentajeAplicado', null) == null &&
+        d.get('comisionTipoAplicado', null) == null &&
+        d.get('estadoLiquidacion', null) == null &&
+        d.get('liquidacionId', null) == null &&
+        d.get('osNumber', null) == null &&
+        d.get('cerradoDesdeWeb', false) == false &&
+        d.get('cerradoPorAdminUid', null) == null &&
+        (d.get('tarifaFlete', null) == null || d.get('tarifaFlete', 0) == 0) &&
+        d.get('extraCostos', null) == null &&
+        d.get('sobreEstadia', null) == null &&
+        d.get('aprobadoPor', null) == null &&
+        d.get('aprobadoEn', null) == null &&
+        d.get('canceladoPor', null) == null &&
+        d.get('canceladoAt', null) == null &&
+        d.get('motivoCancelacion', null) == null;
+    }
+
+    function canCreateViaje() {
+      let u = userData();
       let d = request.resource.data;
       let emp = u.get('idEmpresa', '');
       let isNonDraft = !(d.get('status', '') in ['Borrador', 'Cancelado']);
-      let strictWebVeh = isNonDraft && d.get('origenRegistro', '') == 'web_despacho';
+      // Gate 0C-2: requireStrict = true activo para Web y APK (flota >= v1.1.28+39 y VEH-* migrados).
       return isActiveData(u) &&
         emp != '' &&
         d.get('idEmpresa', '') == emp &&
-        (isSuperAdminData(u) || isCompanySubscriptionActive(emp)) &&
-        validViajeBounds(d) &&
-        (!isNonDraft || isAllowedOperationalVehicle(emp, d.get('vehicleDocId', ''), d.get('vehicleId', ''), strictWebVeh)) &&
         ('value' in d) &&
         d.value is number &&
         d.value >= 0 &&
-        d.value <= 20000000 && (
-          isCompanyAdminData(u) ||
+        d.value <= 20000000 &&
+        (isCompanyAdminData(u) ? true : canChoferCreateViajeFields(d)) &&
+        (isSuperAdminData(u) || isCompanySubscriptionActive(emp)) &&
+        (!isNonDraft || isAllowedOperationalVehicle(emp, d.get('vehicleDocId', ''), d.get('vehicleId', ''), true)) &&
+        validViajeBounds();
+    }
+
+    function canChoferUpdateViajeFields(r, d, changed) {
+      return r.get('idChofer', '') == request.auth.uid &&
+        !(r.get('status', '') in ['Finalizado', 'Cancelado', 'Liquidada', 'Facturada', 'Pagada', 'Pendiente_Aprobacion']) &&
+        !(d.get('status', '') in ['Liquidada', 'Facturada', 'Pagada']) &&
+        d.get('value', 0) == r.get('value', 0) &&
+        (!changed.hasAny(['tarifaFlete']) || d.get('tarifaFlete', 0) == r.get('value', 0)) &&
+        !changed.hasAny([
+          'idEmpresa',
+          'idChofer',
+          'client',
+          'mandante',
+          'extraCostos',
+          'sobreEstadia',
+          'billingType',
+          'osNumber',
+          'cerradoDesdeWeb',
+          'cerradoPorAdminUid',
+          'comision',
+          'comisionMontoCalculado',
+          'comisionPorcentajeAplicado',
+          'comisionTipoAplicado',
+          'origenRegistro',
+          'estadoLiquidacion',
+          'liquidacionId',
+          'aprobadoPor',
+          'aprobadoEn',
+          'canceladoPor',
+          'canceladoAt',
+          'motivoCancelacion',
+          'ultimoCambioResumen'
+        ]) &&
+        (
+          !changed.hasAny(['participantesUids']) ||
           (
-            d.get('idChofer', '') == request.auth.uid &&
-            d.get('origenRegistro', 'manual_app') != 'web_despacho' &&
-            !(d.get('status', '') in ['Liquidada', 'Facturada', 'Pagada']) &&
-            d.get('comisionMontoCalculado', null) == null &&
-            d.get('comisionPorcentajeAplicado', null) == null &&
-            d.get('comisionTipoAplicado', null) == null &&
-            d.get('estadoLiquidacion', null) == null &&
-            d.get('liquidacionId', null) == null &&
-            d.get('osNumber', null) == null &&
-            d.get('cerradoDesdeWeb', false) == false &&
-            d.get('cerradoPorAdminUid', null) == null &&
-            (d.get('tarifaFlete', null) == null || d.get('tarifaFlete', 0) == 0) &&
-            d.get('extraCostos', null) == null &&
-            d.get('sobreEstadia', null) == null &&
-            d.get('aprobadoPor', null) == null &&
-            d.get('aprobadoEn', null) == null &&
-            d.get('canceladoPor', null) == null &&
-            d.get('canceladoAt', null) == null &&
-            d.get('motivoCancelacion', null) == null
+            r.get('participantesUids', []).size() == 0 &&
+            d.participantesUids is list &&
+            d.participantesUids.size() == 1 &&
+            d.participantesUids[0] == request.auth.uid
           )
         );
     }
 
-    function canUpdateViaje(u) {
+    function canUpdateViaje() {
+      let u = userData();
       let d = request.resource.data;
       let r = resource.data;
       let emp = u.get('idEmpresa', '');
@@ -1063,52 +1134,18 @@ service cloud.firestore {
         emp != '' &&
         r.get('idEmpresa', '') == emp &&
         d.get('idEmpresa', '') == emp &&
-        (isSuperAdminData(u) || isCompanySubscriptionActive(emp)) &&
-        validViajeBounds(d) && (
-          isSuperAdminData(u) ||
-          (isCompanyAdminData(u) && validAdminImmutableTripUpdate(r, d, changed)) ||
-          (
-            r.get('idChofer', '') == request.auth.uid &&
-            !(r.get('status', '') in ['Finalizado', 'Cancelado', 'Liquidada', 'Facturada', 'Pagada', 'Pendiente_Aprobacion']) &&
-            !(d.get('status', '') in ['Liquidada', 'Facturada', 'Pagada']) &&
-            d.get('value', 0) == r.get('value', 0) &&
-            (!changed.hasAny(['tarifaFlete']) || d.get('tarifaFlete', 0) == r.get('value', 0)) &&
-            !changed.hasAny([
-              'idEmpresa',
-              'idChofer',
-              'client',
-              'mandante',
-              'extraCostos',
-              'sobreEstadia',
-              'billingType',
-              'osNumber',
-              'cerradoDesdeWeb',
-              'cerradoPorAdminUid',
-              'comision',
-              'comisionMontoCalculado',
-              'comisionPorcentajeAplicado',
-              'comisionTipoAplicado',
-              'origenRegistro',
-              'estadoLiquidacion',
-              'liquidacionId',
-              'aprobadoPor',
-              'aprobadoEn',
-              'canceladoPor',
-              'canceladoAt',
-              'motivoCancelacion',
-              'ultimoCambioResumen'
-            ]) &&
-            (
-              !changed.hasAny(['participantesUids']) ||
-              (
-                r.get('participantesUids', []).size() == 0 &&
-                d.participantesUids is list &&
-                d.participantesUids.size() == 1 &&
-                d.participantesUids[0] == request.auth.uid
+        (
+          isSuperAdminData(u)
+            ? true
+            : (
+                isCompanySubscriptionActive(emp) && (
+                  isCompanyAdminData(u)
+                    ? validAdminImmutableTripUpdate(r, d, changed)
+                    : canChoferUpdateViajeFields(r, d, changed)
+                )
               )
-            )
-          )
-        );
+        ) &&
+        validViajeBounds();
     }
 
     match /viajes/{docId} {
@@ -1134,9 +1171,9 @@ service cloud.firestore {
           request.auth.uid in resource.data.get('participantesUids', [])
         );
 
-      allow create: if userExists() && canCreateViaje(userData());
+      allow create: if userExists() && canCreateViaje();
 
-      allow update: if userExists() && canUpdateViaje(userData());
+      allow update: if userExists() && canUpdateViaje();
 
       // Bloque 3C: borrado físico de viajes Liquidada/Facturada/Pagada reservado exclusivamente a SUPER_ADMIN
       allow delete: if isSuperAdmin() || (
@@ -1226,6 +1263,24 @@ service cloud.firestore {
       allow delete: if isCompanyAdmin() && isSameEmpresa();
     }
 
+    function canCreateJornada() {
+      let u = userData();
+      let d = request.resource.data;
+      let emp = u.get('idEmpresa', '');
+      return isActiveData(u) &&
+        emp != '' &&
+        d.get('idEmpresa', '') == emp &&
+        (isSuperAdminData(u) || isCompanySubscriptionActive(emp)) &&
+        d.keys().size() <= 25 &&
+        (isCompanyAdminData(u) || d.get('idChofer', '') == request.auth.uid) &&
+        validString(d, 'patenteCamion', 20) &&
+        validOptionalString(d, 'vehicleDocId', 120) &&
+        // Gate 0C-2: requireStrict = true activo para jornadas (exige vehículo motorizado activo registrado).
+        isAllowedOperationalVehicle(emp, d.get('vehicleDocId', ''), d.get('patenteCamion', ''), true) &&
+        validString(d, 'status', 30) &&
+        validOptionalList(d, 'segmentosActividad', 60);
+    }
+
     match /jornadas/{docId} {
       allow get: if isActiveUser() && (
         resource == null ||
@@ -1233,16 +1288,7 @@ service cloud.firestore {
       );
       allow list: if isActiveUser() && isSameEmpresa() && (isCompanyAdmin() || isOwner());
 
-      allow create: if isActiveUser() &&
-        isCreatingForSameEmpresa() &&
-        (isSuperAdmin() || isCompanySubscriptionActive(getUserEmpresa())) &&
-        request.resource.data.keys().size() <= 25 &&
-        (isCompanyAdmin() || request.resource.data.get('idChofer', '') == request.auth.uid) &&
-        validString(request.resource.data, 'patenteCamion', 20) &&
-        validOptionalString(request.resource.data, 'vehicleDocId', 120) &&
-        isAllowedOperationalVehicle(getUserEmpresa(), request.resource.data.get('vehicleDocId', ''), request.resource.data.get('patenteCamion', ''), false) &&
-        validString(request.resource.data, 'status', 30) &&
-        validOptionalList(request.resource.data, 'segmentosActividad', 60);
+      allow create: if userExists() && canCreateJornada();
 
       allow update: if isActiveUser() &&
         isEmpresaImmutable() &&

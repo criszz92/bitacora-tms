@@ -3,7 +3,8 @@
  * Suite real de Firestore Emulator para HEIRLOG TMS (sin dependencias npm).
  * Ejecuta 29 escenarios base de seguridad/CHOFER/multi-tenant + 9 escenarios Bloque 3
  * + 14 escenarios Bloque 3B + 12 escenarios Bloque 3C (Puerta Cerrada + Suscripción + Red-Team)
- * + 6 escenarios Bloque 1A (Colecciones SaaS HEIRLOG Console + soporte cross-tenant SUPER_ADMIN) = 70/70.
+ * + 6 escenarios Bloque 1A (Colecciones SaaS HEIRLOG Console + soporte cross-tenant SUPER_ADMIN)
+ * + 4 escenarios Gate 0C-2 (requireStrict = true, suscripcionVenceEn null "Sin fecha" y presupuesto <= 1.000 expresiones) = 74/74.
  *
  * Uso: node scripts/run_chofer_rules_suite.js
  */
@@ -235,7 +236,9 @@ async function runSuite() {
   proc.stderr.on('data', (d) => (stderrBuf += d.toString()));
 
   const results = [];
+  const exprLimitScenarios = [];
   async function check(name, fn) {
+    const beforeLen = stderrBuf.length;
     try {
       await fn();
       results.push({ name, ok: true });
@@ -243,6 +246,12 @@ async function runSuite() {
     } catch (err) {
       results.push({ name, ok: false, err: err.message });
       console.error(`  FAIL  ${name}: ${err.message}`);
+    }
+    const delta = stderrBuf.slice(beforeLen);
+    if (/maximum of 1000 expressions/i.test(delta)) {
+      const m = delta.match(/Unable to evaluate[^\r\n]+/);
+      const loc = m ? m[0].replace(/Unable to evaluate the expression as the maximum of 1000 expressions to evaluate has been reached\./g, '1000-EXPR').slice(0, 140) : '';
+      exprLimitScenarios.push(`${name} (${loc})`);
     }
   }
 
@@ -420,7 +429,7 @@ async function runSuite() {
     const tokChoferOff = makeJwt('chofer_a_off', 'off@alpha.cl');
     const tokChoferB = makeJwt('chofer_b', 'chofer@beta.cl');
 
-    console.log('\nHEIRLOG Firestore Rules Emulator Suite (70 escenarios)');
+    console.log('\nHEIRLOG Firestore Rules Emulator Suite (74 escenarios)');
 
     // ─── 1–29: Base CHOFER / Seguridad / Multi-Tenant ────────────────────────
     await check('01. CHOFER A lee su propio perfil', async () => {
@@ -1826,6 +1835,214 @@ async function runSuite() {
         tokSuper
       );
       assertAllow(txRes, 'super admin atomic 1-step provisioning from console');
+    });
+
+    // ─── 71–74: Gate 0C-2 (requireStrict = true + Sin fecha + cero 1000-expr warnings) ───
+    await check('71. [0C-2] requireStrict=true en viajes APK: rechaza VEH-*/patente fantasma y acepta unidad canónica activa', async () => {
+      await seedDoc('vehiculos/emp_a_TRCK71', {
+        idEmpresa: 'emp_a',
+        patente: 'TRCK71',
+        tipoUnidad: 'tractocamion',
+        estadoOperativo: 'disponible',
+      });
+      assertDeny(
+        await createDoc(
+          'viajes',
+          'viaje_apk_ghost',
+          {
+            idEmpresa: 'emp_a',
+            idChofer: 'chofer_a',
+            origenRegistro: 'manual_app',
+            status: 'En Ruta',
+            vehicleId: 'GHST99',
+            value: 0,
+          },
+          tokChoferA
+        ),
+        'APK trip with unregistered ghost plate must be denied under requireStrict=true'
+      );
+      assertDeny(
+        await createDoc(
+          'viajes',
+          'viaje_apk_legacy_veh',
+          {
+            idEmpresa: 'emp_a',
+            idChofer: 'chofer_a',
+            origenRegistro: 'manual_app',
+            status: 'En Ruta',
+            vehicleDocId: 'VEH-9999999999',
+            vehicleId: 'OLD999',
+            value: 0,
+          },
+          tokChoferA
+        ),
+        'APK trip with missing legacy VEH-* docId must be denied under requireStrict=true'
+      );
+      assertAllow(
+        await createDoc(
+          'viajes',
+          'viaje_apk_ok_71',
+          {
+            idEmpresa: 'emp_a',
+            idChofer: 'chofer_a',
+            origenRegistro: 'manual_app',
+            status: 'En Ruta',
+            vehicleDocId: 'emp_a_TRCK71',
+            vehicleId: 'TRCK71',
+            value: 0,
+          },
+          tokChoferA
+        ),
+        'APK trip with canonical active vehicleDocId must be allowed'
+      );
+    });
+
+    await check('72. [0C-2] requireStrict=true en jornadas: rechaza patente fantasma/VEH-* y acepta unidad canónica activa', async () => {
+      assertDeny(
+        await createDoc(
+          'jornadas',
+          'jor_ghost_72',
+          {
+            idEmpresa: 'emp_a',
+            idChofer: 'chofer_a',
+            patenteCamion: 'GHST99',
+            status: 'En Curso',
+          },
+          tokChoferA
+        ),
+        'jornada with unregistered plate must be denied under requireStrict=true'
+      );
+      assertDeny(
+        await createDoc(
+          'jornadas',
+          'jor_legacy_veh_72',
+          {
+            idEmpresa: 'emp_a',
+            idChofer: 'chofer_a',
+            patenteCamion: 'OLD999',
+            vehicleDocId: 'VEH-9999999999',
+            status: 'En Curso',
+          },
+          tokChoferA
+        ),
+        'jornada with non-existent VEH-* docId must be denied under requireStrict=true'
+      );
+      assertAllow(
+        await createDoc(
+          'jornadas',
+          'jor_ok_72',
+          {
+            idEmpresa: 'emp_a',
+            idChofer: 'chofer_a',
+            patenteCamion: 'TRCK71',
+            vehicleDocId: 'emp_a_TRCK71',
+            status: 'En Curso',
+          },
+          tokChoferA
+        ),
+        'jornada with canonical active vehicleDocId must be allowed'
+      );
+    });
+
+    await check('73. [0C-2] Tenant Activa con suscripcionVenceEn null ("Sin fecha") opera sin bloqueo en todos los módulos', async () => {
+      await seedDoc('empresas/emp_sinfecha', {
+        nombre: 'Flota Sin Fecha SpA',
+        idAdmin: 'admin_sf',
+        creadaEn: '2026-01-01T00:00:00.000Z',
+        activo: true,
+        estadoSuscripcion: 'activa',
+        suscripcionVenceEn: null,
+        maxCamiones: 3,
+        camionesActivosCount: 1,
+        semirremolquesActivosCount: 0,
+        choferesActivosCount: 1,
+        adminsActivosCount: 1,
+      });
+      await seedDoc('usuarios/admin_sf', {
+        uid: 'admin_sf',
+        nombre: 'Admin Sin Fecha',
+        email: 'admin@sinfecha.cl',
+        rol: 'ADMIN',
+        idEmpresa: 'emp_sinfecha',
+        activo: true,
+      });
+      await seedDoc('usuarios/chofer_sf', {
+        uid: 'chofer_sf',
+        nombre: 'Chofer Sin Fecha',
+        email: 'chofer@sinfecha.cl',
+        rol: 'CHOFER',
+        idEmpresa: 'emp_sinfecha',
+        activo: true,
+        estadoLaboral: 'activo',
+      });
+      await seedDoc('vehiculos/emp_sinfecha_SF1122', {
+        idEmpresa: 'emp_sinfecha',
+        patente: 'SF1122',
+        tipoUnidad: 'tractocamion',
+        estadoOperativo: 'disponible',
+      });
+      const tokAdminSf = makeJwt('admin_sf', 'admin@sinfecha.cl');
+      const tokChoferSf = makeJwt('chofer_sf', 'chofer@sinfecha.cl');
+
+      assertAllow(
+        await createDoc(
+          'jornadas',
+          'jor_sf_1',
+          {
+            idEmpresa: 'emp_sinfecha',
+            idChofer: 'chofer_sf',
+            patenteCamion: 'SF1122',
+            vehicleDocId: 'emp_sinfecha_SF1122',
+            status: 'En Curso',
+          },
+          tokChoferSf
+        ),
+        'jornada allowed for activa tenant with suscripcionVenceEn=null'
+      );
+      assertAllow(
+        await createDoc(
+          'viajes',
+          'viaje_sf_1',
+          {
+            idEmpresa: 'emp_sinfecha',
+            idChofer: 'chofer_sf',
+            origenRegistro: 'web_despacho',
+            status: 'En Ruta',
+            vehicleDocId: 'emp_sinfecha_SF1122',
+            vehicleId: 'SF1122',
+            value: 150000,
+          },
+          tokAdminSf
+        ),
+        'viaje allowed for activa tenant with suscripcionVenceEn=null'
+      );
+      assertAllow(
+        await createDoc(
+          'gastos',
+          'gasto_sf_1',
+          {
+            idEmpresa: 'emp_sinfecha',
+            idChofer: 'chofer_sf',
+            vehicleId: 'SF1122',
+            type: 'Peaje',
+            amount: 12500,
+          },
+          tokChoferSf
+        ),
+        'gasto allowed for activa tenant with suscripcionVenceEn=null'
+      );
+      assertAllow(
+        await patchDoc('usuarios/chofer_sf', { fcmToken: 'tok_sf_123' }, tokChoferSf),
+        'self update allowed for activa tenant with suscripcionVenceEn=null'
+      );
+    });
+
+    await check('74. [0C-2] Presupuesto <= 1.000 expresiones en firestore.rules (cero warnings de límite en stderr)', async () => {
+      if (/maximum of 1000 expressions/i.test(stderrBuf)) {
+        throw new Error(
+          `Se alcanzó el tope de 1.000 expresiones en escenarios: [${exprLimitScenarios.join(' ; ')}]`
+        );
+      }
     });
 
     const passed = results.filter((r) => r.ok).length;
