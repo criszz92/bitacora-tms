@@ -1,5 +1,112 @@
 import '../../../../core/utils/number_utils.dart';
 
+/// Condiciones comerciales de Sobre-estadía, Falso Posicionamiento y Falso Flete (Bloque 4D).
+///
+/// Reglas de negocio (`HEIRLOG_MASTER_BLUEPRINT.md` Sección 8.4.3):
+/// - Interruptor único mutuamente excluyente: `'CLP'` (`$ CLP`) o `'PORCENTAJE'` (`% del flete inicial`).
+/// - Si un tramo (`ContractedRouteTariff`) define `condicionesComercialesOverride`, reemplaza por
+///   completo la regla global del cliente (`ClientTariffModel`) — jamás se suman.
+/// - Falso Posicionamiento y Falso Flete reemplazan la tarifa flete normal del viaje.
+/// - Todo `%` se aplica una sola vez estrictamente sobre la Tarifa Flete base (sin peajes ni recargos).
+class TariffCommercialConditions {
+  static const String modoClp = 'CLP';
+  static const String modoPorcentaje = 'PORCENTAJE';
+
+  final String tipoCalculo; // 'CLP' | 'PORCENTAJE'
+  final double horasLibresSobreEstadia;
+  final double sobreEstadiaValor;
+  final double falsoPosicionamientoValor;
+  final double falsoFleteValor;
+
+  const TariffCommercialConditions({
+    this.tipoCalculo = modoClp,
+    this.horasLibresSobreEstadia = 2.0,
+    this.sobreEstadiaValor = 0.0,
+    this.falsoPosicionamientoValor = 0.0,
+    this.falsoFleteValor = 0.0,
+  });
+
+  static String normalizeTipoCalculo(dynamic raw) {
+    final norm = (raw ?? '').toString().trim().toUpperCase();
+    if (norm == modoPorcentaje || norm == '%' || norm == 'PCT') {
+      return modoPorcentaje;
+    }
+    return modoClp;
+  }
+
+  static double _nonNegativeDouble(dynamic raw, {double fallback = 0.0}) {
+    final val = (raw is num) ? raw.toDouble() : double.tryParse((raw ?? '').toString());
+    if (val == null || !val.isFinite || val < 0) return fallback;
+    return val;
+  }
+
+  bool get isPorcentaje => tipoCalculo == modoPorcentaje;
+  bool get isClp => !isPorcentaje;
+  bool get hasAnyConfiguredCharge =>
+      sobreEstadiaValor > 0 || falsoPosicionamientoValor > 0 || falsoFleteValor > 0;
+
+  factory TariffCommercialConditions.fromMap(Map<String, dynamic> map) {
+    return TariffCommercialConditions(
+      tipoCalculo: normalizeTipoCalculo(map['tipoCalculo']),
+      horasLibresSobreEstadia: _nonNegativeDouble(
+        map['horasLibresSobreEstadia'] ?? map['horasLibres'],
+        fallback: 2.0,
+      ),
+      sobreEstadiaValor: _nonNegativeDouble(map['sobreEstadiaValor']),
+      falsoPosicionamientoValor: _nonNegativeDouble(map['falsoPosicionamientoValor']),
+      falsoFleteValor: _nonNegativeDouble(map['falsoFleteValor']),
+    );
+  }
+
+  Map<String, dynamic> toMap() {
+    return {
+      'tipoCalculo': normalizeTipoCalculo(tipoCalculo),
+      'horasLibresSobreEstadia': horasLibresSobreEstadia < 0 ? 0.0 : horasLibresSobreEstadia,
+      'sobreEstadiaValor': sobreEstadiaValor < 0 ? 0.0 : sobreEstadiaValor,
+      'falsoPosicionamientoValor':
+          falsoPosicionamientoValor < 0 ? 0.0 : falsoPosicionamientoValor,
+      'falsoFleteValor': falsoFleteValor < 0 ? 0.0 : falsoFleteValor,
+    };
+  }
+
+  TariffCommercialConditions copyWith({
+    String? tipoCalculo,
+    double? horasLibresSobreEstadia,
+    double? sobreEstadiaValor,
+    double? falsoPosicionamientoValor,
+    double? falsoFleteValor,
+  }) {
+    return TariffCommercialConditions(
+      tipoCalculo: tipoCalculo != null ? normalizeTipoCalculo(tipoCalculo) : this.tipoCalculo,
+      horasLibresSobreEstadia: horasLibresSobreEstadia ?? this.horasLibresSobreEstadia,
+      sobreEstadiaValor: sobreEstadiaValor ?? this.sobreEstadiaValor,
+      falsoPosicionamientoValor:
+          falsoPosicionamientoValor ?? this.falsoPosicionamientoValor,
+      falsoFleteValor: falsoFleteValor ?? this.falsoFleteValor,
+    );
+  }
+
+  @override
+  bool operator ==(Object other) {
+    if (identical(this, other)) return true;
+    return other is TariffCommercialConditions &&
+        other.tipoCalculo == tipoCalculo &&
+        other.horasLibresSobreEstadia == horasLibresSobreEstadia &&
+        other.sobreEstadiaValor == sobreEstadiaValor &&
+        other.falsoPosicionamientoValor == falsoPosicionamientoValor &&
+        other.falsoFleteValor == falsoFleteValor;
+  }
+
+  @override
+  int get hashCode => Object.hash(
+        tipoCalculo,
+        horasLibresSobreEstadia,
+        sobreEstadiaValor,
+        falsoPosicionamientoValor,
+        falsoFleteValor,
+      );
+}
+
 class ContractedRouteTariff {
   final String id;
   final String nombreTramo;
@@ -17,6 +124,8 @@ class ContractedRouteTariff {
   final String? subtipoRamplaRequerido;       // VehicleSpecCatalog.subtiposRampla
   final String? ejesRamplaRequeridos;         // Clave MOP: '3RD' | 'RD_2RD' | '2RD' | ...
   final String? capacidadContenedorRequerida; // "1×20'" | "2×20'" | "1×40'" | "1×40' HC" | "1×45'"
+  // Override opcional por tramo (Bloque 4D): si existe, reemplaza por completo la regla global del cliente.
+  final TariffCommercialConditions? condicionesComercialesOverride;
 
   const ContractedRouteTariff({
     required this.id,
@@ -34,6 +143,7 @@ class ContractedRouteTariff {
     this.subtipoRamplaRequerido,
     this.ejesRamplaRequeridos,
     this.capacidadContenedorRequerida,
+    this.condicionesComercialesOverride,
   });
 
   /// Parsea `KM Estimados` aceptando tanto punto decimal (`"274.2"`) como coma decimal (`"274,2"`)
@@ -63,6 +173,7 @@ class ContractedRouteTariff {
 
   factory ContractedRouteTariff.fromMap(Map<String, dynamic> map) {
     final rawParadas = (map['paradasIntermedias'] as List?) ?? const [];
+    final rawOverride = map['condicionesComercialesOverride'];
     return ContractedRouteTariff(
       id: (map['id'] ?? '').toString(),
       nombreTramo: (map['nombreTramo'] ?? '').toString(),
@@ -92,6 +203,9 @@ class ContractedRouteTariff {
       capacidadContenedorRequerida: (map['capacidadContenedorRequerida'] as String?)?.trim().isNotEmpty == true
           ? (map['capacidadContenedorRequerida'] as String).trim()
           : null,
+      condicionesComercialesOverride: rawOverride is Map
+          ? TariffCommercialConditions.fromMap(Map<String, dynamic>.from(rawOverride))
+          : null,
     );
   }
 
@@ -112,6 +226,8 @@ class ContractedRouteTariff {
       if (subtipoRamplaRequerido != null) 'subtipoRamplaRequerido': subtipoRamplaRequerido,
       if (ejesRamplaRequeridos != null) 'ejesRamplaRequeridos': ejesRamplaRequeridos,
       if (capacidadContenedorRequerida != null) 'capacidadContenedorRequerida': capacidadContenedorRequerida,
+      if (condicionesComercialesOverride != null)
+        'condicionesComercialesOverride': condicionesComercialesOverride!.toMap(),
     };
   }
 
@@ -131,6 +247,8 @@ class ContractedRouteTariff {
     String? subtipoRamplaRequerido,
     String? ejesRamplaRequeridos,
     String? capacidadContenedorRequerida,
+    TariffCommercialConditions? condicionesComercialesOverride,
+    bool clearCondicionesComercialesOverride = false,
   }) {
     return ContractedRouteTariff(
       id: id ?? this.id,
@@ -148,6 +266,9 @@ class ContractedRouteTariff {
       subtipoRamplaRequerido: subtipoRamplaRequerido ?? this.subtipoRamplaRequerido,
       ejesRamplaRequeridos: ejesRamplaRequeridos ?? this.ejesRamplaRequeridos,
       capacidadContenedorRequerida: capacidadContenedorRequerida ?? this.capacidadContenedorRequerida,
+      condicionesComercialesOverride: clearCondicionesComercialesOverride
+          ? null
+          : (condicionesComercialesOverride ?? this.condicionesComercialesOverride),
     );
   }
 }
@@ -167,6 +288,8 @@ class ClientTariffModel {
   final int? plazoPagoDias;
   final num? horasLibresEspera;
   final num? tarifaSobreestadiaHora;
+  // Campo aditivo Bloque 4D (Sobre-estadías, Falso Posicionamiento y Falso Flete globales)
+  final TariffCommercialConditions? condicionesComerciales;
   final List<ContractedRouteTariff> tramosContratados;
 
   const ClientTariffModel({
@@ -183,8 +306,26 @@ class ClientTariffModel {
     this.plazoPagoDias,
     this.horasLibresEspera,
     this.tarifaSobreestadiaHora,
+    this.condicionesComerciales,
     this.tramosContratados = const [],
   });
+
+  /// Condiciones comerciales globales efectivas, con fallback retrocompatible para documentos
+  /// legacy que solo contienen `aplicaSobreestadia`, `horasLibresSobreestadia` y `valorHoraSobreestadia`.
+  TariffCommercialConditions get effectiveGlobalConditions {
+    if (condicionesComerciales != null) return condicionesComerciales!;
+    final legacyHoras = (horasLibresEspera ?? horasLibresSobreestadia).toDouble();
+    final legacyValor = aplicaSobreestadia
+        ? (tarifaSobreestadiaHora ?? valorHoraSobreestadia).toDouble()
+        : 0.0;
+    return TariffCommercialConditions(
+      tipoCalculo: TariffCommercialConditions.modoClp,
+      horasLibresSobreEstadia: legacyHoras < 0 ? 0.0 : legacyHoras,
+      sobreEstadiaValor: legacyValor < 0 ? 0.0 : legacyValor,
+      falsoPosicionamientoValor: 0.0,
+      falsoFleteValor: 0.0,
+    );
+  }
 
   factory ClientTariffModel.fromMap(Map<String, dynamic> map, String documentId) {
     final rawGeos = (map['geocercasAsociadas'] as List?) ?? const [];
@@ -194,6 +335,7 @@ class ClientTariffModel {
     final rawPlazo = (map['plazoPagoDias'] as num?)?.toInt();
     final rawHorasEspera = map['horasLibresEspera'] as num?;
     final rawTarifaHora = map['tarifaSobreestadiaHora'] as num?;
+    final rawCondiciones = map['condicionesComerciales'];
     return ClientTariffModel(
       id: documentId,
       idEmpresa: (map['idEmpresa'] ?? '').toString(),
@@ -208,6 +350,9 @@ class ClientTariffModel {
       plazoPagoDias: (rawPlazo != null && rawPlazo > 0) ? rawPlazo : null,
       horasLibresEspera: rawHorasEspera ?? (map.containsKey('horasLibresSobreestadia') ? legacyHoras : null),
       tarifaSobreestadiaHora: rawTarifaHora ?? (map.containsKey('valorHoraSobreestadia') ? legacyValor : null),
+      condicionesComerciales: rawCondiciones is Map
+          ? TariffCommercialConditions.fromMap(Map<String, dynamic>.from(rawCondiciones))
+          : null,
       tramosContratados: rawTramos
           .whereType<Map>()
           .map((m) => ContractedRouteTariff.fromMap(Map<String, dynamic>.from(m)))
@@ -230,6 +375,8 @@ class ClientTariffModel {
       if (plazoPagoDias != null) 'plazoPagoDias': plazoPagoDias,
       if (horasLibresEspera != null) 'horasLibresEspera': horasLibresEspera,
       if (tarifaSobreestadiaHora != null) 'tarifaSobreestadiaHora': tarifaSobreestadiaHora,
+      if (condicionesComerciales != null)
+        'condicionesComerciales': condicionesComerciales!.toMap(),
       'tramosContratados': tramosContratados.map((t) => t.toMap()).toList(),
     };
   }
@@ -248,6 +395,7 @@ class ClientTariffModel {
     int? plazoPagoDias,
     num? horasLibresEspera,
     num? tarifaSobreestadiaHora,
+    TariffCommercialConditions? condicionesComerciales,
     List<ContractedRouteTariff>? tramosContratados,
   }) {
     return ClientTariffModel(
@@ -264,6 +412,7 @@ class ClientTariffModel {
       plazoPagoDias: plazoPagoDias ?? this.plazoPagoDias,
       horasLibresEspera: horasLibresEspera ?? this.horasLibresEspera,
       tarifaSobreestadiaHora: tarifaSobreestadiaHora ?? this.tarifaSobreestadiaHora,
+      condicionesComerciales: condicionesComerciales ?? this.condicionesComerciales,
       tramosContratados: tramosContratados ?? this.tramosContratados,
     );
   }

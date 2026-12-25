@@ -29,6 +29,7 @@ import '../../domain/models/company_config_model.dart';
 import '../../domain/models/infraestructura_vial_model.dart';
 import '../../domain/services/dispatch_availability_service.dart';
 import '../../domain/services/dispatch_toll_estimator_service.dart';
+import '../../domain/services/route_tariff_capture_service.dart';
 import '../providers/admin_provider.dart';
 import '../providers/dispatch_draft_provider.dart';
 import '../widgets/control_tower_view.dart';
@@ -480,6 +481,7 @@ class _DispatchCentralViewState extends ConsumerState<DispatchCentralView> {
   final _osNumberCtrl = TextEditingController();
   String _billingType = TripModel.billingTypeOs;
   bool _documentosPendientes = false;
+  bool _saveManualAsTramo = false;
   final _tarifaCtrl = TextEditingController();
   final _pesoCargaCtrl = TextEditingController();
   final _kmEstimadosCtrl = TextEditingController();
@@ -1276,6 +1278,7 @@ class _DispatchCentralViewState extends ConsumerState<DispatchCentralView> {
     setState(() {
       _selectedClientId = client.id;
       _selectedTramoId = tramo.id;
+      _saveManualAsTramo = false;
       _tipoOperacion = tramo.tipoOperacion;
       _originCtrl.text = tramo.origen;
       _clientPlantaCtrl.text = tramo.clientePlanta.isNotEmpty ? tramo.clientePlanta : client.razonSocial;
@@ -1395,6 +1398,7 @@ class _DispatchCentralViewState extends ConsumerState<DispatchCentralView> {
         _osNumberCtrl.clear();
         _billingType = TripModel.billingTypeOs;
         _documentosPendientes = false;
+        _saveManualAsTramo = false;
         _tarifaCtrl.clear();
         _pesoCargaCtrl.clear();
         _kmEstimadosCtrl.clear();
@@ -1813,12 +1817,74 @@ class _DispatchCentralViewState extends ConsumerState<DispatchCentralView> {
     }
   }
 
+  Future<String?> _tryCatalogManualTramo({
+    required String idEmpresa,
+    required ClientTariffModel? selectedClient,
+    required List<ClientTariffModel> clients,
+    required List<String> paradas,
+    required double tarifa,
+  }) async {
+    final destino = _destinationCtrl.text.trim();
+    final mandanteName = (selectedClient?.razonSocial.trim().isNotEmpty == true)
+        ? selectedClient!.razonSocial.trim()
+        : _clientPlantaCtrl.text.trim();
+    if (destino.isEmpty || mandanteName.isEmpty || tarifa <= 0) {
+      return null;
+    }
+
+    final peajesEst = NumberUtils.parseClpInt(_peajesEstCtrl.text)?.toDouble() ?? 0.0;
+    final kmEst = ContractedRouteTariff.parseKmEstimados(_kmEstimadosCtrl.text);
+    final newTramo = RouteTariffCaptureService.buildTramoFromManualDispatch(
+      id: const Uuid().v4(),
+      tipoOperacion: _tipoOperacion,
+      origen: _originCtrl.text.trim(),
+      clientePlanta: _clientPlantaCtrl.text.trim(),
+      destino: destino,
+      paradasIntermedias: paradas,
+      tarifaFlete: tarifa,
+      peajesEstimados: peajesEst,
+      kmEstimados: kmEst,
+    );
+
+    final existingTarget = selectedClient ??
+        RouteTariffCaptureService.findMatchingClient(
+          existingClients: clients,
+          mandanteOrClient: mandanteName,
+        );
+
+    if (existingTarget != null) {
+      if (RouteTariffCaptureService.isDuplicateTramo(newTramo, existingTarget.tramosContratados)) {
+        return 'tramo ya existía en Tarifario';
+      }
+      if (existingTarget.tramosContratados.length >= 200) {
+        return 'límite de 200 tramos alcanzado en cliente';
+      }
+      await ref.read(adminRepositoryProvider).saveClientTariff(
+            existingTarget.copyWith(
+              tramosContratados: [...existingTarget.tramosContratados, newTramo],
+            ),
+          );
+      return 'tramo catalogado en "${existingTarget.razonSocial}"';
+    }
+
+    await ref.read(adminRepositoryProvider).saveClientTariff(
+          ClientTariffModel(
+            id: const Uuid().v4(),
+            idEmpresa: idEmpresa,
+            razonSocial: mandanteName,
+            tramosContratados: [newTramo],
+          ),
+        );
+    return 'tramo catalogado en nuevo cliente "$mandanteName"';
+  }
+
   Future<void> _submitDispatch({
     required String idEmpresa,
     required bool asDraft,
     required CompanyConfigModel? config,
     required UserModel? driver,
     required ClientTariffModel? client,
+    required List<ClientTariffModel> clients,
   }) async {
     setState(() => _isSubmitting = true);
     try {
@@ -1898,17 +1964,34 @@ class _DispatchCentralViewState extends ConsumerState<DispatchCentralView> {
             documentosPendientes: _documentosPendientes,
           );
 
+      // Bloque 4D (Sección 8.4.4): catalogar tramo manual en Tarifario si el despachador marcó la casilla
+      String? catalogFeedback;
+      if (_saveManualAsTramo && _selectedTramoId == null) {
+        try {
+          catalogFeedback = await _tryCatalogManualTramo(
+            idEmpresa: idEmpresa,
+            selectedClient: client,
+            clients: clients,
+            paradas: paradas,
+            tarifa: tarifa,
+          );
+        } catch (_) {
+          catalogFeedback = 'no se pudo guardar el tramo en Tarifario';
+        }
+      }
+
       if (mounted) {
+        final baseMsg = asDraft
+            ? (isUpdatingDraft
+                ? 'Borrador actualizado correctamente.'
+                : 'Borrador de despacho guardado correctamente.')
+            : (driver?.isChoferPasivo == true
+                ? 'Servicio asignado a conductor Solo Web (${_selectedTractorPlate ?? ''}).'
+                : 'Servicio asignado y enviado a cabina (${_selectedTractorPlate ?? ''}).');
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
             content: Text(
-              asDraft
-                  ? (isUpdatingDraft
-                      ? 'Borrador actualizado correctamente.'
-                      : 'Borrador de despacho guardado correctamente.')
-                  : (driver?.isChoferPasivo == true
-                      ? 'Servicio asignado a conductor Solo Web (${_selectedTractorPlate ?? ''}).'
-                      : 'Servicio asignado y enviado a cabina (${_selectedTractorPlate ?? ''}).'),
+              catalogFeedback != null ? '$baseMsg ($catalogFeedback)' : baseMsg,
             ),
             backgroundColor: const Color(0xFF059669),
           ),
@@ -3607,7 +3690,66 @@ class _DispatchCentralViewState extends ConsumerState<DispatchCentralView> {
             },
           ),
 
-          const SizedBox(height: 18),
+          if (selectedTramoForMop == null) ...[
+            const SizedBox(height: 12),
+            InkWell(
+              key: const Key('dispatch_save_manual_tramo_tile'),
+              borderRadius: BorderRadius.circular(10),
+              onTap: () => setState(() => _saveManualAsTramo = !_saveManualAsTramo),
+              child: Container(
+                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                decoration: BoxDecoration(
+                  color: _saveManualAsTramo
+                      ? context.palette.accentSoft
+                      : context.palette.bgSurfaceElevated,
+                  borderRadius: BorderRadius.circular(10),
+                  border: Border.all(
+                    color: _saveManualAsTramo
+                        ? const Color(0xFFD97706).withValues(alpha: 0.55)
+                        : cardBorder,
+                  ),
+                ),
+                child: Row(
+                  children: [
+                    Checkbox(
+                      key: const Key('dispatch_save_manual_tramo_checkbox'),
+                      value: _saveManualAsTramo,
+                      activeColor: const Color(0xFFD97706),
+                      visualDensity: VisualDensity.compact,
+                      onChanged: (v) => setState(() => _saveManualAsTramo = v ?? false),
+                    ),
+                    const SizedBox(width: 4),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            'Guardar como tramo en Tarifario',
+                            style: TextStyle(
+                              color: titleColor,
+                              fontSize: 12.5,
+                              fontWeight: FontWeight.w700,
+                            ),
+                          ),
+                          Text(
+                            selectedClient != null
+                                ? 'Catalogará esta ruta en "${selectedClient.razonSocial}" al confirmar (anti-duplicados).'
+                                : 'Catalogará esta ruta bajo el cliente/mandante ingresado al confirmar (anti-duplicados).',
+                            style: TextStyle(
+                              color: context.palette.textSecondary,
+                              fontSize: 11,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ],
+
+          const SizedBox(height: 16),
           Row(
             children: [
               OutlinedButton.icon(
@@ -3625,6 +3767,7 @@ class _DispatchCentralViewState extends ConsumerState<DispatchCentralView> {
                           config: config,
                           driver: selectedDriverStatus?.driver,
                           client: selectedClient,
+                          clients: clients,
                         ),
                 icon: const Icon(Icons.save_as_outlined, size: 18),
                 label: const Text('Guardar Borrador'),
@@ -3645,6 +3788,7 @@ class _DispatchCentralViewState extends ConsumerState<DispatchCentralView> {
                             config: config,
                             driver: selectedDriverStatus?.driver,
                             client: selectedClient,
+                            clients: clients,
                           )
                       : null,
                   icon: _isSubmitting

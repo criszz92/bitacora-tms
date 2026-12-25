@@ -92,6 +92,12 @@ class AdminSessionStore {
 
   List<TripModel>? get cachedDispatchTrips => _cachedDispatchTrips;
 
+  /// Todos los viajes ya cargados en memoria durante la sesión (0 lecturas Firestore extra).
+  List<TripModel> get cachedSessionTrips => List<TripModel>.unmodifiable(_tripsById.values);
+
+  /// Todos los gastos ya cargados en memoria durante la sesión (0 lecturas Firestore extra).
+  List<ExpenseModel> get cachedSessionExpenses => List<ExpenseModel>.unmodifiable(_expensesById.values);
+
   List<TripModel> _sliceTripsForMonth(String mKey) {
     final parts = mKey.split('-');
     final year = int.parse(parts[0]);

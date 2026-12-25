@@ -6,10 +6,16 @@ import 'package:bitacora/core/theme/app_theme.dart';
 import 'package:bitacora/core/utils/number_utils.dart';
 import 'package:bitacora/core/utils/rut_validator.dart';
 import 'admin_responsive_header.dart';
+import 'dispatch_route_tariff_selector.dart';
+import 'tariff_commercial_conditions_section.dart';
 import '../../../auth/presentation/providers/auth_provider.dart';
+import '../../../trips/domain/models/expense_model.dart';
+import '../../../trips/domain/models/trip_model.dart';
 import '../../../trips/domain/models/vehicle_spec_catalog.dart';
 import '../../../trips/presentation/widgets/axle_schematic_widget.dart';
 import '../../domain/models/client_tariff_model.dart';
+import '../../domain/services/route_tariff_capture_service.dart';
+import '../../domain/services/tariff_commercial_rules_service.dart';
 import '../providers/admin_provider.dart';
 
 class ClientesTarifarioView extends ConsumerStatefulWidget {
@@ -27,13 +33,15 @@ class _ClientesTarifarioViewState extends ConsumerState<ClientesTarifarioView> {
   final _contactoTelefonoCtrl = TextEditingController();
   final _geocercasCtrl = TextEditingController();
   final _plazoPagoCtrl = TextEditingController();
-  final _horasLibresCtrl = TextEditingController(text: '2.0');
+  final _horasLibresCtrl = TextEditingController(text: '2');
   final _valorHoraCtrl = TextEditingController(text: '0');
+  final _falsoPosCtrl = TextEditingController(text: '0');
+  final _falsoFleteCtrl = TextEditingController(text: '0');
 
   String _searchQuery = '';
   String? _selectedClientId;
   bool _isCreatingNew = false;
-  bool _aplicaSobreestadia = false;
+  String _globalTipoCalculo = TariffCommercialConditions.modoClp;
   List<ContractedRouteTariff> _tramos = [];
   bool _isSaving = false;
 
@@ -50,10 +58,13 @@ class _ClientesTarifarioViewState extends ConsumerState<ClientesTarifarioView> {
     _plazoPagoCtrl.dispose();
     _horasLibresCtrl.dispose();
     _valorHoraCtrl.dispose();
+    _falsoPosCtrl.dispose();
+    _falsoFleteCtrl.dispose();
     super.dispose();
   }
 
   void _selectClient(ClientTariffModel c) {
+    final cond = c.effectiveGlobalConditions;
     setState(() {
       _selectedClientId = c.id;
       _isCreatingNew = false;
@@ -63,9 +74,23 @@ class _ClientesTarifarioViewState extends ConsumerState<ClientesTarifarioView> {
       _contactoTelefonoCtrl.text = c.contactoTelefono;
       _geocercasCtrl.text = c.geocercasAsociadas.join(', ');
       _plazoPagoCtrl.text = c.plazoPagoDias != null ? '${c.plazoPagoDias}' : '';
-      _aplicaSobreestadia = c.aplicaSobreestadia;
-      _horasLibresCtrl.text = (c.horasLibresEspera ?? c.horasLibresSobreestadia).toDouble().toStringAsFixed(1);
-      _valorHoraCtrl.text = (c.tarifaSobreestadiaHora ?? c.valorHoraSobreestadia).toDouble().toStringAsFixed(0);
+      _globalTipoCalculo = cond.tipoCalculo;
+      _horasLibresCtrl.text = formatCommercialConditionValue(
+        cond.horasLibresSobreEstadia,
+        allowDecimal: true,
+      );
+      _valorHoraCtrl.text = formatCommercialConditionValue(
+        cond.sobreEstadiaValor,
+        allowDecimal: cond.isPorcentaje,
+      );
+      _falsoPosCtrl.text = formatCommercialConditionValue(
+        cond.falsoPosicionamientoValor,
+        allowDecimal: cond.isPorcentaje,
+      );
+      _falsoFleteCtrl.text = formatCommercialConditionValue(
+        cond.falsoFleteValor,
+        allowDecimal: cond.isPorcentaje,
+      );
       _tramos = List<ContractedRouteTariff>.from(c.tramosContratados);
     });
   }
@@ -80,9 +105,11 @@ class _ClientesTarifarioViewState extends ConsumerState<ClientesTarifarioView> {
       _contactoTelefonoCtrl.clear();
       _geocercasCtrl.clear();
       _plazoPagoCtrl.clear();
-      _aplicaSobreestadia = false;
-      _horasLibresCtrl.text = '2.0';
+      _globalTipoCalculo = TariffCommercialConditions.modoClp;
+      _horasLibresCtrl.text = '2';
       _valorHoraCtrl.text = '0';
+      _falsoPosCtrl.text = '0';
+      _falsoFleteCtrl.text = '0';
       _tramos = [];
     });
   }
@@ -106,6 +133,51 @@ class _ClientesTarifarioViewState extends ConsumerState<ClientesTarifarioView> {
     final formattedRut = _rutCtrl.text.trim().isEmpty ? '' : RutValidator.format(_rutCtrl.text);
     _rutCtrl.text = formattedRut;
 
+    final isPct = _globalTipoCalculo == TariffCommercialConditions.modoPorcentaje;
+    final parsedHorasLibres =
+        NumberUtils.parseClDecimal(_horasLibresCtrl.text, allowNegative: false) ?? 2.0;
+    final parsedSobreEstadia = parseCommercialConditionInput(_valorHoraCtrl.text, isPorcentaje: isPct);
+    final parsedFalsoPos = parseCommercialConditionInput(_falsoPosCtrl.text, isPorcentaje: isPct);
+    final parsedFalsoFlete = parseCommercialConditionInput(_falsoFleteCtrl.text, isPorcentaje: isPct);
+
+    final condErrors = [
+      if (parsedSobreEstadia == null) 'Sobre-estadía inválida',
+      if (parsedFalsoPos == null) 'Falso Posicionamiento inválido',
+      if (parsedFalsoFlete == null) 'Falso Flete inválido',
+      TariffCommercialRulesService.validateConditionValue(
+        parsedValue: parsedSobreEstadia,
+        isPorcentaje: isPct,
+        fieldLabel: 'Sobre-estadía',
+      ),
+      TariffCommercialRulesService.validateConditionValue(
+        parsedValue: parsedFalsoPos,
+        isPorcentaje: isPct,
+        fieldLabel: 'Falso Posicionamiento',
+      ),
+      TariffCommercialRulesService.validateConditionValue(
+        parsedValue: parsedFalsoFlete,
+        isPorcentaje: isPct,
+        fieldLabel: 'Falso Flete',
+      ),
+    ].whereType<String>().toList();
+
+    if (condErrors.isNotEmpty) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text(condErrors.first), backgroundColor: Colors.orange),
+      );
+      return;
+    }
+
+    final condiciones = TariffCommercialConditions(
+      tipoCalculo: _globalTipoCalculo,
+      horasLibresSobreEstadia: parsedHorasLibres,
+      sobreEstadiaValor: parsedSobreEstadia ?? 0.0,
+      falsoPosicionamientoValor: parsedFalsoPos ?? 0.0,
+      falsoFleteValor: parsedFalsoFlete ?? 0.0,
+    );
+    final double legacyValorHoraClp = condiciones.isClp ? condiciones.sobreEstadiaValor : 0.0;
+    final bool aplicaSobreestadia = condiciones.sobreEstadiaValor > 0;
+
     setState(() => _isSaving = true);
     try {
       final docId = _selectedClientId ?? const Uuid().v4();
@@ -115,10 +187,7 @@ class _ClientesTarifarioViewState extends ConsumerState<ClientesTarifarioView> {
           .where((e) => e.isNotEmpty)
           .toList();
       final parsedPlazo = int.tryParse(_plazoPagoCtrl.text.trim());
-      final parsedHorasLibres =
-          double.tryParse(_horasLibresCtrl.text.replaceAll(',', '.')) ?? 2.0;
-      final parsedTarifaHora =
-          double.tryParse(_valorHoraCtrl.text.replaceAll('.', '').replaceAll(',', '.')) ?? 0.0;
+
       final model = ClientTariffModel(
         id: docId,
         idEmpresa: idEmpresa,
@@ -127,12 +196,13 @@ class _ClientesTarifarioViewState extends ConsumerState<ClientesTarifarioView> {
         contactoNombre: _contactoNombreCtrl.text.trim(),
         contactoTelefono: _contactoTelefonoCtrl.text.trim(),
         geocercasAsociadas: geocercas,
-        aplicaSobreestadia: _aplicaSobreestadia,
+        aplicaSobreestadia: aplicaSobreestadia,
         horasLibresSobreestadia: parsedHorasLibres,
-        valorHoraSobreestadia: parsedTarifaHora,
+        valorHoraSobreestadia: legacyValorHoraClp,
         plazoPagoDias: (parsedPlazo != null && parsedPlazo > 0) ? parsedPlazo : null,
         horasLibresEspera: parsedHorasLibres,
-        tarifaSobreestadiaHora: parsedTarifaHora,
+        tarifaSobreestadiaHora: legacyValorHoraClp,
+        condicionesComerciales: condiciones,
         tramosContratados: _tramos,
       );
 
@@ -200,372 +270,174 @@ class _ClientesTarifarioViewState extends ConsumerState<ClientesTarifarioView> {
     }
   }
 
-  Future<void> _showTramoDialog({ContractedRouteTariff? existing, int? index}) async {
-    final formKey = GlobalKey<FormState>();
-    final nombreCtrl = TextEditingController(text: existing?.nombreTramo ?? '');
-    final origenCtrl = TextEditingController(text: existing?.origen ?? '');
-    final plantaCtrl = TextEditingController(text: existing?.clientePlanta ?? '');
-    final destinoCtrl = TextEditingController(text: existing?.destino ?? '');
-    final tarifaCtrl = TextEditingController(text: existing != null ? existing.tarifaFlete.toStringAsFixed(0) : '');
-    final comisionCtrl =
-        TextEditingController(text: existing != null ? existing.comisionConductor.toStringAsFixed(0) : '');
-    final peajesCtrl = TextEditingController(text: existing != null ? existing.peajesEstimados.toStringAsFixed(0) : '');
-    final kmEstimadosCtrl = TextEditingController(
-      text: ContractedRouteTariff.formatKmEstimados(existing?.kmEstimados),
-    );
-    String tipoOperacion = existing?.tipoOperacion ?? 'carga_general';
-    String? traccionReq = VehicleSpecCatalog.traccionesRequeridas.contains(existing?.traccionRequerida)
-        ? existing!.traccionRequerida
-        : null;
-    String? subtipoRamplaReq = VehicleSpecCatalog.subtiposRampla.contains(existing?.subtipoRamplaRequerido)
-        ? existing!.subtipoRamplaRequerido
-        : null;
-    String? ejesRamplaReq = VehicleSpecCatalog.configuracionesEjesMop.containsKey(existing?.ejesRamplaRequeridos)
-        ? existing!.ejesRamplaRequeridos
-        : null;
-    String? capContenedorReq =
-        VehicleSpecCatalog.configuracionesContenedor.contains(existing?.capacidadContenedorRequerida)
-            ? existing!.capacidadContenedorRequerida
-            : null;
+  /// Abre la bandeja anti-duplicados del **Capturador de Tramos** operando 100% en memoria
+  /// sobre `AdminSessionStore` + providers ya cargados (`0` lecturas Firestore extra).
+  Future<void> _openRouteCaptureTray({
+    required String idEmpresa,
+    required List<ClientTariffModel> allClients,
+    ClientTariffModel? activeClient,
+  }) async {
+    final container = ProviderScope.containerOf(context, listen: false);
+    final store = ref.read(adminSessionStoreProvider);
 
-    await showDialog(
+    final tripsById = <String, TripModel>{
+      for (final t in store.cachedSessionTrips) t.id: t,
+    };
+    if (container.exists(monthlyTripsProvider)) {
+      for (final t in container.read(monthlyTripsProvider).value ?? const <TripModel>[]) {
+        tripsById[t.id] = t;
+      }
+    }
+
+    final expensesById = <String, ExpenseModel>{
+      for (final e in store.cachedSessionExpenses) e.id: e,
+    };
+    if (container.exists(monthlyExpensesProvider)) {
+      for (final e in container.read(monthlyExpensesProvider).value ?? const <ExpenseModel>[]) {
+        expensesById[e.id] = e;
+      }
+    }
+
+    final historicalTrips = tripsById.values.toList(growable: false);
+    final expenses = expensesById.values.toList(growable: false);
+
+    final allAnalysis = RouteTariffCaptureService.extractCandidateRoutes(
+      historicalTrips: historicalTrips,
+      expenses: expenses,
+      existingClients: allClients,
+    );
+    final activeAnalysis = activeClient != null
+        ? RouteTariffCaptureService.extractCandidateRoutes(
+            historicalTrips: historicalTrips,
+            expenses: expenses,
+            existingClients: allClients,
+            filterClient: activeClient,
+          )
+        : null;
+
+    if (!mounted) return;
+    final selected = await showDialog<List<CapturedRouteCandidate>>(
       context: context,
-      builder: (ctx) => StatefulBuilder(
-        builder: (ctx, setDialogState) => AlertDialog(
-          backgroundColor: ctx.palette.bgSurface,
-          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
-          title: Text(
-            existing == null ? 'Nuevo Tramo Contratado' : 'Editar Tramo Contratado',
-            style: TextStyle(color: ctx.palette.textPrimary, fontWeight: FontWeight.bold),
-          ),
-          content: SizedBox(
-            width: adminResponsiveDialogWidth(ctx, 520),
-            child: Form(
-              key: formKey,
-              child: SingleChildScrollView(
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    _field(ctx, nombreCtrl, 'Nombre del Tramo *', required: true),
-                    const SizedBox(height: 12),
-                    DropdownButtonFormField<String>(
-                      initialValue: tipoOperacion,
-                      dropdownColor: ctx.palette.bgSurface,
-                      style: TextStyle(color: ctx.palette.textPrimary),
-                      decoration: _inputDeco(ctx, 'Tipo de Operación'),
-                      items: const [
-                        DropdownMenuItem(value: 'importacion', child: Text('Importación')),
-                        DropdownMenuItem(value: 'exportacion', child: Text('Exportación')),
-                        DropdownMenuItem(value: 'carga_general', child: Text('Carga General')),
-                      ],
-                      onChanged: (v) {
-                        if (v != null) setDialogState(() => tipoOperacion = v);
-                      },
-                    ),
-                    const SizedBox(height: 12),
-                    Row(
-                      children: [
-                        Expanded(child: _field(ctx, origenCtrl, 'Origen', required: false)),
-                        const SizedBox(width: 10),
-                        Expanded(child: _field(ctx, plantaCtrl, 'Cliente / Planta', required: false)),
-                      ],
-                    ),
-                    const SizedBox(height: 12),
-                    _field(ctx, destinoCtrl, 'Destino Final *', required: true),
-                    const SizedBox(height: 12),
-                    AdminResponsiveFormRow(
-                      children: [
-                        _field(
-                          ctx,
-                          tarifaCtrl,
-                          'Tarifa Flete (\$)',
-                          required: true,
-                          isNumber: true,
-                        ),
-                        _field(
-                          ctx,
-                          peajesCtrl,
-                          'Peajes Est. (\$)',
-                          required: false,
-                          isNumber: true,
-                        ),
-                        TextFormField(
-                          controller: kmEstimadosCtrl,
-                          keyboardType: const TextInputType.numberWithOptions(decimal: true),
-                          inputFormatters: const [DecimalTextInputFormatter()],
-                          style: TextStyle(color: ctx.palette.textPrimary, fontSize: 13.5),
-                          decoration: _inputDeco(ctx, 'KM Estimados (Total)'),
-                          validator: (v) {
-                            if (v == null || v.trim().isEmpty) return null;
-                            if (ContractedRouteTariff.parseKmEstimados(v) == null) {
-                              return 'KM inválidos (ej: 274,2)';
-                            }
-                            return null;
-                          },
-                        ),
-                      ],
-                    ),
-                    const SizedBox(height: 12),
-                    TextFormField(
-                      controller: comisionCtrl,
-                      keyboardType: const TextInputType.numberWithOptions(decimal: true),
-                      style: TextStyle(color: ctx.palette.textPrimary, fontSize: 13.5),
-                      decoration: _inputDeco(ctx, 'Comisión Fija Tramo (\$) — Opcional').copyWith(
-                        helperText:
-                            'Déjalo vacío para aplicar el % del conductor o empresa. Si ingresas un monto, reemplaza cualquier %.',
-                        helperMaxLines: 2,
-                        helperStyle: TextStyle(color: ctx.palette.textSecondary, fontSize: 11),
-                      ),
-                    ),
-                    const SizedBox(height: 12),
-                    Theme(
-                      data: Theme.of(ctx).copyWith(dividerColor: Colors.transparent),
-                      child: ExpansionTile(
-                        tilePadding: EdgeInsets.zero,
-                        childrenPadding: const EdgeInsets.only(top: 8),
-                        initiallyExpanded: traccionReq != null ||
-                            subtipoRamplaReq != null ||
-                            ejesRamplaReq != null ||
-                            capContenedorReq != null,
-                        title: Text(
-                          'Requisitos de Equipo del Cliente (Opcional)',
-                          style: TextStyle(
-                            color: ctx.palette.textPrimary,
-                            fontSize: 12.5,
-                            fontWeight: FontWeight.bold,
-                          ),
-                        ),
-                        children: [
-                          Row(
-                            children: [
-                              Expanded(
-                                child: DropdownButtonFormField<String?>(
-                                  isExpanded: true,
-                                  initialValue: traccionReq,
-                                  dropdownColor: ctx.palette.bgSurface,
-                                  style: TextStyle(color: ctx.palette.textPrimary, fontSize: 12.5),
-                                  decoration: _inputDeco(ctx, 'Tracción Requerida'),
-                                  items: [
-                                    const DropdownMenuItem<String?>(value: null, child: Text('Cualquiera')),
-                                    ...VehicleSpecCatalog.traccionesRequeridas.map((s) {
-                                      final code = s.contains('4x2') ? '4x2' : (s.contains('Solo 6x4') ? '6x4' : '6x2');
-                                      return DropdownMenuItem<String?>(
-                                        value: s,
-                                        child: Row(
-                                          children: [
-                                            TractorAxleSchematic(traccion: code, compact: true),
-                                            const SizedBox(width: 6),
-                                            Expanded(child: Text(s, overflow: TextOverflow.ellipsis)),
-                                          ],
-                                        ),
-                                      );
-                                    }),
-                                  ],
-                                  onChanged: (v) => setDialogState(() => traccionReq = v),
-                                ),
-                              ),
-                              const SizedBox(width: 8),
-                              Expanded(
-                                child: DropdownButtonFormField<String?>(
-                                  isExpanded: true,
-                                  initialValue: subtipoRamplaReq,
-                                  dropdownColor: ctx.palette.bgSurface,
-                                  style: TextStyle(color: ctx.palette.textPrimary, fontSize: 12.5),
-                                  decoration: _inputDeco(ctx, 'Tipo de Rampla'),
-                                  items: [
-                                    const DropdownMenuItem<String?>(value: null, child: Text('Cualquiera')),
-                                    ...VehicleSpecCatalog.subtiposRampla.map(
-                                      (s) => DropdownMenuItem<String?>(
-                                        value: s,
-                                        child: Text(s, overflow: TextOverflow.ellipsis),
-                                      ),
-                                    ),
-                                  ],
-                                  onChanged: (v) => setDialogState(() => subtipoRamplaReq = v),
-                                ),
-                              ),
-                            ],
-                          ),
-                          const SizedBox(height: 10),
-                          Row(
-                            children: [
-                              Expanded(
-                                child: DropdownButtonFormField<String?>(
-                                  isExpanded: true,
-                                  initialValue: ejesRamplaReq,
-                                  dropdownColor: ctx.palette.bgSurface,
-                                  style: TextStyle(color: ctx.palette.textPrimary, fontSize: 12.5),
-                                  decoration: _inputDeco(ctx, 'Ejes Rampla (MOP)'),
-                                  items: [
-                                    const DropdownMenuItem<String?>(value: null, child: Text('Cualquiera')),
-                                    ...VehicleSpecCatalog.configuracionesEjesMop.entries.map(
-                                      (e) => DropdownMenuItem<String?>(
-                                        value: e.key,
-                                        child: Row(
-                                          children: [
-                                            TrailerAxleSchematic(mopCode: e.key, compact: true),
-                                            const SizedBox(width: 6),
-                                            Expanded(
-                                              child: Text(
-                                                VehicleSpecCatalog.configuracionesEjesMopShort[e.key] ?? e.key,
-                                                overflow: TextOverflow.ellipsis,
-                                              ),
-                                            ),
-                                          ],
-                                        ),
-                                      ),
-                                    ),
-                                  ],
-                                  onChanged: (v) => setDialogState(() => ejesRamplaReq = v),
-                                ),
-                              ),
-                              const SizedBox(width: 8),
-                              Expanded(
-                                child: DropdownButtonFormField<String?>(
-                                  isExpanded: true,
-                                  initialValue: capContenedorReq,
-                                  dropdownColor: ctx.palette.bgSurface,
-                                  style: TextStyle(color: ctx.palette.textPrimary, fontSize: 12.5),
-                                  decoration: _inputDeco(ctx, 'Capacidad Contenedor'),
-                                  items: [
-                                    const DropdownMenuItem<String?>(value: null, child: Text('Cualquiera')),
-                                    ...VehicleSpecCatalog.configuracionesContenedor
-                                        .map((s) => DropdownMenuItem<String?>(value: s, child: Text(s))),
-                                  ],
-                                  onChanged: (v) => setDialogState(() => capContenedorReq = v),
-                                ),
-                              ),
-                            ],
-                          ),
-                          if (traccionReq != null || ejesRamplaReq != null || capContenedorReq != null) ...[
-                            const SizedBox(height: 10),
-                            Container(
-                              width: double.infinity,
-                              padding: const EdgeInsets.all(10),
-                              decoration: BoxDecoration(
-                                color: ctx.palette.bgSurfaceElevated,
-                                borderRadius: BorderRadius.circular(10),
-                                border: Border.all(color: ctx.palette.borderSubtle),
-                              ),
-                              child: Column(
-                                crossAxisAlignment: CrossAxisAlignment.start,
-                                children: [
-                                  Text(
-                                    'Vista Previa de Requisitos',
-                                    style: TextStyle(
-                                      color: ctx.palette.textPrimary,
-                                      fontSize: 11.5,
-                                      fontWeight: FontWeight.w700,
-                                    ),
-                                  ),
-                                  const SizedBox(height: 6),
-                                  Wrap(
-                                    spacing: 12,
-                                    runSpacing: 8,
-                                    crossAxisAlignment: WrapCrossAlignment.center,
-                                    children: [
-                                      if (traccionReq != null)
-                                        Column(
-                                          mainAxisSize: MainAxisSize.min,
-                                          children: [
-                                            TractorAxleSchematic(
-                                              traccion: traccionReq!.contains('4x2')
-                                                  ? '4x2'
-                                                  : (traccionReq!.contains('Solo 6x4') ? '6x4' : '6x2'),
-                                              compact: true,
-                                            ),
-                                            const SizedBox(height: 2),
-                                            Text(traccionReq!, style: TextStyle(color: ctx.palette.textSecondary, fontSize: 10)),
-                                          ],
-                                        ),
-                                      if (ejesRamplaReq != null)
-                                        Column(
-                                          mainAxisSize: MainAxisSize.min,
-                                          children: [
-                                            TrailerAxleSchematic(mopCode: ejesRamplaReq, compact: true),
-                                            const SizedBox(height: 2),
-                                            Text(
-                                              VehicleSpecCatalog.configuracionesEjesMopShort[ejesRamplaReq] ?? ejesRamplaReq!,
-                                              style: TextStyle(color: ctx.palette.textSecondary, fontSize: 10),
-                                            ),
-                                          ],
-                                        ),
-                                      if (capContenedorReq != null)
-                                        ContainerLoadSchematic(configurations: [capContenedorReq!]),
-                                    ],
-                                  ),
-                                  const SizedBox(height: 4),
-                                  Text(
-                                    'Despacho Central advertirá (sin bloquear) si la unidad asignada no cumple estos requisitos.',
-                                    style: TextStyle(color: ctx.palette.textMuted, fontSize: 10),
-                                  ),
-                                ],
-                              ),
-                            ),
-                          ],
-                        ],
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-            ),
-          ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.pop(ctx),
-              child: Text('Cancelar', style: TextStyle(color: ctx.palette.textSecondary)),
-            ),
-            ElevatedButton(
-              style: ElevatedButton.styleFrom(
-                backgroundColor: ctx.palette.accent,
-                foregroundColor: Theme.of(ctx).brightness == Brightness.dark
-                    ? const Color(0xFF090A0D)
-                    : Colors.white,
-              ),
-              onPressed: () {
-                if (!formKey.currentState!.validate()) return;
-                final tramo = ContractedRouteTariff(
-                  id: existing?.id ?? const Uuid().v4(),
-                  nombreTramo: nombreCtrl.text.trim(),
-                  origen: origenCtrl.text.trim(),
-                  clientePlanta: plantaCtrl.text.trim(),
-                  destino: destinoCtrl.text.trim(),
-                  tipoOperacion: tipoOperacion,
-                  tarifaFlete: double.tryParse(tarifaCtrl.text.replaceAll('.', '').replaceAll(',', '.')) ?? 0.0,
-                  comisionConductor:
-                      double.tryParse(comisionCtrl.text.replaceAll('.', '').replaceAll(',', '.')) ?? 0.0,
-                  peajesEstimados: double.tryParse(peajesCtrl.text.replaceAll('.', '').replaceAll(',', '.')) ?? 0.0,
-                  kmEstimados: ContractedRouteTariff.parseKmEstimados(kmEstimadosCtrl.text),
-                  traccionRequerida: traccionReq,
-                  subtipoRamplaRequerido: subtipoRamplaReq,
-                  ejesRamplaRequeridos: ejesRamplaReq,
-                  capacidadContenedorRequerida: capContenedorReq,
-                );
-                setState(() {
-                  if (index != null) {
-                    _tramos[index] = tramo;
-                  } else {
-                    _tramos.add(tramo);
-                  }
-                });
-                Navigator.pop(ctx);
-              },
-              child: const Text('Aplicar Tramo'),
-            ),
-          ],
-        ),
+      builder: (_) => RouteCaptureTrayDialog(
+        allClientsAnalysis: allAnalysis,
+        activeClientAnalysis: activeAnalysis,
+        activeClient: activeClient,
       ),
     );
 
-    nombreCtrl.dispose();
-    origenCtrl.dispose();
-    plantaCtrl.dispose();
-    destinoCtrl.dispose();
-    tarifaCtrl.dispose();
-    comisionCtrl.dispose();
-    peajesCtrl.dispose();
-    kmEstimadosCtrl.dispose();
+    if (selected == null || selected.isEmpty || !mounted) return;
+
+    setState(() => _isSaving = true);
+    try {
+      final clientsById = <String, ClientTariffModel>{
+        for (final c in allClients) c.id: c,
+      };
+      final newClientsByNormName = <String, ClientTariffModel>{};
+      final touchedClientIds = <String>{};
+      int importedCount = 0;
+      int skippedLimitOrDup = 0;
+
+      for (final cand in selected) {
+        final newTramo = cand.toContractedRouteTariff(id: const Uuid().v4());
+
+        ClientTariffModel? target;
+        if (cand.matchedClientId != null && clientsById.containsKey(cand.matchedClientId)) {
+          target = clientsById[cand.matchedClientId];
+        } else {
+          final existingMatch = RouteTariffCaptureService.findMatchingClient(
+            existingClients: clientsById.values.toList(),
+            mandanteOrClient: cand.mandante,
+          );
+          if (existingMatch != null) {
+            target = existingMatch;
+          } else {
+            final normName = RouteTariffCaptureService.normalizeSegment(cand.mandante);
+            target = newClientsByNormName.putIfAbsent(
+              normName,
+              () {
+                final created = ClientTariffModel(
+                  id: const Uuid().v4(),
+                  idEmpresa: idEmpresa,
+                  razonSocial: cand.mandante,
+                  tramosContratados: const [],
+                );
+                clientsById[created.id] = created;
+                return created;
+              },
+            );
+          }
+        }
+
+        if (target == null) continue;
+        if (RouteTariffCaptureService.isDuplicateTramo(newTramo, target.tramosContratados) ||
+            target.tramosContratados.length >= 200) {
+          skippedLimitOrDup++;
+          continue;
+        }
+
+        final updated = target.copyWith(
+          tramosContratados: [...target.tramosContratados, newTramo],
+        );
+        clientsById[updated.id] = updated;
+        final normName = RouteTariffCaptureService.normalizeSegment(updated.razonSocial);
+        if (newClientsByNormName.containsKey(normName)) {
+          newClientsByNormName[normName] = updated;
+        }
+        touchedClientIds.add(updated.id);
+        importedCount++;
+      }
+
+      final repo = ref.read(adminRepositoryProvider);
+      for (final cid in touchedClientIds) {
+        final model = clientsById[cid];
+        if (model != null) {
+          await repo.saveClientTariff(model);
+        }
+      }
+
+      if (mounted) {
+        if (_selectedClientId != null && clientsById.containsKey(_selectedClientId)) {
+          setState(() {
+            _tramos = List<ContractedRouteTariff>.from(
+              clientsById[_selectedClientId]!.tramosContratados,
+            );
+          });
+        }
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+              skippedLimitOrDup > 0
+                  ? 'Importados $importedCount tramos al Tarifario ($skippedLimitOrDup omitidos por duplicado/límite).'
+                  : 'Importados $importedCount ${importedCount == 1 ? 'tramo' : 'tramos'} al Tarifario.',
+            ),
+            backgroundColor: const Color(0xFF059669),
+          ),
+        );
+      }
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Error importando tramos: $e'), backgroundColor: Colors.red),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _isSaving = false);
+    }
+  }
+
+  Future<void> _showTramoDialog({ContractedRouteTariff? existing, int? index}) async {
+    final result = await showDialog<ContractedRouteTariff>(
+      context: context,
+      builder: (_) => _TramoEditorDialog(existing: existing),
+    );
+    if (result == null || !mounted) return;
+    setState(() {
+      if (index != null) {
+        _tramos[index] = result;
+      } else {
+        _tramos.add(result);
+      }
+    });
   }
 
   @override
@@ -598,8 +470,12 @@ class _ClientesTarifarioViewState extends ConsumerState<ClientesTarifarioView> {
                       c.contactoNombre.toLowerCase().contains(q);
                 }).toList();
 
-          final leftPanel = _buildLeftList(context, filtered);
-          final rightPanel = _buildRightEditor(context, user.idEmpresa);
+          final activeClient = (!_isCreatingNew && _selectedClientId != null)
+              ? allClients.where((c) => c.id == _selectedClientId).firstOrNull
+              : null;
+
+          final leftPanel = _buildLeftList(context, user.idEmpresa, allClients, filtered, activeClient);
+          final rightPanel = _buildRightEditor(context, user.idEmpresa, allClients, activeClient);
 
           if (isCompact) {
             return Column(
@@ -624,7 +500,13 @@ class _ClientesTarifarioViewState extends ConsumerState<ClientesTarifarioView> {
     );
   }
 
-  Widget _buildLeftList(BuildContext context, List<ClientTariffModel> clients) {
+  Widget _buildLeftList(
+    BuildContext context,
+    String idEmpresa,
+    List<ClientTariffModel> allClients,
+    List<ClientTariffModel> clients,
+    ClientTariffModel? activeClient,
+  ) {
     return Container(
       decoration: BoxDecoration(
         color: context.palette.bgSurface,
@@ -638,8 +520,11 @@ class _ClientesTarifarioViewState extends ConsumerState<ClientesTarifarioView> {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Row(
-                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 8,
+                  alignment: WrapAlignment.spaceBetween,
+                  crossAxisAlignment: WrapCrossAlignment.center,
                   children: [
                     Text(
                       'Clientes & Tarifario',
@@ -649,18 +534,42 @@ class _ClientesTarifarioViewState extends ConsumerState<ClientesTarifarioView> {
                         fontWeight: FontWeight.bold,
                       ),
                     ),
-                    ElevatedButton.icon(
-                      style: ElevatedButton.styleFrom(
-                        backgroundColor: context.palette.accent,
-                        foregroundColor: Theme.of(context).brightness == Brightness.dark
-                            ? const Color(0xFF090A0D)
-                            : Colors.white,
-                        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-                        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
-                      ),
-                      onPressed: _startNewClient,
-                      icon: const Icon(Icons.add, size: 16),
-                      label: const Text('Nuevo Cliente', style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold)),
+                    Wrap(
+                      spacing: 6,
+                      runSpacing: 6,
+                      children: [
+                        OutlinedButton.icon(
+                          key: const Key('clientes_capturar_tramos_btn'),
+                          style: OutlinedButton.styleFrom(
+                            foregroundColor: context.palette.accentText,
+                            side: BorderSide(color: context.palette.accent.withValues(alpha: 0.65)),
+                            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 9),
+                            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                          ),
+                          onPressed: _isSaving
+                              ? null
+                              : () => _openRouteCaptureTray(
+                                    idEmpresa: idEmpresa,
+                                    allClients: allClients,
+                                    activeClient: activeClient,
+                                  ),
+                          icon: const Icon(Icons.auto_fix_high_outlined, size: 15),
+                          label: const Text('Capturar', style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.bold)),
+                        ),
+                        ElevatedButton.icon(
+                          style: ElevatedButton.styleFrom(
+                            backgroundColor: context.palette.accent,
+                            foregroundColor: Theme.of(context).brightness == Brightness.dark
+                                ? const Color(0xFF090A0D)
+                                : Colors.white,
+                            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+                            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                          ),
+                          onPressed: _startNewClient,
+                          icon: const Icon(Icons.add, size: 16),
+                          label: const Text('Nuevo Cliente', style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold)),
+                        ),
+                      ],
                     ),
                   ],
                 ),
@@ -689,7 +598,7 @@ class _ClientesTarifarioViewState extends ConsumerState<ClientesTarifarioView> {
                     child: Padding(
                       padding: const EdgeInsets.all(24),
                       child: Text(
-                        'Sin clientes registrados en tu empresa.\nPulsa "+ Nuevo Cliente" para crear el primero.',
+                        'Sin clientes registrados en tu empresa.\nPulsa "+ Nuevo Cliente" o "Capturar" para iniciar.',
                         textAlign: TextAlign.center,
                         style: TextStyle(color: context.palette.textMuted, fontSize: 13),
                       ),
@@ -702,6 +611,7 @@ class _ClientesTarifarioViewState extends ConsumerState<ClientesTarifarioView> {
                     itemBuilder: (ctx, i) {
                       final c = clients[i];
                       final selected = c.id == _selectedClientId && !_isCreatingNew;
+                      final cond = c.effectiveGlobalConditions;
                       return InkWell(
                         borderRadius: BorderRadius.circular(12),
                         onTap: () => _selectClient(c),
@@ -742,10 +652,10 @@ class _ClientesTarifarioViewState extends ConsumerState<ClientesTarifarioView> {
                                     context.palette.infoSoft,
                                     context.palette.infoText,
                                   ),
-                                  if (c.aplicaSobreestadia)
+                                  if (c.aplicaSobreestadia || cond.hasAnyConfiguredCharge)
                                     _miniBadge(
                                       context,
-                                      'Demurrage',
+                                      cond.isPorcentaje ? 'Condiciones (%)' : 'Condiciones (\$)',
                                       context.palette.accentSoft,
                                       context.palette.accentText,
                                     ),
@@ -763,7 +673,12 @@ class _ClientesTarifarioViewState extends ConsumerState<ClientesTarifarioView> {
     );
   }
 
-  Widget _buildRightEditor(BuildContext context, String idEmpresa) {
+  Widget _buildRightEditor(
+    BuildContext context,
+    String idEmpresa,
+    List<ClientTariffModel> allClients,
+    ClientTariffModel? activeClient,
+  ) {
     if (!_isCreatingNew && _selectedClientId == null) {
       return Container(
         decoration: BoxDecoration(
@@ -783,7 +698,7 @@ class _ClientesTarifarioViewState extends ConsumerState<ClientesTarifarioView> {
               ),
               const SizedBox(height: 6),
               Text(
-                'Administra datos comerciales, reglas de sobreestadía y tarifas por tramo.',
+                'Administra datos comerciales, sobre-estadías, falsos y tarifas por tramo.',
                 style: TextStyle(color: context.palette.textSecondary, fontSize: 13),
               ),
             ],
@@ -802,8 +717,11 @@ class _ClientesTarifarioViewState extends ConsumerState<ClientesTarifarioView> {
         children: [
           Padding(
             padding: const EdgeInsets.fromLTRB(20, 16, 20, 14),
-            child: Row(
-              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+            child: Wrap(
+              spacing: 12,
+              runSpacing: 8,
+              alignment: WrapAlignment.spaceBetween,
+              crossAxisAlignment: WrapCrossAlignment.center,
               children: [
                 Text(
                   _isCreatingNew ? 'Nuevo Cliente & Tarifario' : 'Ficha de Cliente & Tarifario',
@@ -814,6 +732,7 @@ class _ClientesTarifarioViewState extends ConsumerState<ClientesTarifarioView> {
                   ),
                 ),
                 Row(
+                  mainAxisSize: MainAxisSize.min,
                   children: [
                     if (!_isCreatingNew && _selectedClientId != null)
                       TextButton.icon(
@@ -823,6 +742,7 @@ class _ClientesTarifarioViewState extends ConsumerState<ClientesTarifarioView> {
                       ),
                     const SizedBox(width: 8),
                     ElevatedButton.icon(
+                      key: const Key('save_client_tariff_btn'),
                       style: ElevatedButton.styleFrom(
                         backgroundColor: context.palette.accent,
                         foregroundColor: Theme.of(context).brightness == Brightness.dark
@@ -907,70 +827,48 @@ class _ClientesTarifarioViewState extends ConsumerState<ClientesTarifarioView> {
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      SwitchListTile(
-                        contentPadding: EdgeInsets.zero,
-                        title: Text(
-                          'Aplica Sobreestadía (Demurrage)',
-                          style: TextStyle(
-                            color: context.palette.textPrimary,
-                            fontWeight: FontWeight.bold,
-                            fontSize: 14,
-                          ),
+                      Text(
+                        'CONDICIONES COMERCIALES GLOBALES (SOBRE-ESTADÍA Y FALSOS)',
+                        style: TextStyle(
+                          color: context.palette.textMuted,
+                          fontSize: 11,
+                          fontWeight: FontWeight.bold,
+                          letterSpacing: 0.9,
                         ),
-                        subtitle: Text(
-                          'Define horas libres de espera en planta/puerto y valor neto por hora adicional.',
-                          style: TextStyle(color: context.palette.textSecondary, fontSize: 12),
-                        ),
-                        value: _aplicaSobreestadia,
-                        activeThumbColor: context.palette.accent,
-                        onChanged: (v) => setState(() => _aplicaSobreestadia = v),
                       ),
-                      const SizedBox(height: 10),
-                      Row(
-                        children: [
-                          Expanded(
-                            child: _field(
-                              context,
-                              _plazoPagoCtrl,
-                              'Plazo Pago Pactado (días, ej: 15 / 30 / 45)',
-                              required: false,
-                              isNumber: true,
-                            ),
-                          ),
-                        ],
+                      const SizedBox(height: 4),
+                      Text(
+                        'Aplican por defecto a todos los tramos del cliente, salvo que un tramo defina un override propio.',
+                        style: TextStyle(color: context.palette.textSecondary, fontSize: 12),
                       ),
-                      if (_aplicaSobreestadia) ...[
-                        const SizedBox(height: 10),
-                        Row(
-                          children: [
-                            Expanded(
-                              child: _field(
-                                context,
-                                _horasLibresCtrl,
-                                'Horas Libres Espera (h)',
-                                required: false,
-                                isNumber: true,
-                              ),
-                            ),
-                            const SizedBox(width: 12),
-                            Expanded(
-                              child: _field(
-                                context,
-                                _valorHoraCtrl,
-                                'Tarifa Sobreestadía / Hora Neto (\$)',
-                                required: false,
-                                isNumber: true,
-                              ),
-                            ),
-                          ],
-                        ),
-                      ],
+                      const SizedBox(height: 12),
+                      _field(
+                        context,
+                        _plazoPagoCtrl,
+                        'Plazo Pago Pactado (días, ej: 15 / 30 / 45)',
+                        required: false,
+                        isNumber: true,
+                      ),
+                      const SizedBox(height: 14),
+                      TariffCommercialConditionsFields(
+                        keyPrefix: 'global_conditions',
+                        tipoCalculo: _globalTipoCalculo,
+                        onTipoCalculoChanged: (next) => setState(() => _globalTipoCalculo = next),
+                        horasLibresCtrl: _horasLibresCtrl,
+                        sobreEstadiaCtrl: _valorHoraCtrl,
+                        falsoPosicionamientoCtrl: _falsoPosCtrl,
+                        falsoFleteCtrl: _falsoFleteCtrl,
+                        isTramoOverride: false,
+                      ),
                     ],
                   ),
                 ),
                 const SizedBox(height: 24),
-                Row(
-                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 8,
+                  alignment: WrapAlignment.spaceBetween,
+                  crossAxisAlignment: WrapCrossAlignment.center,
                   children: [
                     Text(
                       'TRAMOS CONTRATADOS (${_tramos.length})',
@@ -981,15 +879,39 @@ class _ClientesTarifarioViewState extends ConsumerState<ClientesTarifarioView> {
                         letterSpacing: 1.1,
                       ),
                     ),
-                    OutlinedButton.icon(
-                      style: OutlinedButton.styleFrom(
-                        foregroundColor: context.palette.accentText,
-                        side: BorderSide(color: context.palette.accent),
-                        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
-                      ),
-                      onPressed: () => _showTramoDialog(),
-                      icon: const Icon(Icons.add_road_outlined, size: 16),
-                      label: const Text('Agregar Tramo', style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold)),
+                    Wrap(
+                      spacing: 8,
+                      runSpacing: 6,
+                      children: [
+                        OutlinedButton.icon(
+                          key: const Key('cliente_capturar_tramos_btn'),
+                          style: OutlinedButton.styleFrom(
+                            foregroundColor: context.palette.textSecondary,
+                            side: BorderSide(color: context.palette.borderSubtle),
+                            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                          ),
+                          onPressed: _isSaving
+                              ? null
+                              : () => _openRouteCaptureTray(
+                                    idEmpresa: idEmpresa,
+                                    allClients: allClients,
+                                    activeClient: activeClient,
+                                  ),
+                          icon: const Icon(Icons.auto_fix_high_outlined, size: 15),
+                          label: const Text('Capturar del Historial', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600)),
+                        ),
+                        OutlinedButton.icon(
+                          key: const Key('add_tramo_btn'),
+                          style: OutlinedButton.styleFrom(
+                            foregroundColor: context.palette.accentText,
+                            side: BorderSide(color: context.palette.accent),
+                            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                          ),
+                          onPressed: () => _showTramoDialog(),
+                          icon: const Icon(Icons.add_road_outlined, size: 16),
+                          label: const Text('Agregar Tramo', style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold)),
+                        ),
+                      ],
                     ),
                   ],
                 ),
@@ -1013,11 +935,9 @@ class _ClientesTarifarioViewState extends ConsumerState<ClientesTarifarioView> {
                   ..._tramos.asMap().entries.map((entry) {
                     final i = entry.key;
                     final t = entry.value;
-                    final opLabel = switch (t.tipoOperacion) {
-                      'importacion' => 'Importación',
-                      'exportacion' => 'Exportación',
-                      _ => 'Carga General',
-                    };
+                    final opLabel = DispatchTramoDisplayFormatter.operationLabel(t.tipoOperacion);
+                    final routeSummary = DispatchTramoDisplayFormatter.buildFullRouteSummary(t);
+                    final overrideCond = t.condicionesComercialesOverride;
                     return Container(
                       margin: const EdgeInsets.only(bottom: 10),
                       padding: const EdgeInsets.all(14),
@@ -1046,15 +966,27 @@ class _ClientesTarifarioViewState extends ConsumerState<ClientesTarifarioView> {
                                       ),
                                     ),
                                     _miniBadge(context, opLabel, context.palette.infoSoft, context.palette.infoText),
+                                    if (t.paradasIntermedias.isNotEmpty)
+                                      _miniBadge(
+                                        context,
+                                        '+${t.paradasIntermedias.length} ${t.paradasIntermedias.length == 1 ? 'parada' : 'paradas'}',
+                                        context.palette.bgSurface,
+                                        context.palette.textSecondary,
+                                      ),
+                                    if (overrideCond != null)
+                                      _miniBadge(
+                                        context,
+                                        overrideCond.isPorcentaje
+                                            ? 'Override Condiciones (%)'
+                                            : 'Override Condiciones (\$)',
+                                        context.palette.accentSoft,
+                                        context.palette.accentText,
+                                      ),
                                   ],
                                 ),
                                 const SizedBox(height: 4),
                                 Text(
-                                  [
-                                    if (t.origen.isNotEmpty) t.origen,
-                                    if (t.clientePlanta.isNotEmpty) t.clientePlanta,
-                                    t.destino,
-                                  ].join(' → '),
+                                  routeSummary,
                                   style: TextStyle(color: context.palette.textSecondary, fontSize: 12),
                                 ),
                                 const SizedBox(height: 8),
@@ -1131,6 +1063,7 @@ class _ClientesTarifarioViewState extends ConsumerState<ClientesTarifarioView> {
                             ),
                           ),
                           IconButton(
+                            key: Key('edit_tramo_btn_$i'),
                             icon: Icon(Icons.edit_outlined, size: 18, color: context.palette.textSecondary),
                             onPressed: () => _showTramoDialog(existing: t, index: i),
                           ),
@@ -1193,3 +1126,694 @@ class _ClientesTarifarioViewState extends ConsumerState<ClientesTarifarioView> {
   }
 }
 
+/// Modal autónomo para crear/editar un `ContractedRouteTariff` con:
+/// - `paradasIntermedias` editables (sin perder paradas existentes al editar).
+/// - Override opcional desplegable de Sobre-estadías y Falsos (reemplaza sin sumar).
+/// - Manejo seguro del ciclo de vida de controladores en `State.dispose()`.
+class _TramoEditorDialog extends StatefulWidget {
+  final ContractedRouteTariff? existing;
+
+  const _TramoEditorDialog({this.existing});
+
+  @override
+  State<_TramoEditorDialog> createState() => _TramoEditorDialogState();
+}
+
+class _TramoEditorDialogState extends State<_TramoEditorDialog> {
+  final _formKey = GlobalKey<FormState>();
+  late final TextEditingController _nombreCtrl;
+  late final TextEditingController _origenCtrl;
+  late final TextEditingController _plantaCtrl;
+  late final TextEditingController _destinoCtrl;
+  late final TextEditingController _nuevaParadaCtrl;
+  late final TextEditingController _tarifaCtrl;
+  late final TextEditingController _comisionCtrl;
+  late final TextEditingController _peajesCtrl;
+  late final TextEditingController _kmEstimadosCtrl;
+  late final TextEditingController _overrideHorasLibresCtrl;
+  late final TextEditingController _overrideSobreEstadiaCtrl;
+  late final TextEditingController _overrideFalsoPosCtrl;
+  late final TextEditingController _overrideFalsoFleteCtrl;
+
+  late String _tipoOperacion;
+  late List<String> _paradasIntermedias;
+  String? _traccionReq;
+  String? _subtipoRamplaReq;
+  String? _ejesRamplaReq;
+  String? _capContenedorReq;
+
+  late bool _hasCommercialOverride;
+  late String _overrideTipoCalculo;
+
+  @override
+  void initState() {
+    super.initState();
+    final existing = widget.existing;
+    _nombreCtrl = TextEditingController(text: existing?.nombreTramo ?? '');
+    _origenCtrl = TextEditingController(text: existing?.origen ?? '');
+    _plantaCtrl = TextEditingController(text: existing?.clientePlanta ?? '');
+    _destinoCtrl = TextEditingController(text: existing?.destino ?? '');
+    _nuevaParadaCtrl = TextEditingController();
+    _tarifaCtrl = TextEditingController(
+      text: existing != null && existing.tarifaFlete > 0 ? existing.tarifaFlete.toStringAsFixed(0) : '',
+    );
+    _comisionCtrl = TextEditingController(
+      text: existing != null && existing.comisionConductor > 0
+          ? existing.comisionConductor.toStringAsFixed(0)
+          : '',
+    );
+    _peajesCtrl = TextEditingController(
+      text: existing != null && existing.peajesEstimados > 0
+          ? existing.peajesEstimados.toStringAsFixed(0)
+          : '',
+    );
+    _kmEstimadosCtrl = TextEditingController(
+      text: ContractedRouteTariff.formatKmEstimados(existing?.kmEstimados),
+    );
+
+    _tipoOperacion = existing?.tipoOperacion ?? 'carga_general';
+    _paradasIntermedias = List<String>.from(existing?.paradasIntermedias ?? const <String>[]);
+    _traccionReq = VehicleSpecCatalog.traccionesRequeridas.contains(existing?.traccionRequerida)
+        ? existing!.traccionRequerida
+        : null;
+    _subtipoRamplaReq = VehicleSpecCatalog.subtiposRampla.contains(existing?.subtipoRamplaRequerido)
+        ? existing!.subtipoRamplaRequerido
+        : null;
+    _ejesRamplaReq = VehicleSpecCatalog.configuracionesEjesMop.containsKey(existing?.ejesRamplaRequeridos)
+        ? existing!.ejesRamplaRequeridos
+        : null;
+    _capContenedorReq =
+        VehicleSpecCatalog.configuracionesContenedor.contains(existing?.capacidadContenedorRequerida)
+            ? existing!.capacidadContenedorRequerida
+            : null;
+
+    final ov = existing?.condicionesComercialesOverride;
+    _hasCommercialOverride = ov != null;
+    _overrideTipoCalculo = ov?.tipoCalculo ?? TariffCommercialConditions.modoClp;
+    _overrideHorasLibresCtrl = TextEditingController(
+      text: formatCommercialConditionValue(ov?.horasLibresSobreEstadia ?? 2.0, allowDecimal: true),
+    );
+    _overrideSobreEstadiaCtrl = TextEditingController(
+      text: formatCommercialConditionValue(
+        ov?.sobreEstadiaValor ?? 0.0,
+        allowDecimal: ov?.isPorcentaje ?? false,
+      ),
+    );
+    _overrideFalsoPosCtrl = TextEditingController(
+      text: formatCommercialConditionValue(
+        ov?.falsoPosicionamientoValor ?? 0.0,
+        allowDecimal: ov?.isPorcentaje ?? false,
+      ),
+    );
+    _overrideFalsoFleteCtrl = TextEditingController(
+      text: formatCommercialConditionValue(
+        ov?.falsoFleteValor ?? 0.0,
+        allowDecimal: ov?.isPorcentaje ?? false,
+      ),
+    );
+  }
+
+  @override
+  void dispose() {
+    _nombreCtrl.dispose();
+    _origenCtrl.dispose();
+    _plantaCtrl.dispose();
+    _destinoCtrl.dispose();
+    _nuevaParadaCtrl.dispose();
+    _tarifaCtrl.dispose();
+    _comisionCtrl.dispose();
+    _peajesCtrl.dispose();
+    _kmEstimadosCtrl.dispose();
+    _overrideHorasLibresCtrl.dispose();
+    _overrideSobreEstadiaCtrl.dispose();
+    _overrideFalsoPosCtrl.dispose();
+    _overrideFalsoFleteCtrl.dispose();
+    super.dispose();
+  }
+
+  void _addParadaIntermedia() {
+    final text = _nuevaParadaCtrl.text.trim();
+    if (text.isEmpty) return;
+    setState(() {
+      _paradasIntermedias.add(text);
+      _nuevaParadaCtrl.clear();
+    });
+  }
+
+  InputDecoration _inputDeco(BuildContext context, String label) {
+    return InputDecoration(
+      labelText: label,
+      labelStyle: TextStyle(color: context.palette.textSecondary, fontSize: 12.5),
+      filled: true,
+      fillColor: context.palette.bgSurfaceElevated,
+      border: OutlineInputBorder(
+        borderRadius: BorderRadius.circular(10),
+        borderSide: BorderSide(color: context.palette.borderSubtle),
+      ),
+      enabledBorder: OutlineInputBorder(
+        borderRadius: BorderRadius.circular(10),
+        borderSide: BorderSide(color: context.palette.borderSubtle),
+      ),
+      isDense: true,
+    );
+  }
+
+  Widget _field(
+    BuildContext context,
+    TextEditingController ctrl,
+    String label, {
+    required bool required,
+    bool isNumber = false,
+    Key? fieldKey,
+  }) {
+    return TextFormField(
+      key: fieldKey,
+      controller: ctrl,
+      keyboardType: isNumber ? const TextInputType.numberWithOptions(decimal: true) : TextInputType.text,
+      style: TextStyle(color: context.palette.textPrimary, fontSize: 13.5),
+      decoration: _inputDeco(context, label),
+      validator: required ? (v) => v == null || v.trim().isEmpty ? 'Requerido' : null : null,
+    );
+  }
+
+  void _apply() {
+    // Si el usuario escribió una parada intermedia pero olvidó pulsar "+", incorporarla automáticamente.
+    final pendingStop = _nuevaParadaCtrl.text.trim();
+    if (pendingStop.isNotEmpty) {
+      _paradasIntermedias.add(pendingStop);
+      _nuevaParadaCtrl.clear();
+    }
+
+    if (!_formKey.currentState!.validate()) return;
+
+    TariffCommercialConditions? overrideCond;
+    if (_hasCommercialOverride) {
+      final isPct = _overrideTipoCalculo == TariffCommercialConditions.modoPorcentaje;
+      final horas = NumberUtils.parseClDecimal(_overrideHorasLibresCtrl.text, allowNegative: false) ?? 2.0;
+      final se = parseCommercialConditionInput(_overrideSobreEstadiaCtrl.text, isPorcentaje: isPct) ?? 0.0;
+      final fp = parseCommercialConditionInput(_overrideFalsoPosCtrl.text, isPorcentaje: isPct) ?? 0.0;
+      final ff = parseCommercialConditionInput(_overrideFalsoFleteCtrl.text, isPorcentaje: isPct) ?? 0.0;
+      overrideCond = TariffCommercialConditions(
+        tipoCalculo: _overrideTipoCalculo,
+        horasLibresSobreEstadia: horas,
+        sobreEstadiaValor: se,
+        falsoPosicionamientoValor: fp,
+        falsoFleteValor: ff,
+      );
+    }
+
+    final tarifaFlete = NumberUtils.parseClpInt(_tarifaCtrl.text, allowNegative: false)?.toDouble() ??
+        NumberUtils.parseClDecimal(_tarifaCtrl.text, allowNegative: false) ??
+        0.0;
+    final comisionConductor = NumberUtils.parseClpInt(_comisionCtrl.text, allowNegative: false)?.toDouble() ??
+        NumberUtils.parseClDecimal(_comisionCtrl.text, allowNegative: false) ??
+        0.0;
+    final peajesEstimados = NumberUtils.parseClpInt(_peajesCtrl.text, allowNegative: false)?.toDouble() ??
+        NumberUtils.parseClDecimal(_peajesCtrl.text, allowNegative: false) ??
+        0.0;
+
+    final tramo = ContractedRouteTariff(
+      id: widget.existing?.id ?? const Uuid().v4(),
+      nombreTramo: _nombreCtrl.text.trim(),
+      origen: _origenCtrl.text.trim(),
+      clientePlanta: _plantaCtrl.text.trim(),
+      destino: _destinoCtrl.text.trim(),
+      paradasIntermedias: _paradasIntermedias
+          .map((e) => e.trim())
+          .where((e) => e.isNotEmpty)
+          .toList(),
+      tipoOperacion: _tipoOperacion,
+      tarifaFlete: tarifaFlete,
+      comisionConductor: comisionConductor,
+      peajesEstimados: peajesEstimados,
+      kmEstimados: ContractedRouteTariff.parseKmEstimados(_kmEstimadosCtrl.text),
+      traccionRequerida: _traccionReq,
+      subtipoRamplaRequerido: _subtipoRamplaReq,
+      ejesRamplaRequeridos: _ejesRamplaReq,
+      capacidadContenedorRequerida: _capContenedorReq,
+      condicionesComercialesOverride: overrideCond,
+    );
+    Navigator.pop(context, tramo);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AlertDialog(
+      backgroundColor: context.palette.bgSurface,
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+      title: Text(
+        widget.existing == null ? 'Nuevo Tramo Contratado' : 'Editar Tramo Contratado',
+        style: TextStyle(color: context.palette.textPrimary, fontWeight: FontWeight.bold),
+      ),
+      content: SizedBox(
+        width: adminResponsiveDialogWidth(context, 560),
+        child: Form(
+          key: _formKey,
+          child: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                _field(context, _nombreCtrl, 'Nombre del Tramo *', required: true, fieldKey: const Key('tramo_nombre_field')),
+                const SizedBox(height: 12),
+                DropdownButtonFormField<String>(
+                  isExpanded: true,
+                  initialValue: _tipoOperacion,
+                  dropdownColor: context.palette.bgSurface,
+                  style: TextStyle(color: context.palette.textPrimary),
+                  decoration: _inputDeco(context, 'Tipo de Operación'),
+                  items: const [
+                    DropdownMenuItem(value: 'importacion', child: Text('Importación')),
+                    DropdownMenuItem(value: 'exportacion', child: Text('Exportación')),
+                    DropdownMenuItem(value: 'carga_general', child: Text('Carga General')),
+                  ],
+                  onChanged: (v) {
+                    if (v != null) setState(() => _tipoOperacion = v);
+                  },
+                ),
+                const SizedBox(height: 12),
+                Row(
+                  children: [
+                    Expanded(child: _field(context, _origenCtrl, 'Origen', required: false)),
+                    const SizedBox(width: 10),
+                    Expanded(child: _field(context, _plantaCtrl, 'Cliente / Planta', required: false)),
+                  ],
+                ),
+                const SizedBox(height: 12),
+                _field(context, _destinoCtrl, 'Destino Final *', required: true, fieldKey: const Key('tramo_destino_field')),
+                const SizedBox(height: 12),
+
+                // Paradas intermedias editables (Bloque 4D)
+                Container(
+                  width: double.infinity,
+                  padding: const EdgeInsets.all(10),
+                  decoration: BoxDecoration(
+                    color: context.palette.bgSurfaceElevated,
+                    borderRadius: BorderRadius.circular(10),
+                    border: Border.all(color: context.palette.borderSubtle),
+                  ),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        'Paradas Intermedias (Opcional)',
+                        style: TextStyle(
+                          color: context.palette.textPrimary,
+                          fontSize: 12,
+                          fontWeight: FontWeight.w700,
+                        ),
+                      ),
+                      if (_paradasIntermedias.isNotEmpty) ...[
+                        const SizedBox(height: 8),
+                        Wrap(
+                          spacing: 6,
+                          runSpacing: 6,
+                          children: [
+                            for (int i = 0; i < _paradasIntermedias.length; i++)
+                              InputChip(
+                                key: Key('tramo_parada_chip_$i'),
+                                label: Text(
+                                  '${i + 1}. ${_paradasIntermedias[i]}',
+                                  style: TextStyle(color: context.palette.textPrimary, fontSize: 11.5),
+                                ),
+                                backgroundColor: context.palette.bgSurface,
+                                deleteIconColor: context.palette.dangerText,
+                                onDeleted: () => setState(() => _paradasIntermedias.removeAt(i)),
+                              ),
+                          ],
+                        ),
+                      ],
+                      const SizedBox(height: 8),
+                      Row(
+                        children: [
+                          Expanded(
+                            child: TextField(
+                              key: const Key('tramo_parada_input'),
+                              controller: _nuevaParadaCtrl,
+                              style: TextStyle(color: context.palette.textPrimary, fontSize: 13),
+                              decoration: _inputDeco(context, 'Agregar parada intermedia (ej: Romana / Bodega)...'),
+                              onSubmitted: (_) => _addParadaIntermedia(),
+                            ),
+                          ),
+                          const SizedBox(width: 8),
+                          OutlinedButton.icon(
+                            key: const Key('tramo_add_parada_btn'),
+                            style: OutlinedButton.styleFrom(
+                              foregroundColor: context.palette.accentText,
+                              side: BorderSide(color: context.palette.accent),
+                              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 11),
+                              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                            ),
+                            onPressed: _addParadaIntermedia,
+                            icon: const Icon(Icons.add_location_alt_outlined, size: 15),
+                            label: const Text('Agregar', style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold)),
+                          ),
+                        ],
+                      ),
+                    ],
+                  ),
+                ),
+
+                const SizedBox(height: 12),
+                AdminResponsiveFormRow(
+                  children: [
+                    _field(
+                      context,
+                      _tarifaCtrl,
+                      'Tarifa Flete (\$)',
+                      required: true,
+                      isNumber: true,
+                      fieldKey: const Key('tramo_tarifa_field'),
+                    ),
+                    _field(
+                      context,
+                      _peajesCtrl,
+                      'Peajes Est. (\$)',
+                      required: false,
+                      isNumber: true,
+                    ),
+                    TextFormField(
+                      key: const Key('tramo_km_field'),
+                      controller: _kmEstimadosCtrl,
+                      keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                      inputFormatters: const [DecimalTextInputFormatter()],
+                      style: TextStyle(color: context.palette.textPrimary, fontSize: 13.5),
+                      decoration: _inputDeco(context, 'KM Estimados (Total)'),
+                      validator: (v) {
+                        if (v == null || v.trim().isEmpty) return null;
+                        if (ContractedRouteTariff.parseKmEstimados(v) == null) {
+                          return 'KM inválidos (ej: 274,2)';
+                        }
+                        return null;
+                      },
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 12),
+                TextFormField(
+                  controller: _comisionCtrl,
+                  keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                  style: TextStyle(color: context.palette.textPrimary, fontSize: 13.5),
+                  decoration: _inputDeco(context, 'Comisión Fija Tramo (\$) — Opcional').copyWith(
+                    helperText:
+                        'Déjalo vacío para aplicar el % del conductor o empresa. Si ingresas un monto, reemplaza cualquier %.',
+                    helperMaxLines: 2,
+                    helperStyle: TextStyle(color: context.palette.textSecondary, fontSize: 11),
+                  ),
+                ),
+                const SizedBox(height: 12),
+
+                // Override opcional desplegable de Sobre-estadías y Falsos (Bloque 4D)
+                Theme(
+                  data: Theme.of(context).copyWith(dividerColor: Colors.transparent),
+                  child: ExpansionTile(
+                    key: const Key('tramo_override_expansion'),
+                    tilePadding: EdgeInsets.zero,
+                    childrenPadding: const EdgeInsets.only(top: 6, bottom: 4),
+                    initiallyExpanded: _hasCommercialOverride,
+                    title: Text(
+                      'Sobre-estadías y Falsos del Tramo (Override opcional)',
+                      style: TextStyle(
+                        color: context.palette.textPrimary,
+                        fontSize: 12.5,
+                        fontWeight: FontWeight.bold,
+                      ),
+                    ),
+                    subtitle: Text(
+                      _hasCommercialOverride
+                          ? 'Reglas propias activas — reemplazan las condiciones globales del cliente.'
+                          : 'Hereda las condiciones globales del cliente.',
+                      style: TextStyle(color: context.palette.textSecondary, fontSize: 11),
+                    ),
+                    children: [
+                      Container(
+                        width: double.infinity,
+                        padding: const EdgeInsets.all(10),
+                        decoration: BoxDecoration(
+                          color: context.palette.bgSurfaceElevated,
+                          borderRadius: BorderRadius.circular(10),
+                          border: Border.all(
+                            color: _hasCommercialOverride
+                                ? context.palette.accent.withValues(alpha: 0.65)
+                                : context.palette.borderSubtle,
+                          ),
+                        ),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            SwitchListTile(
+                              key: const Key('tramo_override_switch'),
+                              contentPadding: EdgeInsets.zero,
+                              dense: true,
+                              title: Text(
+                                'Activar reglas propias para este tramo',
+                                style: TextStyle(
+                                  color: context.palette.textPrimary,
+                                  fontSize: 12.5,
+                                  fontWeight: FontWeight.w700,
+                                ),
+                              ),
+                              subtitle: Text(
+                                'Reemplaza por completo la regla global del cliente (jamás se suman).',
+                                style: TextStyle(color: context.palette.textSecondary, fontSize: 11),
+                              ),
+                              value: _hasCommercialOverride,
+                              activeThumbColor: context.palette.accent,
+                              onChanged: (v) => setState(() => _hasCommercialOverride = v),
+                            ),
+                            if (_hasCommercialOverride) ...[
+                              const SizedBox(height: 8),
+                              TariffCommercialConditionsFields(
+                                keyPrefix: 'tramo_override',
+                                tipoCalculo: _overrideTipoCalculo,
+                                onTipoCalculoChanged: (next) => setState(() => _overrideTipoCalculo = next),
+                                horasLibresCtrl: _overrideHorasLibresCtrl,
+                                sobreEstadiaCtrl: _overrideSobreEstadiaCtrl,
+                                falsoPosicionamientoCtrl: _overrideFalsoPosCtrl,
+                                falsoFleteCtrl: _overrideFalsoFleteCtrl,
+                                isTramoOverride: true,
+                              ),
+                            ],
+                          ],
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+
+                const SizedBox(height: 6),
+                Theme(
+                  data: Theme.of(context).copyWith(dividerColor: Colors.transparent),
+                  child: ExpansionTile(
+                    tilePadding: EdgeInsets.zero,
+                    childrenPadding: const EdgeInsets.only(top: 8),
+                    initiallyExpanded: _traccionReq != null ||
+                        _subtipoRamplaReq != null ||
+                        _ejesRamplaReq != null ||
+                        _capContenedorReq != null,
+                    title: Text(
+                      'Requisitos de Equipo del Cliente (Opcional)',
+                      style: TextStyle(
+                        color: context.palette.textPrimary,
+                        fontSize: 12.5,
+                        fontWeight: FontWeight.bold,
+                      ),
+                    ),
+                    children: [
+                      Row(
+                        children: [
+                          Expanded(
+                            child: DropdownButtonFormField<String?>(
+                              isExpanded: true,
+                              initialValue: _traccionReq,
+                              dropdownColor: context.palette.bgSurface,
+                              style: TextStyle(color: context.palette.textPrimary, fontSize: 12.5),
+                              decoration: _inputDeco(context, 'Tracción Requerida'),
+                              items: [
+                                const DropdownMenuItem<String?>(value: null, child: Text('Cualquiera')),
+                                ...VehicleSpecCatalog.traccionesRequeridas.map((s) {
+                                  final code = s.contains('4x2') ? '4x2' : (s.contains('Solo 6x4') ? '6x4' : '6x2');
+                                  return DropdownMenuItem<String?>(
+                                    value: s,
+                                    child: Row(
+                                      children: [
+                                        TractorAxleSchematic(traccion: code, compact: true),
+                                        const SizedBox(width: 6),
+                                        Expanded(child: Text(s, overflow: TextOverflow.ellipsis)),
+                                      ],
+                                    ),
+                                  );
+                                }),
+                              ],
+                              onChanged: (v) => setState(() => _traccionReq = v),
+                            ),
+                          ),
+                          const SizedBox(width: 8),
+                          Expanded(
+                            child: DropdownButtonFormField<String?>(
+                              isExpanded: true,
+                              initialValue: _subtipoRamplaReq,
+                              dropdownColor: context.palette.bgSurface,
+                              style: TextStyle(color: context.palette.textPrimary, fontSize: 12.5),
+                              decoration: _inputDeco(context, 'Tipo de Rampla'),
+                              items: [
+                                const DropdownMenuItem<String?>(value: null, child: Text('Cualquiera')),
+                                ...VehicleSpecCatalog.subtiposRampla.map(
+                                  (s) => DropdownMenuItem<String?>(
+                                    value: s,
+                                    child: Text(s, overflow: TextOverflow.ellipsis),
+                                  ),
+                                ),
+                              ],
+                              onChanged: (v) => setState(() => _subtipoRamplaReq = v),
+                            ),
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 10),
+                      Row(
+                        children: [
+                          Expanded(
+                            child: DropdownButtonFormField<String?>(
+                              isExpanded: true,
+                              initialValue: _ejesRamplaReq,
+                              dropdownColor: context.palette.bgSurface,
+                              style: TextStyle(color: context.palette.textPrimary, fontSize: 12.5),
+                              decoration: _inputDeco(context, 'Ejes Rampla (MOP)'),
+                              items: [
+                                const DropdownMenuItem<String?>(value: null, child: Text('Cualquiera')),
+                                ...VehicleSpecCatalog.configuracionesEjesMop.entries.map(
+                                  (e) => DropdownMenuItem<String?>(
+                                    value: e.key,
+                                    child: Row(
+                                      children: [
+                                        TrailerAxleSchematic(mopCode: e.key, compact: true),
+                                        const SizedBox(width: 6),
+                                        Expanded(
+                                          child: Text(
+                                            VehicleSpecCatalog.configuracionesEjesMopShort[e.key] ?? e.key,
+                                            overflow: TextOverflow.ellipsis,
+                                          ),
+                                        ),
+                                      ],
+                                    ),
+                                  ),
+                                ),
+                              ],
+                              onChanged: (v) => setState(() => _ejesRamplaReq = v),
+                            ),
+                          ),
+                          const SizedBox(width: 8),
+                          Expanded(
+                            child: DropdownButtonFormField<String?>(
+                              isExpanded: true,
+                              initialValue: _capContenedorReq,
+                              dropdownColor: context.palette.bgSurface,
+                              style: TextStyle(color: context.palette.textPrimary, fontSize: 12.5),
+                              decoration: _inputDeco(context, 'Capacidad Contenedor'),
+                              items: [
+                                const DropdownMenuItem<String?>(value: null, child: Text('Cualquiera')),
+                                ...VehicleSpecCatalog.configuracionesContenedor
+                                    .map((s) => DropdownMenuItem<String?>(value: s, child: Text(s))),
+                              ],
+                              onChanged: (v) => setState(() => _capContenedorReq = v),
+                            ),
+                          ),
+                        ],
+                      ),
+                      if (_traccionReq != null || _ejesRamplaReq != null || _capContenedorReq != null) ...[
+                        const SizedBox(height: 10),
+                        Container(
+                          width: double.infinity,
+                          padding: const EdgeInsets.all(10),
+                          decoration: BoxDecoration(
+                            color: context.palette.bgSurfaceElevated,
+                            borderRadius: BorderRadius.circular(10),
+                            border: Border.all(color: context.palette.borderSubtle),
+                          ),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                'Vista Previa de Requisitos',
+                                style: TextStyle(
+                                  color: context.palette.textPrimary,
+                                  fontSize: 11.5,
+                                  fontWeight: FontWeight.w700,
+                                ),
+                              ),
+                              const SizedBox(height: 6),
+                              Wrap(
+                                spacing: 12,
+                                runSpacing: 8,
+                                crossAxisAlignment: WrapCrossAlignment.center,
+                                children: [
+                                  if (_traccionReq != null)
+                                    Column(
+                                      mainAxisSize: MainAxisSize.min,
+                                      children: [
+                                        TractorAxleSchematic(
+                                          traccion: _traccionReq!.contains('4x2')
+                                              ? '4x2'
+                                              : (_traccionReq!.contains('Solo 6x4') ? '6x4' : '6x2'),
+                                          compact: true,
+                                        ),
+                                        const SizedBox(height: 2),
+                                        Text(_traccionReq!,
+                                            style: TextStyle(color: context.palette.textSecondary, fontSize: 10)),
+                                      ],
+                                    ),
+                                  if (_ejesRamplaReq != null)
+                                    Column(
+                                      mainAxisSize: MainAxisSize.min,
+                                      children: [
+                                        TrailerAxleSchematic(mopCode: _ejesRamplaReq, compact: true),
+                                        const SizedBox(height: 2),
+                                        Text(
+                                          VehicleSpecCatalog.configuracionesEjesMopShort[_ejesRamplaReq] ??
+                                              _ejesRamplaReq!,
+                                          style: TextStyle(color: context.palette.textSecondary, fontSize: 10),
+                                        ),
+                                      ],
+                                    ),
+                                  if (_capContenedorReq != null)
+                                    ContainerLoadSchematic(configurations: [_capContenedorReq!]),
+                                ],
+                              ),
+                              const SizedBox(height: 4),
+                              Text(
+                                'Despacho Central advertirá (sin bloquear) si la unidad asignada no cumple estos requisitos.',
+                                style: TextStyle(color: context.palette.textMuted, fontSize: 10),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ],
+                    ],
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.pop(context),
+          child: Text('Cancelar', style: TextStyle(color: context.palette.textSecondary)),
+        ),
+        ElevatedButton(
+          key: const Key('apply_tramo_btn'),
+          style: ElevatedButton.styleFrom(
+            backgroundColor: context.palette.accent,
+            foregroundColor: Theme.of(context).brightness == Brightness.dark
+                ? const Color(0xFF090A0D)
+                : Colors.white,
+          ),
+          onPressed: _apply,
+          child: const Text('Aplicar Tramo'),
+        ),
+      ],
+    );
+  }
+}
