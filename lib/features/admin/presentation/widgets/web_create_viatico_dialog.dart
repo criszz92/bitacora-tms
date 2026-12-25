@@ -276,6 +276,7 @@ class _WebCreateViaticoDialogState extends ConsumerState<WebCreateViaticoDialog>
           viaticos: store.cachedSessionViaticos,
           expenses: store.cachedSessionExpenses,
           liquidaciones: store.cachedSessionLiquidaciones,
+          cuentasPorPagar: store.cachedSessionCuentasPorPagar,
         ),
       );
       if (!mounted || pagoResult == null) return;

@@ -438,7 +438,7 @@ async function runSuite() {
     const tokChoferOff = makeJwt('chofer_a_off', 'off@alpha.cl');
     const tokChoferB = makeJwt('chofer_b', 'chofer@beta.cl');
 
-    console.log('\nHEIRLOG Firestore Rules Emulator Suite (91 escenarios)');
+    console.log('\nHEIRLOG Firestore Rules Emulator Suite (94 escenarios)');
 
     // ─── 1–29: Base CHOFER / Seguridad / Multi-Tenant ────────────────────────
     await check('01. CHOFER A lee su propio perfil', async () => {
@@ -3057,7 +3057,263 @@ async function runSuite() {
       );
     });
 
-    await check('91. [0C-2 / 4F / 2A / 2B] Cero compiler warnings y presupuesto <= 1.000 expresiones en firestore.rules', async () => {
+    // ─── 91–93: Bloque 2C (Cuentas por Pagar RCV_COMPRAS — aislamiento multi-tenant y bloqueo CHOFER) ───
+    await check('91. [2C] cuentas_por_pagar: CHOFER bloqueado (read/write/delete) y aislamiento multi-tenant estricto', async () => {
+      assertAllow(
+        await createDoc(
+          'cuentas_por_pagar',
+          'cxp_emp_a_33_76123456K_1001',
+          {
+            idEmpresa: 'emp_a',
+            origen: 'RCV_COMPRAS',
+            tipoDte: 33,
+            tipoCompra: 'Del Giro',
+            rutEmisor: '76123456-K',
+            razonSocialEmisor: 'COPEC S.A.',
+            folio: '1001',
+            fechaDocumento: '2026-12-05T00:00:00.000Z',
+            periodoContable: '2026-12',
+            categoria: 'COMBUSTIBLE',
+            montoExento: 0,
+            montoNeto: 100000,
+            montoIvaRecuperable: 19000,
+            montoIvaNoRecuperable: 0,
+            otrosImpuestos: 0,
+            montoTotal: 119000,
+            estado: 'PENDIENTE',
+            creadoPor: 'admin_a',
+            creadoAt: new Date(),
+          },
+          tokAdminA
+        ),
+        'ADMIN A creates own tenant RCV_COMPRAS CxP doc'
+      );
+      assertDeny(
+        await getDoc('cuentas_por_pagar/cxp_emp_a_33_76123456K_1001', tokChoferA),
+        'CHOFER cannot get cuentas_por_pagar'
+      );
+      assertDeny(
+        await listCol('cuentas_por_pagar', 'emp_a', tokChoferA),
+        'CHOFER cannot list cuentas_por_pagar'
+      );
+      assertDeny(
+        await createDoc(
+          'cuentas_por_pagar',
+          'cxp_chofer_hack',
+          {
+            idEmpresa: 'emp_a',
+            origen: 'MANUAL',
+            tipoDte: 99,
+            rutEmisor: '76123456-K',
+            razonSocialEmisor: 'Hack',
+            folio: '999',
+            periodoContable: '2026-12',
+            montoNeto: 1000,
+            montoIvaRecuperable: 0,
+            montoTotal: 1000,
+            estado: 'PENDIENTE',
+            creadoPor: 'chofer_a',
+          },
+          tokChoferA
+        ),
+        'CHOFER cannot create cuentas_por_pagar'
+      );
+      await seedDoc('cuentas_por_pagar/cxp_emp_b_1', {
+        idEmpresa: 'emp_b',
+        origen: 'RCV_COMPRAS',
+        tipoDte: 33,
+        rutEmisor: '77999888-1',
+        razonSocialEmisor: 'Proveedor B',
+        folio: '500',
+        periodoContable: '2026-12',
+        montoNeto: 50000,
+        montoIvaRecuperable: 9500,
+        montoTotal: 59500,
+        estado: 'PENDIENTE',
+        creadoPor: 'admin_b',
+      });
+      assertDeny(
+        await getDoc('cuentas_por_pagar/cxp_emp_b_1', tokAdminA),
+        'ADMIN A cannot read emp_b cuentas_por_pagar'
+      );
+      assertDeny(
+        await listCol('cuentas_por_pagar', 'emp_b', tokAdminA),
+        'ADMIN A cannot list emp_b cuentas_por_pagar'
+      );
+      assertDeny(
+        await deleteDoc('cuentas_por_pagar/cxp_emp_a_33_76123456K_1001', tokAdminA),
+        'ADMIN A cannot hard-delete cuentas_por_pagar'
+      );
+      assertDeny(
+        await deleteDoc('cuentas_por_pagar/cxp_emp_a_33_76123456K_1001', tokSuper),
+        'SUPER_ADMIN cannot hard-delete cuentas_por_pagar'
+      );
+    });
+
+    await check('92. [2C] cuentas_por_pagar: pago con bloque 2A/R2 + efectivo VE-AAAA-NNNN + inmutabilidad post-pago salvo contingencia física', async () => {
+      assertAllow(
+        await patchDoc(
+          'cuentas_por_pagar/cxp_emp_a_33_76123456K_1001',
+          {
+            estado: 'PAGADO',
+            updatedBy: 'admin_a',
+            updatedAt: new Date(),
+            estadoPago: 'PAGADO',
+            fechaPago: new Date(),
+            metodoPago: 'TRANSFERENCIA',
+            bancoOrigen: 'Banco Santander',
+            numeroOperacion: 'CXP-OP-202612',
+            pagadoPor: 'admin_a',
+            pagadoAt: new Date(),
+            comprobanteKey: 'emp_a/cxp/1001.pdf',
+            comprobanteMime: 'application/pdf',
+            comprobanteSizeKb: 180,
+          },
+          tokAdminA
+        ),
+        'ADMIN A pays pending CxP with full 2A/R2 payment block'
+      );
+      assertDeny(
+        await patchDoc(
+          'cuentas_por_pagar/cxp_emp_a_33_76123456K_1001',
+          { notas: 'Intento post pago' },
+          tokAdminA
+        ),
+        'paid transfer CxP is immutable for ADMIN'
+      );
+
+      await seedDoc('cuentas_por_pagar/cxp_emp_a_cash_1', {
+        idEmpresa: 'emp_a',
+        origen: 'MANUAL',
+        tipoDte: 99,
+        rutEmisor: '76555444-2',
+        razonSocialEmisor: 'Taller Sur',
+        folio: 'OT-88',
+        periodoContable: '2026-12',
+        montoNeto: 80000,
+        montoIvaRecuperable: 0,
+        montoTotal: 80000,
+        estado: 'PENDIENTE',
+        creadoPor: 'admin_a',
+      });
+      assertAllow(
+        await patchDoc(
+          'cuentas_por_pagar/cxp_emp_a_cash_1',
+          {
+            estado: 'PAGADO',
+            updatedBy: 'admin_a',
+            updatedAt: new Date(),
+            estadoPago: 'PAGADO',
+            fechaPago: new Date(),
+            metodoPago: 'EFECTIVO',
+            pagadoPor: 'admin_a',
+            pagadoAt: new Date(),
+            folioEfectivo: 'VE-2026-0050',
+            estadoConformidad: 'ENTREGADO_POR_CONFIRMAR',
+            hashVerificacion: 'CAFEBABE12345678',
+          },
+          tokAdminA
+        ),
+        'ADMIN A pays CxP in EFECTIVO with VE-2026-0050'
+      );
+      assertDeny(
+        await patchDoc(
+          'cuentas_por_pagar/cxp_emp_a_cash_1',
+          {
+            estadoConformidad: 'CONFIRMADO_FISICO',
+            confirmadoPor: 'admin_a',
+            confirmadoAt: new Date(),
+            motivoContingencia: 'ok',
+          },
+          tokAdminA
+        ),
+        'CxP CONFIRMADO_FISICO rejects motivoContingencia < 5 chars'
+      );
+      assertAllow(
+        await patchDoc(
+          'cuentas_por_pagar/cxp_emp_a_cash_1',
+          {
+            estadoConformidad: 'CONFIRMADO_FISICO',
+            confirmadoPor: 'admin_a',
+            confirmadoAt: new Date(),
+            motivoContingencia: 'Vale de caja firmado en taller presencialmente',
+          },
+          tokAdminA
+        ),
+        'CxP CONFIRMADO_FISICO allowed with valid motivoContingencia >= 5 chars'
+      );
+    });
+
+    await check('93. [2C] cuentas_por_pagar: rechaza tipoDte inválido, montoTotal <= 0 y periodoContable malformado', async () => {
+      assertDeny(
+        await createDoc(
+          'cuentas_por_pagar',
+          'cxp_bad_dte',
+          {
+            idEmpresa: 'emp_a',
+            origen: 'RCV_COMPRAS',
+            tipoDte: 77,
+            rutEmisor: '76123456-K',
+            razonSocialEmisor: 'Bad DTE',
+            folio: '1',
+            periodoContable: '2026-12',
+            montoNeto: 1000,
+            montoIvaRecuperable: 190,
+            montoTotal: 1190,
+            estado: 'PENDIENTE',
+            creadoPor: 'admin_a',
+          },
+          tokAdminA
+        ),
+        'invalid tipoDte rejected'
+      );
+      assertDeny(
+        await createDoc(
+          'cuentas_por_pagar',
+          'cxp_zero_total',
+          {
+            idEmpresa: 'emp_a',
+            origen: 'RCV_COMPRAS',
+            tipoDte: 33,
+            rutEmisor: '76123456-K',
+            razonSocialEmisor: 'Zero Total',
+            folio: '2',
+            periodoContable: '2026-12',
+            montoNeto: 0,
+            montoIvaRecuperable: 0,
+            montoTotal: 0,
+            estado: 'PENDIENTE',
+            creadoPor: 'admin_a',
+          },
+          tokAdminA
+        ),
+        'montoTotal <= 0 rejected'
+      );
+      assertDeny(
+        await createDoc(
+          'cuentas_por_pagar',
+          'cxp_bad_period',
+          {
+            idEmpresa: 'emp_a',
+            origen: 'RCV_COMPRAS',
+            tipoDte: 33,
+            rutEmisor: '76123456-K',
+            razonSocialEmisor: 'Bad Period',
+            folio: '3',
+            periodoContable: '2026-13',
+            montoNeto: 1000,
+            montoIvaRecuperable: 190,
+            montoTotal: 1190,
+            estado: 'PENDIENTE',
+            creadoPor: 'admin_a',
+          },
+          tokAdminA
+        ),
+        'malformed periodoContable rejected'
+      );
+    });
+
+    await check('94. [0C-2 / 4F / 2A / 2B / 2C] Cero compiler warnings y presupuesto <= 1.000 expresiones en firestore.rules', async () => {
       if (compilerIssues.length > 0) {
         const formatted = compilerIssues
           .map((i) => `L${i.sourcePosition?.line ?? '?'}: ${i.description || JSON.stringify(i)}`)

@@ -155,6 +155,7 @@ class _LiquidacionesAdminViewState extends ConsumerState<LiquidacionesAdminView>
         viaticos: store.cachedSessionViaticos,
         expenses: store.cachedSessionExpenses,
         liquidaciones: store.cachedSessionLiquidaciones,
+        cuentasPorPagar: store.cachedSessionCuentasPorPagar,
         excludeDocId: liq.id,
       ),
     );

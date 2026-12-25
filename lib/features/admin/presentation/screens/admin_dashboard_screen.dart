@@ -12,6 +12,7 @@ import 'package:bitacora/features/admin/presentation/widgets/flota_admin_view.da
 import 'package:bitacora/features/admin/presentation/widgets/ziyu_conciliation_view.dart';
 import 'package:bitacora/features/admin/presentation/widgets/liquidaciones_admin_view.dart';
 import 'package:bitacora/features/admin/presentation/widgets/remuneraciones_view.dart';
+import 'package:bitacora/features/admin/presentation/widgets/cxp_flujo_caja_view.dart';
 import 'package:bitacora/features/admin/presentation/widgets/analytics_view.dart';
 import 'package:bitacora/features/admin/presentation/widgets/conductores_view.dart';
 import 'package:bitacora/features/admin/presentation/widgets/config_admin_view.dart';
@@ -325,6 +326,7 @@ class _AdminDashboardScreenState extends ConsumerState<AdminDashboardScreen> {
       'Mantenimiento',
       'Liquidaciones',
       'Remuneraciones',
+      'CxP & Flujo de Caja',
       'Rendimiento & Diésel',
       'Analítica',
       'Matriz Eficiencia',
@@ -480,6 +482,7 @@ class _AdminDashboardScreenState extends ConsumerState<AdminDashboardScreen> {
         (Icons.build_circle_outlined, 'Mantenimiento', 0),
         (Icons.receipt_outlined, 'Liquidaciones', 0),
         (Icons.payments_outlined, 'Remuneraciones', 0),
+        (Icons.account_balance_wallet_outlined, 'CxP & Flujo de Caja', 0),
         (Icons.local_gas_station, 'Rendimiento & Diésel', 0),
         (Icons.analytics_outlined, 'Analítica', 0),
         (Icons.leaderboard_outlined, 'Matriz Eficiencia', 0),
@@ -871,7 +874,7 @@ class _AdminDashboardScreenState extends ConsumerState<AdminDashboardScreen> {
   }
 
   Widget _buildMainContent() {
-    return _buildActiveView(_selectedIndex.clamp(0, 17));
+    return _buildActiveView(_selectedIndex.clamp(0, 18));
   }
 
   Widget _buildActiveView(int index) {
@@ -905,14 +908,16 @@ class _AdminDashboardScreenState extends ConsumerState<AdminDashboardScreen> {
       case 12:
         return const RemuneracionesView();
       case 13:
-        return const FuelPerformanceView();
+        return const CxpFlujoCajaView();
       case 14:
-        return const AnalyticsView();
+        return const FuelPerformanceView();
       case 15:
-        return const DriverEfficiencyMatrixView();
+        return const AnalyticsView();
       case 16:
-        return const MonthlyReportsView();
+        return const DriverEfficiencyMatrixView();
       case 17:
+        return const MonthlyReportsView();
+      case 18:
         return const ConfigAdminView();
       default:
         return const KpiDashboardView();

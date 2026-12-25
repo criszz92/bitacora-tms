@@ -18,6 +18,7 @@ import '../../data/repositories/admin_repository.dart';
 import '../../domain/models/client_tariff_model.dart';
 import '../../domain/models/company_config_model.dart';
 import '../../domain/models/cotizacion_model.dart';
+import '../../domain/models/cuenta_por_pagar_model.dart';
 import '../../domain/models/incidencia_model.dart';
 import '../../domain/models/liquidacion_model.dart';
 import '../../domain/services/cierre_mensual_service.dart';
@@ -110,6 +111,35 @@ class AdminSessionStore {
       }
     }
     return List<LiquidacionModel>.unmodifiable(byId.values);
+  }
+
+  // ── 1B. CUENTAS POR PAGAR (Bloque 2C · caché en memoria bajo demanda, 0 listeners) ──
+  final Map<String, List<CuentaPorPagarModel>> _cxpByPeriodo = {};
+  final Set<String> _staleCxpPeriodos = {};
+
+  /// Todas las Cuentas por Pagar ya cargadas en memoria durante la sesión (0 lecturas extra).
+  List<CuentaPorPagarModel> get cachedSessionCuentasPorPagar {
+    final byId = <String, CuentaPorPagarModel>{};
+    for (final list in _cxpByPeriodo.values) {
+      for (final item in list) {
+        byId[item.id] = item;
+      }
+    }
+    return List<CuentaPorPagarModel>.unmodifiable(byId.values);
+  }
+
+  /// Almacena en caché el resultado bajo demanda `.get()` de un período CxP (`YYYY-MM`).
+  void cacheCuentasPorPagarPeriodo(String periodoContable, List<CuentaPorPagarModel> items) {
+    final key = periodoContable.trim().isEmpty ? '__ALL__' : periodoContable.trim();
+    _cxpByPeriodo[key] = List<CuentaPorPagarModel>.unmodifiable(items);
+    _staleCxpPeriodos.remove(key);
+  }
+
+  /// Retorna la lista cacheada del período CxP si no está marcada stale (o `null` si requiere `.get()`).
+  List<CuentaPorPagarModel>? getCachedCuentasPorPagarPeriodo(String periodoContable) {
+    final key = periodoContable.trim().isEmpty ? '__ALL__' : periodoContable.trim();
+    if (_staleCxpPeriodos.contains(key)) return null;
+    return _cxpByPeriodo[key];
   }
 
   List<TripModel> _sliceTripsForMonth(String mKey) {
@@ -1665,6 +1695,9 @@ class AdminSessionStore {
             unawaited(_ensureAnnouncementsLoaded(force: true, incremental: false));
           }
           break;
+        case AdminCacheTopic.cuentasPorPagar:
+          _staleCxpPeriodos.addAll(_cxpByPeriodo.keys);
+          break;
       }
     }
   }
@@ -1809,6 +1842,7 @@ class AdminSessionStore {
         unawaited(_ensureAnnouncementsLoaded(force: true, incremental: true));
       }
     }
+    _staleCxpPeriodos.addAll(_cxpByPeriodo.keys);
   }
 
   void dispose() {

@@ -424,9 +424,13 @@ class PaymentTrayFilterBar extends StatelessWidget {
       child: Row(
         mainAxisSize: MainAxisSize.min,
         children: [
-          Text(
-            '$label: ',
-            style: TextStyle(color: context.palette.textSecondary, fontSize: 11),
+          Flexible(
+            child: Text(
+              '$label: ',
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(color: context.palette.textSecondary, fontSize: 11),
+            ),
           ),
           Text(
             NumberUtils.formatClp(amount),

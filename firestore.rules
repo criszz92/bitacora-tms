@@ -2109,6 +2109,63 @@ service cloud.firestore {
       allow delete: if false;
     }
 
+    // ─── 7C. CUENTAS POR PAGAR (RCV_COMPRAS SII + OBLIGACIONES MANUALES — BLOQUE 2C) ───
+
+    function canCreateCuentaPorPagar(u) {
+      let d = request.resource.data;
+      let emp = u.get('idEmpresa', '');
+      return (isSuperAdminData(u) || (isCompanyAdminData(u) && emp != '' && d.get('idEmpresa', '') == emp && isCompanySubscriptionActive(emp))) &&
+        d.keys().size() <= 45 &&
+        d.get('idEmpresa', '') is string && d.get('idEmpresa', '').size() > 0 && d.get('idEmpresa', '').size() <= 128 &&
+        d.get('origen', 'RCV_COMPRAS') in ['RCV_COMPRAS', 'MANUAL'] &&
+        d.get('tipoDte', 0) in [33, 34, 46, 56, 61, 99] &&
+        d.get('rutEmisor', '') is string && d.get('rutEmisor', '').size() > 0 && d.get('rutEmisor', '').size() <= 20 &&
+        d.get('razonSocialEmisor', '') is string && d.get('razonSocialEmisor', '').size() > 0 && d.get('razonSocialEmisor', '').size() <= 200 &&
+        d.get('folio', '') is string && d.get('folio', '').size() > 0 && d.get('folio', '').size() <= 60 &&
+        d.get('periodoContable', '') is string && d.get('periodoContable', '').matches('^[0-9]{4}-(0[1-9]|1[0-2])$') &&
+        d.get('creadoPor', '') is string && d.get('creadoPor', '').size() > 0 && d.get('creadoPor', '').size() <= 128 &&
+        d.get('estado', '') in ['PENDIENTE', 'PAGADO', 'ANULADO'] &&
+        d.get('montoNeto', -1) is number && d.get('montoNeto', -1) >= 0 &&
+        d.get('montoIvaRecuperable', -1) is number && d.get('montoIvaRecuperable', -1) >= 0 &&
+        d.get('montoTotal', 0) is number && d.get('montoTotal', 0) > 0 &&
+        validPaymentBlock(d);
+    }
+
+    function canUpdateCuentaPorPagar(u) {
+      let d = request.resource.data;
+      let r = resource.data;
+      let emp = u.get('idEmpresa', '');
+      let isSuper = isSuperAdminData(u);
+      return (isSuper || (isCompanyAdminData(u) && emp != '' && r.get('idEmpresa', '') == emp && isCompanySubscriptionActive(emp))) &&
+        d.get('idEmpresa', '') == r.get('idEmpresa', '') &&
+        d.keys().size() <= 45 &&
+        (
+          isSuper ||
+          r.get('estado', '') == 'PENDIENTE' ||
+          (
+            r.get('estado', '') == 'PAGADO' &&
+            r.get('estadoConformidad', '') == 'ENTREGADO_POR_CONFIRMAR' &&
+            d.get('estadoConformidad', '') == 'CONFIRMADO_FISICO'
+          )
+        ) &&
+        d.get('estado', '') in ['PENDIENTE', 'PAGADO', 'ANULADO'] &&
+        validOptionalString(d, 'categoria', 40) &&
+        validOptionalString(d, 'notas', 500) &&
+        validOptionalString(d, 'updatedBy', 128) &&
+        validPaymentBlock(d) && (
+          d.get('estadoConformidad', '') != 'CONFIRMADO_FISICO' ||
+          (d.get('motivoContingencia', '') is string && d.get('motivoContingencia', '').size() >= 5)
+        );
+    }
+
+    match /cuentas_por_pagar/{cxpId} {
+      allow get: if isSuperAdmin() || (isCompanyAdmin() && (resource == null || isSameEmpresa()));
+      allow list: if isSuperAdmin() || (isCompanyAdmin() && isSameEmpresa());
+      allow create: if userExists() && canCreateCuentaPorPagar(userData());
+      allow update: if userExists() && canUpdateCuentaPorPagar(userData());
+      allow delete: if false;
+    }
+
     // ─── 8. COLECCIONES RETIRADAS / SIN USO Y CATCH-ALL DENY ────────────────
 
     match /service_requests/{docId} {

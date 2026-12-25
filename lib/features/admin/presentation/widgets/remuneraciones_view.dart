@@ -350,6 +350,7 @@ class _RemuneracionesViewState extends ConsumerState<RemuneracionesView> {
         viaticos: store.cachedSessionViaticos,
         expenses: store.cachedSessionExpenses,
         liquidaciones: store.cachedSessionLiquidaciones,
+        cuentasPorPagar: store.cachedSessionCuentasPorPagar,
       ),
     );
     if (result == null || !mounted) return;

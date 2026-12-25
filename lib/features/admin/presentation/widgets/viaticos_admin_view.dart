@@ -35,11 +35,13 @@ class _ViaticosAdminViewState extends ConsumerState<ViaticosAdminView> {
   PaymentTrayDatePreset _datePreset = PaymentTrayDatePreset.todos;
   DateTimeRange? _customDateRange;
   String _searchQuery = '';
+  bool _isConsolidatingCycles = false;
 
   @override
   Widget build(BuildContext context) {
     final viaticosAsync = ref.watch(adminViaticosProvider);
     final choferes = ref.watch(choferesProvider).value ?? const <UserModel>[];
+    ref.watch(companyConfigProvider);
 
     return Padding(
       padding: EdgeInsets.all(MediaQuery.sizeOf(context).width < 1100 ? 20 : 40),
@@ -66,6 +68,34 @@ class _ViaticosAdminViewState extends ConsumerState<ViaticosAdminView> {
               ],
             ),
             actions: [
+              OutlinedButton.icon(
+                key: const Key('btn_consolidar_ciclos_pasivos'),
+                style: OutlinedButton.styleFrom(
+                  foregroundColor: context.palette.textPrimary,
+                  side: BorderSide(color: context.palette.borderSubtle),
+                  padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 14),
+                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                ),
+                onPressed: _isConsolidatingCycles
+                    ? null
+                    : () => _consolidateClosedAutoCyclesOnDemand(
+                          context,
+                          ref,
+                          choferes: choferes,
+                          existingViaticos: viaticosAsync.value ?? const [],
+                        ),
+                icon: _isConsolidatingCycles
+                    ? const SizedBox(
+                        width: 15,
+                        height: 15,
+                        child: CircularProgressIndicator(strokeWidth: 2),
+                      )
+                    : const Icon(Icons.autorenew_rounded, size: 18),
+                label: Text(
+                  _isConsolidatingCycles ? 'Consolidando...' : 'Consolidar ciclos cerrados',
+                  style: const TextStyle(fontWeight: FontWeight.w700),
+                ),
+              ),
               ElevatedButton.icon(
                 style: ElevatedButton.styleFrom(
                   backgroundColor: const Color(0xFF8B5CF6),
@@ -100,6 +130,85 @@ class _ViaticosAdminViewState extends ConsumerState<ViaticosAdminView> {
         ],
       ),
     );
+  }
+
+  /// Botón bajo demanda (0 lecturas en reposo al abrir la vista): consolida ciclos cerrados
+  /// de conductores en modalidad automática (especialmente `SOLO WEB` / pasivos que no abren APK)
+  /// reutilizando `AdminRepository.consolidateAutoViaticoForDriverIfDue`.
+  Future<void> _consolidateClosedAutoCyclesOnDemand(
+    BuildContext context,
+    WidgetRef ref, {
+    required List<UserModel> choferes,
+    required List<ViaticoModel> existingViaticos,
+  }) async {
+    final autoDrivers = choferes
+        .where((c) => c.isOperationalDriver && c.isAutomaticViaticoMode())
+        .toList();
+    if (autoDrivers.isEmpty) {
+      if (context.mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('No hay conductores con modalidad automática configurada.'),
+            behavior: SnackBarBehavior.floating,
+          ),
+        );
+      }
+      return;
+    }
+
+    setState(() => _isConsolidatingCycles = true);
+    int createdCount = 0;
+    try {
+      final config = ref.read(companyConfigProvider).value ??
+          await ref.read(companyConfigProvider.future);
+      if (config == null) {
+        if (context.mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(
+              content: Text('Configuración de empresa no disponible para consolidar ciclos.'),
+              backgroundColor: Colors.orange,
+            ),
+          );
+        }
+        return;
+      }
+
+      final repo = ref.read(adminRepositoryProvider);
+      for (final driver in autoDrivers) {
+        final driverViaticos =
+            existingViaticos.where((v) => v.idChofer == driver.uid).toList();
+        final created = await repo.consolidateAutoViaticoForDriverIfDue(
+          driver: driver,
+          config: config,
+          existingDriverViaticos: driverViaticos,
+        );
+        if (created != null) createdCount++;
+      }
+      if (context.mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+              createdCount > 0
+                  ? '✓ Se consolidaron $createdCount ciclo(s) cerrado(s) automático(s).'
+                  : 'No hay ciclos cerrados pendientes por consolidar (o saldo \$0).',
+            ),
+            backgroundColor: createdCount > 0 ? const Color(0xFF059669) : null,
+            behavior: SnackBarBehavior.floating,
+          ),
+        );
+      }
+    } catch (e) {
+      if (context.mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text('Error al consolidar ciclos cerrados: $e'),
+            backgroundColor: Colors.redAccent,
+          ),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _isConsolidatingCycles = false);
+    }
   }
 
   Future<void> _openCreateWebViatico(
@@ -763,6 +872,7 @@ class _ViaticosAdminViewState extends ConsumerState<ViaticosAdminView> {
         viaticos: store.cachedSessionViaticos,
         expenses: store.cachedSessionExpenses,
         liquidaciones: store.cachedSessionLiquidaciones,
+        cuentasPorPagar: store.cachedSessionCuentasPorPagar,
         excludeDocId: v.id,
       ),
     );

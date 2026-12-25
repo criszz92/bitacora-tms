@@ -1,6 +1,7 @@
 import '../../../../core/models/payment_record.dart';
 import '../../../trips/domain/models/expense_model.dart';
 import '../../../trips/domain/models/viatico_model.dart';
+import '../models/cuenta_por_pagar_model.dart';
 import '../models/liquidacion_model.dart';
 
 /// Coincidencia encontrada por el control anti-duplicados de pagos dentro del mismo tenant (`2.1`).
@@ -42,6 +43,7 @@ class PaymentDuplicateChecker {
     Iterable<ViaticoModel> viaticos = const <ViaticoModel>[],
     Iterable<ExpenseModel> expenses = const <ExpenseModel>[],
     Iterable<LiquidacionModel> liquidaciones = const <LiquidacionModel>[],
+    Iterable<CuentaPorPagarModel> cuentasPorPagar = const <CuentaPorPagarModel>[],
     String? excludeDocId,
   }) {
     final cleanEmp = idEmpresa.trim();
@@ -105,6 +107,25 @@ class PaymentDuplicateChecker {
           summary: l.displayFolio,
           amount: l.effectiveMontoBruto,
           fechaPago: p.fechaPago ?? l.fechaPago,
+          bancoOrigen: p.bancoOrigen ?? bancoOrigen ?? '',
+          numeroOperacion: p.numeroOperacion ?? numeroOperacion ?? '',
+        ));
+      }
+    }
+
+    for (final c in cuentasPorPagar) {
+      if (c.idEmpresa.trim() != cleanEmp) continue;
+      if (excludeDocId != null && c.id == excludeDocId) continue;
+      if (c.isAnulado) continue;
+      final p = c.payment;
+      if (p == null || p.isAnulado) continue;
+      if (p.duplicateKey == targetKey) {
+        matches.add(PaymentDuplicateMatch(
+          module: 'Cuenta por Pagar',
+          docId: c.id,
+          summary: '${c.razonSocialEmisor} · #${c.folio}',
+          amount: c.montoTotal,
+          fechaPago: p.fechaPago ?? c.fechaDocumento,
           bancoOrigen: p.bancoOrigen ?? bancoOrigen ?? '',
           numeroOperacion: p.numeroOperacion ?? numeroOperacion ?? '',
         ));

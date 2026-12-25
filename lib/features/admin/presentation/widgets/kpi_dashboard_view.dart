@@ -3625,6 +3625,7 @@ class _ExpensesPaymentTrayState extends ConsumerState<_ExpensesPaymentTray> {
         viaticos: store.cachedSessionViaticos,
         expenses: store.cachedSessionExpenses,
         liquidaciones: store.cachedSessionLiquidaciones,
+        cuentasPorPagar: store.cachedSessionCuentasPorPagar,
         excludeDocId: expense.id,
       ),
     );
