@@ -180,6 +180,9 @@ Cada conductor configura su régimen en `usuarios/{uid}` (aditivo; default `MANU
 * Importación del Registro de Compras del SII (`RCV_COMPRAS` CSV) para consolidar obligaciones de combustible, talleres, neumáticos y servicios junto a cuotas de leasing, viáticos y remuneraciones.
 * Vista de **Flujo de Caja Real (CxC vs. CxP)** e **IVA Neto Estimado (Débito − Crédito)** para anticipar necesidades de liquidez semanal (cifras tributarias referenciales a validar con contador).
 
+#### 2.6 Bloque 2D — Mantenimiento 2.0 y Flota Pesada *(Ola 3, tras `2A` / `2C`)*
+* Evoluciona el mantenimiento hacia **Hoja de Vida (Bitácora)** sobre `mantenimientos` (preventiva/correctiva/inspección, taller externo vs. propio, repuestos, costo, odómetro y puente nativo a `RegistrarPagoModal` y CxP), **multi-contadores diferenciados** Tracto vs. Rampla en el mapa resumen `planPreventivo` del documento de vehículo (`.get()` bajo demanda en `AdminSessionStore`), **ciclo cerrado `Reporte de Chofer → Orden de Trabajo`** con alerta/bloqueo opcional en Despacho, y **control liviano de neumáticos por eje + KPIs `$/km` y % Preventivo vs. Correctivo**. Especificación completa y despliegue por Olas en la **Sección 8.6 (F)**.
+
 ---
 
 ### Fase 3 (V1.3) — Tercerizados y Subcontratación
@@ -214,18 +217,18 @@ Todo archivo se optimiza obligatoriamente en cliente (Web/APK) **antes** de subi
 * **Imágenes (comprobantes bancarios, fotos de vales firmados, TAG, documentos):** Redimensión automática a máximo `1200 px` en su lado mayor + compresión **WebP / JPEG (calidad 65–70%)**, bajando de ~2–4 MB a **60–120 KB** con texto 100% legible.
 * **PDFs bancarios / oficiales originales:** Preservados en formato vectorial con validación estricta de MIME (`application/pdf`) y límite máximo de **500 KB**.
 * **Capacidad estimada:** A ~100 KB promedio, los 10 GB gratuitos cubren ~**100.000 respaldos** antes de generar costo.
-* **Activación transversal inmediata:** Enchufar R2 al `RegistrarPagoModal` activa de una sola vez comprobantes en Viáticos, Remuneraciones, Liquidaciones, Tercerizados, Mantenimiento y Gastos (con soporte de carga diferida).
+* **Activación transversal inmediata:** Enchufar R2 al `RegistrarPagoModal` activa de una sola vez comprobantes en Viáticos, Remuneraciones, Liquidaciones, Tercerizados, Mantenimiento y Gastos (con soporte de carga diferida), habilitando además **fotos de fallas y facturas/comprobantes de taller** en Órdenes de Trabajo (OTs) y Hoja de Vida de `mantenimientos` (**0 Firebase Storage**).
 
 #### 5.2 Control Documental, Vencimientos y Acreditaciones Portuarias
 * Ficha documental por vehículo y conductor: Permiso de Circulación, Revisión Técnica, SOAP, pólizas de seguro (daños propios, RC, carga), licencias profesionales y acreditaciones vigentes en puertos y mandantes.
-* Semáforo preventivo de vencimientos (30 / 15 / 7 días) con bloqueo opcional en Despacho para unidades o choferes con documentación crítica vencida, más extracción asistida por OCR de fechas y folios.
+* Semáforo preventivo de vencimientos (30 / 15 / 7 días) con bloqueo opcional en Despacho para unidades o choferes con documentación crítica vencida, extracción asistida por OCR de fechas y folios, y **desacoplamiento definitivo de la documentación desde el modal de mantenimiento** hacia este motor unificado (ver Sección 8.6).
 
 #### 5.3 Protocolo de Baja, Venta y Retiro Seguro de Unidades (Ciclo de Vida de Flota)
 Ningún vehículo con historial se elimina físicamente; transita por 3 estados auditables (`estadoCicloVida` en `vehiculos/{id}`, default `ACTIVO`):
 
 1. `ACTIVO` → disponible para operación normal.
 2. `EN_PROCESO_DE_BAJA` → bloquea de inmediato la asignación en Despacho y Cabina, desvincula conductor/rampla acoplada y abre el panel administrativo **"Bajas en curso"** (`bajas_flota/{bajaId}` por `idEmpresa`).
-3. `ARCHIVADO` → solo lectura histórica/SII con **Dossier PDF Consolidado de Baja** almacenado en R2.
+3. `ARCHIVADO` → solo lectura histórica/SII con **Dossier PDF Consolidado de Baja** almacenado en R2, incluyendo la exportación íntegra de la **Hoja de Vida de Mantenimiento** de la unidad (intervenciones, OTs cerradas, repuestos, costos y trazabilidad de neumáticos).
 
 * **Checklist Obligatorio de Cierre (12 puntos — Realidad Chilena):** Cada ítem registra `PENDIENTE` | `COMPLETADO` | `NO_APLICA`, responsable, timestamp, notas y evidencia comprimida en R2.
   * **A. Peajes y Combustible `[CRÍTICO]`:** (1) Retiro físico de **TAG / Televía** (foto en mano) + comprobante de término de contrato; (2) Bloqueo de **Tarjetas de Combustible** (TCT Copec, Shell Card, Petrobras Flota) y baja de patente en portal; (3) Baja de convenios de telepeaje interurbano.
@@ -363,6 +366,9 @@ Medidas arquitectónicas obligatorias de contención:
    * **Escritorio (`>= 1360 px`):** Mover el panel `Flota y Conductores` desde su columna fija izquierda hacia un **botón/panel desplegable superior**, dejando **3 columnas limpias** con amplitud real para formulario, mapa y cronograma.
    * **Notebook (`900 – 1359 px`):** Barra de navegación lateral colapsable a **tira compacta de íconos** (`NavigationRail`) + área de trabajo en **2 columnas** (*Formulario* / *Mapa y Cronograma*).
    * **Teléfono y Tablet vertical (`< 900 px`):** Menú principal en **Drawer hamburguesa**, formularios en **1 columna** limpia y `Despacho Central` organizado en **3 pestañas superiores** (`Asignar` · `Mapa` · `Cronograma`).
+7. **Ajuste ligero en Mantenimiento Web (`mantenimiento_admin_view.dart` — Ola 2):**
+   * Diferenciar visualmente **Semirremolques / Ramplas** de **Tractocamiones / Unidades Motorizadas** reutilizando los documentos ya cargados en `AdminSessionStore` (**0 lecturas extra** y **0 índices nuevos**).
+   * En semirremolques/ramplas: ocultar odómetro propio y alertas de *"cambio de aceite"*, mostrando en su lugar **alertas de inspección por días transcurridos / km heredados** desde viajes acoplados y **vencimientos documentales** vigentes (ver evolución completa en **Sección 8.6 (F)**).
 
 #### 8.4.1 Cierre del Bloque 4 — Paridad Web en Despacho Central (Entregado en código)
 
@@ -392,6 +398,35 @@ Estas definiciones precisan y aterrizan la ejecución de **Fase 4 (`V1.4`)**, **
    * **Contenido estructurado:** (a) georreferencia exacta del **portón de ingreso de camiones**, (b) **checklist de EPP exigido** (casco, chaleco reflectante, antiparras, cubre lentes, calzado de seguridad, etc.), (c) **requisitos de recepción/portería** (cédula de identidad, licencia profesional vigente, carpeta/documentos del camión), (d) **servicios disponibles para el conductor** (baños habilitados, duchas, zona de descanso), y (e) **restricciones internas de seguridad** (limpieza de unidad/rampla, prohibición de descender en patio, velocidad interna), contemplando opción futura para que el chofer reporte novedades desde terreno sujetas a validación administrativa en Web.
 6. **Foco estratégico y poda (PTT / Canal de Voz):**
    * Congelar el módulo **PTT (Push-to-Talk)** dejándolo operativo **únicamente como respaldo silencioso de contingencia**, sin destinarle nuevas horas de desarrollo ni presupuesto adicional de lecturas/escrituras en Firestore.
+
+---
+
+### 8.6 (F) Adenda de Evolución — Mantenimiento y Flota Pesada (Olas 2, 3, 5A y 6 · Disciplina Spark `$0`)
+
+Para alinear el mantenimiento de transporte pesado (tractocamiones + semirremolques) con el árbol oficial de Olas sin duplicar esfuerzo ni abrir lecturas continuas, el módulo evoluciona en **4 hitos incrementales y estrictamente aditivos**:
+
+| Ola / Bloque | Alcance del Módulo Mantenimiento y Flota Pesada | Resguardo Spark (`$0`) |
+| :--- | :--- | :--- |
+| **Ola 2** *(Paridad Web — ajuste ligero)* | Diferenciar visualmente **Semirremolques / Ramplas** de **Tractocamiones** en `mantenimiento_admin_view.dart`: ocultar odómetro propio y *"cambio de aceite"* en ramplas; mostrar alertas de inspección por días / km heredados y vencimientos documentales. | **0 lecturas extra** y **0 índices nuevos** (reutiliza `adminVehiclesProvider` y viajes ya cacheados en `AdminSessionStore`). |
+| **Ola 3 — Bloque `2D`** *(tras `2A` y `2C` — Mantenimiento 2.0)* | Hoja de Vida (Bitácora) en `mantenimientos`, multi-contadores Tracto vs. Rampla en mapa resumen `planPreventivo`, ciclo cerrado `Reporte de Chofer → Orden de Trabajo` con alerta/bloqueo en Despacho, control liviano de neumáticos por eje y KPIs `$/km` + % Preventivo vs. Correctivo. | Mapa `planPreventivo` embebido en `vehiculos/{id}` (**0 lecturas por componente** en listados) + historial `mantenimientos` acotado por `idEmpresa` vía `.get()` bajo demanda en `AdminSessionStore` (**0 `.snapshots()` globales**). |
+| **Ola 5A — Bloque `8A`** *(Cloudflare R2)* | Adjuntar **fotos de fallas** y **facturas / comprobantes de taller** en Órdenes de Trabajo (OTs) y registros de Hoja de Vida mediante compresión obligatoria en cliente (`<= 1200 px` WebP/JPEG 60–120 KB; PDFs `<= 500 KB`). | **0 Firebase Storage**; 100% sobre la integración única Cloudflare R2 (10 GB gratis / `$0` egress). |
+| **Ola 6 — Bloques `8B` y `8C`** *(Documental y Baja Segura)* | Desacoplar la gestión documental del modal de mantenimiento hacia el **motor unificado de vencimientos 30 / 15 / 7 días** (`8B`) y exportar la **Hoja de Vida completa** (intervenciones, OTs y neumáticos) dentro del **Dossier PDF de Baja Segura** (`8C`). | Reutiliza el motor transversal documental y el Dossier R2 sin duplicar pantallas ni colecciones. |
+
+#### Especificación del Bloque `2D` — Mantenimiento 2.0 (Ola 3, tras `2A` / `2C`)
+
+1. **Separación Plan Preventivo vs. Hoja de Vida (Bitácora) en `mantenimientos`:**
+   * Cada intervención queda registrada como documento auditable aislado por `idEmpresa` en `mantenimientos/{docId}` con campos aditivos: `vehicleId` (patente), `vehicleDocId` (`${idEmpresa}_${PATENTE}`), `tipoIntervencion` (`PREVENTIVA` | `CORRECTIVA` | `INSPECCION`), `modalidadTaller` (`PROPIO` | `EXTERNO`), `proveedorTaller`, `repuestos` (lista compacta ítem/cantidad/subtotal), `costoNeto` / `costoTotal`, `odometroRegistro` (o km heredados acumulados en rampla), `fechaIntervencion` y vínculo directo al flujo financiero transversal (**`RegistrarPagoModal` (`2A`)** y **espejo CxP (`2C`)**).
+2. **Multi-contadores diferenciados por tipo de unidad (`planPreventivo` en `vehiculos/{id}`):**
+   * Almacenados como **mapa resumen compacto aditivo** dentro del documento existente de `vehiculos/{id}` (respetando tope `keys().size() <= 65` y margen `>= 5` en `firestore.rules`), actualizados al cerrar una intervención o lectura sin consultar subcolecciones al renderizar la tabla de flota:
+     * **Tractocamiones / Motorizados:** `aceiteMotor`, `filtrosDiesel`, `cajaDiferencial`, `secadorAire`, `frenos` (umbrales configurables por km y/o días).
+     * **Semirremolques / Ramplas:** `engrase`, `twistlocks`, `balatas`, `rodamientos`, `lucesAbs` (umbrales por días calendario y/o km heredados desde viajes acoplados).
+   * Consulta del historial detallado de intervenciones estrictamente bajo demanda (`.get()` acotado por `idEmpresa` + unidad/período con caché en `AdminSessionStore`).
+3. **Ciclo cerrado `Reporte de Chofer → Orden de Trabajo (OT)`:**
+   * Una falla reportada por conductor en `incidencias` puede promoverse en 1 clic a **Orden de Trabajo** con ciclo de vida explícito **`PENDIENTE` → `EN_TALLER` → `CERRADA`**, vinculando origen, diagnóstico, taller, costo final y cierre en Hoja de Vida.
+   * Mientras una unidad tenga OT `EN_TALLER` (o `estadoOperativo == 'taller'`), **`Despacho Central`** exhibe alerta visible y aplica **bloqueo opcional configurable** para evitar asignar unidades inmovilizadas.
+4. **Control liviano de neumáticos por eje y KPIs de confiabilidad:**
+   * Registro estructurado y liviano por posición de eje (ej. `E1-I`, `E1-D`, tracción, ejes de rampla): `posicion`, `marcaMedida`, `fechaPostura`, `kmPostura`, `estadoCiclo` (`NUEVO` | `RECAUCHADO` | `ROTA` | `BAJA`), `recauchajesCount` y motivo de baja.
+   * **KPIs calculados en memoria** sobre intervenciones y km del período ya cargados (**0 lecturas extra**): **Costo de mantenimiento `$/km`** (por unidad y promedio flota) y **ratio `% Preventivo vs. % Correctivo`** para medir madurez operativa antes de escalar flota.
 
 ---
 
