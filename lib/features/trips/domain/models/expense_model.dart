@@ -1,3 +1,4 @@
+import '../../../../core/models/payment_record.dart';
 import '../../../../core/utils/tms_backbone.dart';
 import 'vehicle_model.dart';
 
@@ -76,6 +77,13 @@ class ExpenseModel {
   final String? peajeFingerprint;   // Clave determinística normalizada para deduplicación de peajes (`CNT-036`)
   final bool creadoDesdeWeb;        // True si fue registrado desde el panel Web Admin (`ARQ-009` / `B07B`)
   final String? creadoPorAdminUid;  // UID del administrador que creó el gasto desde Web
+  final PaymentRecord? payment;     // Bloque transversal de pago y reserva R2 (Fase 2 · Bloque 2A)
+
+  bool get isPaidExpense =>
+      status.trim().toLowerCase() == 'pagado' || (payment?.isPagado ?? false);
+
+  String get effectiveEstadoPago =>
+      payment?.estadoPago ?? (isPaidExpense ? PaymentRecord.estadoPagado : PaymentRecord.estadoPendiente);
 
   ExpenseModel({
     required this.id,
@@ -108,6 +116,7 @@ class ExpenseModel {
     this.peajeFingerprint,
     this.creadoDesdeWeb = false,
     String? creadoPorAdminUid,
+    this.payment,
   })  : vehicleDocId = (vehicleDocId != null && vehicleDocId.trim().isNotEmpty)
             ? vehicleDocId.trim()
             : null,
@@ -318,6 +327,7 @@ class ExpenseModel {
       if (creadoDesdeWeb) 'creadoDesdeWeb': true,
       if (creadoPorAdminUid != null && creadoPorAdminUid!.trim().isNotEmpty)
         'creadoPorAdminUid': creadoPorAdminUid!.trim(),
+      if (payment != null) ...payment!.toFlatMap(),
     };
   }
 
@@ -380,6 +390,7 @@ class ExpenseModel {
       creadoPorAdminUid: (map['creadoPorAdminUid'] as String?)?.trim().isNotEmpty == true
           ? (map['creadoPorAdminUid'] as String).trim()
           : null,
+      payment: PaymentRecord.fromFlatMapOrNull(map),
     );
   }
 
@@ -419,6 +430,7 @@ class ExpenseModel {
     bool clearPeajeFingerprint = false,
     bool? creadoDesdeWeb,
     String? creadoPorAdminUid,
+    PaymentRecord? payment,
     bool clearVehicleId = false,
     bool clearTripId = false,
   }) {
@@ -455,6 +467,7 @@ class ExpenseModel {
       peajeFingerprint: clearPeajeFingerprint ? null : (peajeFingerprint ?? this.peajeFingerprint),
       creadoDesdeWeb: creadoDesdeWeb ?? this.creadoDesdeWeb,
       creadoPorAdminUid: creadoPorAdminUid ?? this.creadoPorAdminUid,
+      payment: payment ?? this.payment,
     );
   }
 }

@@ -1,3 +1,4 @@
+import '../../../../core/models/payment_record.dart';
 import '../../../../core/utils/tms_backbone.dart';
 
 /// Modelo para la colección `viaticos` en Firestore.
@@ -13,12 +14,13 @@ class ViaticoModel {
   final double? montoTotal;
   final DateTime? fechaPago;
 
-  /// Campos aditivos de congelamiento inmutable al pagar (`CNT-015`) y trazabilidad Web (`ARQ-008` / `B07B`).
-  /// Total máx. de claves en Firestore: 10 (APK) / 12 (Web) sobre tope 20 (margen 8 en `firestore.rules`).
+  /// Campos aditivos de congelamiento inmutable al pagar (`CNT-015`), trazabilidad Web (`ARQ-008` / `B07B`)
+  /// y bloque transversal de pago `2A` (`estadoPago`, `metodoPago`, `bancoOrigen`, `numeroOperacion`, reserva R2).
   final int? diasPagados;
   final List<String>? tripIds;
   final bool creadoDesdeWeb;
   final String? creadoPorAdminUid;
+  final PaymentRecord? payment;
 
   ViaticoModel({
     required this.id,
@@ -34,12 +36,15 @@ class ViaticoModel {
     this.tripIds,
     this.creadoDesdeWeb = false,
     String? creadoPorAdminUid,
+    this.payment,
   }) : creadoPorAdminUid = (creadoPorAdminUid != null && creadoPorAdminUid.trim().isNotEmpty)
             ? creadoPorAdminUid.trim()
             : null;
 
   bool get isPendiente => estado == 'pendiente';
   bool get isPagado => estado == 'pagado';
+  String get effectiveEstadoPago =>
+      payment?.estadoPago ?? (isPagado ? PaymentRecord.estadoPagado : PaymentRecord.estadoPendiente);
 
   /// Verifica si [tripDate] (día calendario local) queda cubierto por el rango `[fechaInicio, fechaFin]`.
   bool coversDate(DateTime tripDate) {
@@ -72,6 +77,7 @@ class ViaticoModel {
       if (creadoDesdeWeb) 'creadoDesdeWeb': true,
       if (creadoPorAdminUid != null && creadoPorAdminUid!.trim().isNotEmpty)
         'creadoPorAdminUid': creadoPorAdminUid!.trim(),
+      if (payment != null) ...payment!.toFlatMap(includeFechaPago: false),
     };
   }
 
@@ -93,6 +99,7 @@ class ViaticoModel {
       creadoDesdeWeb: map['creadoDesdeWeb'] == true,
       creadoPorAdminUid:
           (rawAdminUid != null && rawAdminUid.trim().isNotEmpty) ? rawAdminUid.trim() : null,
+      payment: PaymentRecord.fromFlatMapOrNull(map),
     );
   }
 
@@ -110,6 +117,7 @@ class ViaticoModel {
     List<String>? tripIds,
     bool? creadoDesdeWeb,
     String? creadoPorAdminUid,
+    PaymentRecord? payment,
   }) {
     return ViaticoModel(
       id: id ?? this.id,
@@ -125,6 +133,7 @@ class ViaticoModel {
       tripIds: tripIds ?? this.tripIds,
       creadoDesdeWeb: creadoDesdeWeb ?? this.creadoDesdeWeb,
       creadoPorAdminUid: creadoPorAdminUid ?? this.creadoPorAdminUid,
+      payment: payment ?? this.payment,
     );
   }
 }

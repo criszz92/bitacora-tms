@@ -8,6 +8,7 @@ import '../../../auth/presentation/providers/auth_provider.dart';
 import 'package:bitacora/features/admin/domain/models/company_config_model.dart';
 import 'package:bitacora/core/theme/app_theme.dart';
 import '../../../../core/utils/chilean_holidays.dart';
+import '../../../../core/utils/number_utils.dart';
 import '../../../../core/utils/tms_backbone.dart';
 import '../widgets/viaticos_calendar_picker_modal.dart';
 
@@ -430,13 +431,51 @@ class _ViaticosRequestScreenState extends ConsumerState<ViaticosRequestScreen> {
           ),
           const SizedBox(width: 10),
           Expanded(
-            child: Text(
-              '${_fmtDate(v.fechaInicio)} → ${_fmtDate(v.fechaFin)}',
-              style: TextStyle(
-                  color: colors.textPrimary,
-                  fontSize: 13,
-                  fontWeight: FontWeight.bold),
-              overflow: TextOverflow.ellipsis,
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Text(
+                  '${_fmtDate(v.fechaInicio)} → ${_fmtDate(v.fechaFin)}',
+                  style: TextStyle(
+                      color: colors.textPrimary,
+                      fontSize: 13,
+                      fontWeight: FontWeight.bold),
+                  overflow: TextOverflow.ellipsis,
+                ),
+                if (!isPendiente) ...[
+                  const SizedBox(height: 3),
+                  Text(
+                    [
+                      if (v.montoTotal != null && v.montoTotal! > 0)
+                        NumberUtils.formatClp(v.montoTotal),
+                      if (v.payment != null)
+                        v.payment!.compactSummaryLine(fallbackDate: v.fechaPago)
+                      else if (v.fechaPago != null)
+                        'Pagado ${_fmtDate(v.fechaPago!)}',
+                    ].join(' · '),
+                    style: TextStyle(
+                      color: colors.textSecondary,
+                      fontSize: 11,
+                      fontWeight: FontWeight.w600,
+                    ),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                  const SizedBox(height: 1),
+                  Text(
+                    v.payment?.receiptStatusLabel ?? 'Sin comprobante adjunto',
+                    style: TextStyle(
+                      color: (v.payment?.hasReceipt ?? false)
+                          ? colors.accentDeep
+                          : colors.textSecondary,
+                      fontSize: 10,
+                    ),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                ],
+              ],
             ),
           ),
           Container(

@@ -776,42 +776,48 @@ void main() {
       ).toMap();
       expect(maxVehicle.length, 53);
 
-      // 2. Extraer topes de firestore.rules y confirmar margen >= 5
-      int extractCap(String collectionName) {
-        final match = RegExp(
-          'match /$collectionName/\\{docId\\}[\\s\\S]*?request\\.resource\\.data\\.keys\\(\\)\\.size\\(\\)\\s*<=\\s*(\\d+)',
-        ).firstMatch(rules);
-        expect(match, isNotNull, reason: 'No se encontró tope keys().size() para $collectionName');
-        return int.parse(match!.group(1)!);
-      }
+      // 2. Extraer topes de firestore.rules y confirmar margen >= 5 (actualizados en Bloque 2A)
+      final viaticosMatch = RegExp(
+        r'function canCreateViatico\(\)[\s\S]*?d\.keys\(\)\.size\(\)\s*<=\s*(\d+)',
+      ).firstMatch(rules);
+      final gastosMatch = RegExp(
+        r'function canCreateGasto\(\)[\s\S]*?d\.keys\(\)\.size\(\)\s*<=\s*(\d+)',
+      ).firstMatch(rules);
+      final vehiculosMatch = RegExp(
+        r'match /vehiculos/\{docId\}[\s\S]*?request\.resource\.data\.keys\(\)\.size\(\)\s*<=\s*(\d+)',
+      ).firstMatch(rules);
 
-      final viaticosCap = extractCap('viaticos');
-      final gastosCap = extractCap('gastos');
-      final vehiculosCap = extractCap('vehiculos');
+      expect(viaticosMatch, isNotNull);
+      expect(gastosMatch, isNotNull);
+      expect(vehiculosMatch, isNotNull);
 
-      expect(viaticosCap, 20);
-      expect(viaticosCap - maxWebViatico.length, greaterThanOrEqualTo(5)); // 8 >= 5
+      final viaticosCap = int.parse(viaticosMatch!.group(1)!);
+      final gastosCap = int.parse(gastosMatch!.group(1)!);
+      final vehiculosCap = int.parse(vehiculosMatch!.group(1)!);
 
-      expect(gastosCap, 35);
-      expect(gastosCap - maxWebExpense.length, greaterThanOrEqualTo(5)); // 7 >= 5
+      expect(viaticosCap, 32);
+      expect(viaticosCap - maxWebViatico.length, greaterThanOrEqualTo(5));
+
+      expect(gastosCap, 48);
+      expect(gastosCap - maxWebExpense.length, greaterThanOrEqualTo(5));
 
       expect(vehiculosCap, 65);
       expect(vehiculosCap - maxVehicle.length, greaterThanOrEqualTo(5)); // 12 >= 5
 
       // 3. Confirmar validación de creadoPorAdminUid y bloqueo de CHOFER en viaticos y gastos
-      final viaticosBlock = RegExp(r'match /viaticos/\{docId\}[\s\S]*?match /vehiculos/\{docId\}')
+      final viaticosBlock = RegExp(r'function canCreateViatico\(\)[\s\S]*?match /vehiculos/\{docId\}')
           .firstMatch(rules)
           ?.group(0);
       expect(viaticosBlock, isNotNull);
-      expect(viaticosBlock, contains("validOptionalString(request.resource.data, 'creadoPorAdminUid', 128)"));
-      expect(viaticosBlock, contains("!('creadoDesdeWeb' in request.resource.data)"));
+      expect(viaticosBlock, contains("validOptionalString(d, 'creadoPorAdminUid', 128)"));
+      expect(viaticosBlock, contains("!('creadoDesdeWeb' in d)"));
 
-      final gastosBlock = RegExp(r'match /gastos/\{docId\}[\s\S]*?match /jornadas/\{docId\}')
+      final gastosBlock = RegExp(r'function canCreateGasto\(\)[\s\S]*?function canCreateJornada\(\)')
           .firstMatch(rules)
           ?.group(0);
       expect(gastosBlock, isNotNull);
-      expect(gastosBlock, contains("validOptionalString(request.resource.data, 'creadoPorAdminUid', 128)"));
-      expect(gastosBlock, contains("!('creadoDesdeWeb' in request.resource.data)"));
+      expect(gastosBlock, contains("validOptionalString(d, 'creadoPorAdminUid', 128)"));
+      expect(gastosBlock, contains("!('creadoDesdeWeb' in d)"));
 
       // 4. Confirmar 24 índices intactos en firestore.indexes.json
       final indexesJson =

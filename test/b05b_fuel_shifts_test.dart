@@ -931,16 +931,16 @@ void main() {
         peajeFingerprint: 'trip:T-1|agua_amarilla',
       );
       expect(fullExpense.toMap().length, 26);
-      expect(35 - fullExpense.toMap().length, greaterThanOrEqualTo(5));
+      expect(48 - fullExpense.toMap().length, greaterThanOrEqualTo(5));
 
-      const gastosHeader = 'match /gastos/{docId} {';
-      final gastosStart = rules.indexOf(gastosHeader);
-      final gastosEnd = rules.indexOf('\n    }', gastosStart);
-      final gastosBlock = rules.substring(gastosStart, gastosEnd + 6);
-      expect(gastosBlock, contains('request.resource.data.keys().size() <= 35'));
+      const gastosHelperHeader = 'function canCreateGasto()';
+      final gastosStart = rules.indexOf(gastosHelperHeader);
+      final gastosEnd = rules.indexOf('function canCreateJornada()', gastosStart);
+      final gastosBlock = rules.substring(gastosStart, gastosEnd);
+      expect(gastosBlock, contains('d.keys().size() <= 48'));
       expect(gastosBlock, contains('isOwner()'));
-      expect(gastosBlock, contains('request.resource.data.amount > 0'));
-      expect(gastosBlock, contains('request.resource.data.litros <= 2000'));
+      expect(gastosBlock, contains('d.amount > 0'));
+      expect(gastosBlock, contains('d.litros <= 2000'));
 
       final fullShift = ShiftModel(
         id: 'sh1',

@@ -19,10 +19,13 @@ import '../../../../core/utils/chilean_financial_calculator.dart';
 import '../../../../core/utils/number_utils.dart';
 import '../../../../core/utils/tms_backbone.dart';
 import '../../domain/services/modogps_service.dart';
+import '../../domain/services/payment_duplicate_checker.dart';
 import '../../domain/services/tax_indicator_service.dart';
 import '../../domain/services/trip_toll_audit_service.dart';
 import '../../../trips/domain/services/route_tariff_baseline_service.dart';
 import 'edit_trip_tolls_section.dart';
+import 'payment_tray_filter_bar.dart';
+import 'registrar_pago_modal.dart';
 import 'web_expense_form_dialog.dart';
 import 'web_finalize_trip_dialog.dart';
 
@@ -1549,74 +1552,12 @@ class KpiDashboardView extends ConsumerWidget {
   }
 
   Widget _buildExpensesList(List<ExpenseModel> expenses, List<TripModel> trips, BuildContext context, WidgetRef ref, List<VehicleModel> vehicles) {
-    return Column(children: expenses.map((e) {
-      // Buscar el nombre del viaje vinculado
-      String? linkedRoute;
-      if (e.tripId != null && e.tripId!.isNotEmpty) {
-        try {
-          final trip = trips.firstWhere((t) => t.id == e.tripId);
-          linkedRoute = trip.displayRoute3Steps;
-        } catch (_) {
-          linkedRoute = 'Viaje no encontrado';
-        }
-      }
-
-      return InkWell(
-        onTap: () => WebExpenseFormDialog.show(
-          context: context,
-          vehicles: vehicles,
-          drivers: ref.read(choferesProvider).value ?? const [],
-          trips: trips,
-          existingExpense: e,
-        ),
-        child: Container(
-          margin: const EdgeInsets.only(bottom: 8),
-          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
-          decoration: AppTheme.panelDecoration(context, radius: 12),
-          child: Row(children: [
-            Icon(e.type.toLowerCase() == 'combustible' ? Icons.local_gas_station : Icons.receipt_long, color: Colors.orange, size: 16),
-            const SizedBox(width: 12),
-            Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-              Text(e.description.isEmpty ? 'Gasto sin descripción' : e.description, style: const TextStyle(fontSize: 13)), 
-              Row(children: [
-                Text(e.type, style: const TextStyle(color: Colors.grey, fontSize: 11)),
-                if (e.creadoDesdeWeb) ...[
-                  const SizedBox(width: 6),
-                  Container(
-                    padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1),
-                    decoration: BoxDecoration(
-                      color: Colors.deepPurpleAccent.withValues(alpha: 0.16),
-                      borderRadius: BorderRadius.circular(4),
-                    ),
-                    child: const Text(
-                      'WEB',
-                      style: TextStyle(
-                        color: Colors.deepPurpleAccent,
-                        fontSize: 9,
-                        fontWeight: FontWeight.bold,
-                      ),
-                    ),
-                  ),
-                ],
-                if (linkedRoute != null) ...[
-                  const SizedBox(width: 8),
-                  const Icon(Icons.link, size: 10, color: Colors.orange),
-                  const SizedBox(width: 4),
-                  Flexible(
-                    child: Text(
-                      linkedRoute,
-                      overflow: TextOverflow.ellipsis,
-                      style: const TextStyle(color: Colors.orange, fontSize: 10, fontWeight: FontWeight.bold),
-                    ),
-                  ),
-                ]
-              ])
-            ])),
-            Text(_fmt(e.amount), style: const TextStyle(color: Colors.orange, fontWeight: FontWeight.bold)),
-          ]),
-        ),
-      );
-    }).toList());
+    return _ExpensesPaymentTray(
+      expenses: expenses,
+      trips: trips,
+      vehicles: vehicles,
+      formatAmount: _fmt,
+    );
   }
 
   void _showAddTripDialog(BuildContext context, WidgetRef ref, List<VehicleModel> vehicles) {
@@ -3633,6 +3574,269 @@ class _DashboardShimmerBoxState extends State<_DashboardShimmerBox> with SingleT
           ),
         );
       },
+    );
+  }
+}
+
+/// Bandeja uniforme de Gastos del Mes (Bloque 2A): filtros locales en memoria (0 lecturas extra)
+/// y pago trazable vía [RegistrarPagoModal] preservando `vehicleId` + `vehicleDocId`.
+class _ExpensesPaymentTray extends ConsumerStatefulWidget {
+  final List<ExpenseModel> expenses;
+  final List<TripModel> trips;
+  final List<VehicleModel> vehicles;
+  final String Function(double) formatAmount;
+
+  const _ExpensesPaymentTray({
+    required this.expenses,
+    required this.trips,
+    required this.vehicles,
+    required this.formatAmount,
+  });
+
+  @override
+  ConsumerState<_ExpensesPaymentTray> createState() => _ExpensesPaymentTrayState();
+}
+
+class _ExpensesPaymentTrayState extends ConsumerState<_ExpensesPaymentTray> {
+  PaymentTrayStatusFilter _statusFilter = PaymentTrayStatusFilter.todos;
+  String _searchQuery = '';
+  bool _isSubmitting = false;
+
+  Future<void> _registrarPagoGasto(ExpenseModel expense) async {
+    if (_isSubmitting) return;
+    final actor = ref.read(currentUserProfileProvider).value;
+    final store = ref.read(adminSessionStoreProvider);
+
+    final result = await RegistrarPagoModal.show(
+      context: context,
+      title: 'Registrar Pago de Gasto',
+      subtitle:
+          '${expense.type}${expense.vehicleId != null && expense.vehicleId!.isNotEmpty ? ' · ${expense.vehicleId}' : ''}',
+      beneficiaryLabel:
+          expense.description.trim().isNotEmpty ? expense.description.trim() : expense.type,
+      amount: expense.amount,
+      initialDate: expense.date,
+      initialPayment: expense.payment,
+      actorUid: actor?.uid ?? 'admin',
+      onCheckDuplicate: (banco, numeroOp) async => PaymentDuplicateChecker.findDuplicates(
+        idEmpresa: expense.idEmpresa,
+        bancoOrigen: banco,
+        numeroOperacion: numeroOp,
+        viaticos: store.cachedSessionViaticos,
+        expenses: store.cachedSessionExpenses,
+        liquidaciones: store.cachedSessionLiquidaciones,
+        excludeDocId: expense.id,
+      ),
+    );
+    if (result == null || !mounted) return;
+
+    setState(() => _isSubmitting = true);
+    try {
+      await ref.read(adminRepositoryProvider).markExpensePaid(
+            expense,
+            payment: result.payment,
+            adminUid: actor?.uid,
+            adminNombre: actor?.nombre,
+          );
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('✓ Gasto pagado (${result.payment.compactSummaryLine()}).'),
+          backgroundColor: Colors.green,
+        ),
+      );
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Error al registrar pago de gasto: $e'), backgroundColor: Colors.redAccent),
+      );
+    } finally {
+      if (mounted) setState(() => _isSubmitting = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final q = _searchQuery.trim().toLowerCase();
+    final searched = widget.expenses.where((e) {
+      if (q.isEmpty) return true;
+      final haystack = [
+        e.description,
+        e.type,
+        e.vehicleId ?? '',
+        e.payment?.numeroOperacion ?? '',
+        e.payment?.bancoOrigen ?? '',
+        e.payment?.observacionPago ?? '',
+      ].join(' ').toLowerCase();
+      return haystack.contains(q);
+    }).toList();
+
+    final pendingList = searched.where((e) => !e.isPaidExpense).toList();
+    final paidList = searched.where((e) => e.isPaidExpense).toList();
+    final visible = switch (_statusFilter) {
+      PaymentTrayStatusFilter.pendientes => pendingList,
+      PaymentTrayStatusFilter.pagados => paidList,
+      PaymentTrayStatusFilter.todos => searched,
+    };
+
+    final totalPorPagar = pendingList.fold<double>(0.0, (sum, e) => sum + e.amount);
+    final totalPagado = paidList.fold<double>(0.0, (sum, e) => sum + e.amount);
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        PaymentTrayFilterBar(
+          compact: true,
+          showDateFilter: false,
+          selectedStatus: _statusFilter,
+          onStatusChanged: (s) => setState(() => _statusFilter = s),
+          pendingCount: pendingList.length,
+          paidCount: paidList.length,
+          totalCount: searched.length,
+          totalPorPagar: totalPorPagar,
+          totalPagadoEnFiltro: totalPagado,
+          searchQuery: _searchQuery,
+          onSearchChanged: (v) => setState(() => _searchQuery = v),
+          searchHint: 'Buscar gasto, patente o N° de operación...',
+        ),
+        const SizedBox(height: 10),
+        if (visible.isEmpty)
+          const Padding(
+            padding: EdgeInsets.symmetric(vertical: 18),
+            child: Center(
+              child: Text(
+                'Sin gastos para el filtro actual.',
+                style: TextStyle(color: Colors.grey, fontSize: 12),
+              ),
+            ),
+          )
+        else
+          ...visible.map((e) {
+            String? linkedRoute;
+            if (e.tripId != null && e.tripId!.isNotEmpty) {
+              try {
+                final trip = widget.trips.firstWhere((t) => t.id == e.tripId);
+                linkedRoute = trip.displayRoute3Steps;
+              } catch (_) {
+                linkedRoute = 'Viaje no encontrado';
+              }
+            }
+
+            return InkWell(
+              onTap: () => WebExpenseFormDialog.show(
+                context: context,
+                vehicles: widget.vehicles,
+                drivers: ref.read(choferesProvider).value ?? const [],
+                trips: widget.trips,
+                existingExpense: e,
+              ),
+              child: Container(
+                margin: const EdgeInsets.only(bottom: 8),
+                padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 11),
+                decoration: AppTheme.panelDecoration(context, radius: 12),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(
+                      children: [
+                        Icon(
+                          e.type.toLowerCase() == 'combustible'
+                              ? Icons.local_gas_station
+                              : Icons.receipt_long,
+                          color: Colors.orange,
+                          size: 16,
+                        ),
+                        const SizedBox(width: 10),
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                e.description.isEmpty ? 'Gasto sin descripción' : e.description,
+                                style: const TextStyle(fontSize: 13),
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                              ),
+                              Wrap(
+                                spacing: 6,
+                                runSpacing: 2,
+                                crossAxisAlignment: WrapCrossAlignment.center,
+                                children: [
+                                  Text(e.type, style: const TextStyle(color: Colors.grey, fontSize: 11)),
+                                  if (e.creadoDesdeWeb)
+                                    Container(
+                                      padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1),
+                                      decoration: BoxDecoration(
+                                        color: Colors.deepPurpleAccent.withValues(alpha: 0.16),
+                                        borderRadius: BorderRadius.circular(4),
+                                      ),
+                                      child: const Text(
+                                        'WEB',
+                                        style: TextStyle(
+                                          color: Colors.deepPurpleAccent,
+                                          fontSize: 9,
+                                          fontWeight: FontWeight.bold,
+                                        ),
+                                      ),
+                                    ),
+                                  if (linkedRoute != null)
+                                    Row(
+                                      mainAxisSize: MainAxisSize.min,
+                                      children: [
+                                        const Icon(Icons.link, size: 10, color: Colors.orange),
+                                        const SizedBox(width: 3),
+                                        Text(
+                                          linkedRoute,
+                                          overflow: TextOverflow.ellipsis,
+                                          style: const TextStyle(
+                                            color: Colors.orange,
+                                            fontSize: 10,
+                                            fontWeight: FontWeight.bold,
+                                          ),
+                                        ),
+                                      ],
+                                    ),
+                                ],
+                              ),
+                            ],
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                        Text(
+                          widget.formatAmount(e.amount),
+                          style: const TextStyle(color: Colors.orange, fontWeight: FontWeight.bold),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 6),
+                    Align(
+                      alignment: Alignment.centerRight,
+                      child: e.isPaidExpense
+                          ? PaymentRowSummaryBadge(
+                              payment: e.payment,
+                              fallbackPaidDate: e.payment?.fechaPago ?? e.date,
+                            )
+                          : OutlinedButton.icon(
+                              style: OutlinedButton.styleFrom(
+                                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                                minimumSize: Size.zero,
+                                tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                                foregroundColor: context.palette.successText,
+                                side: BorderSide(
+                                  color: context.palette.successText.withValues(alpha: 0.45),
+                                ),
+                              ),
+                              onPressed: _isSubmitting ? null : () => _registrarPagoGasto(e),
+                              icon: const Icon(Icons.payments_outlined, size: 13),
+                              label: const Text('Registrar Pago', style: TextStyle(fontSize: 11)),
+                            ),
+                    ),
+                  ],
+                ),
+              ),
+            );
+          }),
+      ],
     );
   }
 }

@@ -3,8 +3,11 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:printing/printing.dart';
 import '../providers/admin_provider.dart';
 import '../../domain/models/company_config_model.dart';
+import '../../domain/services/payment_duplicate_checker.dart';
 import '../../../auth/domain/models/company_model.dart';
 import '../../../auth/domain/models/user_model.dart';
+import '../../../auth/presentation/providers/auth_provider.dart';
+import '../../../trips/domain/models/expense_model.dart';
 import '../../../trips/domain/models/trip_model.dart';
 import '../../../trips/domain/models/viatico_model.dart';
 import '../../../../core/utils/chilean_financial_calculator.dart';
@@ -13,6 +16,8 @@ import '../../../../core/utils/pdf_generator.dart';
 import '../../../../core/utils/tms_backbone.dart';
 import 'package:bitacora/core/theme/app_theme.dart';
 import 'admin_responsive_header.dart';
+import 'payment_tray_filter_bar.dart';
+import 'registrar_pago_modal.dart';
 
 class RemuneracionesView extends ConsumerStatefulWidget {
   const RemuneracionesView({super.key});
@@ -66,6 +71,11 @@ class RemuneracionesView extends ConsumerStatefulWidget {
 }
 
 class _RemuneracionesViewState extends ConsumerState<RemuneracionesView> {
+  PaymentTrayStatusFilter _statusFilter = PaymentTrayStatusFilter.todos;
+  String? _selectedDriverId;
+  String _searchQuery = '';
+  bool _isSubmittingPayment = false;
+
   @override
   Widget build(BuildContext context) {
     final currentMonth = ref.watch(selectedMonthProvider);
@@ -74,6 +84,7 @@ class _RemuneracionesViewState extends ConsumerState<RemuneracionesView> {
     final companyAsync = ref.watch(currentCompanyProvider);
     final tripsAsync = ref.watch(monthlyTripsProvider);
     final viaticosAsync = ref.watch(adminViaticosProvider);
+    final monthlyExpenses = ref.watch(monthlyExpensesProvider).value ?? const <ExpenseModel>[];
 
     return Padding(
       padding: EdgeInsets.all(MediaQuery.sizeOf(context).width < 1100 ? 20 : 40),
@@ -144,37 +155,123 @@ class _RemuneracionesViewState extends ConsumerState<RemuneracionesView> {
                   return const Center(child: Text('No hay conductores registrados.', style: TextStyle(color: Colors.grey)));
                 }
 
-                return ListView.builder(
-                  itemCount: drivers.length,
-                  itemBuilder: (ctx, i) {
-                    final driver = drivers[i];
+                // Vincular egresos 'Sueldo' ya pagados en el mes (reutiliza monthlyExpensesProvider: 0 lecturas extra)
+                final paidPayrollByDriver = <String, ExpenseModel>{};
+                for (final exp in monthlyExpenses) {
+                  if (ExpenseModel.isSueldoCategory(exp.type) &&
+                      exp.isPaidExpense &&
+                      exp.idChofer.trim().isNotEmpty) {
+                    paidPayrollByDriver[exp.idChofer.trim()] = exp;
+                  }
+                }
 
-                    // CNT-015 / B07B: viáticos pagados (APK o 100% Web) y saldo pendiente descontando cubiertos
-                    final viaticoSummary = RemuneracionesView.computeDriverViaticosForMonth(
-                      driver: driver,
-                      currentMonth: currentMonth,
-                      monthlyTrips: trips,
-                      allViaticos: viaticos,
-                      config: config,
-                    );
+                final rows = drivers.map((driver) {
+                  final viaticoSummary = RemuneracionesView.computeDriverViaticosForMonth(
+                    driver: driver,
+                    currentMonth: currentMonth,
+                    monthlyTrips: trips,
+                    allViaticos: viaticos,
+                    config: config,
+                  );
+                  final payslip = ChileanFinancialCalculator.calculateDriverPayslip(
+                    driver: driver,
+                    config: config,
+                    monthlyTrips: trips,
+                    viaticosYaPagados: viaticoSummary.totalViaticosPagados,
+                    viaticosPendientes: viaticoSummary.saldoViaticosPendiente,
+                    periodDate: currentMonth,
+                  );
+                  final paidExpense = paidPayrollByDriver[driver.uid];
+                  final liquido = (payslip['Sueldo Líquido'] as num?)?.toDouble() ?? 0.0;
+                  return (
+                    driver: driver,
+                    payslip: payslip,
+                    paidExpense: paidExpense,
+                    liquido: liquido,
+                  );
+                }).toList();
 
-                    final payslip = ChileanFinancialCalculator.calculateDriverPayslip(
-                      driver: driver,
-                      config: config,
-                      monthlyTrips: trips,
-                      viaticosYaPagados: viaticoSummary.totalViaticosPagados,
-                      viaticosPendientes: viaticoSummary.saldoViaticosPendiente,
-                      periodDate: currentMonth,
-                    );
+                final q = _searchQuery.trim().toLowerCase();
+                final baseFiltered = rows.where((r) {
+                  if (_selectedDriverId != null && r.driver.uid != _selectedDriverId) return false;
+                  if (q.isNotEmpty) {
+                    final haystack = [
+                      r.driver.nombre,
+                      r.driver.rut ?? '',
+                      r.paidExpense?.payment?.numeroOperacion ?? '',
+                      r.paidExpense?.payment?.bancoOrigen ?? '',
+                    ].join(' ').toLowerCase();
+                    if (!haystack.contains(q)) return false;
+                  }
+                  return true;
+                }).toList();
 
-                    return _buildDriverPayrollCard(
-                      driver,
-                      payslip,
-                      currentMonth,
-                      config: config,
-                      company: company,
-                    );
-                  },
+                final pendingRows = baseFiltered.where((r) => r.paidExpense == null).toList();
+                final paidRows = baseFiltered.where((r) => r.paidExpense != null).toList();
+                final visibleRows = switch (_statusFilter) {
+                  PaymentTrayStatusFilter.pendientes => pendingRows,
+                  PaymentTrayStatusFilter.pagados => paidRows,
+                  PaymentTrayStatusFilter.todos => baseFiltered,
+                };
+
+                final totalPorPagar =
+                    pendingRows.fold<double>(0.0, (sum, r) => sum + (r.liquido > 0 ? r.liquido : 0.0));
+                final totalPagado =
+                    paidRows.fold<double>(0.0, (sum, r) => sum + (r.paidExpense?.amount ?? r.liquido));
+
+                final beneficiaries = drivers
+                    .map((d) => PaymentTrayBeneficiaryOption(
+                          id: d.uid,
+                          label: d.nombre,
+                          roleBadge: d.operationalRoleBadgeLabel,
+                        ))
+                    .toList()
+                  ..sort((a, b) => a.label.toLowerCase().compareTo(b.label.toLowerCase()));
+
+                return Column(
+                  children: [
+                    PaymentTrayFilterBar(
+                      selectedStatus: _statusFilter,
+                      onStatusChanged: (s) => setState(() => _statusFilter = s),
+                      pendingCount: pendingRows.length,
+                      paidCount: paidRows.length,
+                      totalCount: baseFiltered.length,
+                      totalPorPagar: totalPorPagar,
+                      totalPagadoEnFiltro: totalPagado,
+                      searchQuery: _searchQuery,
+                      onSearchChanged: (v) => setState(() => _searchQuery = v),
+                      searchHint: 'Buscar conductor, RUT o N° de operación...',
+                      beneficiaries: beneficiaries,
+                      selectedBeneficiaryId: _selectedDriverId,
+                      onBeneficiaryChanged: (id) => setState(() => _selectedDriverId = id),
+                      beneficiaryFilterLabel: 'Conductor',
+                      showDateFilter: false,
+                    ),
+                    const SizedBox(height: 16),
+                    Expanded(
+                      child: visibleRows.isEmpty
+                          ? const Center(
+                              child: Text(
+                                'Sin registros de remuneraciones para este filtro.',
+                                style: TextStyle(color: Colors.grey),
+                              ),
+                            )
+                          : ListView.builder(
+                              itemCount: visibleRows.length,
+                              itemBuilder: (ctx, i) {
+                                final row = visibleRows[i];
+                                return _buildDriverPayrollCard(
+                                  row.driver,
+                                  row.payslip,
+                                  currentMonth,
+                                  config: config,
+                                  company: company,
+                                  paidPayrollExpense: row.paidExpense,
+                                );
+                              },
+                            ),
+                    ),
+                  ],
                 );
               },
             ),
@@ -225,12 +322,75 @@ class _RemuneracionesViewState extends ConsumerState<RemuneracionesView> {
     );
   }
 
+  Future<void> _registrarPagoSueldo({
+    required UserModel driver,
+    required double liquido,
+    required DateTime month,
+  }) async {
+    if (_isSubmittingPayment) return;
+    final actor = ref.read(currentUserProfileProvider).value;
+    final idEmpresa = (actor?.idEmpresa ?? driver.idEmpresa).trim();
+    if (idEmpresa.isEmpty) return;
+
+    final store = ref.read(adminSessionStoreProvider);
+    final monthLabel = '${month.month.toString().padLeft(2, '0')}/${month.year}';
+    final result = await RegistrarPagoModal.show(
+      context: context,
+      title: 'Registrar Pago de Remuneración',
+      subtitle: 'Período $monthLabel · Sueldo líquido estimado',
+      beneficiaryLabel: driver.nombre,
+      beneficiaryBadge: driver.operationalRoleBadgeLabel,
+      amount: liquido > 0 ? liquido : 1,
+      allowEditAmount: true,
+      actorUid: actor?.uid ?? 'admin',
+      onCheckDuplicate: (banco, numeroOp) async => PaymentDuplicateChecker.findDuplicates(
+        idEmpresa: idEmpresa,
+        bancoOrigen: banco,
+        numeroOperacion: numeroOp,
+        viaticos: store.cachedSessionViaticos,
+        expenses: store.cachedSessionExpenses,
+        liquidaciones: store.cachedSessionLiquidaciones,
+      ),
+    );
+    if (result == null || !mounted) return;
+
+    setState(() => _isSubmittingPayment = true);
+    try {
+      await ref.read(adminRepositoryProvider).recordPayrollPayment(
+            idEmpresa: idEmpresa,
+            driver: driver,
+            periodMonth: month,
+            amount: result.amount,
+            payment: result.payment,
+            adminUid: actor?.uid ?? 'admin',
+            adminNombre: actor?.nombre,
+          );
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            '✓ Remuneración de ${driver.nombre} registrada (${result.payment.compactSummaryLine()}).',
+          ),
+          backgroundColor: Colors.green,
+        ),
+      );
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Error al registrar pago de remuneración: $e'), backgroundColor: Colors.redAccent),
+      );
+    } finally {
+      if (mounted) setState(() => _isSubmittingPayment = false);
+    }
+  }
+
   Widget _buildDriverPayrollCard(
     UserModel driver,
     Map<String, dynamic> payslip,
     DateTime month, {
     required CompanyConfigModel config,
     required CompanyModel? company,
+    ExpenseModel? paidPayrollExpense,
   }) {
     final double sueldoBase = (payslip['Sueldo Base'] as num?)?.toDouble() ?? 0.0;
     final double comisiones = (payslip['Comisiones'] as num?)?.toDouble() ?? 0.0;
@@ -275,6 +435,22 @@ class _RemuneracionesViewState extends ConsumerState<RemuneracionesView> {
                       spacing: 6,
                       runSpacing: 4,
                       children: [
+                        if (driver.isDualAdminDriver)
+                          Container(
+                            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                            decoration: BoxDecoration(
+                              color: context.palette.accentSoft,
+                              borderRadius: BorderRadius.circular(4),
+                            ),
+                            child: Text(
+                              driver.operationalRoleBadgeLabel,
+                              style: TextStyle(
+                                color: context.palette.accentText,
+                                fontSize: 10,
+                                fontWeight: FontWeight.w800,
+                              ),
+                            ),
+                          ),
                         if (driver.isChoferPasivo)
                           Container(
                             padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
@@ -319,18 +495,47 @@ class _RemuneracionesViewState extends ConsumerState<RemuneracionesView> {
                 ),
               ),
               const SizedBox(width: 16),
-              ElevatedButton.icon(
-                onPressed: () => _verLiquidacion(driver, payslip, month, config: config, company: company),
-                icon: const Icon(Icons.receipt_long, size: 18),
-                label: const Text('Ver Pre-Liquidación'),
-                style: ElevatedButton.styleFrom(
-                  backgroundColor: AppTheme.isDark(context)
-                      ? Colors.white.withValues(alpha: 0.1)
-                      : context.palette.bgSurfaceElevated,
-                  foregroundColor: context.palette.textPrimary,
-                  side: BorderSide(color: context.palette.borderSubtle),
-                  elevation: 0,
-                ),
+              Column(
+                crossAxisAlignment: CrossAxisAlignment.end,
+                children: [
+                  if (paidPayrollExpense != null)
+                    PaymentRowSummaryBadge(
+                      payment: paidPayrollExpense.payment,
+                      fallbackPaidDate: paidPayrollExpense.date,
+                    )
+                  else
+                    ElevatedButton.icon(
+                      onPressed: _isSubmittingPayment
+                          ? null
+                          : () => _registrarPagoSueldo(
+                                driver: driver,
+                                liquido: (payslip['Sueldo Líquido'] as num?)?.toDouble() ?? 0.0,
+                                month: month,
+                              ),
+                      icon: const Icon(Icons.payments_outlined, size: 16),
+                      label: const Text('Registrar Pago'),
+                      style: ElevatedButton.styleFrom(
+                        backgroundColor: context.palette.successSoft,
+                        foregroundColor: context.palette.successText,
+                        side: BorderSide(color: context.palette.successText.withValues(alpha: 0.45)),
+                        elevation: 0,
+                      ),
+                    ),
+                  const SizedBox(height: 8),
+                  ElevatedButton.icon(
+                    onPressed: () => _verLiquidacion(driver, payslip, month, config: config, company: company),
+                    icon: const Icon(Icons.receipt_long, size: 16),
+                    label: const Text('Ver Pre-Liquidación'),
+                    style: ElevatedButton.styleFrom(
+                      backgroundColor: AppTheme.isDark(context)
+                          ? Colors.white.withValues(alpha: 0.1)
+                          : context.palette.bgSurfaceElevated,
+                      foregroundColor: context.palette.textPrimary,
+                      side: BorderSide(color: context.palette.borderSubtle),
+                      elevation: 0,
+                    ),
+                  ),
+                ],
               ),
             ],
           ),

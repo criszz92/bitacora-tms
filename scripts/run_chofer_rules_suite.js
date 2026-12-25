@@ -6,7 +6,8 @@
  * + 6 escenarios Bloque 1A (Colecciones SaaS HEIRLOG Console + soporte cross-tenant SUPER_ADMIN)
  * + 4 escenarios Gate 0C-2 (requireStrict = true, suscripcionVenceEn null "Sin fecha" y presupuesto <= 1.000 expresiones)
  * + 1 escenario Higiene Post 0C-2 (protección invitaciones ADMIN frente a ADMIN tenant + gastos.vehicleDocId)
- * + 6 escenarios Bloque 4F (Perfil Dual Seguro: esConductorActivo, cupo atómico, baja dual y jerarquía ADMIN/SUPER_ADMIN) = 81/81.
+ * + 6 escenarios Bloque 4F (Perfil Dual Seguro: esConductorActivo, cupo atómico, baja dual y jerarquía ADMIN/SUPER_ADMIN)
+ * + 5 escenarios Bloque 2A (RegistrarPagoModal: viaticos/gastos/liquidaciones con bloque pago+R2, bloqueo CHOFER, 0 compiler warnings) = 86/86.
  *
  * Uso: node scripts/run_chofer_rules_suite.js
  */
@@ -142,6 +143,12 @@ async function loadRules() {
   if (res.status !== 200) {
     throw new Error(`Error cargando firestore.rules (${res.status}): ${res.body}`);
   }
+  try {
+    const parsed = res.body ? JSON.parse(res.body) : {};
+    return Array.isArray(parsed.issues) ? parsed.issues : [];
+  } catch (_) {
+    return [];
+  }
 }
 
 async function clearDb() {
@@ -271,7 +278,7 @@ async function runSuite() {
 
   try {
     await waitForEmulator();
-    await loadRules();
+    const compilerIssues = await loadRules();
     await clearDb();
 
     // Seed baseline multi-tenant data
@@ -431,7 +438,7 @@ async function runSuite() {
     const tokChoferOff = makeJwt('chofer_a_off', 'off@alpha.cl');
     const tokChoferB = makeJwt('chofer_b', 'chofer@beta.cl');
 
-    console.log('\nHEIRLOG Firestore Rules Emulator Suite (81 escenarios)');
+    console.log('\nHEIRLOG Firestore Rules Emulator Suite (86 escenarios)');
 
     // ─── 1–29: Base CHOFER / Seguridad / Multi-Tenant ────────────────────────
     await check('01. CHOFER A lee su propio perfil', async () => {
@@ -2452,7 +2459,265 @@ async function runSuite() {
       );
     });
 
-    await check('81. [0C-2 / 4F] Presupuesto <= 1.000 expresiones en firestore.rules (cero warnings de límite en stderr)', async () => {
+    // ─── 81–85: Bloque 2A (RegistrarPagoModal + Reserva R2 + 0 compiler warnings) ───
+    await check('81. [2A] viaticos ampliado (<= 32 keys): ADMIN registra pago estructurado + campos R2 y bloquea valores inválidos', async () => {
+      await seedDoc('viaticos/viat_2a_1', {
+        idEmpresa: 'emp_a',
+        idChofer: 'chofer_a',
+        fechaInicio: '2026-12-01T00:00:00.000Z',
+        fechaFin: '2026-12-05T00:00:00.000Z',
+        estado: 'pendiente',
+        creadoEn: '2026-12-06T00:00:00.000Z',
+        montoTotal: 45000,
+        diasPagados: 5,
+        tripIds: ['t1', 't2'],
+      });
+      // Método de pago inválido -> DENY
+      assertDeny(
+        await patchDoc('viaticos/viat_2a_1', { estado: 'pagado', estadoPago: 'PAGADO', metodoPago: 'CRYPTO' }, tokAdminA),
+        'invalid metodoPago must be denied on viaticos'
+      );
+      // comprobanteSizeKb > 2048 -> DENY
+      assertDeny(
+        await patchDoc('viaticos/viat_2a_1', { estado: 'pagado', estadoPago: 'PAGADO', comprobanteSizeKb: 4096 }, tokAdminA),
+        'oversized comprobanteSizeKb must be denied on viaticos'
+      );
+      // Pago completo 2A + reserva R2 (21+ keys > viejo tope 20) -> ALLOW
+      assertAllow(
+        await patchDoc(
+          'viaticos/viat_2a_1',
+          {
+            estado: 'pagado',
+            estadoPago: 'PAGADO',
+            fechaPago: new Date(),
+            metodoPago: 'TRANSFERENCIA',
+            bancoOrigen: 'BCI',
+            numeroOperacion: 'OP-998877',
+            pagadoPor: 'admin_a',
+            pagadoAt: new Date(),
+            observacionPago: 'Transferencia nómina semana 1',
+            comprobanteKey: 'emp_a/pagos/viat_2a_1.webp',
+            comprobanteMime: 'image/webp',
+            comprobanteSizeKb: 95,
+            comprobanteSubidoAt: new Date(),
+          },
+          tokAdminA
+        ),
+        'ADMIN pays viatico with full 2A payment block + R2 fields (>20 keys)'
+      );
+    });
+
+    await check('82. [2A] CHOFER bloqueado de forjar estadoPago/pagadoPor/numeroOperacion/comprobanteKey al crear viaticos o gastos', async () => {
+      assertDeny(
+        await createDoc(
+          'viaticos',
+          'viat_2a_chofer_forge',
+          {
+            idEmpresa: 'emp_a',
+            idChofer: 'chofer_a',
+            fechaInicio: '2026-12-10T00:00:00.000Z',
+            fechaFin: '2026-12-11T00:00:00.000Z',
+            estado: 'pendiente',
+            creadoEn: '2026-12-12T00:00:00.000Z',
+            estadoPago: 'PAGADO',
+            numeroOperacion: 'FAKE-123',
+          },
+          tokChoferA
+        ),
+        'CHOFER cannot forge estadoPago=PAGADO on viaticos.create'
+      );
+      assertDeny(
+        await createDoc(
+          'viaticos',
+          'viat_2a_chofer_r2',
+          {
+            idEmpresa: 'emp_a',
+            idChofer: 'chofer_a',
+            fechaInicio: '2026-12-10T00:00:00.000Z',
+            fechaFin: '2026-12-11T00:00:00.000Z',
+            estado: 'pendiente',
+            creadoEn: '2026-12-12T00:00:00.000Z',
+            comprobanteKey: 'emp_a/fake.jpg',
+          },
+          tokChoferA
+        ),
+        'CHOFER cannot inject comprobanteKey on viaticos.create'
+      );
+      assertDeny(
+        await createDoc(
+          'gastos',
+          'gasto_2a_chofer_forge',
+          {
+            idEmpresa: 'emp_a',
+            idChofer: 'chofer_a',
+            vehicleId: 'TRCK71',
+            vehicleDocId: 'emp_a_TRCK71',
+            type: 'Peaje',
+            amount: 5000,
+            estadoPago: 'PAGADO',
+            pagadoPor: 'chofer_a',
+          },
+          tokChoferA
+        ),
+        'CHOFER cannot forge admin payment fields on gastos.create'
+      );
+    });
+
+    await check('83. [2A] gastos ampliado (<= 48 keys): ADMIN registra pago de gasto/remuneración con bloque 2A + R2 preservando vehicleDocId', async () => {
+      await seedDoc('gastos/gasto_2a_1', {
+        idEmpresa: 'emp_a',
+        idChofer: 'chofer_a',
+        idJornada: 'jor_1',
+        vehicleId: 'TRCK71',
+        vehicleDocId: 'emp_a_TRCK71',
+        type: 'Mantenimiento / Taller',
+        amount: 185000,
+        date: '2026-12-15T10:00:00.000Z',
+        description: 'Cambio de filtros',
+        status: 'Pendiente',
+      });
+      assertAllow(
+        await patchDoc(
+          'gastos/gasto_2a_1',
+          {
+            status: 'Pagado',
+            vehicleId: 'TRCK71',
+            vehicleDocId: 'emp_a_TRCK71',
+            estadoPago: 'PAGADO',
+            fechaPago: new Date(),
+            metodoPago: 'TRANSFERENCIA',
+            bancoOrigen: 'Banco Santander',
+            numeroOperacion: 'ST-445566',
+            pagadoPor: 'admin_a',
+            pagadoAt: new Date(),
+            observacionPago: 'Factura taller 4521',
+            comprobanteKey: 'emp_a/pagos/gasto_2a_1.pdf',
+            comprobanteMime: 'application/pdf',
+            comprobanteSizeKb: 310,
+          },
+          tokAdminA
+        ),
+        'ADMIN marks gasto paid with 2A payment block + R2 fields'
+      );
+      // Remuneración 'Sueldo' (SIN_DOC) creada y pagada desde Web por ADMIN -> ALLOW
+      assertAllow(
+        await createDoc(
+          'gastos',
+          'REM-emp_a_2026-12_chofer_a',
+          {
+            idEmpresa: 'emp_a',
+            idChofer: 'chofer_a',
+            idJornada: '',
+            type: 'Sueldo',
+            amount: 920000,
+            date: '2026-12-28T00:00:00.000Z',
+            description: 'Remuneración 2026-12 · Chofer Alpha',
+            status: 'Pagado',
+            isExento: true,
+            tipoDocumento: 'SIN_DOC',
+            creadoDesdeWeb: true,
+            creadoPorAdminUid: 'admin_a',
+            estadoPago: 'PAGADO',
+            fechaPago: new Date(),
+            metodoPago: 'TRANSFERENCIA',
+            bancoOrigen: 'Banco de Chile',
+            numeroOperacion: 'REM-202612-01',
+            pagadoPor: 'admin_a',
+            pagadoAt: new Date(),
+          },
+          tokAdminA
+        ),
+        'ADMIN records paid payroll Sueldo egress in gastos with 2A block'
+      );
+    });
+
+    await check('84. [2A] liquidaciones ampliado (<= 45 keys): ADMIN marca pagada con bloque 2A y mantiene inmutabilidad posterior', async () => {
+      await seedDoc('liquidaciones/LIQ-2A-1', {
+        idEmpresa: 'emp_a',
+        numeroLiquidacion: 'LIQ-2026-099',
+        montoTotal: 500000,
+        montoNeto: 500000,
+        montoIva: 95000,
+        montoBruto: 595000,
+        viajesCount: 2,
+        estado: 'facturada',
+        nroFactura: '7788',
+        tripIds: ['t1', 't2'],
+      });
+      assertAllow(
+        await patchDoc(
+          'liquidaciones/LIQ-2A-1',
+          {
+            estado: 'pagada',
+            estadoPago: 'PAGADO',
+            fechaPago: new Date(),
+            metodoPago: 'TRANSFERENCIA',
+            bancoOrigen: 'BancoEstado',
+            numeroOperacion: 'LIQ-OP-8811',
+            pagadoPor: 'admin_a',
+            pagadoAt: new Date(),
+            observacionPago: 'Abono mandante verificado',
+            comprobanteKey: 'emp_a/pagos/LIQ-2A-1.pdf',
+            comprobanteMime: 'application/pdf',
+            comprobanteSizeKb: 220,
+          },
+          tokAdminA
+        ),
+        'ADMIN marks facturada liquidacion paid with 2A block'
+      );
+      // Tras quedar pagada, sigue inmutable -> DENY
+      assertDeny(
+        await patchDoc('liquidaciones/LIQ-2A-1', { observacionPago: 'Cambio post pago' }, tokAdminA),
+        'paid liquidacion remains immutable after 2A payment'
+      );
+    });
+
+    await check('85. [2A] effectiveMaxSemirremolques/effectiveMaxChoferes sin límite (-1) permiten altas sin regresión', async () => {
+      await seedDoc('empresas/emp_unlim', {
+        nombre: 'Empresa Sin Limite',
+        idAdmin: 'admin_unlim',
+        creadaEn: '2026-01-01T00:00:00.000Z',
+        activo: true,
+        estadoSuscripcion: 'activa',
+        maxCamiones: null,
+        maxSemirremolques: null,
+        maxChoferes: null,
+        semirremolquesActivosCount: 0,
+        choferesActivosCount: 0,
+      });
+      await seedDoc('usuarios/admin_unlim', {
+        uid: 'admin_unlim',
+        nombre: 'Admin Unlim',
+        email: 'unlim@emp.cl',
+        rol: 'ADMIN',
+        idEmpresa: 'emp_unlim',
+        activo: true,
+      });
+      const tokAdminUnlim = makeJwt('admin_unlim', 'unlim@emp.cl');
+      assertAllow(
+        await commitBatch(
+          [
+            writeSet('vehiculos/emp_unlim_RM1122', {
+              idEmpresa: 'emp_unlim',
+              patente: 'RM1122',
+              tipoUnidad: 'semirremolque',
+              estadoOperativo: 'disponible',
+            }),
+            writeUpdate('empresas/emp_unlim', { semirremolquesActivosCount: 1 }),
+          ],
+          tokAdminUnlim
+        ),
+        'unlimited tenant (-1 sentinel) allows semirremolque create cleanly'
+      );
+    });
+
+    await check('86. [0C-2 / 4F / 2A] Cero compiler warnings y presupuesto <= 1.000 expresiones en firestore.rules', async () => {
+      if (compilerIssues.length > 0) {
+        const formatted = compilerIssues
+          .map((i) => `L${i.sourcePosition?.line ?? '?'}: ${i.description || JSON.stringify(i)}`)
+          .join(' | ');
+        throw new Error(`firestore.rules compiló con ${compilerIssues.length} warning(s): ${formatted}`);
+      }
       if (/maximum of 1000 expressions/i.test(stderrBuf)) {
         throw new Error(
           `Se alcanzó el tope de 1.000 expresiones en escenarios: [${exprLimitScenarios.join(' ; ')}]`

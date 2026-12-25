@@ -4,11 +4,14 @@ import 'package:intl/intl.dart';
 import 'package:printing/printing.dart';
 import '../providers/admin_provider.dart';
 import '../../domain/models/liquidacion_model.dart';
+import '../../domain/services/payment_duplicate_checker.dart';
 import '../../../auth/presentation/providers/auth_provider.dart';
 import 'package:bitacora/core/theme/app_theme.dart';
 import 'package:bitacora/core/utils/number_utils.dart';
 import 'package:bitacora/core/utils/pdf_generator.dart';
 import 'admin_responsive_header.dart';
+import 'payment_tray_filter_bar.dart';
+import 'registrar_pago_modal.dart';
 
 class LiquidacionesAdminView extends ConsumerStatefulWidget {
   const LiquidacionesAdminView({super.key});
@@ -22,6 +25,8 @@ class _LiquidacionesAdminViewState extends ConsumerState<LiquidacionesAdminView>
   final _ncController = TextEditingController();
   final _motivoAnulacionController = TextEditingController();
   bool _isSubmitting = false;
+  PaymentTrayStatusFilter _statusFilter = PaymentTrayStatusFilter.todos;
+  String _searchQuery = '';
 
   @override
   void dispose() {
@@ -130,40 +135,49 @@ class _LiquidacionesAdminViewState extends ConsumerState<LiquidacionesAdminView>
 
   Future<void> _marcarPagada(LiquidacionModel liq) async {
     if (_isSubmitting) return;
-    final confirmar = await showDialog<bool>(
+    final user = ref.read(currentUserProfileProvider).value;
+    final store = ref.read(adminSessionStoreProvider);
+
+    final result = await RegistrarPagoModal.show(
       context: context,
-      builder: (ctx) => AlertDialog(
-        backgroundColor: context.palette.bgSurfaceElevated,
-        title: Text('Confirmar Pago', style: TextStyle(color: context.palette.textPrimary)),
-        content: Text(
-          'Al confirmar el pago de ${liq.displayFolio} (${NumberUtils.formatClp(liq.effectiveMontoBruto)} bruto), '
-          'la liquidación y sus ${liq.viajesCount} viajes quedarán bloqueados como Pagados. Esta acción no se puede deshacer.',
-          style: const TextStyle(color: Colors.grey),
-        ),
-        actions: [
-          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancelar', style: TextStyle(color: Colors.grey))),
-          ElevatedButton(
-            style: ElevatedButton.styleFrom(backgroundColor: const Color(0xFFFFFFFF)),
-            onPressed: () => Navigator.pop(ctx, true),
-            child: const Text('Sí, confirmar pago', style: TextStyle(color: Colors.black, fontWeight: FontWeight.bold)),
-          ),
-        ],
+      title: 'Registrar Pago de Liquidación',
+      subtitle:
+          '${liq.displayFolio}${liq.nroFactura != null ? ' · Factura SII N° ${liq.nroFactura}' : ''} · ${liq.viajesCount} viajes',
+      beneficiaryLabel: (liq.referencia != null && liq.referencia!.trim().isNotEmpty)
+          ? liq.referencia!.trim()
+          : liq.displayFolio,
+      amount: liq.effectiveMontoBruto,
+      actorUid: user?.uid ?? 'admin',
+      onCheckDuplicate: (banco, numeroOp) async => PaymentDuplicateChecker.findDuplicates(
+        idEmpresa: liq.idEmpresa,
+        bancoOrigen: banco,
+        numeroOperacion: numeroOp,
+        viaticos: store.cachedSessionViaticos,
+        expenses: store.cachedSessionExpenses,
+        liquidaciones: store.cachedSessionLiquidaciones,
+        excludeDocId: liq.id,
       ),
     );
 
-    if (confirmar != true || !mounted) return;
+    if (result == null || !mounted) return;
     setState(() => _isSubmitting = true);
     try {
-      final user = ref.read(currentUserProfileProvider).value;
       await ref.read(adminRepositoryProvider).markLiquidacionPaid(
             liq.id,
             liq.tripIds,
+            fechaPago: result.payment.fechaPago,
             adminUid: user?.uid,
             adminNombre: user?.nombre,
+            payment: result.payment,
           );
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Liquidación marcada como Pagada con éxito'), backgroundColor: Colors.green),
+        SnackBar(
+          content: Text(
+            'Liquidación ${liq.displayFolio} pagada (${result.payment.compactSummaryLine()}).',
+          ),
+          backgroundColor: Colors.green,
+        ),
       );
     } catch (e) {
       if (!mounted) return;
@@ -385,16 +399,75 @@ class _LiquidacionesAdminViewState extends ConsumerState<LiquidacionesAdminView>
                   return const Center(child: Text('No hay liquidaciones generadas aún.', style: TextStyle(color: Colors.grey)));
                 }
 
-                return ListView.builder(
-                  itemCount: liquidaciones.length,
-                  itemBuilder: (ctx, i) {
-                    final liq = liquidaciones[i];
-                    return InkWell(
-                      onTap: () => _showLiquidacionDetail(liq),
-                      borderRadius: BorderRadius.circular(16),
-                      child: _buildLiqCard(liq),
-                    );
-                  },
+                final q = _searchQuery.trim().toLowerCase();
+                final searched = liquidaciones.where((liq) {
+                  if (q.isEmpty) return true;
+                  final haystack = [
+                    liq.displayFolio,
+                    liq.referencia ?? '',
+                    liq.nroFactura ?? '',
+                    liq.payment?.numeroOperacion ?? '',
+                    liq.payment?.bancoOrigen ?? '',
+                    liq.payment?.observacionPago ?? '',
+                  ].join(' ').toLowerCase();
+                  return haystack.contains(q);
+                }).toList();
+
+                final pendientesList =
+                    searched.where((l) => l.isPendiente || l.isFacturada).toList();
+                final pagadasList = searched.where((l) => l.isPagada).toList();
+                final visible = switch (_statusFilter) {
+                  PaymentTrayStatusFilter.pendientes => pendientesList,
+                  PaymentTrayStatusFilter.pagados => pagadasList,
+                  PaymentTrayStatusFilter.todos => searched,
+                };
+
+                final totalPorPagar = pendientesList.fold<double>(
+                  0.0,
+                  (sum, l) => sum + l.effectiveMontoBruto,
+                );
+                final totalPagado = pagadasList.fold<double>(
+                  0.0,
+                  (sum, l) => sum + l.effectiveMontoBruto,
+                );
+
+                return Column(
+                  children: [
+                    PaymentTrayFilterBar(
+                      selectedStatus: _statusFilter,
+                      onStatusChanged: (s) => setState(() => _statusFilter = s),
+                      pendingCount: pendientesList.length,
+                      paidCount: pagadasList.length,
+                      totalCount: searched.length,
+                      totalPorPagar: totalPorPagar,
+                      totalPagadoEnFiltro: totalPagado,
+                      searchQuery: _searchQuery,
+                      onSearchChanged: (v) => setState(() => _searchQuery = v),
+                      searchHint: 'Buscar folio, referencia, N° factura o N° de operación...',
+                      showDateFilter: false,
+                    ),
+                    const SizedBox(height: 16),
+                    Expanded(
+                      child: visible.isEmpty
+                          ? const Center(
+                              child: Text(
+                                'Sin liquidaciones que coincidan con el filtro aplicado.',
+                                style: TextStyle(color: Colors.grey),
+                              ),
+                            )
+                          : ListView.builder(
+                              itemCount: visible.length,
+                              itemBuilder: (ctx, i) {
+                                final liq = visible[i];
+                                return InkWell(
+                                  onTap: () => _showLiquidacionDetail(liq),
+                                  borderRadius: BorderRadius.circular(16),
+                                  child: _buildLiqCard(liq),
+                                );
+                              },
+                            ),
+                    ),
+                  ],
                 );
               },
             ),
@@ -780,7 +853,12 @@ class _LiquidacionesAdminViewState extends ConsumerState<LiquidacionesAdminView>
               ),
               onPressed: _isSubmitting ? null : () => _marcarPagada(liq),
               icon: const Icon(Icons.monetization_on_outlined),
-              label: const Text('Marcar Pagada'),
+              label: const Text('Registrar Pago'),
+            )
+          else if (liq.isPagada)
+            PaymentRowSummaryBadge(
+              payment: liq.payment,
+              fallbackPaidDate: liq.fechaPago,
             ),
 
           if (liq.isPendiente || liq.isFacturada) ...[

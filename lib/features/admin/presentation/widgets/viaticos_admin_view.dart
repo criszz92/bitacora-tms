@@ -1,26 +1,40 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../providers/admin_provider.dart';
+import '../../domain/services/payment_duplicate_checker.dart';
 import '../../../trips/domain/models/viatico_model.dart';
 import '../../../trips/domain/models/trip_model.dart';
 import '../../../trips/presentation/providers/trip_provider.dart';
 import '../../../auth/domain/models/user_model.dart';
+import '../../../auth/presentation/providers/auth_provider.dart';
 import '../../../../core/utils/chilean_holidays.dart';
 import '../../../../core/utils/tms_backbone.dart';
 import '../../../../core/utils/app_logger.dart';
 import '../../../../core/utils/number_utils.dart';
 import 'package:bitacora/core/theme/app_theme.dart';
 import 'admin_responsive_header.dart';
+import 'payment_tray_filter_bar.dart';
+import 'registrar_pago_modal.dart';
 import 'web_create_viatico_dialog.dart';
 
-/// Vista del Admin para gestionar rendiciones de viáticos.
-/// Muestra las pendientes primero, permite marcarlas como pagadas.
-/// Al marcar como pagada, el calendario del conductor se actualiza en tiempo real.
-class ViaticosAdminView extends ConsumerWidget {
+/// Vista del Admin para gestionar rendiciones de viáticos con barra uniforme `2A`
+/// y registro de pago transversal vía [RegistrarPagoModal].
+class ViaticosAdminView extends ConsumerStatefulWidget {
   const ViaticosAdminView({super.key});
 
   @override
-  Widget build(BuildContext context, WidgetRef ref) {
+  ConsumerState<ViaticosAdminView> createState() => _ViaticosAdminViewState();
+}
+
+class _ViaticosAdminViewState extends ConsumerState<ViaticosAdminView> {
+  PaymentTrayStatusFilter _statusFilter = PaymentTrayStatusFilter.todos;
+  String? _selectedDriverId;
+  PaymentTrayDatePreset _datePreset = PaymentTrayDatePreset.todos;
+  DateTimeRange? _customDateRange;
+  String _searchQuery = '';
+
+  @override
+  Widget build(BuildContext context) {
     final viaticosAsync = ref.watch(adminViaticosProvider);
     final choferes = ref.watch(choferesProvider).value ?? const <UserModel>[];
 
@@ -70,14 +84,14 @@ class ViaticosAdminView extends ConsumerWidget {
               ),
             ],
           ),
-          const SizedBox(height: 28),
+          const SizedBox(height: 20),
           Expanded(
             child: viaticosAsync.when(
               loading: () => const Center(child: CircularProgressIndicator(color: Color(0xFFFFFFFF))),
               error: (e, s) => Center(child: Text('Error: $e', style: const TextStyle(color: Colors.red))),
               data: (viaticos) => viaticos.isEmpty
                   ? _buildEmpty(context, ref, choferes: choferes)
-                  : _buildList(context, ref, viaticos, choferes),
+                  : _buildTray(context, ref, viaticos, choferes),
             ),
           ),
         ],
@@ -113,26 +127,109 @@ class ViaticosAdminView extends ConsumerWidget {
     }
   }
 
-  Widget _buildList(
+  Widget _buildTray(
     BuildContext context,
     WidgetRef ref,
     List<ViaticoModel> viaticos,
     List<UserModel> choferes,
   ) {
-    final pendientes = viaticos.where((v) => v.isPendiente).toList();
-    final pagados = viaticos.where((v) => v.isPagado).toList();
+    final driverById = {for (final c in choferes) c.uid: c};
+    final q = _searchQuery.trim().toLowerCase();
 
-    return ListView(
+    final baseFiltered = viaticos.where((v) {
+      if (_selectedDriverId != null && v.idChofer != _selectedDriverId) return false;
+      final refDate = v.isPagado ? (v.fechaPago ?? v.fechaFin) : v.fechaFin;
+      if (!matchesPaymentTrayDateFilter(
+        refDate,
+        preset: _datePreset,
+        customRange: _customDateRange,
+      )) {
+        return false;
+      }
+      if (q.isNotEmpty) {
+        final driver = driverById[v.idChofer];
+        final haystack = [
+          driver?.nombre ?? '',
+          driver?.rut ?? '',
+          v.id,
+          v.payment?.numeroOperacion ?? '',
+          v.payment?.bancoOrigen ?? '',
+          v.payment?.observacionPago ?? '',
+        ].join(' ').toLowerCase();
+        if (!haystack.contains(q)) return false;
+      }
+      return true;
+    }).toList();
+
+    final pendientes = baseFiltered.where((v) => v.isPendiente).toList();
+    final pagados = baseFiltered.where((v) => v.isPagado).toList();
+
+    final totalPorPagar =
+        pendientes.fold<double>(0.0, (sum, v) => sum + (v.montoTotal ?? 0.0));
+    final totalPagado =
+        pagados.fold<double>(0.0, (sum, v) => sum + (v.montoTotal ?? 0.0));
+
+    final showPendientes = _statusFilter == PaymentTrayStatusFilter.pendientes ||
+        _statusFilter == PaymentTrayStatusFilter.todos;
+    final showPagados = _statusFilter == PaymentTrayStatusFilter.pagados ||
+        _statusFilter == PaymentTrayStatusFilter.todos;
+
+    final beneficiaries = choferes
+        .map((c) => PaymentTrayBeneficiaryOption(
+              id: c.uid,
+              label: c.nombre,
+              roleBadge: c.operationalRoleBadgeLabel,
+            ))
+        .toList()
+      ..sort((a, b) => a.label.toLowerCase().compareTo(b.label.toLowerCase()));
+
+    return Column(
       children: [
-        if (pendientes.isNotEmpty) ...[
-          _sectionHeader('PENDIENTES DE PAGO', pendientes.length, const Color(0xFF9E9E9E)),
-          ...pendientes.map((v) => _buildViaticoCard(context, ref, v, choferes)),
-          const SizedBox(height: 24),
-        ],
-        if (pagados.isNotEmpty) ...[
-          _sectionHeader('PAGADOS', pagados.length, context.palette.textSecondary),
-          ...pagados.map((v) => _buildViaticoCard(context, ref, v, choferes)),
-        ],
+        PaymentTrayFilterBar(
+          selectedStatus: _statusFilter,
+          onStatusChanged: (s) => setState(() => _statusFilter = s),
+          pendingCount: pendientes.length,
+          paidCount: pagados.length,
+          totalCount: baseFiltered.length,
+          totalPorPagar: totalPorPagar,
+          totalPagadoEnFiltro: totalPagado,
+          searchQuery: _searchQuery,
+          onSearchChanged: (val) => setState(() => _searchQuery = val),
+          searchHint: 'Buscar conductor, banco o N° de operación...',
+          beneficiaries: beneficiaries,
+          selectedBeneficiaryId: _selectedDriverId,
+          onBeneficiaryChanged: (id) => setState(() => _selectedDriverId = id),
+          beneficiaryFilterLabel: 'Conductor',
+          datePreset: _datePreset,
+          customDateRange: _customDateRange,
+          onDatePresetChanged: (p) => setState(() => _datePreset = p),
+          onCustomDateRangeChanged: (r) => setState(() => _customDateRange = r),
+        ),
+        const SizedBox(height: 16),
+        Expanded(
+          child: (showPendientes ? pendientes.length : 0) +
+                      (showPagados ? pagados.length : 0) ==
+                  0
+              ? const Center(
+                  child: Text(
+                    'Sin rendiciones que coincidan con el filtro aplicado.',
+                    style: TextStyle(color: Colors.grey),
+                  ),
+                )
+              : ListView(
+                  children: [
+                    if (showPendientes && pendientes.isNotEmpty) ...[
+                      _sectionHeader('PENDIENTES DE PAGO', pendientes.length, Colors.amber),
+                      ...pendientes.map((v) => _buildViaticoCard(context, ref, v, choferes)),
+                      const SizedBox(height: 24),
+                    ],
+                    if (showPagados && pagados.isNotEmpty) ...[
+                      _sectionHeader('PAGADOS', pagados.length, context.palette.successText),
+                      ...pagados.map((v) => _buildViaticoCard(context, ref, v, choferes)),
+                    ],
+                  ],
+                ),
+        ),
       ],
     );
   }
@@ -248,6 +345,25 @@ class ViaticosAdminView extends ConsumerWidget {
                         'Conductor: $choferName',
                         style: const TextStyle(color: Colors.grey, fontSize: 11),
                       ),
+                      if (chofer != null && chofer.isDualAdminDriver)
+                        Container(
+                          padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1.5),
+                          decoration: BoxDecoration(
+                            color: context.palette.accentSoft,
+                            borderRadius: BorderRadius.circular(5),
+                            border: Border.all(
+                              color: context.palette.accent.withValues(alpha: 0.45),
+                            ),
+                          ),
+                          child: Text(
+                            chofer.operationalRoleBadgeLabel,
+                            style: TextStyle(
+                              color: context.palette.accentText,
+                              fontSize: 9.5,
+                              fontWeight: FontWeight.w800,
+                            ),
+                          ),
+                        ),
                       if (isPassive)
                         Container(
                           padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1.5),
@@ -282,21 +398,13 @@ class ViaticosAdminView extends ConsumerWidget {
                 ),
                 onPressed: () => _marcarPagado(context, ref, v),
                 icon: const Icon(Icons.payment, size: 16),
-                label: const Text('Marcar Pagado',
+                label: const Text('Registrar Pago',
                     style: TextStyle(fontWeight: FontWeight.bold, fontSize: 12)),
               )
             else
-              Container(
-                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
-                decoration: BoxDecoration(
-                  color: context.palette.successSoft,
-                  borderRadius: BorderRadius.circular(999),
-                  border: Border.all(color: context.palette.successText.withValues(alpha: 0.3)),
-                ),
-                child: Text(
-                  'Pagado ✓',
-                  style: TextStyle(color: context.palette.successText, fontWeight: FontWeight.bold, fontSize: 12),
-                ),
+              PaymentRowSummaryBadge(
+                payment: v.payment,
+                fallbackPaidDate: v.fechaPago,
               ),
           ],
         ),
@@ -507,109 +615,116 @@ class ViaticosAdminView extends ConsumerWidget {
   }
 
   Future<void> _marcarPagado(BuildContext context, WidgetRef ref, ViaticoModel v) async {
-    final confirm = await showDialog<bool>(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        backgroundColor: context.palette.bgSurfaceElevated,
-        title: const Text('Confirmar Pago'),
-        content: Text(
-          '¿Confirmas el pago de la rendición del periodo\n${_fmtDate(v.fechaInicio)} al ${_fmtDate(v.fechaFin)}?\n\nEl conductor verá el cambio inmediatamente.',
-        ),
-        actions: [
-          TextButton(onPressed: () => Navigator.pop(ctx, false),
-              child: const Text('Cancelar', style: TextStyle(color: Colors.grey))),
-          ElevatedButton(
-            style: ElevatedButton.styleFrom(
-              backgroundColor: AppTheme.isDark(ctx) ? const Color(0xFFFFFFFF) : ctx.palette.accent,
-              foregroundColor: AppTheme.isDark(ctx) ? Colors.black : Colors.white,
-            ),
-            onPressed: () => Navigator.pop(ctx, true),
-            child: const Text('Confirmar Pago'),
+    // 1. Pre-calcular y validar montoTotal + diasPagados + tripIds (`CNT-015` / `SEC-033`: jamás pagar en $0)
+    double montoTotal;
+    int diasPagados = 0;
+    List<String> tripIds = const [];
+    UserModel? chofer;
+    try {
+      final trips = await ref
+          .read(adminRepositoryProvider)
+          .getTripsForViatico(v.idEmpresa, v.idChofer, v.fechaInicio, v.fechaFin);
+      final config = ref.read(companyConfigProvider).value;
+      if (config == null) {
+        throw StateError('Configuración de empresa no disponible');
+      }
+      final choferes = ref.read(choferesProvider).value ?? [];
+      chofer = choferes.where((c) => c.uid == v.idChofer).firstOrNull;
+      final driverForCalc = chofer ??
+          UserModel(uid: v.idChofer, email: '', nombre: '', rol: 'CHOFER', idEmpresa: v.idEmpresa);
+
+      final calc = TmsBackbone.calculateTripsViaticos(
+        trips: trips,
+        driver: driverForCalc,
+        config: config,
+      );
+      final realized = trips.where((t) => t.isRealizadoOperativo).toList();
+      tripIds = realized.map((t) => t.id).toSet().toList();
+      diasPagados = realized.isNotEmpty
+          ? realized
+              .map((t) => '${t.startDate.year}-${t.startDate.month}-${t.startDate.day}')
+              .toSet()
+              .length
+          : (v.diasPagados ?? ChileanHolidays.calendarDaysCountInclusive(v.fechaInicio, v.fechaFin));
+      montoTotal = (v.creadoDesdeWeb && v.montoTotal != null && v.montoTotal! > 0)
+          ? v.montoTotal!
+          : calc.total;
+    } catch (e) {
+      AppLogger.e('Error calculando viático', e);
+      if (context.mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('No se pudo calcular el monto del viático. No se marcó como pagado.'),
+            backgroundColor: Colors.redAccent,
           ),
-        ],
+        );
+      }
+      return;
+    }
+
+    if (montoTotal <= 0) {
+      if (context.mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('El monto calculado del viático es \$0. No se puede marcar como pagado.'),
+            backgroundColor: Colors.redAccent,
+          ),
+        );
+      }
+      return;
+    }
+    if (!context.mounted) return;
+
+    // 2. Abrir RegistrarPagoModal transversal (Bloque 2A) con control anti-duplicados sobre caché Spark
+    final actor = ref.read(currentUserProfileProvider).value;
+    final store = ref.read(adminSessionStoreProvider);
+    final result = await RegistrarPagoModal.show(
+      context: context,
+      title: 'Registrar Pago de Viático',
+      subtitle: 'Período ${_fmtDate(v.fechaInicio)} al ${_fmtDate(v.fechaFin)} · $diasPagados día(s)',
+      beneficiaryLabel: chofer?.nombre ?? 'Conductor ${v.idChofer}',
+      beneficiaryBadge: chofer?.operationalRoleBadgeLabel,
+      amount: montoTotal,
+      actorUid: actor?.uid ?? 'admin',
+      onCheckDuplicate: (banco, numeroOp) async => PaymentDuplicateChecker.findDuplicates(
+        idEmpresa: v.idEmpresa,
+        bancoOrigen: banco,
+        numeroOperacion: numeroOp,
+        viaticos: store.cachedSessionViaticos,
+        expenses: store.cachedSessionExpenses,
+        liquidaciones: store.cachedSessionLiquidaciones,
+        excludeDocId: v.id,
       ),
     );
 
-    if (confirm == true) {
-      // Calcular y congelar montoTotal + diasPagados + tripIds (`CNT-015` / `SEC-033`: jamás marcar pagado en $0)
-      double montoTotal;
-      int diasPagados = 0;
-      List<String> tripIds = const [];
-      try {
-        final trips = await ref.read(adminRepositoryProvider).getTripsForViatico(v.idEmpresa, v.idChofer, v.fechaInicio, v.fechaFin);
-        final config = ref.read(companyConfigProvider).value;
-        if (config == null) {
-          throw StateError('Configuración de empresa no disponible');
-        }
-        final choferes = ref.read(choferesProvider).value ?? [];
-        final chofer = choferes.firstWhere((c) => c.uid == v.idChofer, orElse: () => UserModel(uid: '', email: '', nombre: '', rol: '', idEmpresa: ''));
+    if (result == null || !context.mounted) return;
 
-        final calc = TmsBackbone.calculateTripsViaticos(
-          trips: trips,
-          driver: chofer,
-          config: config,
+    try {
+      await ref.read(adminRepositoryProvider).markViaticoPaid(
+            v.id,
+            result.amount,
+            diasPagados: diasPagados,
+            tripIds: tripIds,
+            payment: result.payment,
+          );
+      if (context.mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+              '✓ Viático pagado (${result.payment.compactSummaryLine()}). El conductor verá el respaldo en APK.',
+            ),
+            backgroundColor: Colors.green,
+          ),
         );
-        final realized = trips.where((t) => t.isRealizadoOperativo).toList();
-        tripIds = realized.map((t) => t.id).toSet().toList();
-        diasPagados = realized.isNotEmpty
-            ? realized
-                .map((t) => '${t.startDate.year}-${t.startDate.month}-${t.startDate.day}')
-                .toSet()
-                .length
-            : (v.diasPagados ?? ChileanHolidays.calendarDaysCountInclusive(v.fechaInicio, v.fechaFin));
-        // Si fue creado desde Web con monto ajustado manualmente, respetar el monto aprobado si calc == 0 o si difiere
-        montoTotal = (v.creadoDesdeWeb && v.montoTotal != null && v.montoTotal! > 0)
-            ? v.montoTotal!
-            : calc.total;
-      } catch (e) {
-        AppLogger.e('Error calculando viático', e);
-        if (context.mounted) {
-          ScaffoldMessenger.of(context).showSnackBar(
-            const SnackBar(
-              content: Text('No se pudo calcular el monto del viático. No se marcó como pagado.'),
-              backgroundColor: Colors.redAccent,
-            ),
-          );
-        }
-        return;
       }
-
-      if (montoTotal <= 0) {
-        if (context.mounted) {
-          ScaffoldMessenger.of(context).showSnackBar(
-            const SnackBar(
-              content: Text('El monto calculado del viático es \$0. No se puede marcar como pagado.'),
-              backgroundColor: Colors.redAccent,
-            ),
-          );
-        }
-        return;
-      }
-
-      try {
-        await ref.read(adminRepositoryProvider).markViaticoPaid(
-          v.id,
-          montoTotal,
-          diasPagados: diasPagados,
-          tripIds: tripIds,
+    } catch (e) {
+      if (context.mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text('Error al registrar pago de viático: $e'),
+            backgroundColor: Colors.redAccent,
+          ),
         );
-        if (context.mounted) {
-          ScaffoldMessenger.of(context).showSnackBar(
-            const SnackBar(
-              content: Text('✓ Viático marcado como pagado. El conductor lo verá en verde.'),
-              backgroundColor: Colors.green,
-            ),
-          );
-        }
-      } catch (e) {
-        if (context.mounted) {
-          ScaffoldMessenger.of(context).showSnackBar(
-            SnackBar(
-              content: Text('Error al registrar pago de viático: $e'),
-              backgroundColor: Colors.redAccent,
-            ),
-          );
-        }
       }
     }
   }

@@ -223,16 +223,48 @@ service cloud.firestore {
       );
     }
 
+    // Bloque 2A: retorno int uniforme (-1 = sin límite) para eliminar warnings de tipo en ternarios.
     function effectiveMaxSemirremolques(empData) {
-      return empData.get('maxSemirremolques', null) != null
+      return empData.get('maxSemirremolques', null) is int
         ? empData.maxSemirremolques
-        : (empData.get('maxCamiones', null) != null ? empData.maxCamiones * 3 : null);
+        : (empData.get('maxCamiones', null) is int ? empData.maxCamiones * 3 : -1);
     }
 
     function effectiveMaxChoferes(empData) {
-      return empData.get('maxChoferes', null) != null
+      return empData.get('maxChoferes', null) is int
         ? empData.maxChoferes
-        : (empData.get('maxCamiones', null) != null ? (empData.maxCamiones * 2) + 1 : null);
+        : (empData.get('maxCamiones', null) is int ? (empData.maxCamiones * 2) + 1 : -1);
+    }
+
+    // Bloque 2A: validación transversal de campos de pago + reserva Cloudflare R2 (Etapa 2 / V1.5).
+    function validPaymentBlock(d) {
+      return (!('estadoPago' in d) || d.estadoPago == null || d.estadoPago in ['PENDIENTE', 'PAGADO', 'ANULADO']) &&
+        (!('metodoPago' in d) || d.metodoPago == null || d.metodoPago in ['TRANSFERENCIA', 'EFECTIVO', 'CAJA_CHICA', 'CHEQUE']) &&
+        validOptionalString(d, 'bancoOrigen', 80) &&
+        validOptionalString(d, 'numeroOperacion', 80) &&
+        validOptionalString(d, 'pagadoPor', 128) &&
+        validOptionalString(d, 'observacionPago', 300) &&
+        (!('fechaPago' in d) || d.fechaPago == null || d.fechaPago is timestamp || d.fechaPago is string) &&
+        (!('pagadoAt' in d) || d.pagadoAt == null || d.pagadoAt is timestamp || d.pagadoAt is string) &&
+        validOptionalString(d, 'comprobanteKey', 260) &&
+        validOptionalString(d, 'comprobanteMime', 80) &&
+        (!('comprobanteSizeKb' in d) || d.comprobanteSizeKb == null || (d.comprobanteSizeKb is number && d.comprobanteSizeKb >= 0 && d.comprobanteSizeKb <= 2048)) &&
+        (!('comprobanteSubidoAt' in d) || d.comprobanteSubidoAt == null || d.comprobanteSubidoAt is timestamp || d.comprobanteSubidoAt is string);
+    }
+
+    // Bloque 2A: impide que un CHOFER forje campos administrativos de pago o comprobante R2 al crear viáticos/gastos.
+    function hasNoAdminPaymentFields(d) {
+      return (!('estadoPago' in d) || d.estadoPago == null || d.estadoPago == 'PENDIENTE') &&
+        !('metodoPago' in d) &&
+        !('bancoOrigen' in d) &&
+        !('numeroOperacion' in d) &&
+        !('pagadoPor' in d) &&
+        !('pagadoAt' in d) &&
+        !('observacionPago' in d) &&
+        !('comprobanteKey' in d) &&
+        !('comprobanteMime' in d) &&
+        !('comprobanteSizeKb' in d) &&
+        !('comprobanteSubidoAt' in d);
     }
 
     function effectiveMaxAdmins(empData) {
@@ -292,7 +324,7 @@ service cloud.firestore {
         newCh is int &&
         newCh >= 0 && (
           (newCh == 0 && !('choferesActivosCount' in r)) ||
-          (newCh > oldCh && (maxCh == null || newCh <= maxCh)) ||
+          (newCh > oldCh && (maxCh < 0 || newCh <= maxCh)) ||
           (newCh == oldCh - 1 && validChoferReleaseProof(empresaId, d.get('quotaReleaseChoferId', '')))
         )
       );
@@ -322,7 +354,7 @@ service cloud.firestore {
     function withinEmpresaChoferQuotaForNewSlot(empresaId) {
       let before = get(/databases/$(database)/documents/empresas/$(empresaId)).data;
       let maxCh = effectiveMaxChoferes(before);
-      return maxCh == null || checkChoferSlotAfter(empresaId, before.get('choferesActivosCount', 0), maxCh);
+      return maxCh < 0 || checkChoferSlotAfter(empresaId, before.get('choferesActivosCount', 0), maxCh);
     }
 
     function withinEmpresaAdminQuotaForNewSlot(empresaId) {
@@ -382,7 +414,7 @@ service cloud.firestore {
         newSemi is int &&
         newSemi >= 0 && (
           (newSemi == 0 && !('semirremolquesActivosCount' in r)) ||
-          (newSemi > oldSemi && (maxSemi == null || newSemi <= maxSemi)) ||
+          (newSemi > oldSemi && (maxSemi < 0 || newSemi <= maxSemi)) ||
           (newSemi == oldSemi - 1 && validSemiQuotaReleaseProof(empresaId, d.get('quotaReleaseSemirremolqueId', '')))
         )
       );
@@ -451,7 +483,7 @@ service cloud.firestore {
             diffKeys.hasOnly(['choferesActivosCount']) &&
             d.choferesActivosCount is int &&
             d.choferesActivosCount == r.get('choferesActivosCount', 0) + 1 &&
-            (effectiveMaxChoferes(r) == null || d.choferesActivosCount <= effectiveMaxChoferes(r))
+            (effectiveMaxChoferes(r) < 0 || d.choferesActivosCount <= effectiveMaxChoferes(r))
           ) ||
           (
             getAfter(userDocPath()).data.get('rol', '') == 'ADMIN' &&
@@ -474,12 +506,13 @@ service cloud.firestore {
     }
 
     function withinEmpresaSemiQuotaForNewActiveSlot(empresaId) {
-      return effectiveMaxSemirremolques(get(/databases/$(database)/documents/empresas/$(empresaId)).data) == null || (
-        getAfter(/databases/$(database)/documents/empresas/$(empresaId)).data.get('semirremolquesActivosCount', -1) is int &&
-        getAfter(/databases/$(database)/documents/empresas/$(empresaId)).data.get('semirremolquesActivosCount', -1) >=
-          get(/databases/$(database)/documents/empresas/$(empresaId)).data.get('semirremolquesActivosCount', 0) + 1 &&
-        getAfter(/databases/$(database)/documents/empresas/$(empresaId)).data.get('semirremolquesActivosCount', -1) <=
-          effectiveMaxSemirremolques(get(/databases/$(database)/documents/empresas/$(empresaId)).data)
+      let before = get(/databases/$(database)/documents/empresas/$(empresaId)).data;
+      let maxSemi = effectiveMaxSemirremolques(before);
+      let afterCount = getAfter(/databases/$(database)/documents/empresas/$(empresaId)).data.get('semirremolquesActivosCount', -1);
+      return maxSemi < 0 || (
+        afterCount is int &&
+        afterCount >= before.get('semirremolquesActivosCount', 0) + 1 &&
+        afterCount <= maxSemi
       );
     }
 
@@ -1248,6 +1281,75 @@ service cloud.firestore {
       }
     }
 
+    function canCreateGasto() {
+      let u = userData();
+      let d = request.resource.data;
+      let emp = u.get('idEmpresa', '');
+      return isActiveData(u) &&
+        emp != '' &&
+        d.get('idEmpresa', '') == emp &&
+        (isSuperAdminData(u) || isCompanySubscriptionActive(emp)) &&
+        d.keys().size() <= 48 &&
+        isAllowedExpenseVehicle(emp, d, d.get('vehicleId', '')) &&
+        ('amount' in d) &&
+        d.amount is number &&
+        d.amount > 0 &&
+        (
+          d.amount <= 10000000 ||
+          (isCompanyAdminData(u) && d.amount <= 500000000)
+        ) &&
+        (
+          !('litros' in d) ||
+          d.litros == null ||
+          (d.litros is number && d.litros > 0 && d.litros <= 2000)
+        ) &&
+        (
+          isCompanyAdminData(u) ||
+          (
+            d.get('idChofer', '') == request.auth.uid &&
+            (!('creadoDesdeWeb' in d) || d.creadoDesdeWeb == false) &&
+            (!('creadoPorAdminUid' in d) || d.creadoPorAdminUid == null) &&
+            hasNoAdminPaymentFields(d)
+          )
+        ) &&
+        validString(d, 'type', 100) &&
+        validOptionalString(d, 'description', 500) &&
+        validOptionalString(d, 'status', 40) &&
+        validOptionalString(d, 'vehicleId', 80) &&
+        validOptionalString(d, 'vehicleDocId', 120) &&
+        validOptionalString(d, 'peajeFingerprint', 160) &&
+        validOptionalString(d, 'creadoPorAdminUid', 128) &&
+        validPaymentBlock(d);
+    }
+
+    function canUpdateGasto() {
+      let u = userData();
+      let d = request.resource.data;
+      let r = resource.data;
+      let emp = u.get('idEmpresa', '');
+      return isCompanyAdminData(u) &&
+        emp != '' &&
+        r.get('idEmpresa', '') == emp &&
+        d.get('idEmpresa', '') == emp &&
+        (isSuperAdminData(u) || isCompanySubscriptionActive(emp)) &&
+        d.keys().size() <= 48 &&
+        ('amount' in d) &&
+        d.amount is number &&
+        d.amount > 0 &&
+        d.amount <= 500000000 &&
+        (
+          !('litros' in d) ||
+          d.litros == null ||
+          (d.litros is number && d.litros > 0 && d.litros <= 2000)
+        ) &&
+        validOptionalString(d, 'description', 500) &&
+        validOptionalString(d, 'status', 40) &&
+        validOptionalString(d, 'vehicleDocId', 120) &&
+        validOptionalString(d, 'peajeFingerprint', 160) &&
+        validOptionalString(d, 'creadoPorAdminUid', 128) &&
+        validPaymentBlock(d);
+    }
+
     match /gastos/{docId} {
       allow get: if isActiveUser() && (
         resource == null ||
@@ -1255,56 +1357,9 @@ service cloud.firestore {
       );
       allow list: if isActiveUser() && isSameEmpresa() && (isCompanyAdmin() || isOwner());
 
-      allow create: if isActiveUser() &&
-        isCreatingForSameEmpresa() &&
-        (isSuperAdmin() || isCompanySubscriptionActive(getUserEmpresa())) &&
-        request.resource.data.keys().size() <= 35 &&
-        isAllowedExpenseVehicle(getUserEmpresa(), request.resource.data, request.resource.data.get('vehicleId', '')) &&
-        ('amount' in request.resource.data) &&
-        request.resource.data.amount is number &&
-        request.resource.data.amount > 0 &&
-        (
-          request.resource.data.amount <= 10000000 ||
-          (isCompanyAdmin() && request.resource.data.amount <= 500000000)
-        ) &&
-        (
-          !('litros' in request.resource.data) ||
-          request.resource.data.litros == null ||
-          (request.resource.data.litros is number && request.resource.data.litros > 0 && request.resource.data.litros <= 2000)
-        ) &&
-        (
-          isCompanyAdmin() ||
-          (
-            request.resource.data.get('idChofer', '') == request.auth.uid &&
-            (!('creadoDesdeWeb' in request.resource.data) || request.resource.data.creadoDesdeWeb == false) &&
-            (!('creadoPorAdminUid' in request.resource.data) || request.resource.data.creadoPorAdminUid == null)
-          )
-        ) &&
-        validString(request.resource.data, 'type', 100) &&
-        validOptionalString(request.resource.data, 'description', 500) &&
-        validOptionalString(request.resource.data, 'status', 40) &&
-        validOptionalString(request.resource.data, 'vehicleId', 80) &&
-        validOptionalString(request.resource.data, 'vehicleDocId', 120) &&
-        validOptionalString(request.resource.data, 'peajeFingerprint', 160) &&
-        validOptionalString(request.resource.data, 'creadoPorAdminUid', 128);
+      allow create: if userExists() && canCreateGasto();
 
-      allow update: if isCompanyAdmin() &&
-        isEmpresaImmutable() &&
-        (isSuperAdmin() || isCompanySubscriptionActive(resource.data.idEmpresa)) &&
-        request.resource.data.keys().size() <= 35 &&
-        ('amount' in request.resource.data) &&
-        request.resource.data.amount is number &&
-        request.resource.data.amount > 0 &&
-        request.resource.data.amount <= 500000000 &&
-        (
-          !('litros' in request.resource.data) ||
-          request.resource.data.litros == null ||
-          (request.resource.data.litros is number && request.resource.data.litros > 0 && request.resource.data.litros <= 2000)
-        ) &&
-        validOptionalString(request.resource.data, 'description', 500) &&
-        validOptionalString(request.resource.data, 'vehicleDocId', 120) &&
-        validOptionalString(request.resource.data, 'peajeFingerprint', 160) &&
-        validOptionalString(request.resource.data, 'creadoPorAdminUid', 128);
+      allow update: if userExists() && canUpdateGasto();
 
       allow delete: if isCompanyAdmin() && isSameEmpresa();
     }
@@ -1348,6 +1403,45 @@ service cloud.firestore {
       allow delete: if isCompanyAdmin() && isSameEmpresa();
     }
 
+    function canCreateViatico() {
+      let u = userData();
+      let d = request.resource.data;
+      let emp = u.get('idEmpresa', '');
+      return isActiveData(u) &&
+        emp != '' &&
+        d.get('idEmpresa', '') == emp &&
+        (isSuperAdminData(u) || isCompanySubscriptionActive(emp)) &&
+        d.keys().size() <= 32 &&
+        validString(d, 'estado', 30) &&
+        validOptionalString(d, 'creadoPorAdminUid', 128) &&
+        validPaymentBlock(d) && (
+          isCompanyAdminData(u) ||
+          (
+            d.get('idChofer', '') == request.auth.uid &&
+            d.get('estado', '') == 'pendiente' &&
+            (!('creadoDesdeWeb' in d) || d.creadoDesdeWeb == false) &&
+            (!('creadoPorAdminUid' in d) || d.creadoPorAdminUid == null) &&
+            hasNoAdminPaymentFields(d)
+          )
+        );
+    }
+
+    function canUpdateViatico() {
+      let u = userData();
+      let d = request.resource.data;
+      let r = resource.data;
+      let emp = u.get('idEmpresa', '');
+      return isCompanyAdminData(u) &&
+        emp != '' &&
+        r.get('idEmpresa', '') == emp &&
+        d.get('idEmpresa', '') == emp &&
+        (isSuperAdminData(u) || isCompanySubscriptionActive(emp)) &&
+        d.keys().size() <= 32 &&
+        validOptionalString(d, 'estado', 30) &&
+        validOptionalString(d, 'creadoPorAdminUid', 128) &&
+        validPaymentBlock(d);
+    }
+
     match /viaticos/{docId} {
       allow get: if isActiveUser() && (
         resource == null ||
@@ -1355,25 +1449,9 @@ service cloud.firestore {
       );
       allow list: if isActiveUser() && isSameEmpresa() && (isCompanyAdmin() || isOwner());
 
-      allow create: if isActiveUser() &&
-        isCreatingForSameEmpresa() &&
-        request.resource.data.keys().size() <= 20 &&
-        validString(request.resource.data, 'estado', 30) &&
-        validOptionalString(request.resource.data, 'creadoPorAdminUid', 128) && (
-          isCompanyAdmin() ||
-          (
-            request.resource.data.get('idChofer', '') == request.auth.uid &&
-            request.resource.data.get('estado', '') == 'pendiente' &&
-            (!('creadoDesdeWeb' in request.resource.data) || request.resource.data.creadoDesdeWeb == false) &&
-            (!('creadoPorAdminUid' in request.resource.data) || request.resource.data.creadoPorAdminUid == null)
-          )
-        );
+      allow create: if userExists() && canCreateViatico();
 
-      allow update: if isCompanyAdmin() &&
-        isEmpresaImmutable() &&
-        request.resource.data.keys().size() <= 20 &&
-        validOptionalString(request.resource.data, 'estado', 30) &&
-        validOptionalString(request.resource.data, 'creadoPorAdminUid', 128);
+      allow update: if userExists() && canUpdateViatico();
 
       allow delete: if (isCompanyAdmin() && isSameEmpresa()) || (
         isActiveUser() &&
@@ -1573,7 +1651,7 @@ service cloud.firestore {
 
       allow create: if isCompanyAdmin() &&
         isCreatingForSameEmpresa() &&
-        request.resource.data.keys().size() <= 30 &&
+        request.resource.data.keys().size() <= 45 &&
         validOptionalString(request.resource.data, 'numeroLiquidacion', 40) &&
         validOptionalString(request.resource.data, 'referencia', 200) &&
         validOptionalString(request.resource.data, 'nroFactura', 80) &&
@@ -1582,19 +1660,21 @@ service cloud.firestore {
         validOptionalString(request.resource.data, 'anuladoPor', 128) &&
         validOptionalString(request.resource.data, 'estado', 30) &&
         validOptionalList(request.resource.data, 'tripIds', 500) &&
-        validOptionalList(request.resource.data, 'detalleCruce', 500);
+        validOptionalList(request.resource.data, 'detalleCruce', 500) &&
+        validPaymentBlock(request.resource.data);
 
       allow update: if isCompanyAdmin() &&
         isEmpresaImmutable() &&
         resource.data.get('estado', '') != 'pagada' &&
-        request.resource.data.keys().size() <= 30 &&
+        request.resource.data.keys().size() <= 45 &&
         validOptionalString(request.resource.data, 'numeroLiquidacion', 40) &&
         validOptionalString(request.resource.data, 'referencia', 200) &&
         validOptionalString(request.resource.data, 'nroFactura', 80) &&
         validOptionalString(request.resource.data, 'folioNotaCredito', 80) &&
         validOptionalString(request.resource.data, 'motivoAnulacion', 500) &&
         validOptionalString(request.resource.data, 'anuladoPor', 128) &&
-        validOptionalString(request.resource.data, 'estado', 30);
+        validOptionalString(request.resource.data, 'estado', 30) &&
+        validPaymentBlock(request.resource.data);
 
       allow delete: if isCompanyAdmin() &&
         isSameEmpresa() &&

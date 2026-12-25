@@ -1,4 +1,5 @@
 import 'package:cloud_firestore/cloud_firestore.dart';
+import '../../../../core/models/payment_record.dart';
 import '../../../../core/utils/tms_backbone.dart';
 
 class LiquidacionModel {
@@ -33,10 +34,18 @@ class LiquidacionModel {
   // Detalle del cruce Bitácora vs Ziyu para auditoría
   final List<Map<String, dynamic>>? detalleCruce;
 
+  // Bloque transversal de pago y reserva R2 (Fase 2 · Bloque 2A)
+  final PaymentRecord? payment;
+
   bool get isPendiente => estado == estadoPendiente;
   bool get isFacturada => estado == estadoFacturada;
   bool get isPagada => estado == estadoPagada;
   bool get isAnulada => estado == estadoAnulada || estado == estadoAnuladaConNc;
+
+  String get effectiveEstadoPago => payment?.estadoPago ??
+      (isPagada
+          ? PaymentRecord.estadoPagado
+          : (isAnulada ? PaymentRecord.estadoAnulado : PaymentRecord.estadoPendiente));
 
   double get effectiveTasaIva =>
       (tasaIvaAplicada != null && tasaIvaAplicada!.isFinite && tasaIvaAplicada! >= 0)
@@ -82,6 +91,7 @@ class LiquidacionModel {
     this.anuladoPor,
     required this.tripIds,
     this.detalleCruce,
+    this.payment,
   });
 
   Map<String, dynamic> toMap() {
@@ -108,6 +118,7 @@ class LiquidacionModel {
       if (anuladoPor != null && anuladoPor!.trim().isNotEmpty) 'anuladoPor': anuladoPor!.trim(),
       'tripIds': tripIds,
       'detalleCruce': detalleCruce,
+      if (payment != null) ...payment!.toFlatMap(useFirestoreTimestamps: true, includeFechaPago: false),
     };
   }
 
@@ -148,6 +159,7 @@ class LiquidacionModel {
               .map((i) => Map<String, dynamic>.from(i))
               .toList()
           : null,
+      payment: PaymentRecord.fromFlatMapOrNull(map),
     );
   }
 
@@ -172,6 +184,7 @@ class LiquidacionModel {
     String? anuladoPor,
     List<String>? tripIds,
     List<Map<String, dynamic>>? detalleCruce,
+    PaymentRecord? payment,
   }) {
     return LiquidacionModel(
       id: id ?? this.id,
@@ -194,6 +207,7 @@ class LiquidacionModel {
       anuladoPor: anuladoPor ?? this.anuladoPor,
       tripIds: tripIds ?? this.tripIds,
       detalleCruce: detalleCruce ?? this.detalleCruce,
+      payment: payment ?? this.payment,
     );
   }
 }

@@ -98,6 +98,20 @@ class AdminSessionStore {
   /// Todos los gastos ya cargados en memoria durante la sesión (0 lecturas Firestore extra).
   List<ExpenseModel> get cachedSessionExpenses => List<ExpenseModel>.unmodifiable(_expensesById.values);
 
+  /// Todos los viáticos ya cargados en memoria durante la sesión (0 lecturas Firestore extra).
+  List<ViaticoModel> get cachedSessionViaticos => List<ViaticoModel>.unmodifiable(_viaticosById.values);
+
+  /// Todas las liquidaciones ya cargadas en memoria durante la sesión (0 lecturas Firestore extra).
+  List<LiquidacionModel> get cachedSessionLiquidaciones {
+    final byId = <String, LiquidacionModel>{};
+    for (final list in _liqByMonth.values) {
+      for (final l in list) {
+        byId[l.id] = l;
+      }
+    }
+    return List<LiquidacionModel>.unmodifiable(byId.values);
+  }
+
   List<TripModel> _sliceTripsForMonth(String mKey) {
     final parts = mKey.split('-');
     final year = int.parse(parts[0]);
