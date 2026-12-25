@@ -2,7 +2,8 @@
 /**
  * Suite real de Firestore Emulator para HEIRLOG TMS (sin dependencias npm).
  * Ejecuta 29 escenarios base de seguridad/CHOFER/multi-tenant + 9 escenarios Bloque 3
- * + 14 escenarios Bloque 3B + 12 escenarios Bloque 3C (Puerta Cerrada + Suscripción + Red-Team) = 64/64.
+ * + 14 escenarios Bloque 3B + 12 escenarios Bloque 3C (Puerta Cerrada + Suscripción + Red-Team)
+ * + 6 escenarios Bloque 1A (Colecciones SaaS HEIRLOG Console + soporte cross-tenant SUPER_ADMIN) = 70/70.
  *
  * Uso: node scripts/run_chofer_rules_suite.js
  */
@@ -419,7 +420,7 @@ async function runSuite() {
     const tokChoferOff = makeJwt('chofer_a_off', 'off@alpha.cl');
     const tokChoferB = makeJwt('chofer_b', 'chofer@beta.cl');
 
-    console.log('\nHEIRLOG Firestore Rules Emulator Suite (64 escenarios)');
+    console.log('\nHEIRLOG Firestore Rules Emulator Suite (70 escenarios)');
 
     // ─── 1–29: Base CHOFER / Seguridad / Multi-Tenant ────────────────────────
     await check('01. CHOFER A lee su propio perfil', async () => {
@@ -1651,6 +1652,180 @@ async function runSuite() {
         ),
         'cross-tenant liquidacionId denied'
       );
+    });
+
+    // ─── 65–70: Bloque 1A (HEIRLOG Console SaaS + soporte cross-tenant SUPER_ADMIN) ───
+    await check('65. [1A] saas_planes exclusivo SUPER_ADMIN (ADMIN y CHOFER bloqueados en read/write)', async () => {
+      assertDeny(
+        await createDoc('saas_planes', 'plan_admin', { nombre: 'Plan Hack', maxCamiones: 10 }, tokAdminA),
+        'admin cannot create saas_planes'
+      );
+      assertDeny(
+        await createDoc('saas_planes', 'plan_chofer', { nombre: 'Plan Chofer', maxCamiones: 2 }, tokChoferA),
+        'chofer cannot create saas_planes'
+      );
+      assertAllow(
+        await createDoc('saas_planes', 'plan_flota', {
+          nombre: 'Plan Flota',
+          codigo: 'FLOTA',
+          moneda: 'UF',
+          maxCamiones: 5,
+          precioMensual: 1.5,
+          activo: true,
+        }, tokSuper),
+        'super can create saas_planes'
+      );
+      assertDeny(await getDoc('saas_planes/plan_flota', tokAdminA), 'admin cannot get saas_planes');
+      assertDeny(await getDoc('saas_planes/plan_flota', tokChoferA), 'chofer cannot get saas_planes');
+      assertAllow(await getDoc('saas_planes/plan_flota', tokSuper), 'super can get saas_planes');
+      assertAllow(
+        await patchDoc('saas_planes/plan_flota', { precioMensual: 1.8 }, tokSuper),
+        'super can update saas_planes'
+      );
+      assertDeny(await deleteDoc('saas_planes/plan_flota', tokAdminA), 'admin cannot delete saas_planes');
+    });
+
+    await check('66. [1A] saas_pagos exclusivo SUPER_ADMIN (ADMIN y CHOFER bloqueados en read/write)', async () => {
+      assertDeny(
+        await createDoc('saas_pagos', 'pago_admin', {
+          idEmpresa: 'emp_a',
+          periodo: '2026-12',
+          monto: 60000,
+          estado: 'pagado',
+        }, tokAdminA),
+        'admin cannot create saas_pagos'
+      );
+      assertAllow(
+        await createDoc('saas_pagos', 'pago_1', {
+          idEmpresa: 'emp_b',
+          empresaNombre: 'Empresa B',
+          periodo: '2026-12',
+          monto: 65000,
+          estado: 'pagado',
+          metodoPago: 'TRANSFERENCIA',
+          referencia: 'OP-99123',
+        }, tokSuper),
+        'super can create saas_pagos'
+      );
+      assertDeny(await getDoc('saas_pagos/pago_1', tokAdminA), 'admin cannot get saas_pagos');
+      assertDeny(await getDoc('saas_pagos/pago_1', tokChoferA), 'chofer cannot get saas_pagos');
+      assertAllow(await getDoc('saas_pagos/pago_1', tokSuper), 'super can get saas_pagos');
+      assertAllow(await listCol('saas_pagos', 'emp_b', tokSuper), 'super can list saas_pagos');
+    });
+
+    await check('67. [1A] saas_tickets exclusivo SUPER_ADMIN (ADMIN y CHOFER bloqueados en read/write)', async () => {
+      assertDeny(
+        await createDoc('saas_tickets', 'tk_admin', {
+          idEmpresa: 'emp_a',
+          tipo: 'CUPO',
+          titulo: 'Intento admin',
+        }, tokAdminA),
+        'admin cannot create saas_tickets'
+      );
+      assertAllow(
+        await createDoc('saas_tickets', 'tk_1', {
+          idEmpresa: 'emp_b',
+          empresaNombre: 'Empresa B',
+          tipo: 'LIBERACION_CUPO',
+          titulo: 'Liberar patente vendida',
+          detalle: 'Siniestro total acreditado',
+          estado: 'resuelto',
+          prioridad: 'alta',
+          creadoPor: 'super_1',
+        }, tokSuper),
+        'super can create saas_tickets'
+      );
+      assertDeny(await getDoc('saas_tickets/tk_1', tokAdminA), 'admin cannot get saas_tickets');
+      assertDeny(await getDoc('saas_tickets/tk_1', tokChoferA), 'chofer cannot get saas_tickets');
+      assertAllow(await getDoc('saas_tickets/tk_1', tokSuper), 'super can get saas_tickets');
+    });
+
+    await check('68. [1A] SUPER_ADMIN puede listar, leer y corregir vehículos cross-tenant (ADMIN A sigue aislado)', async () => {
+      await seedDoc('vehiculos/emp_b_SUP999', {
+        idEmpresa: 'emp_b',
+        patente: 'SUP999',
+        tipoUnidad: 'tractocamion',
+        estadoOperativo: 'disponible',
+        tieneHistorialOperativo: true,
+      });
+      assertDeny(await getDoc('vehiculos/emp_b_SUP999', tokAdminA), 'admin A cannot get emp_b vehicle');
+      assertAllow(await getDoc('vehiculos/emp_b_SUP999', tokSuper), 'super can get emp_b vehicle');
+      assertAllow(await listCol('vehiculos', 'emp_b', tokSuper), 'super can list emp_b vehicles');
+      assertAllow(
+        await patchDoc('vehiculos/emp_b_SUP999', { patente: 'SUP888' }, tokSuper),
+        'super can fix locked plate on emp_b'
+      );
+    });
+
+    await check('69. [1A] SUPER_ADMIN puede auditar acciones cross-tenant; ADMIN A bloqueado en emp_b', async () => {
+      assertDeny(
+        await createDoc('auditoria', 'aud_cross_admin', {
+          idEmpresa: 'emp_b',
+          accion: 'INTENTO_CROSS',
+          coleccion: 'empresas',
+          documentoId: 'emp_b',
+        }, tokAdminA),
+        'admin A cannot write auditoria for emp_b'
+      );
+      assertAllow(
+        await createDoc('auditoria', 'aud_cross_super', {
+          idEmpresa: 'emp_b',
+          accion: 'LIBERACION_MANUAL_CUPO_MENSUAL',
+          coleccion: 'vehiculos',
+          documentoId: 'emp_b_SUP999',
+          idUsuario: 'super_1',
+          nombreUsuario: 'SUPER_ADMIN',
+        }, tokSuper),
+        'super can write auditoria for emp_b'
+      );
+    });
+
+    await check('70. [1A] Alta atómica en 1 paso desde HEIRLOG Console (empresa + config + invitación ADMIN + auditoría)', async () => {
+      const futureIso = new Date(Date.now() + 72 * 3600 * 1000);
+      const txRes = await commitBatch(
+        [
+          writeSet('empresas/emp_console_1', {
+            nombre: 'Transportes Console SpA',
+            idAdmin: '',
+            creadaEn: new Date().toISOString(),
+            activo: true,
+            maxCamiones: 5,
+            camionesActivosCount: 0,
+            maxSemirremolques: 15,
+            semirremolquesActivosCount: 0,
+            maxChoferes: 11,
+            choferesActivosCount: 0,
+            maxAdmins: 2,
+            adminsActivosCount: 0,
+            estadoSuscripcion: 'activa',
+          }),
+          writeSet('configuraciones_empresa/emp_console_1', {
+            idEmpresa: 'emp_console_1',
+            emisorRazonSocial: 'Transportes Console SpA',
+          }),
+          writeSet('invitaciones/BIT-CONS-1111-2222', {
+            codigo: 'BIT-CONS-1111-2222',
+            idEmpresa: 'emp_console_1',
+            rol: 'ADMIN',
+            usada: false,
+            revocada: false,
+            creadaEn: new Date().toISOString(),
+            expiresAt: futureIso,
+            creadoPor: 'super_1',
+          }),
+          writeSet('auditoria/aud_prov_console_1', {
+            id: 'aud_prov_console_1',
+            idEmpresa: 'emp_console_1',
+            idUsuario: 'super_1',
+            nombreUsuario: 'SUPER_ADMIN',
+            accion: 'PROVISION_TENANT_SAAS',
+            coleccion: 'empresas',
+            documentoId: 'emp_console_1',
+          }),
+        ],
+        tokSuper
+      );
+      assertAllow(txRes, 'super admin atomic 1-step provisioning from console');
     });
 
     const passed = results.filter((r) => r.ok).length;

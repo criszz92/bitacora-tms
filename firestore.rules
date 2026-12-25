@@ -1293,8 +1293,8 @@ service cloud.firestore {
 
     match /vehiculos/{docId} {
       // get permite resource == null para el fallback directo por patente en TripRepository._resolveVehicleRef
-      allow get: if isActiveUser() && (resource == null || isSameEmpresa());
-      allow list: if isActiveUser() && isSameEmpresa();
+      allow get: if isSuperAdmin() || (isActiveUser() && (resource == null || isSameEmpresa()));
+      allow list: if isSuperAdmin() || (isActiveUser() && isSameEmpresa());
 
       allow create: if userExists() &&
         request.resource.data.keys().size() <= 65 &&
@@ -1601,8 +1601,9 @@ service cloud.firestore {
       allow list: if isSuperAdmin() || (isCompanyAdmin() && isSameEmpresa());
 
       allow create: if isActiveUser() &&
-        isCreatingForSameEmpresa() &&
+        (isSuperAdmin() || isCreatingForSameEmpresa()) &&
         request.resource.data.keys().size() <= 15 &&
+        validString(request.resource.data, 'idEmpresa', 80) &&
         validString(request.resource.data, 'accion', 100) &&
         validString(request.resource.data, 'coleccion', 80) &&
         validString(request.resource.data, 'documentoId', 120) &&
@@ -1627,6 +1628,47 @@ service cloud.firestore {
         validOptionalString(request.resource.data, 'accion', 60) &&
         validOptionalString(request.resource.data, 'actorUid', 128) &&
         validOptionalString(request.resource.data, 'actorNombre', 120);
+    }
+
+    // Bloque 1A (HEIRLOG Console — Sección 9.2): colecciones SaaS exclusivas de SUPER_ADMIN.
+    // Completamente invisibles (read/write bloqueado) para ADMIN y CHOFER.
+    match /saas_planes/{docId} {
+      allow read, delete: if isSuperAdmin();
+      allow create, update: if isSuperAdmin() &&
+        request.resource.data.keys().size() <= 25 &&
+        validString(request.resource.data, 'nombre', 120) &&
+        validOptionalString(request.resource.data, 'codigo', 40) &&
+        validOptionalString(request.resource.data, 'moneda', 16) &&
+        validOptionalString(request.resource.data, 'descripcion', 500);
+    }
+
+    match /saas_pagos/{docId} {
+      allow read, delete: if isSuperAdmin();
+      allow create, update: if isSuperAdmin() &&
+        request.resource.data.keys().size() <= 25 &&
+        validString(request.resource.data, 'idEmpresa', 80) &&
+        validOptionalString(request.resource.data, 'empresaNombre', 160) &&
+        validOptionalString(request.resource.data, 'periodo', 16) &&
+        validOptionalString(request.resource.data, 'estado', 30) &&
+        validOptionalString(request.resource.data, 'metodoPago', 40) &&
+        validOptionalString(request.resource.data, 'referencia', 120) &&
+        validOptionalString(request.resource.data, 'notas', 500) &&
+        (!('monto' in request.resource.data) ||
+          (request.resource.data.monto is number && request.resource.data.monto >= 0));
+    }
+
+    match /saas_tickets/{docId} {
+      allow read, delete: if isSuperAdmin();
+      allow create, update: if isSuperAdmin() &&
+        request.resource.data.keys().size() <= 25 &&
+        validString(request.resource.data, 'idEmpresa', 80) &&
+        validOptionalString(request.resource.data, 'empresaNombre', 160) &&
+        validString(request.resource.data, 'tipo', 60) &&
+        validString(request.resource.data, 'titulo', 200) &&
+        validOptionalString(request.resource.data, 'detalle', 1500) &&
+        validOptionalString(request.resource.data, 'estado', 30) &&
+        validOptionalString(request.resource.data, 'prioridad', 20) &&
+        validOptionalString(request.resource.data, 'creadoPor', 128);
     }
 
     // ─── 7. SECRETOS, OTA Y CATÁLOGOS VIALES (SEC-006, SEC-013, SEC-028) ────
