@@ -10,6 +10,7 @@ import '../../../auth/domain/models/user_model.dart';
 import '../../../trips/domain/models/vehicle_model.dart';
 import '../../domain/models/company_config_model.dart';
 import '../../domain/services/fleet_quota_service.dart';
+import '../../domain/services/viatico_automation_service.dart';
 import '../../../auth/presentation/providers/auth_provider.dart';
 import 'package:bitacora/core/theme/app_theme.dart';
 import 'package:bitacora/core/utils/number_utils.dart';
@@ -1015,6 +1016,43 @@ class _ConductoresViewState extends ConsumerState<ConductoresView> {
               currentUser: ref.watch(currentUserProfileProvider).value,
               config: config,
               tractocamiones: tractocamiones,
+              onUpdateViaticoModality: (nuevaModalidad, programar) async {
+                final actor = ref.read(currentUserProfileProvider).value;
+                if (actor == null) return null;
+                try {
+                  final updatedUser = await ref
+                      .read(adminRepositoryProvider)
+                      .updateDriverViaticoModality(
+                        idEmpresa: chofer.idEmpresa,
+                        targetUid: chofer.uid,
+                        nuevaModalidad: nuevaModalidad,
+                        actor: actor,
+                        programarDesdeSiguienteCiclo: programar,
+                      );
+                  if (mounted) {
+                    setState(() => _selectedChofer = updatedUser);
+                    ScaffoldMessenger.of(context).showSnackBar(
+                      SnackBar(
+                        content: Text(
+                          updatedUser.modalidadViaticoPendiente != null &&
+                                  updatedUser.modalidadVigenteDesde != null
+                              ? 'Modalidad ${updatedUser.modalidadViaticoPendiente} programada desde ${DateFormat('dd/MM/yyyy').format(updatedUser.modalidadVigenteDesde!)}.'
+                              : 'Modalidad de viáticos actualizada a ${updatedUser.modalidadViatico}.',
+                        ),
+                        backgroundColor: Colors.green,
+                      ),
+                    );
+                  }
+                  return updatedUser;
+                } catch (e) {
+                  if (mounted) {
+                    ScaffoldMessenger.of(context).showSnackBar(
+                      SnackBar(content: Text('Error al actualizar modalidad: $e'), backgroundColor: Colors.red),
+                    );
+                  }
+                  return null;
+                }
+              },
               onSaved: (updated) async {
                 try {
                   final actor = ref.read(currentUserProfileProvider).value;
@@ -1535,6 +1573,8 @@ class _DriverEditForm extends StatefulWidget {
   final CompanyConfigModel? config;
   final List<VehicleModel> tractocamiones;
   final Function(UserModel) onSaved;
+  final Future<UserModel?> Function(String nuevaModalidad, bool programarDesdeSiguienteCiclo)?
+      onUpdateViaticoModality;
 
   const _DriverEditForm({
     required this.chofer,
@@ -1542,6 +1582,7 @@ class _DriverEditForm extends StatefulWidget {
     this.config,
     required this.tractocamiones,
     required this.onSaved,
+    this.onUpdateViaticoModality,
     super.key,
   });
 
@@ -1573,6 +1614,12 @@ class _DriverEditFormState extends State<_DriverEditForm> {
   late TextEditingController _comisionPersonalizadaController;
   late String _modoOperacion;
   late bool _activo;
+  late String _modalidadViatico;
+  String? _modalidadViaticoPendiente;
+  DateTime? _modalidadVigenteDesde;
+  late String _selectedTargetModalidad;
+  bool _programarDesdeSiguienteCiclo = true;
+  bool _isUpdatingModality = false;
   bool _isSaving = false;
 
   @override
@@ -1584,6 +1631,10 @@ class _DriverEditFormState extends State<_DriverEditForm> {
     _rutController = TextEditingController(text: c.rut);
     _modoOperacion = c.modoOperacion;
     _activo = c.activo;
+    _modalidadViatico = c.modalidadViatico;
+    _modalidadViaticoPendiente = c.modalidadViaticoPendiente;
+    _modalidadVigenteDesde = c.modalidadVigenteDesde;
+    _selectedTargetModalidad = c.modalidadViaticoPendiente ?? c.effectiveModalidadViatico();
     _fechaVencimientoLicencia = c.fechaVencimientoLicencia;
     _fechaVencimientoCedula = c.fechaVencimientoCedula;
     _patenteAsignada = c.patenteAsignada?.trim().isNotEmpty == true ? c.patenteAsignada!.trim() : null;
@@ -2056,6 +2107,163 @@ class _DriverEditFormState extends State<_DriverEditForm> {
           _input(r'Monto Local ($)', _viaticoLocalController, Icons.location_on_outlined),
           SizedBox(height: 16),
           _input(r'Monto Largo ($)', _viaticoLargoController, Icons.map_outlined),
+          const SizedBox(height: 18),
+          Container(
+            key: const Key('driver_viatico_modality_section'),
+            padding: const EdgeInsets.all(14),
+            decoration: BoxDecoration(
+              color: context.palette.bgSurfaceElevated,
+              borderRadius: BorderRadius.circular(12),
+              border: Border.all(color: context.palette.borderSubtle),
+            ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  children: [
+                    Icon(Icons.autorenew_rounded, size: 17, color: context.palette.accentText),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Text(
+                        'Modalidad de Viáticos (Doble Candado)',
+                        style: TextStyle(
+                          color: context.palette.textPrimary,
+                          fontSize: 13,
+                          fontWeight: FontWeight.w700,
+                        ),
+                      ),
+                    ),
+                    Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                      decoration: BoxDecoration(
+                        color: context.palette.accentSoft,
+                        borderRadius: BorderRadius.circular(999),
+                      ),
+                      child: Text(
+                        _modalidadViatico,
+                        style: TextStyle(
+                          color: context.palette.accentText,
+                          fontSize: 10.5,
+                          fontWeight: FontWeight.w800,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 6),
+                Text(
+                  'Gobierno exclusivo ADMIN/SUPER_ADMIN. En modalidades automáticas la APK bloquea solicitudes manuales y consolida automáticamente al cierre de ciclo.',
+                  style: TextStyle(color: context.palette.textSecondary, fontSize: 11.5, height: 1.35),
+                ),
+                if (_modalidadViaticoPendiente != null && _modalidadVigenteDesde != null) ...[
+                  const SizedBox(height: 10),
+                  Container(
+                    key: const Key('driver_viatico_modality_pending_banner'),
+                    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
+                    decoration: BoxDecoration(
+                      color: Colors.amber.withValues(alpha: 0.14),
+                      borderRadius: BorderRadius.circular(8),
+                      border: Border.all(color: Colors.amber.withValues(alpha: 0.5)),
+                    ),
+                    child: Row(
+                      children: [
+                        const Icon(Icons.schedule_rounded, size: 15, color: Colors.amber),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: Text(
+                            'Cambio programado a $_modalidadViaticoPendiente desde el ${DateFormat('dd/MM/yyyy').format(_modalidadVigenteDesde!)}.',
+                            style: TextStyle(
+                              color: context.palette.textPrimary,
+                              fontSize: 11.5,
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
+                const SizedBox(height: 12),
+                DropdownButtonFormField<String>(
+                  key: const Key('driver_viatico_modality_dropdown'),
+                  initialValue: _selectedTargetModalidad,
+                  isExpanded: true,
+                  dropdownColor: context.palette.bgSurface,
+                  style: TextStyle(color: context.palette.textPrimary, fontSize: 13),
+                  decoration: _fieldDeco('Periodicidad', Icons.event_repeat_outlined),
+                  items: UserModel.modalidadesViaticoValidas
+                      .map((m) => DropdownMenuItem<String>(
+                            value: m,
+                            child: Text(
+                              UserModel.modalidadesViaticoLabels[m] ?? m,
+                              overflow: TextOverflow.ellipsis,
+                            ),
+                          ))
+                      .toList(),
+                  onChanged: (isLockedByHierarchy || _isUpdatingModality)
+                      ? null
+                      : (val) {
+                          if (val != null) setState(() => _selectedTargetModalidad = val);
+                        },
+                ),
+                const SizedBox(height: 8),
+                CheckboxListTile(
+                  key: const Key('driver_viatico_modality_schedule_checkbox'),
+                  value: _programarDesdeSiguienteCiclo,
+                  onChanged: (isLockedByHierarchy || _isUpdatingModality)
+                      ? null
+                      : (val) => setState(() => _programarDesdeSiguienteCiclo = val ?? true),
+                  contentPadding: EdgeInsets.zero,
+                  dense: true,
+                  controlAffinity: ListTileControlAffinity.leading,
+                  title: Text(
+                    'Aplicar desde el próximo ciclo (${DateFormat('dd/MM/yyyy').format(ViaticoAutomationService.resolveNextCycleStart(currentModalidad: _modalidadViatico, targetModalidad: _selectedTargetModalidad, now: DateTime.now()))})',
+                    style: TextStyle(color: context.palette.textPrimary, fontSize: 12),
+                  ),
+                ),
+                if (widget.onUpdateViaticoModality != null) ...[
+                  const SizedBox(height: 8),
+                  SizedBox(
+                    width: double.infinity,
+                    child: OutlinedButton.icon(
+                      key: const Key('driver_viatico_modality_apply_btn'),
+                      onPressed: (isLockedByHierarchy || _isUpdatingModality)
+                          ? null
+                          : () async {
+                              setState(() => _isUpdatingModality = true);
+                              try {
+                                final updated = await widget.onUpdateViaticoModality!(
+                                  _selectedTargetModalidad,
+                                  _programarDesdeSiguienteCiclo,
+                                );
+                                if (updated != null && mounted) {
+                                  setState(() {
+                                    _modalidadViatico = updated.modalidadViatico;
+                                    _modalidadViaticoPendiente = updated.modalidadViaticoPendiente;
+                                    _modalidadVigenteDesde = updated.modalidadVigenteDesde;
+                                  });
+                                }
+                              } finally {
+                                if (mounted) setState(() => _isUpdatingModality = false);
+                              }
+                            },
+                      icon: _isUpdatingModality
+                          ? const SizedBox(
+                              width: 14,
+                              height: 14,
+                              child: CircularProgressIndicator(strokeWidth: 2),
+                            )
+                          : const Icon(Icons.verified_outlined, size: 16),
+                      label: Text(
+                        _isUpdatingModality ? 'Aplicando...' : 'Aplicar Modalidad con Auditoría',
+                        style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w700),
+                      ),
+                    ),
+                  ),
+                ],
+              ],
+            ),
+          ),
           
           SizedBox(height: 32),
           _section('REMUNERACIONES Y DESCUENTOS'),
@@ -2218,6 +2426,9 @@ class _DriverEditFormState extends State<_DriverEditForm> {
         activo: effectiveActivo,
         isSuperAdminFlag: widget.chofer.isSuperAdminFlag,
         esConductorActivo: widget.chofer.esConductorActivo,
+        modalidadViatico: _modalidadViatico,
+        modalidadViaticoPendiente: _modalidadViaticoPendiente,
+        modalidadVigenteDesde: _modalidadVigenteDesde,
         modoOperacion: _modoOperacion,
         authUid: widget.chofer.authUid,
       );

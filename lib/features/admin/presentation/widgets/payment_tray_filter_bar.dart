@@ -537,26 +537,57 @@ class PaymentRowSummaryBadge extends StatelessWidget {
             ? 'Pagado · ${DateFormat('dd/MM').format(fallbackPaidDate!)}'
             : 'Pago registrado');
     final hasReceipt = payment?.hasReceipt ?? false;
+    final conformityLabel = payment?.conformityBadgeLabel;
+    final Color conformityColor = (payment?.isPendingCashConfirmation ?? false)
+        ? Colors.amber
+        : ((payment?.isCashConfirmedApk ?? false) ? p.successText : p.infoText);
 
     return Column(
       mainAxisSize: MainAxisSize.min,
       crossAxisAlignment: alignment,
       children: [
-        Container(
-          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-          decoration: BoxDecoration(
-            color: p.successSoft,
-            borderRadius: BorderRadius.circular(999),
-            border: Border.all(color: p.successText.withValues(alpha: 0.35)),
-          ),
-          child: Text(
-            'Pagado ✓',
-            style: TextStyle(
-              color: p.successText,
-              fontWeight: FontWeight.bold,
-              fontSize: 11.5,
+        Wrap(
+          spacing: 6,
+          runSpacing: 4,
+          alignment: alignment == CrossAxisAlignment.end
+              ? WrapAlignment.end
+              : WrapAlignment.start,
+          children: [
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+              decoration: BoxDecoration(
+                color: p.successSoft,
+                borderRadius: BorderRadius.circular(999),
+                border: Border.all(color: p.successText.withValues(alpha: 0.35)),
+              ),
+              child: Text(
+                'Pagado ✓',
+                style: TextStyle(
+                  color: p.successText,
+                  fontWeight: FontWeight.bold,
+                  fontSize: 11.5,
+                ),
+              ),
             ),
-          ),
+            if (conformityLabel != null)
+              Container(
+                key: const Key('payment_conformity_badge'),
+                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                decoration: BoxDecoration(
+                  color: conformityColor.withValues(alpha: 0.14),
+                  borderRadius: BorderRadius.circular(999),
+                  border: Border.all(color: conformityColor.withValues(alpha: 0.5)),
+                ),
+                child: Text(
+                  conformityLabel,
+                  style: TextStyle(
+                    color: conformityColor,
+                    fontWeight: FontWeight.w700,
+                    fontSize: 10.5,
+                  ),
+                ),
+              ),
+          ],
         ),
         const SizedBox(height: 4),
         Text(

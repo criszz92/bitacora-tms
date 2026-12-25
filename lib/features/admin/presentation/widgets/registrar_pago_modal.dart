@@ -511,6 +511,42 @@ class _RegistrarPagoModalState extends State<RegistrarPagoModal> {
                     );
                   }).toList(),
                 ),
+                if (_metodoPago == PaymentRecord.metodoEfectivo) ...[
+                  const SizedBox(height: 12),
+                  Container(
+                    key: const Key('pago_efectivo_doble_conformidad_notice'),
+                    width: double.infinity,
+                    padding: const EdgeInsets.all(11),
+                    decoration: BoxDecoration(
+                      color: Colors.amber.withValues(alpha: 0.12),
+                      borderRadius: BorderRadius.circular(10),
+                      border: Border.all(color: Colors.amber.withValues(alpha: 0.55)),
+                    ),
+                    child: Row(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        const Icon(
+                          Icons.verified_user_outlined,
+                          color: Colors.amber,
+                          size: 18,
+                        ),
+                        const SizedBox(width: 9),
+                        Expanded(
+                          child: Text(
+                            'Doble Conformidad en Efectivo (VE-AAAA-NNNN): al confirmar se emitirá '
+                            'un folio correlativo único con código SHA-256 en estado "Por confirmar recepción". '
+                            'El beneficiario podrá confirmar en su APK o podrás cerrarlo por contingencia física con Vale de Caja PDF.',
+                            style: TextStyle(
+                              color: p.textPrimary,
+                              fontSize: 11.5,
+                              height: 1.35,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
                 const SizedBox(height: 14),
 
                 // Banco origen (requerido en Transferencia y Cheque)

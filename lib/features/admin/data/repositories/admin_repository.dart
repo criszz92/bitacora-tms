@@ -13,6 +13,7 @@ import '../../domain/services/dispatch_toll_estimator_service.dart';
 import '../../domain/services/fleet_quota_service.dart';
 import '../../domain/services/tenant_excel_importer_service.dart';
 import '../../domain/services/trip_toll_audit_service.dart';
+import '../../domain/services/viatico_automation_service.dart';
 import '../../../trips/data/repositories/trip_repository.dart';
 import '../../../trips/domain/services/container_validator.dart';
 import '../../../trips/domain/services/mop_compliance_service.dart';
@@ -2765,9 +2766,83 @@ class AdminRepository {
     );
   }
 
-  /// Registra el pago estructurado de un gasto existente (Bloque 2A), preservando intactos
+  /// Prepara (solo lectura dentro de una transacción) el próximo folio correlativo atómico
+  /// `VE-AAAA-NNNN` en `contadores/vales_efectivo_${idEmpresa}_${year}` (Fase 2 · Bloque 2B · 2.4).
+  Future<({
+    DocumentReference<Map<String, dynamic>> ref,
+    bool exists,
+    int year,
+    int nextSeq,
+    String folio,
+  })> _readCashVoucherCounterInTx(
+    Transaction tx, {
+    required String idEmpresa,
+    required DateTime payDate,
+  }) async {
+    final year = payDate.year;
+    final ref = _db.collection('contadores').doc('vales_efectivo_${idEmpresa}_$year');
+    final snap = await tx.get(ref);
+    final currentSeq = (snap.data()?['seq'] as num?)?.toInt() ?? 0;
+    final nextSeq = currentSeq + 1;
+    final folio = PaymentRecord.formatCashVoucherFolio(year, nextSeq);
+    return (
+      ref: ref,
+      exists: snap.exists,
+      year: year,
+      nextSeq: nextSeq,
+      folio: folio,
+    );
+  }
+
+  void _writeCashVoucherCounterInTx(
+    Transaction tx, {
+    required DocumentReference<Map<String, dynamic>> ref,
+    required bool exists,
+    required String idEmpresa,
+    required int year,
+    required int nextSeq,
+  }) {
+    final payload = <String, dynamic>{
+      'idEmpresa': idEmpresa,
+      'tipo': 'vales_efectivo',
+      'anio': year,
+      'seq': nextSeq,
+      'updatedAt': FieldValue.serverTimestamp(),
+    };
+    if (exists) {
+      tx.update(ref, payload);
+    } else {
+      tx.set(ref, payload);
+    }
+  }
+
+  PaymentRecord _enrichCashVoucherPayment({
+    required PaymentRecord base,
+    required String folio,
+    required String idEmpresa,
+    required String receptorUid,
+    required double monto,
+    required DateTime payDate,
+  }) {
+    final hash = PaymentRecord.computeVerificationHash(
+      folioEfectivo: folio,
+      idEmpresa: idEmpresa,
+      receptorUid: receptorUid,
+      monto: monto,
+      fechaPago: payDate,
+    );
+    return base.copyWith(
+      estadoPago: PaymentRecord.estadoPagado,
+      folioEfectivo: folio,
+      estadoConformidad: PaymentRecord.conformidadEntregadoPorConfirmar,
+      hashVerificacion: hash,
+    );
+  }
+
+  /// Registra el pago estructurado de un gasto existente (Bloque 2A / 2B), preservando intactos
   /// `vehicleId`, `vehicleDocId` y todos los campos tributarios/de combustible.
-  Future<void> markExpensePaid(
+  /// Si el medio de pago es `EFECTIVO`, emite atómicamente folio `VE-AAAA-NNNN` y `hashVerificacion`.
+  Future<PaymentRecord> markExpensePaid(
     ExpenseModel expense, {
     required PaymentRecord payment,
     String? adminUid,
@@ -2782,49 +2857,111 @@ class AdminRepository {
     }
     await _assertSubscriptionWritable(cleanEmpresa);
 
-    final paidPayment = payment.copyWith(
+    final now = DateTime.now();
+    var paidPayment = payment.copyWith(
       estadoPago: PaymentRecord.estadoPagado,
       pagadoPor: payment.pagadoPor ?? adminUid,
-      pagadoAt: payment.pagadoAt ?? DateTime.now(),
+      pagadoAt: payment.pagadoAt ?? now,
     );
 
     final docRef = _db.collection('gastos').doc(expense.id);
     final auditId = const Uuid().v4();
-    final batch = _db.batch();
 
-    final updates = <String, dynamic>{
-      'status': 'Pagado',
-      ...paidPayment.toFlatMap(useFirestoreTimestamps: true),
-      'updatedAt': FieldValue.serverTimestamp(),
-    };
-    if (expense.vehicleId != null && expense.vehicleId!.trim().isNotEmpty) {
-      updates['vehicleId'] = expense.vehicleId!.trim();
-    }
-    if (expense.vehicleDocId != null && expense.vehicleDocId!.trim().isNotEmpty) {
-      updates['vehicleDocId'] = expense.vehicleDocId!.trim();
-    }
+    if (paidPayment.isCashPayment) {
+      final payDate = paidPayment.fechaPago ?? now;
+      paidPayment = await _db.runTransaction<PaymentRecord>((tx) async {
+        final counter = await _readCashVoucherCounterInTx(
+          tx,
+          idEmpresa: cleanEmpresa,
+          payDate: payDate,
+        );
+        final enriched = _enrichCashVoucherPayment(
+          base: paidPayment,
+          folio: counter.folio,
+          idEmpresa: cleanEmpresa,
+          receptorUid: expense.idChofer.isNotEmpty ? expense.idChofer : expense.id,
+          monto: expense.amount,
+          payDate: payDate,
+        );
 
-    batch.update(docRef, updates);
-    batch.set(
-      _db.collection('auditoria').doc(auditId),
-      _buildAuditPayload(
-        id: auditId,
-        idEmpresa: cleanEmpresa,
-        adminUid: adminUid ?? paidPayment.pagadoPor ?? 'admin',
-        adminNombre: adminNombre,
-        accion: 'PAGO_GASTO_2A',
-        coleccion: 'gastos',
-        documentoId: expense.id,
-        detalles: {
-          'type': expense.type,
-          'amount': expense.amount,
-          'metodoPago': paidPayment.metodoPago,
-          'bancoOrigen': paidPayment.bancoOrigen,
-          'numeroOperacion': paidPayment.numeroOperacion,
-        },
-      ),
-    );
-    await batch.commit();
+        final updates = <String, dynamic>{
+          'status': 'Pagado',
+          ...enriched.toFlatMap(useFirestoreTimestamps: true),
+          'updatedAt': FieldValue.serverTimestamp(),
+        };
+        if (expense.vehicleId != null && expense.vehicleId!.trim().isNotEmpty) {
+          updates['vehicleId'] = expense.vehicleId!.trim();
+        }
+        if (expense.vehicleDocId != null && expense.vehicleDocId!.trim().isNotEmpty) {
+          updates['vehicleDocId'] = expense.vehicleDocId!.trim();
+        }
+
+        _writeCashVoucherCounterInTx(
+          tx,
+          ref: counter.ref,
+          exists: counter.exists,
+          idEmpresa: cleanEmpresa,
+          year: counter.year,
+          nextSeq: counter.nextSeq,
+        );
+        tx.update(docRef, updates);
+        tx.set(
+          _db.collection('auditoria').doc(auditId),
+          _buildAuditPayload(
+            id: auditId,
+            idEmpresa: cleanEmpresa,
+            adminUid: adminUid ?? enriched.pagadoPor ?? 'admin',
+            adminNombre: adminNombre,
+            accion: 'PAGO_GASTO_2A',
+            coleccion: 'gastos',
+            documentoId: expense.id,
+            detalles: {
+              'type': expense.type,
+              'amount': expense.amount,
+              'metodoPago': enriched.metodoPago,
+              'folioEfectivo': enriched.folioEfectivo,
+              'estadoConformidad': enriched.estadoConformidad,
+            },
+          ),
+        );
+        return enriched;
+      });
+    } else {
+      final batch = _db.batch();
+      final updates = <String, dynamic>{
+        'status': 'Pagado',
+        ...paidPayment.toFlatMap(useFirestoreTimestamps: true),
+        'updatedAt': FieldValue.serverTimestamp(),
+      };
+      if (expense.vehicleId != null && expense.vehicleId!.trim().isNotEmpty) {
+        updates['vehicleId'] = expense.vehicleId!.trim();
+      }
+      if (expense.vehicleDocId != null && expense.vehicleDocId!.trim().isNotEmpty) {
+        updates['vehicleDocId'] = expense.vehicleDocId!.trim();
+      }
+
+      batch.update(docRef, updates);
+      batch.set(
+        _db.collection('auditoria').doc(auditId),
+        _buildAuditPayload(
+          id: auditId,
+          idEmpresa: cleanEmpresa,
+          adminUid: adminUid ?? paidPayment.pagadoPor ?? 'admin',
+          adminNombre: adminNombre,
+          accion: 'PAGO_GASTO_2A',
+          coleccion: 'gastos',
+          documentoId: expense.id,
+          detalles: {
+            'type': expense.type,
+            'amount': expense.amount,
+            'metodoPago': paidPayment.metodoPago,
+            'bancoOrigen': paidPayment.bancoOrigen,
+            'numeroOperacion': paidPayment.numeroOperacion,
+          },
+        ),
+      );
+      await batch.commit();
+    }
 
     await _queueHistoricalRecalcIfNeeded(cleanEmpresa, expense.date);
     AdminCacheSyncBus.notify(
@@ -2832,10 +2969,12 @@ class AdminRepository {
       topics: const {AdminCacheTopic.gastos},
       affectedDates: [expense.date],
     );
+    return paidPayment;
   }
 
   /// Registra el pago mensual de remuneración de un conductor (incluyendo perfiles duales `ADMIN · CONDUCTOR`)
-  /// como egreso `'Sueldo'` (`SIN_DOC`, exento IVA) en `gastos` con bloque de pago `2A` (0 colecciones/índices nuevos).
+  /// como egreso `'Sueldo'` (`SIN_DOC`, exento IVA) en `gastos` con bloque de pago `2A`/`2B` (0 colecciones/índices nuevos).
+  /// Si el medio de pago es `EFECTIVO`, emite atómicamente folio `VE-AAAA-NNNN`.
   Future<ExpenseModel> recordPayrollPayment({
     required String idEmpresa,
     required UserModel driver,
@@ -2857,10 +2996,11 @@ class AdminRepository {
     }
     await _assertSubscriptionWritable(cleanEmpresa);
 
-    final paidPayment = payment.copyWith(
+    final now = DateTime.now();
+    var paidPayment = payment.copyWith(
       estadoPago: PaymentRecord.estadoPagado,
       pagadoPor: payment.pagadoPor ?? adminUid,
-      pagadoAt: payment.pagadoAt ?? DateTime.now(),
+      pagadoAt: payment.pagadoAt ?? now,
     );
     final monthKey =
         '${periodMonth.year}-${periodMonth.month.toString().padLeft(2, '0')}';
@@ -2869,53 +3009,124 @@ class AdminRepository {
     final expenseDate = (payDate.year == periodMonth.year && payDate.month == periodMonth.month)
         ? payDate
         : DateTime(periodMonth.year, periodMonth.month, 28);
-
-    final expense = ExpenseModel(
-      id: docId,
-      idEmpresa: cleanEmpresa,
-      idChofer: driver.uid,
-      idJornada: '',
-      amount: amount.round().toDouble(),
-      type: 'Sueldo',
-      date: expenseDate,
-      description: 'Remuneración $monthKey · ${driver.nombre}',
-      status: 'Pagado',
-      isExento: true,
-      tipoDocumento: ExpenseModel.docSinDoc,
-      creadoDesdeWeb: true,
-      creadoPorAdminUid: adminUid,
-      payment: paidPayment,
-    );
-
-    final payload = expense.toMap();
-    payload['updatedAt'] = FieldValue.serverTimestamp();
-    payload.addAll(paidPayment.toFlatMap(useFirestoreTimestamps: true));
-
+    final roundedAmount = amount.round().toDouble();
     final auditId = const Uuid().v4();
-    final batch = _db.batch();
-    batch.set(_db.collection('gastos').doc(docId), payload);
-    batch.set(
-      _db.collection('auditoria').doc(auditId),
-      _buildAuditPayload(
-        id: auditId,
+
+    late ExpenseModel expense;
+    if (paidPayment.isCashPayment) {
+      expense = await _db.runTransaction<ExpenseModel>((tx) async {
+        final counter = await _readCashVoucherCounterInTx(
+          tx,
+          idEmpresa: cleanEmpresa,
+          payDate: payDate,
+        );
+        final enriched = _enrichCashVoucherPayment(
+          base: paidPayment,
+          folio: counter.folio,
+          idEmpresa: cleanEmpresa,
+          receptorUid: driver.uid,
+          monto: roundedAmount,
+          payDate: payDate,
+        );
+        final built = ExpenseModel(
+          id: docId,
+          idEmpresa: cleanEmpresa,
+          idChofer: driver.uid,
+          idJornada: '',
+          amount: roundedAmount,
+          type: 'Sueldo',
+          date: expenseDate,
+          description: 'Remuneración $monthKey · ${driver.nombre}',
+          status: 'Pagado',
+          isExento: true,
+          tipoDocumento: ExpenseModel.docSinDoc,
+          creadoDesdeWeb: true,
+          creadoPorAdminUid: adminUid,
+          payment: enriched,
+        );
+        final payload = built.toMap();
+        payload['updatedAt'] = FieldValue.serverTimestamp();
+        payload.addAll(enriched.toFlatMap(useFirestoreTimestamps: true));
+
+        _writeCashVoucherCounterInTx(
+          tx,
+          ref: counter.ref,
+          exists: counter.exists,
+          idEmpresa: cleanEmpresa,
+          year: counter.year,
+          nextSeq: counter.nextSeq,
+        );
+        tx.set(_db.collection('gastos').doc(docId), payload);
+        tx.set(
+          _db.collection('auditoria').doc(auditId),
+          _buildAuditPayload(
+            id: auditId,
+            idEmpresa: cleanEmpresa,
+            adminUid: adminUid,
+            adminNombre: adminNombre,
+            accion: 'PAGO_REMUNERACION_2A',
+            coleccion: 'gastos',
+            documentoId: docId,
+            detalles: {
+              'idChofer': driver.uid,
+              'driverNombre': driver.nombre,
+              'periodo': monthKey,
+              'amount': built.amount,
+              'metodoPago': enriched.metodoPago,
+              'folioEfectivo': enriched.folioEfectivo,
+              'estadoConformidad': enriched.estadoConformidad,
+            },
+          ),
+        );
+        return built;
+      });
+    } else {
+      expense = ExpenseModel(
+        id: docId,
         idEmpresa: cleanEmpresa,
-        adminUid: adminUid,
-        adminNombre: adminNombre,
-        accion: 'PAGO_REMUNERACION_2A',
-        coleccion: 'gastos',
-        documentoId: docId,
-        detalles: {
-          'idChofer': driver.uid,
-          'driverNombre': driver.nombre,
-          'periodo': monthKey,
-          'amount': expense.amount,
-          'metodoPago': paidPayment.metodoPago,
-          'bancoOrigen': paidPayment.bancoOrigen,
-          'numeroOperacion': paidPayment.numeroOperacion,
-        },
-      ),
-    );
-    await batch.commit();
+        idChofer: driver.uid,
+        idJornada: '',
+        amount: roundedAmount,
+        type: 'Sueldo',
+        date: expenseDate,
+        description: 'Remuneración $monthKey · ${driver.nombre}',
+        status: 'Pagado',
+        isExento: true,
+        tipoDocumento: ExpenseModel.docSinDoc,
+        creadoDesdeWeb: true,
+        creadoPorAdminUid: adminUid,
+        payment: paidPayment,
+      );
+
+      final payload = expense.toMap();
+      payload['updatedAt'] = FieldValue.serverTimestamp();
+      payload.addAll(paidPayment.toFlatMap(useFirestoreTimestamps: true));
+
+      final batch = _db.batch();
+      batch.set(_db.collection('gastos').doc(docId), payload);
+      batch.set(
+        _db.collection('auditoria').doc(auditId),
+        _buildAuditPayload(
+          id: auditId,
+          idEmpresa: cleanEmpresa,
+          adminUid: adminUid,
+          adminNombre: adminNombre,
+          accion: 'PAGO_REMUNERACION_2A',
+          coleccion: 'gastos',
+          documentoId: docId,
+          detalles: {
+            'idChofer': driver.uid,
+            'driverNombre': driver.nombre,
+            'periodo': monthKey,
+            'amount': expense.amount,
+            'metodoPago': paidPayment.metodoPago,
+            'bancoOrigen': paidPayment.bancoOrigen,
+            'numeroOperacion': paidPayment.numeroOperacion,
+          },
+        ),
+      );
+      await batch.commit();
+    }
 
     await _queueHistoricalRecalcIfNeeded(cleanEmpresa, expenseDate);
     AdminCacheSyncBus.notify(
@@ -3061,28 +3272,128 @@ class AdminRepository {
   }
 
   /// Marca una rendición como pagada congelando de forma inmutable `montoTotal`, `fechaPago`,
-  /// `diasPagados`, `tripIds` y opcionalmente el bloque transversal de pago `2A` (`CNT-015`, `SEC-033`, `2A`).
+  /// `diasPagados`, `tripIds` y opcionalmente el bloque transversal de pago `2A`/`2B` (`CNT-015`, `SEC-033`, `2A`, `2B`).
+  /// Si `payment.isCashPayment == true`, emite correlativo atómico `VE-AAAA-NNNN` + `ENTREGADO_POR_CONFIRMAR`
+  /// + `hashVerificacion` y registra auditoría `EMISION_VALE_EFECTIVO`.
   /// Si la rendición ya estaba pagada, conserva su snapshot congelado sin sobrescribirlo.
-  Future<void> markViaticoPaid(
+  Future<PaymentRecord?> markViaticoPaid(
     String viaticoId,
     double montoTotal, {
     int? diasPagados,
     List<String>? tripIds,
     PaymentRecord? payment,
+    String? adminNombre,
   }) async {
     if (montoTotal <= 0 || !montoTotal.isFinite) {
       throw ArgumentError('El monto del viático a pagar debe ser mayor a \$0.');
     }
     final docRef = _db.collection('viaticos').doc(viaticoId);
+    final roundedTotal = montoTotal.round().toDouble();
+
+    if (payment != null && payment.isCashPayment) {
+      final now = DateTime.now();
+      final payDate = payment.fechaPago ?? now;
+      final paidBase = payment.copyWith(
+        estadoPago: PaymentRecord.estadoPagado,
+        fechaPago: payDate,
+        pagadoAt: payment.pagadoAt ?? now,
+      );
+      String notifiedEmpresa = '*';
+      final resultPayment = await _db.runTransaction<PaymentRecord?>((tx) async {
+        // TODAS las lecturas ANTES de cualquier escritura
+        final existing = await tx.get(docRef);
+        if (!existing.exists || existing.data() == null) {
+          throw StateError('La rendición de viático $viaticoId no existe.');
+        }
+        final data = existing.data()!;
+        if (data['estado'] == 'pagado') {
+          return PaymentRecord.fromFlatMapOrNull(data);
+        }
+        final empId = (data['idEmpresa'] ?? '').toString().trim();
+        final idChofer = (data['idChofer'] ?? '').toString().trim();
+        if (empId.isEmpty) {
+          throw StateError('El viático $viaticoId no tiene idEmpresa válido.');
+        }
+        notifiedEmpresa = empId;
+
+        final counter = await _readCashVoucherCounterInTx(
+          tx,
+          idEmpresa: empId,
+          payDate: payDate,
+        );
+        final enriched = _enrichCashVoucherPayment(
+          base: paidBase,
+          folio: counter.folio,
+          idEmpresa: empId,
+          receptorUid: idChofer,
+          monto: roundedTotal,
+          payDate: payDate,
+        );
+
+        final Map<String, dynamic> updates = {
+          'estado': 'pagado',
+          'montoTotal': roundedTotal,
+          'fechaPago': Timestamp.fromDate(payDate),
+        };
+        if (diasPagados != null && diasPagados >= 0) {
+          updates['diasPagados'] = diasPagados;
+        }
+        if (tripIds != null) {
+          updates['tripIds'] = tripIds.toSet().toList();
+        }
+        updates.addAll(
+          enriched.toFlatMap(useFirestoreTimestamps: true, includeFechaPago: false),
+        );
+
+        final auditId = const Uuid().v4();
+        _writeCashVoucherCounterInTx(
+          tx,
+          ref: counter.ref,
+          exists: counter.exists,
+          idEmpresa: empId,
+          year: counter.year,
+          nextSeq: counter.nextSeq,
+        );
+        tx.update(docRef, updates);
+        tx.set(
+          _db.collection('auditoria').doc(auditId),
+          _buildAuditPayload(
+            id: auditId,
+            idEmpresa: empId,
+            adminUid: enriched.pagadoPor ?? 'admin',
+            adminNombre: adminNombre,
+            accion: 'EMISION_VALE_EFECTIVO',
+            coleccion: 'viaticos',
+            documentoId: viaticoId,
+            detalles: {
+              'idChofer': idChofer,
+              'montoTotal': roundedTotal,
+              'folioEfectivo': enriched.folioEfectivo,
+              'estadoConformidad': enriched.estadoConformidad,
+              'hashVerificacion': enriched.hashVerificacion,
+            },
+          ),
+        );
+        return enriched;
+      });
+      AdminCacheSyncBus.notify(
+        idEmpresa: notifiedEmpresa,
+        topics: const {AdminCacheTopic.viaticos},
+      );
+      return resultPayment;
+    }
+
     final existing = await docRef.get();
     if (existing.exists && existing.data()?['estado'] == 'pagado') {
       // Comprobante ya pagado e inmutable: no alterar el monto congelado
-      return;
+      return existing.data() != null
+          ? PaymentRecord.fromFlatMapOrNull(existing.data()!)
+          : null;
     }
     final empId = (existing.data()?['idEmpresa'] ?? '').toString().trim();
     final Map<String, dynamic> updates = {
       'estado': 'pagado',
-      'montoTotal': montoTotal.round().toDouble(),
+      'montoTotal': roundedTotal,
       'fechaPago': payment?.fechaPago != null
           ? Timestamp.fromDate(payment!.fechaPago!)
           : FieldValue.serverTimestamp(),
@@ -3093,8 +3404,9 @@ class AdminRepository {
     if (tripIds != null) {
       updates['tripIds'] = tripIds.toSet().toList();
     }
+    PaymentRecord? paid;
     if (payment != null) {
-      final paid = payment.copyWith(
+      paid = payment.copyWith(
         estadoPago: PaymentRecord.estadoPagado,
         pagadoAt: payment.pagadoAt ?? DateTime.now(),
       );
@@ -3107,6 +3419,261 @@ class AdminRepository {
       idEmpresa: empId.isNotEmpty ? empId : '*',
       topics: const {AdminCacheTopic.viaticos},
     );
+    return paid;
+  }
+
+  /// Contingencia física (Bloque 2B · 2.4): permite a `ADMIN`/`SUPER_ADMIN` cerrar un pago en efectivo
+  /// (`ENTREGADO_POR_CONFIRMAR -> CONFIRMADO_FISICO`) exigiendo `motivoContingencia` (`>= 5` chars)
+  /// y dejando trazabilidad inmutable en `auditoria`.
+  Future<void> confirmCashViaticoPhysicalContingency({
+    required String viaticoId,
+    required String idEmpresa,
+    required String motivoContingencia,
+    required UserModel actor,
+  }) async {
+    final cleanId = viaticoId.trim();
+    final cleanEmpresa = idEmpresa.trim();
+    final cleanMotivo = motivoContingencia.trim();
+    if (cleanId.isEmpty || cleanEmpresa.isEmpty) {
+      throw ArgumentError('viaticoId e idEmpresa son obligatorios.');
+    }
+    if (!actor.isAdminRole || !actor.isActiveAccount) {
+      throw StateError('Operación restringida a administradores activos.');
+    }
+    if (!actor.isSuperAdmin && actor.idEmpresa.trim() != cleanEmpresa) {
+      throw StateError('Acceso denegado: aislamiento multi-tenant.');
+    }
+    if (cleanMotivo.length < 5) {
+      throw ArgumentError('Debe ingresar un motivo obligatorio (mín. 5 caracteres) para la contingencia física.');
+    }
+    if (!actor.isSuperAdmin) {
+      await _assertSubscriptionWritable(cleanEmpresa);
+    }
+
+    final viaticoRef = _db.collection('viaticos').doc(cleanId);
+    final auditId = const Uuid().v4();
+
+    await _db.runTransaction<void>((tx) async {
+      final snap = await tx.get(viaticoRef);
+      if (!snap.exists || snap.data() == null) {
+        throw StateError('El comprobante de viático $cleanId no existe.');
+      }
+      final data = snap.data()!;
+      if ((data['idEmpresa'] ?? '').toString().trim() != cleanEmpresa) {
+        throw StateError('Acceso denegado: el viático pertenece a otra empresa.');
+      }
+      if (data['estado'] != 'pagado' || data['metodoPago'] != PaymentRecord.metodoEfectivo) {
+        throw StateError('Solo se puede confirmar por contingencia física un viático pagado en EFECTIVO.');
+      }
+      if (data['estadoConformidad'] != PaymentRecord.conformidadEntregadoPorConfirmar) {
+        throw StateError('Este vale de efectivo ya fue confirmado anteriormente.');
+      }
+
+      tx.update(viaticoRef, {
+        'estadoConformidad': PaymentRecord.conformidadConfirmadoFisico,
+        'confirmadoPor': actor.uid,
+        'confirmadoAt': FieldValue.serverTimestamp(),
+        'motivoContingencia': cleanMotivo,
+      });
+      tx.set(
+        _db.collection('auditoria').doc(auditId),
+        _buildAuditPayload(
+          id: auditId,
+          idEmpresa: cleanEmpresa,
+          adminUid: actor.uid,
+          adminNombre: actor.nombre,
+          accion: 'CONFIRMACION_FISICA_VALE_EFECTIVO',
+          coleccion: 'viaticos',
+          documentoId: cleanId,
+          detalles: {
+            'idChofer': data['idChofer'],
+            'folioEfectivo': data['folioEfectivo'],
+            'montoTotal': data['montoTotal'],
+            'motivoContingencia': cleanMotivo,
+          },
+        ),
+      );
+    });
+
+    AdminCacheSyncBus.notify(
+      idEmpresa: cleanEmpresa,
+      topics: const {AdminCacheTopic.viaticos},
+    );
+  }
+
+  /// Consolida de forma determinista e idempotente el último ciclo cerrado de un conductor en modalidad
+  /// automática (`SEMANAL` / `QUINCENAL` / `MENSUAL`, `0` Cloud Functions, salta `\$0` — Bloque 2B · 2.3).
+  Future<ViaticoModel?> consolidateAutoViaticoForDriverIfDue({
+    required UserModel driver,
+    required CompanyConfigModel config,
+    required List<ViaticoModel> existingDriverViaticos,
+    DateTime? now,
+  }) async {
+    final refNow = now ?? DateTime.now();
+    if (!driver.isOperationalDriver) return null;
+    final effectiveMod = driver.effectiveModalidadViatico(now: refNow);
+    if (effectiveMod == UserModel.modalidadViaticoManual) return null;
+
+    final closedCycle = ViaticoAutomationService.resolveLastClosedCycle(effectiveMod, refNow);
+    if (closedCycle == null) return null;
+
+    final docId = ViaticoAutomationService.buildAutoViaticoDocId(
+      idEmpresa: driver.idEmpresa,
+      idChofer: driver.uid,
+      start: closedCycle.start,
+      end: closedCycle.end,
+    );
+    // Pre-chequeo en memoria para 0 lecturas Firestore si el ciclo ya está consolidado o cubierto
+    for (final existing in existingDriverViaticos) {
+      if (existing.id == docId) return null;
+      final sB = DateTime(existing.fechaInicio.year, existing.fechaInicio.month, existing.fechaInicio.day);
+      final eB = DateTime(existing.fechaFin.year, existing.fechaFin.month, existing.fechaFin.day);
+      if (!closedCycle.start.isAfter(eB) && !closedCycle.end.isBefore(sB)) {
+        return null;
+      }
+    }
+
+    final cycleTrips = await getTripsForViatico(
+      driver.idEmpresa,
+      driver.uid,
+      closedCycle.start,
+      closedCycle.end,
+    );
+    final candidate = ViaticoAutomationService.buildClosedCycleCandidate(
+      driver: driver,
+      config: config,
+      cycleTrips: cycleTrips,
+      existingDriverViaticos: existingDriverViaticos,
+      now: refNow,
+    );
+    if (candidate == null) return null;
+
+    final viaticoRef = _db.collection('viaticos').doc(candidate.id);
+    final created = await _db.runTransaction<bool>((tx) async {
+      final snap = await tx.get(viaticoRef);
+      if (snap.exists) return false;
+      tx.set(viaticoRef, candidate.toMap());
+      return true;
+    });
+    if (!created) return null;
+
+    AdminCacheSyncBus.notify(
+      idEmpresa: driver.idEmpresa,
+      topics: const {AdminCacheTopic.viaticos},
+    );
+    return candidate;
+  }
+
+  /// Actualiza la modalidad de viáticos (`MANUAL | SEMANAL | QUINCENAL | MENSUAL`) de un conductor
+  /// o perfil dual (`ADMIN · CONDUCTOR`), con programación opcional desde el próximo ciclo y
+  /// auditoría inmutable `CAMBIO_MODALIDAD_VIATICO` (Bloque 2B · 2.3).
+  Future<UserModel> updateDriverViaticoModality({
+    required String idEmpresa,
+    required String targetUid,
+    required String nuevaModalidad,
+    required UserModel actor,
+    bool programarDesdeSiguienteCiclo = true,
+    DateTime? now,
+  }) async {
+    final cleanEmpresa = idEmpresa.trim();
+    final cleanTargetUid = targetUid.trim();
+    final normMod = UserModel.normalizeOptionalModalidadViatico(nuevaModalidad);
+    if (cleanEmpresa.isEmpty || cleanTargetUid.isEmpty) {
+      throw ArgumentError('idEmpresa y targetUid son obligatorios.');
+    }
+    if (normMod == null) {
+      throw ArgumentError('Modalidad de viático inválida: $nuevaModalidad.');
+    }
+    if (!actor.isAdminRole || !actor.isActiveAccount) {
+      throw StateError('Operación restringida a administradores activos.');
+    }
+    if (!actor.isSuperAdmin && actor.idEmpresa.trim() != cleanEmpresa) {
+      throw StateError('Acceso denegado: aislamiento multi-tenant.');
+    }
+    if (!actor.isSuperAdmin) {
+      await _assertSubscriptionWritable(cleanEmpresa);
+    }
+
+    final userRef = _db.collection('usuarios').doc(cleanTargetUid);
+    final userSnap = await userRef.get();
+    if (!userSnap.exists || userSnap.data() == null) {
+      throw StateError('El usuario $cleanTargetUid no existe.');
+    }
+    final target = UserModel.fromMap(userSnap.data()!, userSnap.id);
+    if (target.idEmpresa.trim() != cleanEmpresa) {
+      throw StateError('Acceso denegado: el conductor pertenece a otra empresa.');
+    }
+    if (!target.isDriverRosterMember) {
+      throw StateError('Solo se puede configurar modalidad de viáticos en conductores operativos.');
+    }
+    if (target.isSuperAdmin && !actor.isSuperAdmin) {
+      throw StateError('Un ADMIN no puede modificar la modalidad de viáticos de un SUPER_ADMIN.');
+    }
+
+    final refNow = now ?? DateTime.now();
+    final currentEffective = target.effectiveModalidadViatico(now: refNow);
+    final Map<String, dynamic> updates;
+    late UserModel updatedModel;
+
+    if (programarDesdeSiguienteCiclo && currentEffective != normMod) {
+      final vigenteDesde = ViaticoAutomationService.resolveNextCycleStart(
+        currentModalidad: currentEffective,
+        targetModalidad: normMod,
+        now: refNow,
+      );
+      updates = {
+        'modalidadViatico': currentEffective,
+        'modalidadViaticoPendiente': normMod,
+        'modalidadVigenteDesde': Timestamp.fromDate(vigenteDesde),
+      };
+      updatedModel = target.copyWith(
+        modalidadViatico: currentEffective,
+        modalidadViaticoPendiente: normMod,
+        modalidadVigenteDesde: vigenteDesde,
+      );
+    } else {
+      updates = {
+        'modalidadViatico': normMod,
+        'modalidadViaticoPendiente': null,
+        'modalidadVigenteDesde': null,
+      };
+      updatedModel = target.copyWith(
+        modalidadViatico: normMod,
+        clearModalidadViaticoPendiente: true,
+        clearModalidadVigenteDesde: true,
+      );
+    }
+
+    final auditId = const Uuid().v4();
+    final batch = _db.batch();
+    batch.update(userRef, updates);
+    batch.set(
+      _db.collection('auditoria').doc(auditId),
+      _buildAuditPayload(
+        id: auditId,
+        idEmpresa: cleanEmpresa,
+        adminUid: actor.uid,
+        adminNombre: actor.nombre,
+        accion: 'CAMBIO_MODALIDAD_VIATICO',
+        coleccion: 'usuarios',
+        documentoId: cleanTargetUid,
+        detalles: {
+          'targetNombre': target.nombre,
+          'modalidadAnterior': currentEffective,
+          'modalidadNueva': normMod,
+          'programada': programarDesdeSiguienteCiclo && currentEffective != normMod,
+          if (updatedModel.modalidadVigenteDesde != null)
+            'modalidadVigenteDesde': ChileanHolidays.dateKey(updatedModel.modalidadVigenteDesde!),
+        },
+      ),
+    );
+    await batch.commit();
+
+    AdminCacheSyncBus.notify(
+      idEmpresa: cleanEmpresa,
+      topics: const {AdminCacheTopic.choferes},
+    );
+    return updatedModel;
   }
 
   /// Elimina una rendición de viáticos pendiente de Firestore (Modo Admin).
@@ -3370,7 +3937,7 @@ class AdminRepository {
           )
         : null;
 
-    final createdModel = ViaticoModel(
+    var createdModel = ViaticoModel(
       id: docId,
       idChofer: cleanChofer,
       idEmpresa: cleanEmpresa,
@@ -3387,10 +3954,19 @@ class AdminRepository {
       payment: effectivePayment,
     );
 
+    final isCashPaid = marcarPagado && effectivePayment != null && effectivePayment.isCashPayment;
+
     await _db.runTransaction<void>((tx) async {
       // TODAS las lecturas (tx.get) ANTES de cualquier escritura
       final driverSnap = await tx.get(driverRef);
       final existingSnap = await tx.get(viaticoRef);
+      final cashCounter = isCashPaid
+          ? await _readCashVoucherCounterInTx(
+              tx,
+              idEmpresa: cleanEmpresa,
+              payDate: effectivePayment.fechaPago ?? effectiveFechaPago ?? now,
+            )
+          : null;
 
       if (!driverSnap.exists || driverSnap.data() == null) {
         throw StateError('El conductor seleccionado ($cleanChofer) ya no existe.');
@@ -3402,16 +3978,30 @@ class AdminRepository {
         throw StateError('Esta rendición de viático ya fue registrada ($docId).');
       }
 
+      PaymentRecord? finalPayment = effectivePayment;
+      if (isCashPaid && cashCounter != null) {
+        final payDt = effectivePayment.fechaPago ?? effectiveFechaPago ?? now;
+        finalPayment = _enrichCashVoucherPayment(
+          base: effectivePayment,
+          folio: cashCounter.folio,
+          idEmpresa: cleanEmpresa,
+          receptorUid: cleanChofer,
+          monto: effectiveTotal,
+          payDate: payDt,
+        );
+        createdModel = createdModel.copyWith(payment: finalPayment);
+      }
+
       final payload = createdModel.toMap();
       if (marcarPagado) {
         // Congelar fechaPago como Timestamp nativo (`CNT-015`, hallazgo B07A)
-        final payDt = effectivePayment?.fechaPago ?? fechaPago;
+        final payDt = finalPayment?.fechaPago ?? fechaPago;
         payload['fechaPago'] = payDt != null
             ? Timestamp.fromDate(payDt)
             : FieldValue.serverTimestamp();
-        if (effectivePayment != null) {
+        if (finalPayment != null) {
           payload.addAll(
-            effectivePayment.toFlatMap(
+            finalPayment.toFlatMap(
               useFirestoreTimestamps: true,
               includeFechaPago: false,
             ),
@@ -3420,6 +4010,16 @@ class AdminRepository {
       }
 
       // TODAS las escrituras DESPUÉS de todas las lecturas
+      if (isCashPaid && cashCounter != null) {
+        _writeCashVoucherCounterInTx(
+          tx,
+          ref: cashCounter.ref,
+          exists: cashCounter.exists,
+          idEmpresa: cleanEmpresa,
+          year: cashCounter.year,
+          nextSeq: cashCounter.nextSeq,
+        );
+      }
       tx.set(viaticoRef, payload);
       tx.set(
         auditRef,
@@ -3442,6 +4042,10 @@ class AdminRepository {
             'diasPagados': effectiveDias,
             'tripsCount': tripIds.length,
             if (isManualOverride) 'motivoAjuste': cleanMotivo,
+            if (finalPayment?.metodoPago != null) 'metodoPago': finalPayment!.metodoPago,
+            if (finalPayment?.folioEfectivo != null) 'folioEfectivo': finalPayment!.folioEfectivo,
+            if (finalPayment?.estadoConformidad != null)
+              'estadoConformidad': finalPayment!.estadoConformidad,
           },
         ),
       );

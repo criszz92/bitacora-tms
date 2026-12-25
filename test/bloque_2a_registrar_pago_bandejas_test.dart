@@ -645,9 +645,9 @@ void main() {
       final rules = File('firestore.rules').readAsStringSync();
       expect(rules, contains('function validPaymentBlock(d)'));
       expect(rules, contains('function hasNoAdminPaymentFields(d)'));
-      expect(rules, contains('d.keys().size() <= 32'));
-      expect(rules, contains('d.keys().size() <= 48'));
-      expect(rules, contains('request.resource.data.keys().size() <= 45'));
+      expect(rules, contains('d.keys().size() <= 38'));
+      expect(rules, contains('d.keys().size() <= 54'));
+      expect(rules, contains('request.resource.data.keys().size() <= 51'));
       expect(rules, contains("isAllowedOperationalVehicle(emp, d.get('vehicleDocId', ''), d.get('vehicleId', ''), true)"));
       expect(rules, contains("isAllowedOperationalVehicle(emp, d.get('vehicleDocId', ''), d.get('patenteCamion', ''), true)"));
     });

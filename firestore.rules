@@ -236,8 +236,11 @@ service cloud.firestore {
         : (empData.get('maxCamiones', null) is int ? (empData.maxCamiones * 2) + 1 : -1);
     }
 
-    // Bloque 2A: validación transversal de campos de pago + reserva Cloudflare R2 (Etapa 2 / V1.5).
+    // Bloque 2A / 2B: validación compacta de campos de pago + reserva R2 + Doble Conformidad Efectivo VE-AAAA-NNNN.
+    // Usa short-circuit para minimizar presupuesto de expresiones (<= 1.000 expresiones).
     function validPaymentBlock(d) {
+      let hasR2 = d.keys().hasAny(['comprobanteKey', 'comprobanteMime', 'comprobanteSizeKb', 'comprobanteSubidoAt']);
+      let hasCash = d.keys().hasAny(['folioEfectivo', 'estadoConformidad', 'hashVerificacion', 'confirmadoAt', 'confirmadoPor', 'motivoContingencia']);
       return (!('estadoPago' in d) || d.estadoPago == null || d.estadoPago in ['PENDIENTE', 'PAGADO', 'ANULADO']) &&
         (!('metodoPago' in d) || d.metodoPago == null || d.metodoPago in ['TRANSFERENCIA', 'EFECTIVO', 'CAJA_CHICA', 'CHEQUE']) &&
         validOptionalString(d, 'bancoOrigen', 80) &&
@@ -246,25 +249,47 @@ service cloud.firestore {
         validOptionalString(d, 'observacionPago', 300) &&
         (!('fechaPago' in d) || d.fechaPago == null || d.fechaPago is timestamp || d.fechaPago is string) &&
         (!('pagadoAt' in d) || d.pagadoAt == null || d.pagadoAt is timestamp || d.pagadoAt is string) &&
-        validOptionalString(d, 'comprobanteKey', 260) &&
-        validOptionalString(d, 'comprobanteMime', 80) &&
-        (!('comprobanteSizeKb' in d) || d.comprobanteSizeKb == null || (d.comprobanteSizeKb is number && d.comprobanteSizeKb >= 0 && d.comprobanteSizeKb <= 2048)) &&
-        (!('comprobanteSubidoAt' in d) || d.comprobanteSubidoAt == null || d.comprobanteSubidoAt is timestamp || d.comprobanteSubidoAt is string);
+        (!hasR2 || (
+          validOptionalString(d, 'comprobanteKey', 260) &&
+          validOptionalString(d, 'comprobanteMime', 80) &&
+          (!('comprobanteSizeKb' in d) || d.comprobanteSizeKb == null || (d.comprobanteSizeKb is number && d.comprobanteSizeKb >= 0 && d.comprobanteSizeKb <= 2048)) &&
+          (!('comprobanteSubidoAt' in d) || d.comprobanteSubidoAt == null || d.comprobanteSubidoAt is timestamp || d.comprobanteSubidoAt is string)
+        )) &&
+        (!hasCash || (
+          validOptionalString(d, 'folioEfectivo', 30) &&
+          (!('estadoConformidad' in d) || d.estadoConformidad == null || d.estadoConformidad in ['ENTREGADO_POR_CONFIRMAR', 'CONFIRMADO_APK', 'CONFIRMADO_FISICO']) &&
+          validOptionalString(d, 'hashVerificacion', 64) &&
+          (!('confirmadoAt' in d) || d.confirmadoAt == null || d.confirmadoAt is timestamp || d.confirmadoAt is string) &&
+          validOptionalString(d, 'confirmadoPor', 128) &&
+          validOptionalString(d, 'motivoContingencia', 300)
+        ));
     }
 
-    // Bloque 2A: impide que un CHOFER forje campos administrativos de pago o comprobante R2 al crear viáticos/gastos.
+    // Bloque 2A / 2B: impide en 1 expresión hasAny() que un CHOFER forje campos administrativos de pago, R2 o VE-AAAA-NNNN.
     function hasNoAdminPaymentFields(d) {
       return (!('estadoPago' in d) || d.estadoPago == null || d.estadoPago == 'PENDIENTE') &&
-        !('metodoPago' in d) &&
-        !('bancoOrigen' in d) &&
-        !('numeroOperacion' in d) &&
-        !('pagadoPor' in d) &&
-        !('pagadoAt' in d) &&
-        !('observacionPago' in d) &&
-        !('comprobanteKey' in d) &&
-        !('comprobanteMime' in d) &&
-        !('comprobanteSizeKb' in d) &&
-        !('comprobanteSubidoAt' in d);
+        !d.keys().hasAny([
+          'metodoPago', 'bancoOrigen', 'numeroOperacion', 'pagadoPor', 'pagadoAt',
+          'observacionPago', 'comprobanteKey', 'comprobanteMime', 'comprobanteSizeKb',
+          'comprobanteSubidoAt', 'folioEfectivo', 'estadoConformidad', 'hashVerificacion',
+          'confirmadoAt', 'confirmadoPor', 'motivoContingencia'
+        ]);
+    }
+
+    // Bloque 2B: modalidades válidas de viáticos y resolución efectiva con vigencia programada.
+    function validModalidadViaticoFields(d) {
+      return (!('modalidadViatico' in d) || d.modalidadViatico == null || d.modalidadViatico in ['MANUAL', 'SEMANAL', 'QUINCENAL', 'MENSUAL']) &&
+        (!('modalidadViaticoPendiente' in d) || d.modalidadViaticoPendiente == null || d.modalidadViaticoPendiente in ['MANUAL', 'SEMANAL', 'QUINCENAL', 'MENSUAL']) &&
+        (!('modalidadVigenteDesde' in d) || d.modalidadVigenteDesde == null || d.modalidadVigenteDesde is timestamp || d.modalidadVigenteDesde is string);
+    }
+
+    function effectiveUserViaticoModality(u) {
+      return (u.get('modalidadViaticoPendiente', '') != '' &&
+        ('modalidadVigenteDesde' in u) &&
+        u.modalidadVigenteDesde is timestamp &&
+        request.time >= u.modalidadVigenteDesde)
+        ? u.get('modalidadViaticoPendiente', 'MANUAL')
+        : u.get('modalidadViatico', 'MANUAL');
     }
 
     function effectiveMaxAdmins(empData) {
@@ -746,13 +771,15 @@ service cloud.firestore {
         validOptionalString(d, 'authUid', 128) &&
         validOptionalString(d, 'invitationId', 40) &&
         validOptionalList(d, 'licencias', 20) &&
+        validModalidadViaticoFields(d) &&
         (!('chatLastReadAt' in d) || d.chatLastReadAt == null || d.chatLastReadAt is timestamp);
     }
 
     function canSuperAdminUpdateUserFields(r, d) {
       let targetEmp = d.get('idEmpresa', '');
       return (!('esConductorActivo' in d) || d.esConductorActivo is bool) &&
-        (isActiveData(d) || d.get('esConductorActivo', false) == false) && (
+        (isActiveData(d) || d.get('esConductorActivo', false) == false) &&
+        validModalidadViaticoFields(d) && (
           isOperationalDriverDoc(r) ||
           !isOperationalDriverDoc(d) ||
           targetEmp == '' ||
@@ -1289,7 +1316,7 @@ service cloud.firestore {
         emp != '' &&
         d.get('idEmpresa', '') == emp &&
         (isSuperAdminData(u) || isCompanySubscriptionActive(emp)) &&
-        d.keys().size() <= 48 &&
+        d.keys().size() <= 54 &&
         isAllowedExpenseVehicle(emp, d, d.get('vehicleId', '')) &&
         ('amount' in d) &&
         d.amount is number &&
@@ -1332,7 +1359,7 @@ service cloud.firestore {
         r.get('idEmpresa', '') == emp &&
         d.get('idEmpresa', '') == emp &&
         (isSuperAdminData(u) || isCompanySubscriptionActive(emp)) &&
-        d.keys().size() <= 48 &&
+        d.keys().size() <= 54 &&
         ('amount' in d) &&
         d.amount is number &&
         d.amount > 0 &&
@@ -1403,7 +1430,7 @@ service cloud.firestore {
       allow delete: if isCompanyAdmin() && isSameEmpresa();
     }
 
-    function canCreateViatico() {
+    function canCreateViatico(docId) {
       let u = userData();
       let d = request.resource.data;
       let emp = u.get('idEmpresa', '');
@@ -1411,7 +1438,7 @@ service cloud.firestore {
         emp != '' &&
         d.get('idEmpresa', '') == emp &&
         (isSuperAdminData(u) || isCompanySubscriptionActive(emp)) &&
-        d.keys().size() <= 32 &&
+        d.keys().size() <= 38 &&
         validString(d, 'estado', 30) &&
         validOptionalString(d, 'creadoPorAdminUid', 128) &&
         validPaymentBlock(d) && (
@@ -1421,9 +1448,31 @@ service cloud.firestore {
             d.get('estado', '') == 'pendiente' &&
             (!('creadoDesdeWeb' in d) || d.creadoDesdeWeb == false) &&
             (!('creadoPorAdminUid' in d) || d.creadoPorAdminUid == null) &&
-            hasNoAdminPaymentFields(d)
+            hasNoAdminPaymentFields(d) && (
+              effectiveUserViaticoModality(u) == 'MANUAL' ||
+              startsWithPrefix(docId, 'auto_' + emp + '_' + request.auth.uid + '_')
+            )
           )
         );
+    }
+
+    // Bloque 2B: confirmación digital de recepción en efectivo exclusiva del beneficiario `idChofer` (cero suplantación).
+    function canBeneficiaryConfirmCashViatico(u, emp, r, d) {
+      let changed = d.diff(r).affectedKeys();
+      return isActiveData(u) &&
+        emp != '' &&
+        r.get('idEmpresa', '') == emp &&
+        d.get('idEmpresa', '') == emp &&
+        (isSuperAdminData(u) || isCompanySubscriptionActive(emp)) &&
+        r.get('idChofer', '') == request.auth.uid &&
+        r.get('estado', '') == 'pagado' &&
+        r.get('metodoPago', '') == 'EFECTIVO' &&
+        r.get('estadoConformidad', '') == 'ENTREGADO_POR_CONFIRMAR' &&
+        changed.hasOnly(['estadoConformidad', 'confirmadoAt', 'confirmadoPor']) &&
+        d.get('estadoConformidad', '') == 'CONFIRMADO_APK' &&
+        d.get('confirmadoPor', '') == request.auth.uid &&
+        ('confirmadoAt' in d) &&
+        (d.confirmadoAt is timestamp || d.confirmadoAt is string);
     }
 
     function canUpdateViatico() {
@@ -1431,15 +1480,22 @@ service cloud.firestore {
       let d = request.resource.data;
       let r = resource.data;
       let emp = u.get('idEmpresa', '');
-      return isCompanyAdminData(u) &&
+      return d.keys().size() <= 38 &&
         emp != '' &&
         r.get('idEmpresa', '') == emp &&
         d.get('idEmpresa', '') == emp &&
-        (isSuperAdminData(u) || isCompanySubscriptionActive(emp)) &&
-        d.keys().size() <= 32 &&
-        validOptionalString(d, 'estado', 30) &&
-        validOptionalString(d, 'creadoPorAdminUid', 128) &&
-        validPaymentBlock(d);
+        (isSuperAdminData(u) || isCompanySubscriptionActive(emp)) && (
+          isCompanyAdminData(u)
+            ? (
+                validOptionalString(d, 'estado', 30) &&
+                validOptionalString(d, 'creadoPorAdminUid', 128) &&
+                validPaymentBlock(d) && (
+                  d.get('estadoConformidad', '') != 'CONFIRMADO_FISICO' ||
+                  (d.get('motivoContingencia', '') is string && d.get('motivoContingencia', '').size() >= 5)
+                )
+              )
+            : canBeneficiaryConfirmCashViatico(u, emp, r, d)
+        );
     }
 
     match /viaticos/{docId} {
@@ -1449,7 +1505,7 @@ service cloud.firestore {
       );
       allow list: if isActiveUser() && isSameEmpresa() && (isCompanyAdmin() || isOwner());
 
-      allow create: if userExists() && canCreateViatico();
+      allow create: if userExists() && canCreateViatico(docId);
 
       allow update: if userExists() && canUpdateViatico();
 
@@ -1457,7 +1513,8 @@ service cloud.firestore {
         isActiveUser() &&
         isSameEmpresa() &&
         isOwner() &&
-        resource.data.get('estado', '') == 'pendiente'
+        resource.data.get('estado', '') == 'pendiente' &&
+        !startsWithPrefix(docId, 'auto_')
       );
     }
 
@@ -1651,7 +1708,7 @@ service cloud.firestore {
 
       allow create: if isCompanyAdmin() &&
         isCreatingForSameEmpresa() &&
-        request.resource.data.keys().size() <= 45 &&
+        request.resource.data.keys().size() <= 51 &&
         validOptionalString(request.resource.data, 'numeroLiquidacion', 40) &&
         validOptionalString(request.resource.data, 'referencia', 200) &&
         validOptionalString(request.resource.data, 'nroFactura', 80) &&
@@ -1666,7 +1723,7 @@ service cloud.firestore {
       allow update: if isCompanyAdmin() &&
         isEmpresaImmutable() &&
         resource.data.get('estado', '') != 'pagada' &&
-        request.resource.data.keys().size() <= 45 &&
+        request.resource.data.keys().size() <= 51 &&
         validOptionalString(request.resource.data, 'numeroLiquidacion', 40) &&
         validOptionalString(request.resource.data, 'referencia', 200) &&
         validOptionalString(request.resource.data, 'nroFactura', 80) &&
@@ -1735,14 +1792,15 @@ service cloud.firestore {
         validString(request.resource.data, 'lockOwnerId', 120);
     }
 
-    // Contadores correlativos (cotizaciones_${idEmpresa}_YYYY, liquidaciones_${idEmpresa}_YYYY)
+    // Contadores correlativos (cotizaciones_${idEmpresa}_YYYY, liquidaciones_${idEmpresa}_YYYY, vales_efectivo_${idEmpresa}_YYYY)
     match /contadores/{docId} {
       allow get: if isCompanyAdmin() && (
         isSameEmpresa() ||
         (
           resource == null && (
             startsWithPrefix(docId, 'cotizaciones_' + getUserEmpresa() + '_') ||
-            startsWithPrefix(docId, 'liquidaciones_' + getUserEmpresa() + '_')
+            startsWithPrefix(docId, 'liquidaciones_' + getUserEmpresa() + '_') ||
+            startsWithPrefix(docId, 'vales_efectivo_' + getUserEmpresa() + '_')
           )
         )
       );

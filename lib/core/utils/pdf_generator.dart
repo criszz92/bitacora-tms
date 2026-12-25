@@ -9,6 +9,7 @@ import '../../features/auth/domain/models/company_model.dart';
 import '../../features/auth/domain/models/user_model.dart';
 import '../../features/trips/domain/models/trip_model.dart';
 import '../constants/app_branding.dart';
+import '../models/payment_record.dart';
 import 'chilean_financial_calculator.dart';
 import 'number_utils.dart';
 
@@ -785,6 +786,182 @@ class PdfGenerator {
             ),
           ];
         },
+      ),
+    );
+
+    return pdf.save();
+  }
+
+  /// Genera el **Vale de Caja / Comprobante de Pago en Efectivo (`VE-AAAA-NNNN`)** en formato 24h (`2.4`).
+  /// Incluye sello digital cuando está `CONFIRMADO_APK` o bloque de firma/RUT y motivo cuando es contingencia física.
+  static Future<Uint8List> generateValeCajaEfectivoPdf({
+    required String folioEfectivo,
+    required double monto,
+    required String concepto,
+    required DateTime fechaPago,
+    required String pagadorNombre,
+    required String receptorNombre,
+    String? receptorRut,
+    String? hashVerificacion,
+    String? estadoConformidad,
+    DateTime? confirmadoAt,
+    String? motivoContingencia,
+    String? observacion,
+    CompanyConfigModel? config,
+    CompanyModel? company,
+  }) async {
+    final pdf = pw.Document();
+    final brandLogo = await _tryLoadBrandLogo();
+    final tenantName = _resolveTenantName(config, company);
+    final tenantRut = _resolveTenantRut(config, company);
+    final dt24Fmt = DateFormat('dd/MM/yyyy HH:mm');
+    final dateFmt = DateFormat('dd/MM/yyyy');
+
+    final isApk = estadoConformidad == PaymentRecord.conformidadConfirmadoApk;
+    final isFisico = estadoConformidad == PaymentRecord.conformidadConfirmadoFisico;
+    final statusLabel = isApk
+        ? 'CONFIRMADO DIGITALMENTE EN APK'
+        : (isFisico ? 'CONFIRMADO POR CONTINGENCIA FISICA' : 'ENTREGADO - PENDIENTE DE CONFIRMACION');
+
+    pdf.addPage(
+      pw.Page(
+        pageFormat: PdfPageFormat.a4,
+        margin: const pw.EdgeInsets.all(36),
+        build: (pw.Context ctx) => pw.Column(
+          crossAxisAlignment: pw.CrossAxisAlignment.start,
+          children: [
+            pw.Row(
+              mainAxisAlignment: pw.MainAxisAlignment.spaceBetween,
+              crossAxisAlignment: pw.CrossAxisAlignment.start,
+              children: [
+                pw.Row(
+                  children: [
+                    if (brandLogo != null) ...[
+                      pw.Image(brandLogo, width: 34, height: 34),
+                      pw.SizedBox(width: 10),
+                    ],
+                    pw.Column(
+                      crossAxisAlignment: pw.CrossAxisAlignment.start,
+                      children: [
+                        pw.Text(tenantName, style: pw.TextStyle(fontSize: 14, fontWeight: pw.FontWeight.bold)),
+                        pw.Text('RUT: $tenantRut', style: const pw.TextStyle(fontSize: 10, color: PdfColors.grey700)),
+                      ],
+                    ),
+                  ],
+                ),
+                pw.Container(
+                  padding: const pw.EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+                  decoration: pw.BoxDecoration(
+                    border: pw.Border.all(color: PdfColors.grey800, width: 1.2),
+                    borderRadius: const pw.BorderRadius.all(pw.Radius.circular(6)),
+                  ),
+                  child: pw.Column(
+                    crossAxisAlignment: pw.CrossAxisAlignment.end,
+                    children: [
+                      pw.Text('VALE DE CAJA EFECTIVO', style: pw.TextStyle(fontSize: 9, fontWeight: pw.FontWeight.bold)),
+                      pw.Text(folioEfectivo, style: pw.TextStyle(fontSize: 15, fontWeight: pw.FontWeight.bold)),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+            pw.SizedBox(height: 18),
+            pw.Container(
+              width: double.infinity,
+              padding: const pw.EdgeInsets.all(14),
+              decoration: const pw.BoxDecoration(
+                color: PdfColors.grey100,
+                borderRadius: pw.BorderRadius.all(pw.Radius.circular(8)),
+              ),
+              child: pw.Column(
+                crossAxisAlignment: pw.CrossAxisAlignment.start,
+                children: [
+                  pw.Row(
+                    mainAxisAlignment: pw.MainAxisAlignment.spaceBetween,
+                    children: [
+                      pw.Text('MONTO ENTREGADO EN EFECTIVO:', style: pw.TextStyle(fontSize: 11, fontWeight: pw.FontWeight.bold)),
+                      pw.Text(NumberUtils.formatClp(monto), style: pw.TextStyle(fontSize: 18, fontWeight: pw.FontWeight.bold)),
+                    ],
+                  ),
+                  pw.SizedBox(height: 8),
+                  pw.Text('Concepto: $concepto', style: const pw.TextStyle(fontSize: 11)),
+                  pw.SizedBox(height: 4),
+                  pw.Text('Fecha de entrega: ${dateFmt.format(fechaPago)}', style: const pw.TextStyle(fontSize: 10.5)),
+                  pw.SizedBox(height: 4),
+                  pw.Text('Pagador (Empresa): $pagadorNombre', style: const pw.TextStyle(fontSize: 10.5)),
+                  pw.SizedBox(height: 4),
+                  pw.Text(
+                    'Receptor (Beneficiario): $receptorNombre${receptorRut != null && receptorRut.trim().isNotEmpty ? ' · RUT $receptorRut' : ''}',
+                    style: pw.TextStyle(fontSize: 10.5, fontWeight: pw.FontWeight.bold),
+                  ),
+                  if (observacion != null && observacion.trim().isNotEmpty) ...[
+                    pw.SizedBox(height: 4),
+                    pw.Text('Observación: ${observacion.trim()}', style: const pw.TextStyle(fontSize: 10)),
+                  ],
+                ],
+              ),
+            ),
+            pw.SizedBox(height: 16),
+            pw.Container(
+              width: double.infinity,
+              padding: const pw.EdgeInsets.all(12),
+              decoration: pw.BoxDecoration(
+                border: pw.Border.all(color: PdfColors.grey500),
+                borderRadius: const pw.BorderRadius.all(pw.Radius.circular(6)),
+              ),
+              child: pw.Column(
+                crossAxisAlignment: pw.CrossAxisAlignment.start,
+                children: [
+                  pw.Text('ESTADO DE DOBLE CONFORMIDAD: $statusLabel',
+                      style: pw.TextStyle(fontSize: 10.5, fontWeight: pw.FontWeight.bold)),
+                  if (hashVerificacion != null && hashVerificacion.isNotEmpty) ...[
+                    pw.SizedBox(height: 4),
+                    pw.Text('Código de verificación (SHA-256): $hashVerificacion',
+                        style: const pw.TextStyle(fontSize: 9.5, color: PdfColors.grey800)),
+                  ],
+                  if (confirmadoAt != null) ...[
+                    pw.SizedBox(height: 4),
+                    pw.Text('Confirmado el: ${dt24Fmt.format(confirmadoAt)}',
+                        style: const pw.TextStyle(fontSize: 10)),
+                  ],
+                  if (motivoContingencia != null && motivoContingencia.trim().isNotEmpty) ...[
+                    pw.SizedBox(height: 4),
+                    pw.Text('Motivo contingencia física: ${motivoContingencia.trim()}',
+                        style: const pw.TextStyle(fontSize: 10)),
+                  ],
+                ],
+              ),
+            ),
+            pw.SizedBox(height: 42),
+            if (!isApk)
+              pw.Row(
+                mainAxisAlignment: pw.MainAxisAlignment.spaceAround,
+                children: [
+                  pw.Column(
+                    children: [
+                      pw.Container(width: 190, height: 1, color: PdfColors.grey700),
+                      pw.SizedBox(height: 6),
+                      pw.Text('Firma Pagador ($pagadorNombre)', style: const pw.TextStyle(fontSize: 9.5)),
+                    ],
+                  ),
+                  pw.Column(
+                    children: [
+                      pw.Container(width: 190, height: 1, color: PdfColors.grey700),
+                      pw.SizedBox(height: 6),
+                      pw.Text('Firma y RUT Receptor ($receptorNombre)', style: const pw.TextStyle(fontSize: 9.5)),
+                    ],
+                  ),
+                ],
+              ),
+            pw.Spacer(),
+            pw.Center(
+              child: pw.Text(
+                '$tenantName · RUT $tenantRut · Folio $folioEfectivo · ${AppBranding.pdfBrandFooter}',
+                style: const pw.TextStyle(fontSize: 8.5, color: PdfColors.grey700),
+              ),
+            ),
+          ],
+        ),
       ),
     );
 

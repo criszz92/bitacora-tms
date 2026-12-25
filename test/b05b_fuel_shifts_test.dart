@@ -937,7 +937,7 @@ void main() {
       final gastosStart = rules.indexOf(gastosHelperHeader);
       final gastosEnd = rules.indexOf('function canCreateJornada()', gastosStart);
       final gastosBlock = rules.substring(gastosStart, gastosEnd);
-      expect(gastosBlock, contains('d.keys().size() <= 48'));
+      expect(gastosBlock, contains('d.keys().size() <= 54'));
       expect(gastosBlock, contains('isOwner()'));
       expect(gastosBlock, contains('d.amount > 0'));
       expect(gastosBlock, contains('d.litros <= 2000'));

@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:intl/intl.dart';
 import 'package:uuid/uuid.dart';
+import '../../../../core/models/payment_record.dart';
 import '../../../../core/theme/app_theme.dart';
 import '../../../../core/utils/chilean_holidays.dart';
 import '../../../../core/utils/number_utils.dart';
@@ -12,8 +13,10 @@ import '../../../trips/domain/models/trip_model.dart';
 import '../../../trips/domain/models/viatico_model.dart';
 import '../../data/repositories/admin_repository.dart';
 import '../../domain/models/company_config_model.dart';
+import '../../domain/services/payment_duplicate_checker.dart';
 import '../providers/admin_provider.dart';
 import 'admin_responsive_header.dart';
+import 'registrar_pago_modal.dart';
 
 /// Diálogo modular para crear rendiciones de viáticos 100% desde Web (`ARQ-008`, `ARQ-015` Boy Scout).
 /// Soporta choferes pasivos (`SOLO WEB`) y con APK (`APP MÓVIL`), reutiliza `getTripsForViatico`
@@ -249,6 +252,37 @@ class _WebCreateViaticoDialogState extends ConsumerState<WebCreateViaticoDialog>
       return;
     }
 
+    final double amountForPayment = manualOverride ?? suggestedAmount;
+    PaymentRecord? structuredPayment;
+    DateTime? effectiveFechaPago = _marcarPagado ? _fechaPago : null;
+
+    if (_marcarPagado) {
+      final dtFmt = DateFormat('dd/MM/yyyy');
+      final store = ref.read(adminSessionStoreProvider);
+      final pagoResult = await RegistrarPagoModal.show(
+        context: context,
+        title: 'Completar Pago de Viático Web',
+        subtitle:
+            'Período ${dtFmt.format(_startDate)} al ${dtFmt.format(_endDate)} · ${driver.nombre}',
+        beneficiaryLabel: driver.nombre,
+        beneficiaryBadge: driver.operationalRoleBadgeLabel,
+        amount: amountForPayment,
+        initialDate: _fechaPago,
+        actorUid: adminUid,
+        onCheckDuplicate: (banco, numeroOp) async => PaymentDuplicateChecker.findDuplicates(
+          idEmpresa: idEmpresa,
+          bancoOrigen: banco,
+          numeroOperacion: numeroOp,
+          viaticos: store.cachedSessionViaticos,
+          expenses: store.cachedSessionExpenses,
+          liquidaciones: store.cachedSessionLiquidaciones,
+        ),
+      );
+      if (!mounted || pagoResult == null) return;
+      structuredPayment = pagoResult.payment;
+      effectiveFechaPago = pagoResult.payment.fechaPago ?? _fechaPago;
+    }
+
     setState(() {
       _isSubmitting = true;
       _pendingDocId ??=
@@ -264,11 +298,12 @@ class _WebCreateViaticoDialogState extends ConsumerState<WebCreateViaticoDialog>
             adminUid: adminUid,
             adminNombre: profile?.nombre,
             marcarPagado: _marcarPagado,
-            fechaPago: _marcarPagado ? _fechaPago : null,
+            fechaPago: effectiveFechaPago,
             montoManualOverride: manualOverride,
             motivoAjuste: motivoAjuste,
             configOverride: widget.config,
             customDocId: _pendingDocId,
+            payment: structuredPayment,
           );
       if (!mounted) return;
       _pendingDocId = null;
@@ -565,14 +600,18 @@ class _WebCreateViaticoDialogState extends ConsumerState<WebCreateViaticoDialog>
                             Row(
                               mainAxisAlignment: MainAxisAlignment.spaceBetween,
                               children: [
-                                Text(
-                                  'Viajes Operativos Realizados (${realizedTrips.length})',
-                                  style: TextStyle(
-                                    color: p.textPrimary,
-                                    fontWeight: FontWeight.bold,
-                                    fontSize: 13,
+                                Expanded(
+                                  child: Text(
+                                    'Viajes Operativos Realizados (${realizedTrips.length})',
+                                    style: TextStyle(
+                                      color: p.textPrimary,
+                                      fontWeight: FontWeight.bold,
+                                      fontSize: 13,
+                                    ),
+                                    overflow: TextOverflow.ellipsis,
                                   ),
                                 ),
+                                const SizedBox(width: 8),
                                 Text(
                                   '$diasOperativos día(s) con operación',
                                   style: TextStyle(color: p.textSecondary, fontSize: 11.5),
@@ -806,7 +845,7 @@ class _WebCreateViaticoDialogState extends ConsumerState<WebCreateViaticoDialog>
                               ),
                               subtitle: Text(
                                 _marcarPagado
-                                    ? 'Congela montoTotal, diasPagados, tripIds y fechaPago (Timestamp) para cuadrar (+X / -X) en Pre-Liquidación.'
+                                    ? 'Al continuar abrirá RegistrarPagoModal para capturar medio de pago, banco/N° de operación o folio Efectivo VE-AAAA-NNNN.'
                                     : 'Se guardará en estado Pendiente para aprobar/pagar más adelante.',
                                 style: TextStyle(color: p.textSecondary, fontSize: 11.5),
                               ),
@@ -843,47 +882,52 @@ class _WebCreateViaticoDialogState extends ConsumerState<WebCreateViaticoDialog>
               const SizedBox(height: 18),
 
               // ── Footer Actions ──
-              Row(
-                mainAxisAlignment: MainAxisAlignment.end,
-                children: [
-                  TextButton(
-                    onPressed: _isSubmitting ? null : () => Navigator.pop(context),
-                    child: const Text('Cancelar', style: TextStyle(color: Colors.grey)),
-                  ),
-                  const SizedBox(width: 12),
-                  ElevatedButton.icon(
-                    style: ElevatedButton.styleFrom(
-                      backgroundColor: _marcarPagado ? const Color(0xFF059669) : Colors.white,
-                      foregroundColor: _marcarPagado ? Colors.white : Colors.black,
-                      padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 14),
-                      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+              SizedBox(
+                width: double.infinity,
+                child: Wrap(
+                  alignment: WrapAlignment.end,
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  spacing: 12,
+                  runSpacing: 8,
+                  children: [
+                    TextButton(
+                      onPressed: _isSubmitting ? null : () => Navigator.pop(context),
+                      child: const Text('Cancelar', style: TextStyle(color: Colors.grey)),
                     ),
-                    onPressed: canSubmit
-                        ? () => _submit(
-                              suggestedAmount: suggestedAmount,
-                              overlap: overlap,
+                    ElevatedButton.icon(
+                      style: ElevatedButton.styleFrom(
+                        backgroundColor: _marcarPagado ? const Color(0xFF059669) : Colors.white,
+                        foregroundColor: _marcarPagado ? Colors.white : Colors.black,
+                        padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 14),
+                        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                      ),
+                      onPressed: canSubmit
+                          ? () => _submit(
+                                suggestedAmount: suggestedAmount,
+                                overlap: overlap,
+                              )
+                          : null,
+                      icon: _isSubmitting
+                          ? const SizedBox(
+                              width: 16,
+                              height: 16,
+                              child: CircularProgressIndicator(strokeWidth: 2),
                             )
-                        : null,
-                    icon: _isSubmitting
-                        ? const SizedBox(
-                            width: 16,
-                            height: 16,
-                            child: CircularProgressIndicator(strokeWidth: 2),
-                          )
-                        : Icon(
-                            _marcarPagado ? Icons.check_circle_outline : Icons.save_outlined,
-                            size: 18,
-                          ),
-                    label: Text(
-                      _isSubmitting
-                          ? 'Guardando...'
-                          : (_marcarPagado
-                              ? 'Registrar y Marcar Pagado (${NumberUtils.formatClp(effectiveAmount)})'
-                              : 'Guardar como Pendiente (${NumberUtils.formatClp(effectiveAmount)})'),
-                      style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 13),
+                          : Icon(
+                              _marcarPagado ? Icons.check_circle_outline : Icons.save_outlined,
+                              size: 18,
+                            ),
+                      label: Text(
+                        _isSubmitting
+                            ? 'Guardando...'
+                            : (_marcarPagado
+                                ? 'Registrar y Marcar Pagado (${NumberUtils.formatClp(effectiveAmount)})'
+                                : 'Guardar como Pendiente (${NumberUtils.formatClp(effectiveAmount)})'),
+                        style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 13),
+                      ),
                     ),
-                  ),
-                ],
+                  ],
+                ),
               ),
             ],
           ),

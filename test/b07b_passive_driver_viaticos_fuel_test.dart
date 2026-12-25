@@ -776,9 +776,9 @@ void main() {
       ).toMap();
       expect(maxVehicle.length, 53);
 
-      // 2. Extraer topes de firestore.rules y confirmar margen >= 5 (actualizados en Bloque 2A)
+      // 2. Extraer topes de firestore.rules y confirmar margen >= 5 (actualizados en Bloque 2A / 2B)
       final viaticosMatch = RegExp(
-        r'function canCreateViatico\(\)[\s\S]*?d\.keys\(\)\.size\(\)\s*<=\s*(\d+)',
+        r'function canCreateViatico\(docId\)[\s\S]*?d\.keys\(\)\.size\(\)\s*<=\s*(\d+)',
       ).firstMatch(rules);
       final gastosMatch = RegExp(
         r'function canCreateGasto\(\)[\s\S]*?d\.keys\(\)\.size\(\)\s*<=\s*(\d+)',
@@ -795,17 +795,17 @@ void main() {
       final gastosCap = int.parse(gastosMatch!.group(1)!);
       final vehiculosCap = int.parse(vehiculosMatch!.group(1)!);
 
-      expect(viaticosCap, 32);
+      expect(viaticosCap, 38);
       expect(viaticosCap - maxWebViatico.length, greaterThanOrEqualTo(5));
 
-      expect(gastosCap, 48);
+      expect(gastosCap, 54);
       expect(gastosCap - maxWebExpense.length, greaterThanOrEqualTo(5));
 
       expect(vehiculosCap, 65);
       expect(vehiculosCap - maxVehicle.length, greaterThanOrEqualTo(5)); // 12 >= 5
 
       // 3. Confirmar validación de creadoPorAdminUid y bloqueo de CHOFER en viaticos y gastos
-      final viaticosBlock = RegExp(r'function canCreateViatico\(\)[\s\S]*?match /vehiculos/\{docId\}')
+      final viaticosBlock = RegExp(r'function canCreateViatico\(docId\)[\s\S]*?match /vehiculos/\{docId\}')
           .firstMatch(rules)
           ?.group(0);
       expect(viaticosBlock, isNotNull);

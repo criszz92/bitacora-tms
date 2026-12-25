@@ -1,4 +1,6 @@
+import 'dart:convert';
 import 'package:cloud_firestore/cloud_firestore.dart';
+import 'package:crypto/crypto.dart';
 import 'package:intl/intl.dart';
 import '../utils/tms_backbone.dart';
 
@@ -46,6 +48,25 @@ class PaymentRecord {
     metodoCheque: 'Cheque',
   };
 
+  // ─── Doble Conformidad en Efectivo (Fase 2 · Bloque 2B · Sección 2.4) ──────
+  static const String conformidadEntregadoPorConfirmar = 'ENTREGADO_POR_CONFIRMAR';
+  static const String conformidadConfirmadoApk = 'CONFIRMADO_APK';
+  static const String conformidadConfirmadoFisico = 'CONFIRMADO_FISICO';
+
+  static const List<String> estadosConformidadValidos = [
+    conformidadEntregadoPorConfirmar,
+    conformidadConfirmadoApk,
+    conformidadConfirmadoFisico,
+  ];
+
+  static const List<String> motivosContingenciaFisica = [
+    'Teléfono extraviado o robado',
+    'Teléfono averiado / sin batería',
+    'Finiquito o término presencial',
+    'Conductor en modo Solo Web (sin APK)',
+    'Otro motivo presencial justificado',
+  ];
+
   /// Catálogo de bancos chilenos frecuentes para estandarizar `bancoOrigen` y el control anti-duplicados.
   static const List<String> bancosChile = [
     'Banco de Chile',
@@ -79,6 +100,14 @@ class PaymentRecord {
   final int? comprobanteSizeKb;
   final DateTime? comprobanteSubidoAt;
 
+  // ─── Doble Conformidad Efectivo VE-AAAA-NNNN (Fase 2 · Bloque 2B · 2.4) ───
+  final String? folioEfectivo;
+  final String? estadoConformidad; // 'ENTREGADO_POR_CONFIRMAR' | 'CONFIRMADO_APK' | 'CONFIRMADO_FISICO'
+  final String? hashVerificacion;
+  final DateTime? confirmadoAt;
+  final String? confirmadoPor;
+  final String? motivoContingencia;
+
   PaymentRecord({
     String estadoPago = estadoPendiente,
     this.fechaPago,
@@ -92,6 +121,12 @@ class PaymentRecord {
     String? comprobanteMime,
     this.comprobanteSizeKb,
     this.comprobanteSubidoAt,
+    String? folioEfectivo,
+    String? estadoConformidad,
+    String? hashVerificacion,
+    this.confirmadoAt,
+    String? confirmadoPor,
+    String? motivoContingencia,
   })  : estadoPago = _normalizeEstado(estadoPago),
         metodoPago = _normalizeMetodo(metodoPago),
         bancoOrigen = _cleanOptional(bancoOrigen, maxLen: 80),
@@ -99,12 +134,54 @@ class PaymentRecord {
         pagadoPor = _cleanOptional(pagadoPor, maxLen: 128),
         observacionPago = _cleanOptional(observacionPago, maxLen: 300),
         comprobanteKey = _cleanOptional(comprobanteKey, maxLen: 260),
-        comprobanteMime = _cleanOptional(comprobanteMime, maxLen: 80);
+        comprobanteMime = _cleanOptional(comprobanteMime, maxLen: 80),
+        folioEfectivo = _cleanOptional(folioEfectivo, maxLen: 30)?.toUpperCase(),
+        estadoConformidad = _normalizeConformidad(estadoConformidad),
+        hashVerificacion = _cleanOptional(hashVerificacion, maxLen: 64)?.toUpperCase(),
+        confirmadoPor = _cleanOptional(confirmadoPor, maxLen: 128),
+        motivoContingencia = _cleanOptional(motivoContingencia, maxLen: 300);
 
   bool get isPendiente => estadoPago == estadoPendiente;
   bool get isPagado => estadoPago == estadoPagado;
   bool get isAnulado => estadoPago == estadoAnulado;
   bool get hasReceipt => comprobanteKey != null && comprobanteKey!.isNotEmpty;
+
+  bool get isCashPayment => metodoPago == metodoEfectivo;
+  bool get isPendingCashConfirmation =>
+      isCashPayment && estadoConformidad == conformidadEntregadoPorConfirmar;
+  bool get isCashConfirmedApk => estadoConformidad == conformidadConfirmadoApk;
+  bool get isCashConfirmedFisico => estadoConformidad == conformidadConfirmadoFisico;
+  bool get isCashConfirmed => isCashConfirmedApk || isCashConfirmedFisico;
+
+  String? get conformityBadgeLabel {
+    return switch (estadoConformidad) {
+      conformidadEntregadoPorConfirmar => 'Por confirmar recepción',
+      conformidadConfirmadoApk => 'Confirmado APK ✓',
+      conformidadConfirmadoFisico => 'Confirmado Físico ✓',
+      _ => null,
+    };
+  }
+
+  /// Calcula el código de verificación determinista (SHA-256 truncado a 16 hex en mayúsculas)
+  /// para el Vale de Caja `VE-AAAA-NNNN` (`2.4`).
+  static String computeVerificationHash({
+    required String folioEfectivo,
+    required String idEmpresa,
+    required String receptorUid,
+    required double monto,
+    required DateTime fechaPago,
+  }) {
+    final dayKey =
+        '${fechaPago.year}-${fechaPago.month.toString().padLeft(2, '0')}-${fechaPago.day.toString().padLeft(2, '0')}';
+    final canonical =
+        'HEIRLOG|VE|${folioEfectivo.trim().toUpperCase()}|${idEmpresa.trim()}|${receptorUid.trim()}|${monto.round()}|$dayKey';
+    final digest = sha256.convert(utf8.encode(canonical)).toString().toUpperCase();
+    return digest.substring(0, 16);
+  }
+
+  /// Formatea el correlativo atómico `VE-AAAA-NNNN` (ej. `VE-2026-0042`).
+  static String formatCashVoucherFolio(int year, int seq) =>
+      'VE-$year-${seq.toString().padLeft(4, '0')}';
 
   /// Etiqueta legible del estado de respaldo digital (listo para enchufar descarga R2 en Bloque 8A).
   String get receiptStatusLabel =>
@@ -193,7 +270,9 @@ class PaymentRecord {
         parts.add(short);
       }
     }
-    if (numeroOperacion != null && numeroOperacion!.isNotEmpty) {
+    if (folioEfectivo != null && folioEfectivo!.isNotEmpty) {
+      parts.add(folioEfectivo!);
+    } else if (numeroOperacion != null && numeroOperacion!.isNotEmpty) {
       parts.add('Op. #$numeroOperacion');
     }
     final dt = fechaPago ?? fallbackDate;
@@ -228,6 +307,13 @@ class PaymentRecord {
     return null;
   }
 
+  static String? _normalizeConformidad(String? raw) {
+    if (raw == null || raw.trim().isEmpty) return null;
+    final up = raw.trim().toUpperCase();
+    if (estadosConformidadValidos.contains(up)) return up;
+    return null;
+  }
+
   static String? _cleanOptional(String? raw, {required int maxLen}) {
     if (raw == null) return null;
     final s = raw.trim();
@@ -244,7 +330,9 @@ class PaymentRecord {
         map.containsKey('pagadoPor') ||
         map.containsKey('pagadoAt') ||
         map.containsKey('observacionPago') ||
-        map.containsKey('comprobanteKey');
+        map.containsKey('comprobanteKey') ||
+        map.containsKey('folioEfectivo') ||
+        map.containsKey('estadoConformidad');
   }
 
   /// Parsea un [PaymentRecord] desde campos planos de un documento Firestore.
@@ -264,11 +352,17 @@ class PaymentRecord {
       comprobanteMime: map['comprobanteMime']?.toString(),
       comprobanteSizeKb: (map['comprobanteSizeKb'] as num?)?.toInt(),
       comprobanteSubidoAt: TmsBackbone.parseNullableDate(map['comprobanteSubidoAt']),
+      folioEfectivo: map['folioEfectivo']?.toString(),
+      estadoConformidad: map['estadoConformidad']?.toString(),
+      hashVerificacion: map['hashVerificacion']?.toString(),
+      confirmadoAt: TmsBackbone.parseNullableDate(map['confirmadoAt']),
+      confirmadoPor: map['confirmadoPor']?.toString(),
+      motivoContingencia: map['motivoContingencia']?.toString(),
     );
   }
 
   /// Serializa los campos planos aditivos listos para hacer merge en Firestore (`viaticos`, `gastos`, `liquidaciones`, etc.).
-  /// Cuando [useFirestoreTimestamps] es `true`, persiste `fechaPago`, `pagadoAt` y `comprobanteSubidoAt` como `Timestamp`.
+  /// Cuando [useFirestoreTimestamps] es `true`, persiste fechas como `Timestamp`.
   Map<String, dynamic> toFlatMap({
     bool useFirestoreTimestamps = false,
     bool includeFechaPago = true,
@@ -289,6 +383,12 @@ class PaymentRecord {
       if (comprobanteMime != null) 'comprobanteMime': comprobanteMime,
       if (comprobanteSizeKb != null) 'comprobanteSizeKb': comprobanteSizeKb,
       if (comprobanteSubidoAt != null) 'comprobanteSubidoAt': encodeDate(comprobanteSubidoAt!),
+      if (folioEfectivo != null) 'folioEfectivo': folioEfectivo,
+      if (estadoConformidad != null) 'estadoConformidad': estadoConformidad,
+      if (hashVerificacion != null) 'hashVerificacion': hashVerificacion,
+      if (confirmadoAt != null) 'confirmadoAt': encodeDate(confirmadoAt!),
+      if (confirmadoPor != null) 'confirmadoPor': confirmadoPor,
+      if (motivoContingencia != null) 'motivoContingencia': motivoContingencia,
     };
   }
 
@@ -305,6 +405,12 @@ class PaymentRecord {
     String? comprobanteMime,
     int? comprobanteSizeKb,
     DateTime? comprobanteSubidoAt,
+    String? folioEfectivo,
+    String? estadoConformidad,
+    String? hashVerificacion,
+    DateTime? confirmadoAt,
+    String? confirmadoPor,
+    String? motivoContingencia,
   }) {
     return PaymentRecord(
       estadoPago: estadoPago ?? this.estadoPago,
@@ -319,6 +425,12 @@ class PaymentRecord {
       comprobanteMime: comprobanteMime ?? this.comprobanteMime,
       comprobanteSizeKb: comprobanteSizeKb ?? this.comprobanteSizeKb,
       comprobanteSubidoAt: comprobanteSubidoAt ?? this.comprobanteSubidoAt,
+      folioEfectivo: folioEfectivo ?? this.folioEfectivo,
+      estadoConformidad: estadoConformidad ?? this.estadoConformidad,
+      hashVerificacion: hashVerificacion ?? this.hashVerificacion,
+      confirmadoAt: confirmadoAt ?? this.confirmadoAt,
+      confirmadoPor: confirmadoPor ?? this.confirmadoPor,
+      motivoContingencia: motivoContingencia ?? this.motivoContingencia,
     );
   }
 }

@@ -16,10 +16,12 @@ import '../../../auth/domain/models/user_model.dart';
 import '../../../admin/domain/models/company_config_model.dart';
 import '../../../admin/domain/models/incidencia_model.dart';
 import '../../../../core/models/audit_log_model.dart';
+import '../../../../core/models/payment_record.dart';
 import '../../../../core/utils/security_utils.dart';
 import '../../../../core/utils/tms_backbone.dart';
 import '../../../admin/domain/services/antifraud_guard_service.dart';
 import '../../../admin/domain/services/cierre_mensual_service.dart';
+import '../../../admin/domain/services/viatico_automation_service.dart';
 import '../../domain/services/container_validator.dart';
 import '../../domain/services/route_mission_service.dart';
 
@@ -4401,6 +4403,120 @@ class TripRepository {
     await _awaitWriteOfflineSafe(
       _firestore.collection('viaticos').doc(viaticoId).delete(),
     );
+  }
+
+  /// Confirma digitalmente la recepción de un viático pagado en EFECTIVO (`VE-AAAA-NNNN`)
+  /// desde la APK del beneficiario exacto (`ENTREGADO_POR_CONFIRMAR -> CONFIRMADO_APK`)
+  /// dejando trazabilidad inmutable en `auditoria` (Bloque 2B · 2.4).
+  /// Bloquea suplantación cruzada (`idChofer != currentChoferId`).
+  Future<void> confirmCashViaticoReceiptApk({
+    required String viaticoId,
+  }) async {
+    final cleanId = viaticoId.trim();
+    if (cleanId.isEmpty || currentChoferId.isEmpty || currentEmpresaId.isEmpty) {
+      throw ArgumentError('Sesión de conductor o viaticoId inválido.');
+    }
+    _lastWriteWasQueuedOffline = false;
+
+    final viaticoRef = _firestore.collection('viaticos').doc(cleanId);
+    final snap = await viaticoRef.get();
+    if (!snap.exists || snap.data() == null) {
+      throw StateError('El comprobante de viático $cleanId no existe.');
+    }
+    final data = snap.data()!;
+    if ((data['idEmpresa'] ?? '').toString().trim() != currentEmpresaId) {
+      throw StateError('Acceso denegado: aislamiento multi-tenant.');
+    }
+    if ((data['idChofer'] ?? '').toString().trim() != currentChoferId) {
+      throw StateError('Solo el conductor beneficiario puede confirmar la recepción de este efectivo.');
+    }
+    if (data['estado'] != 'pagado' || data['metodoPago'] != PaymentRecord.metodoEfectivo) {
+      throw StateError('Este viático no corresponde a un pago en efectivo pendiente de confirmación.');
+    }
+    if (data['estadoConformidad'] != PaymentRecord.conformidadEntregadoPorConfirmar) {
+      throw StateError('La recepción de este vale en efectivo ya fue confirmada.');
+    }
+
+    final auditLog = AuditLogModel(
+      id: const Uuid().v4(),
+      idUsuario: currentChoferId,
+      nombreUsuario: currentUser?.nombre ?? 'Conductor',
+      idEmpresa: currentEmpresaId,
+      accion: 'CONFIRMACION_APK_VALE_EFECTIVO',
+      coleccion: 'viaticos',
+      documentoId: cleanId,
+      detalles: {
+        'folioEfectivo': data['folioEfectivo'],
+        'hashVerificacion': data['hashVerificacion'],
+        'montoTotal': data['montoTotal'],
+      },
+      fecha: DateTime.now(),
+    );
+    final auditPayload = auditLog.toMap();
+    auditPayload['fecha'] = FieldValue.serverTimestamp();
+
+    final batch = _firestore.batch();
+    // Exactamente los 3 campos autorizados en `canBeneficiaryConfirmCashViatico` (`firestore.rules`)
+    batch.update(viaticoRef, {
+      'estadoConformidad': PaymentRecord.conformidadConfirmadoApk,
+      'confirmadoPor': currentChoferId,
+      'confirmadoAt': FieldValue.serverTimestamp(),
+    });
+    batch.set(_firestore.collection('auditoria').doc(auditLog.id), auditPayload);
+    await _awaitWriteOfflineSafe(batch.commit());
+  }
+
+  /// Consolidación Spark-Ready determinista del último ciclo cerrado del propio conductor (`2.3`).
+  /// - 0 Cloud Functions, 0 lecturas de viajes si el período ya existe en [existingViaticos].
+  /// - Salta períodos sin saldo (`\$0`).
+  Future<ViaticoModel?> consolidateOwnAutoViaticoIfDue({
+    required UserModel driver,
+    required CompanyConfigModel config,
+    required List<ViaticoModel> existingViaticos,
+    DateTime? now,
+  }) async {
+    final refNow = now ?? DateTime.now();
+    if (driver.uid != currentChoferId || driver.idEmpresa != currentEmpresaId) {
+      return null;
+    }
+    if (!driver.isOperationalDriver) return null;
+    final effectiveMod = driver.effectiveModalidadViatico(now: refNow);
+    if (effectiveMod == UserModel.modalidadViaticoManual) return null;
+
+    final closedCycle = ViaticoAutomationService.resolveLastClosedCycle(effectiveMod, refNow);
+    if (closedCycle == null) return null;
+
+    final docId = ViaticoAutomationService.buildAutoViaticoDocId(
+      idEmpresa: driver.idEmpresa,
+      idChofer: driver.uid,
+      start: closedCycle.start,
+      end: closedCycle.end,
+    );
+    for (final existing in existingViaticos) {
+      if (existing.id == docId) return null;
+      final sB = DateTime(existing.fechaInicio.year, existing.fechaInicio.month, existing.fechaInicio.day);
+      final eB = DateTime(existing.fechaFin.year, existing.fechaFin.month, existing.fechaFin.day);
+      if (!closedCycle.start.isAfter(eB) && !closedCycle.end.isBefore(sB)) {
+        return null;
+      }
+    }
+
+    final trips = await getTripsByDateRange(closedCycle.start, closedCycle.end);
+    final candidate = ViaticoAutomationService.buildClosedCycleCandidate(
+      driver: driver,
+      config: config,
+      cycleTrips: trips,
+      existingDriverViaticos: existingViaticos,
+      now: refNow,
+    );
+    if (candidate == null) return null;
+
+    final viaticoRef = _firestore.collection('viaticos').doc(candidate.id);
+    final existingSnap = await viaticoRef.get();
+    if (existingSnap.exists) return null;
+
+    await _awaitWriteOfflineSafe(viaticoRef.set(candidate.toMap()));
+    return candidate;
   }
 
 

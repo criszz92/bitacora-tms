@@ -50,6 +50,76 @@ class UserModel {
   /// `false` por defecto para `ADMIN`/`SUPER_ADMIN`; jamás otorga ni altera privilegios administrativos.
   final bool esConductorActivo;
 
+  // Modalidades automáticas de viáticos (Fase 2 · Bloque 2B · Sección 2.3)
+  static const String modalidadViaticoManual = 'MANUAL';
+  static const String modalidadViaticoSemanal = 'SEMANAL';
+  static const String modalidadViaticoQuincenal = 'QUINCENAL';
+  static const String modalidadViaticoMensual = 'MENSUAL';
+
+  static const List<String> modalidadesViaticoValidas = [
+    modalidadViaticoManual,
+    modalidadViaticoSemanal,
+    modalidadViaticoQuincenal,
+    modalidadViaticoMensual,
+  ];
+
+  static const Map<String, String> modalidadesViaticoLabels = {
+    modalidadViaticoManual: 'Manual (Selección por calendario)',
+    modalidadViaticoSemanal: 'Automático Semanal (Lun–Dom)',
+    modalidadViaticoQuincenal: 'Automático Quincenal (1–15 / 16–Fin)',
+    modalidadViaticoMensual: 'Automático Mensual (Mes calendario)',
+  };
+
+  /// Régimen activo de viáticos del conductor (`MANUAL` por defecto en docs legacy).
+  /// Gobierno exclusivo `ADMIN` / `SUPER_ADMIN` (bloqueado para `CHOFER` en UI y `firestore.rules`).
+  final String modalidadViatico;
+
+  /// Nueva modalidad programada para entrar en vigor en el siguiente ciclo sin traslapes.
+  final String? modalidadViaticoPendiente;
+
+  /// Fecha de inicio de vigencia de [modalidadViaticoPendiente].
+  final DateTime? modalidadVigenteDesde;
+
+  static String normalizeModalidadViatico(dynamic raw) {
+    if (raw is String && raw.trim().isNotEmpty) {
+      final up = raw.trim().toUpperCase();
+      if (modalidadesViaticoValidas.contains(up)) return up;
+    }
+    return modalidadViaticoManual;
+  }
+
+  static String? normalizeOptionalModalidadViatico(dynamic raw) {
+    if (raw == null) return null;
+    if (raw is String && raw.trim().isNotEmpty) {
+      final up = raw.trim().toUpperCase();
+      if (modalidadesViaticoValidas.contains(up)) return up;
+    }
+    return null;
+  }
+
+  /// Resuelve la modalidad efectivamente vigente a la fecha [now], promoviendo automáticamente
+  /// [modalidadViaticoPendiente] al alcanzar [modalidadVigenteDesde].
+  String effectiveModalidadViatico({DateTime? now}) {
+    if (modalidadViaticoPendiente != null && modalidadVigenteDesde != null) {
+      final ref = now ?? DateTime.now();
+      final today = DateTime(ref.year, ref.month, ref.day);
+      final effDay = DateTime(
+        modalidadVigenteDesde!.year,
+        modalidadVigenteDesde!.month,
+        modalidadVigenteDesde!.day,
+      );
+      if (!today.isBefore(effDay)) {
+        return modalidadViaticoPendiente!;
+      }
+    }
+    return modalidadViatico;
+  }
+
+  /// `true` cuando el conductor opera bajo consolidación automática (`!= 'MANUAL'`),
+  /// activando el Doble Candado en APK (`ViaticosRequestScreen`) y `firestore.rules`.
+  bool isAutomaticViaticoMode({DateTime? now}) =>
+      effectiveModalidadViatico(now: now) != modalidadViaticoManual;
+
   // Modo Chofer Pasivo 100% Web (`ARQ-008` / `B07A`)
   static const String modoActivoApk = 'activo_apk';
   static const String modoPasivoWeb = 'pasivo_web';
@@ -158,11 +228,16 @@ class UserModel {
     this.activo = true,
     this.isSuperAdminFlag = false,
     this.esConductorActivo = false,
+    String modalidadViatico = modalidadViaticoManual,
+    String? modalidadViaticoPendiente,
+    this.modalidadVigenteDesde,
     String modoOperacion = modoActivoApk,
     String? authUid,
     this.chatLastReadAt,
     String? invitationId,
-  })  : modoOperacion = normalizeModoOperacion(modoOperacion),
+  })  : modalidadViatico = normalizeModalidadViatico(modalidadViatico),
+        modalidadViaticoPendiente = normalizeOptionalModalidadViatico(modalidadViaticoPendiente),
+        modoOperacion = normalizeModoOperacion(modoOperacion),
         authUid = (authUid != null && authUid.trim().isNotEmpty) ? authUid.trim() : null,
         invitationId = (invitationId != null && invitationId.trim().isNotEmpty)
             ? invitationId.trim().toUpperCase()
@@ -213,6 +288,10 @@ class UserModel {
       activo: map['activo'] is bool ? map['activo'] as bool : true,
       isSuperAdminFlag: map['isSuperAdmin'] == true,
       esConductorActivo: map['esConductorActivo'] == true,
+      modalidadViatico: normalizeModalidadViatico(map['modalidadViatico']),
+      modalidadViaticoPendiente:
+          normalizeOptionalModalidadViatico(map['modalidadViaticoPendiente']),
+      modalidadVigenteDesde: parseDate(map['modalidadVigenteDesde']),
       modoOperacion: normalizeModoOperacion(
         map['modoOperacion'],
         usaAppMovil: map['usaAppMovil'] is bool ? map['usaAppMovil'] as bool : null,
@@ -256,6 +335,15 @@ class UserModel {
           tipoComision == 'porcentaje_personalizado' ? porcentajeComisionPersonalizado : null,
       'activo': activo,
       if (esConductorActivo || rol != 'CHOFER') 'esConductorActivo': esConductorActivo,
+      if (modalidadViatico != modalidadViaticoManual ||
+          modalidadViaticoPendiente != null ||
+          modalidadVigenteDesde != null) ...{
+        'modalidadViatico': modalidadViatico,
+        if (modalidadViaticoPendiente != null)
+          'modalidadViaticoPendiente': modalidadViaticoPendiente,
+        if (modalidadVigenteDesde != null)
+          'modalidadVigenteDesde': Timestamp.fromDate(modalidadVigenteDesde!),
+      },
       'modoOperacion': modoOperacion,
       if (authUid != null && authUid!.isNotEmpty) 'authUid': authUid,
       if (chatLastReadAt != null) 'chatLastReadAt': Timestamp.fromDate(chatLastReadAt!),
@@ -297,6 +385,11 @@ class UserModel {
     bool? activo,
     bool? isSuperAdminFlag,
     bool? esConductorActivo,
+    String? modalidadViatico,
+    String? modalidadViaticoPendiente,
+    bool clearModalidadViaticoPendiente = false,
+    DateTime? modalidadVigenteDesde,
+    bool clearModalidadVigenteDesde = false,
     String? modoOperacion,
     String? authUid,
     bool clearAuthUid = false,
@@ -340,6 +433,13 @@ class UserModel {
       activo: activo ?? this.activo,
       isSuperAdminFlag: isSuperAdminFlag ?? this.isSuperAdminFlag,
       esConductorActivo: esConductorActivo ?? this.esConductorActivo,
+      modalidadViatico: modalidadViatico ?? this.modalidadViatico,
+      modalidadViaticoPendiente: clearModalidadViaticoPendiente
+          ? null
+          : (modalidadViaticoPendiente ?? this.modalidadViaticoPendiente),
+      modalidadVigenteDesde: clearModalidadVigenteDesde
+          ? null
+          : (modalidadVigenteDesde ?? this.modalidadVigenteDesde),
       modoOperacion: modoOperacion ?? this.modoOperacion,
       authUid: clearAuthUid ? null : (authUid ?? this.authUid),
       chatLastReadAt: clearChatLastReadAt ? null : (chatLastReadAt ?? this.chatLastReadAt),
@@ -381,6 +481,9 @@ class UserModel {
         other.activo == activo &&
         other.isSuperAdminFlag == isSuperAdminFlag &&
         other.esConductorActivo == esConductorActivo &&
+        other.modalidadViatico == modalidadViatico &&
+        other.modalidadViaticoPendiente == modalidadViaticoPendiente &&
+        other.modalidadVigenteDesde == modalidadVigenteDesde &&
         other.modoOperacion == modoOperacion &&
         other.authUid == authUid &&
         other.chatLastReadAt == chatLastReadAt &&
@@ -423,6 +526,9 @@ class UserModel {
         activo,
         isSuperAdminFlag,
         esConductorActivo,
+        modalidadViatico,
+        modalidadViaticoPendiente,
+        modalidadVigenteDesde,
         modoOperacion,
         authUid,
         chatLastReadAt,

@@ -438,7 +438,7 @@ async function runSuite() {
     const tokChoferOff = makeJwt('chofer_a_off', 'off@alpha.cl');
     const tokChoferB = makeJwt('chofer_b', 'chofer@beta.cl');
 
-    console.log('\nHEIRLOG Firestore Rules Emulator Suite (86 escenarios)');
+    console.log('\nHEIRLOG Firestore Rules Emulator Suite (91 escenarios)');
 
     // ─── 1–29: Base CHOFER / Seguridad / Multi-Tenant ────────────────────────
     await check('01. CHOFER A lee su propio perfil', async () => {
@@ -2711,7 +2711,353 @@ async function runSuite() {
       );
     });
 
-    await check('86. [0C-2 / 4F / 2A] Cero compiler warnings y presupuesto <= 1.000 expresiones en firestore.rules', async () => {
+    // ─── 86–90: Bloque 2B (Viáticos Automáticos Doble Candado + Doble Conformidad Efectivo VE-AAAA-NNNN) ───
+    await check('86. [2B] modalidadViatico: exclusivo ADMIN/SUPER_ADMIN, CHOFER bloqueado y ADMIN bloqueado sobre SUPER_ADMIN', async () => {
+      await seedDoc('usuarios/chofer_2b_mod', {
+        uid: 'chofer_2b_mod',
+        nombre: 'Chofer 2B Mod',
+        email: 'c2bmod@a.cl',
+        rol: 'CHOFER',
+        idEmpresa: 'emp_a',
+        activo: true,
+        modalidadViatico: 'MANUAL',
+      });
+      const tokChofer2bMod = makeJwt('chofer_2b_mod', 'c2bmod@a.cl');
+
+      assertDeny(
+        await patchDoc('usuarios/chofer_2b_mod', { modalidadViatico: 'QUINCENAL' }, tokChofer2bMod),
+        'CHOFER cannot self-update modalidadViatico'
+      );
+      assertDeny(
+        await patchDoc('usuarios/chofer_2b_mod', { modalidadViaticoPendiente: 'MENSUAL' }, tokChofer2bMod),
+        'CHOFER cannot self-update modalidadViaticoPendiente'
+      );
+      assertAllow(
+        await patchDoc(
+          'usuarios/chofer_2b_mod',
+          {
+            modalidadViatico: 'MANUAL',
+            modalidadViaticoPendiente: 'QUINCENAL',
+            modalidadVigenteDesde: new Date(Date.now() + 7 * 86400 * 1000),
+          },
+          tokAdminA
+        ),
+        'ADMIN schedules QUINCENAL modality on tenant CHOFER'
+      );
+      assertDeny(
+        await patchDoc(
+          'usuarios/chofer_2b_mod',
+          { modalidadViatico: 'BIMESTRAL_INVALIDA' },
+          tokAdminA
+        ),
+        'invalid modalidadViatico enum rejected'
+      );
+      assertDeny(
+        await patchDoc('usuarios/super_1', { modalidadViatico: 'SEMANAL' }, tokAdminA),
+        'ADMIN cannot alter SUPER_ADMIN modalidadViatico'
+      );
+    });
+
+    await check('87. [2B] Doble Candado viaticos: bloquea creación manual y borrado de auto_* bajo modalidad automática (directa y programada)', async () => {
+      await seedDoc('usuarios/chofer_2b_auto', {
+        uid: 'chofer_2b_auto',
+        nombre: 'Chofer Auto 2B',
+        email: 'c2bauto@a.cl',
+        rol: 'CHOFER',
+        idEmpresa: 'emp_a',
+        activo: true,
+        modalidadViatico: 'QUINCENAL',
+      });
+      const tokAuto = makeJwt('chofer_2b_auto', 'c2bauto@a.cl');
+
+      assertDeny(
+        await createDoc(
+          'viaticos',
+          'VIAT-MANUAL-BLOCKED-1',
+          {
+            idEmpresa: 'emp_a',
+            idChofer: 'chofer_2b_auto',
+            fechaInicio: '2026-12-01T00:00:00.000Z',
+            fechaFin: '2026-12-05T00:00:00.000Z',
+            estado: 'pendiente',
+            creadoEn: '2026-12-06T00:00:00.000Z',
+            montoTotal: 35000,
+          },
+          tokAuto
+        ),
+        'QUINCENAL driver blocked (403) from creating manual VIAT-*'
+      );
+      assertDeny(
+        await createDoc(
+          'viaticos',
+          'auto_emp_a_chofer_a_20261116_20261130',
+          {
+            idEmpresa: 'emp_a',
+            idChofer: 'chofer_2b_auto',
+            fechaInicio: '2026-11-16T00:00:00.000Z',
+            fechaFin: '2026-11-30T00:00:00.000Z',
+            estado: 'pendiente',
+            creadoEn: '2026-12-01T00:00:00.000Z',
+            montoTotal: 65000,
+          },
+          tokAuto
+        ),
+        'auto_* docId with another uid prefix denied'
+      );
+      assertAllow(
+        await createDoc(
+          'viaticos',
+          'auto_emp_a_chofer_2b_auto_20261116_20261130',
+          {
+            idEmpresa: 'emp_a',
+            idChofer: 'chofer_2b_auto',
+            fechaInicio: '2026-11-16T00:00:00.000Z',
+            fechaFin: '2026-11-30T00:00:00.000Z',
+            estado: 'pendiente',
+            creadoEn: '2026-12-01T00:00:00.000Z',
+            montoTotal: 65000,
+          },
+          tokAuto
+        ),
+        'QUINCENAL driver allowed to consolidate own deterministic auto_* viatico'
+      );
+      assertDeny(
+        await deleteDoc('viaticos/auto_emp_a_chofer_2b_auto_20261116_20261130', tokAuto),
+        'CHOFER cannot delete own auto_* consolidated viatico'
+      );
+
+      // Modalidad programada cuya fecha modalidadVigenteDesde ya venció -> activa Doble Candado automáticamente
+      await seedDoc('usuarios/chofer_2b_sched', {
+        uid: 'chofer_2b_sched',
+        nombre: 'Chofer Sched 2B',
+        email: 'c2bsched@a.cl',
+        rol: 'CHOFER',
+        idEmpresa: 'emp_a',
+        activo: true,
+        modalidadViatico: 'MANUAL',
+        modalidadViaticoPendiente: 'MENSUAL',
+        modalidadVigenteDesde: new Date(Date.now() - 86400 * 1000),
+      });
+      const tokSched = makeJwt('chofer_2b_sched', 'c2bsched@a.cl');
+      assertDeny(
+        await createDoc(
+          'viaticos',
+          'VIAT-MANUAL-SCHED-BLOCKED',
+          {
+            idEmpresa: 'emp_a',
+            idChofer: 'chofer_2b_sched',
+            fechaInicio: '2026-12-01T00:00:00.000Z',
+            fechaFin: '2026-12-02T00:00:00.000Z',
+            estado: 'pendiente',
+            creadoEn: '2026-12-03T00:00:00.000Z',
+          },
+          tokSched
+        ),
+        'scheduled MENSUAL past modalidadVigenteDesde enforces Doble Candado (403)'
+      );
+    });
+
+    await check('88. [2B] Emisión atómica VE-AAAA-NNNN en contadores y pago en EFECTIVO (CHOFER bloqueado de forjar folio/conformidad)', async () => {
+      const getMissingOwn = await getDoc('contadores/vales_efectivo_emp_a_2026', tokAdminA);
+      if (getMissingOwn.status !== 404) {
+        throw new Error(
+          `ADMIN get non-existent vales_efectivo counter should be allowed (404 NOT_FOUND, not 403), got ${getMissingOwn.status}`
+        );
+      }
+      assertDeny(
+        await getDoc('contadores/vales_efectivo_emp_b_2026', tokAdminA),
+        'ADMIN cannot get cross-tenant vales_efectivo counter'
+      );
+      assertDeny(
+        await getDoc('contadores/vales_efectivo_emp_a_2026', tokChoferA),
+        'CHOFER cannot read vales_efectivo counter'
+      );
+      assertAllow(
+        await createDoc(
+          'contadores',
+          'vales_efectivo_emp_a_2026',
+          {
+            idEmpresa: 'emp_a',
+            tipo: 'vales_efectivo',
+            anio: 2026,
+            seq: 1,
+          },
+          tokAdminA
+        ),
+        'ADMIN initializes vales_efectivo_emp_a_2026 counter'
+      );
+      assertAllow(
+        await patchDoc('contadores/vales_efectivo_emp_a_2026', { seq: 2 }, tokAdminA),
+        'ADMIN increments vales_efectivo_emp_a_2026 counter'
+      );
+      assertDeny(
+        await createDoc(
+          'viaticos',
+          'viat_2b_chofer_forge_ve',
+          {
+            idEmpresa: 'emp_a',
+            idChofer: 'chofer_a',
+            fechaInicio: '2026-12-08T00:00:00.000Z',
+            fechaFin: '2026-12-09T00:00:00.000Z',
+            estado: 'pendiente',
+            creadoEn: '2026-12-10T00:00:00.000Z',
+            folioEfectivo: 'VE-2026-9999',
+            estadoConformidad: 'CONFIRMADO_APK',
+          },
+          tokChoferA
+        ),
+        'CHOFER cannot forge folioEfectivo or estadoConformidad on viaticos.create'
+      );
+
+      await seedDoc('viaticos/viat_2b_cash_1', {
+        idEmpresa: 'emp_a',
+        idChofer: 'chofer_a',
+        fechaInicio: '2026-12-01T00:00:00.000Z',
+        fechaFin: '2026-12-04T00:00:00.000Z',
+        estado: 'pendiente',
+        creadoEn: '2026-12-05T00:00:00.000Z',
+        montoTotal: 40000,
+      });
+      assertAllow(
+        await patchDoc(
+          'viaticos/viat_2b_cash_1',
+          {
+            estado: 'pagado',
+            montoTotal: 40000,
+            fechaPago: new Date(),
+            estadoPago: 'PAGADO',
+            metodoPago: 'EFECTIVO',
+            pagadoPor: 'admin_a',
+            pagadoAt: new Date(),
+            folioEfectivo: 'VE-2026-0001',
+            estadoConformidad: 'ENTREGADO_POR_CONFIRMAR',
+            hashVerificacion: 'A1B2C3D4E5F60708',
+          },
+          tokAdminA
+        ),
+        'ADMIN marks viatico paid in EFECTIVO with VE-2026-0001 and ENTREGADO_POR_CONFIRMAR'
+      );
+    });
+
+    await check('89. [2B] Doble Conformidad APK: solo el beneficiario confirma (0 suplantación, 0 mutación de monto/folio, 0 reconfirmación)', async () => {
+      await seedDoc('usuarios/chofer_2b_other', {
+        uid: 'chofer_2b_other',
+        nombre: 'Otro Chofer 2B',
+        email: 'c2bother@a.cl',
+        rol: 'CHOFER',
+        idEmpresa: 'emp_a',
+        activo: true,
+      });
+      const tokOther = makeJwt('chofer_2b_other', 'c2bother@a.cl');
+
+      assertDeny(
+        await patchDoc(
+          'viaticos/viat_2b_cash_1',
+          {
+            estadoConformidad: 'CONFIRMADO_APK',
+            confirmadoPor: 'chofer_2b_other',
+            confirmadoAt: new Date(),
+          },
+          tokOther
+        ),
+        'other CHOFER cannot impersonate beneficiary to confirm cash voucher'
+      );
+      assertDeny(
+        await patchDoc(
+          'viaticos/viat_2b_cash_1',
+          {
+            estadoConformidad: 'CONFIRMADO_APK',
+            confirmadoPor: 'chofer_a',
+            confirmadoAt: new Date(),
+            montoTotal: 999999,
+          },
+          tokChoferA
+        ),
+        'beneficiary cannot alter montoTotal while confirming cash voucher'
+      );
+      assertDeny(
+        await patchDoc(
+          'viaticos/viat_2b_cash_1',
+          {
+            estadoConformidad: 'CONFIRMADO_FISICO',
+            confirmadoPor: 'chofer_a',
+            confirmadoAt: new Date(),
+          },
+          tokChoferA
+        ),
+        'beneficiary cannot self-set CONFIRMADO_FISICO'
+      );
+      assertAllow(
+        await patchDoc(
+          'viaticos/viat_2b_cash_1',
+          {
+            estadoConformidad: 'CONFIRMADO_APK',
+            confirmadoPor: 'chofer_a',
+            confirmadoAt: new Date(),
+          },
+          tokChoferA
+        ),
+        'exact beneficiary confirms cash voucher receipt in APK'
+      );
+      assertDeny(
+        await patchDoc(
+          'viaticos/viat_2b_cash_1',
+          {
+            estadoConformidad: 'CONFIRMADO_APK',
+            confirmadoPor: 'chofer_a',
+            confirmadoAt: new Date(),
+          },
+          tokChoferA
+        ),
+        'already confirmed cash voucher cannot be re-confirmed by beneficiary'
+      );
+    });
+
+    await check('90. [2B] Contingencia física CONFIRMADO_FISICO exige motivoContingencia >= 5 chars', async () => {
+      await seedDoc('viaticos/viat_2b_cash_fisico', {
+        idEmpresa: 'emp_a',
+        idChofer: 'chofer_a',
+        fechaInicio: '2026-12-06T00:00:00.000Z',
+        fechaFin: '2026-12-07T00:00:00.000Z',
+        estado: 'pagado',
+        creadoEn: '2026-12-07T00:00:00.000Z',
+        montoTotal: 25000,
+        estadoPago: 'PAGADO',
+        metodoPago: 'EFECTIVO',
+        folioEfectivo: 'VE-2026-0002',
+        estadoConformidad: 'ENTREGADO_POR_CONFIRMAR',
+        hashVerificacion: '1122334455667788',
+      });
+
+      assertDeny(
+        await patchDoc(
+          'viaticos/viat_2b_cash_fisico',
+          {
+            estadoConformidad: 'CONFIRMADO_FISICO',
+            confirmadoPor: 'admin_a',
+            confirmadoAt: new Date(),
+            motivoContingencia: 'abc',
+          },
+          tokAdminA
+        ),
+        'ADMIN cannot set CONFIRMADO_FISICO with motivoContingencia < 5 chars'
+      );
+      assertAllow(
+        await patchDoc(
+          'viaticos/viat_2b_cash_fisico',
+          {
+            estadoConformidad: 'CONFIRMADO_FISICO',
+            confirmadoPor: 'admin_a',
+            confirmadoAt: new Date(),
+            motivoContingencia: 'Teléfono averiado — Vale físico firmado en oficina',
+          },
+          tokAdminA
+        ),
+        'ADMIN sets CONFIRMADO_FISICO with valid motivoContingencia >= 5 chars'
+      );
+    });
+
+    await check('91. [0C-2 / 4F / 2A / 2B] Cero compiler warnings y presupuesto <= 1.000 expresiones en firestore.rules', async () => {
       if (compilerIssues.length > 0) {
         const formatted = compilerIssues
           .map((i) => `L${i.sourcePosition?.line ?? '?'}: ${i.description || JSON.stringify(i)}`)

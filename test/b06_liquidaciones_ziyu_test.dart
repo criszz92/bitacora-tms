@@ -847,7 +847,7 @@ void main() {
       final liqEnd = rules.indexOf('match /cotizaciones/{docId}', liqStart);
       final liqBlock = rules.substring(liqStart, liqEnd);
 
-      expect(liqBlock, contains('request.resource.data.keys().size() <= 45'));
+      expect(liqBlock, contains('request.resource.data.keys().size() <= 51'));
       expect(liqBlock, contains("validOptionalString(request.resource.data, 'numeroLiquidacion', 40)"));
       expect(liqBlock, contains("validOptionalString(request.resource.data, 'folioNotaCredito', 80)"));
       expect(liqBlock, contains("validOptionalString(request.resource.data, 'motivoAnulacion', 500)"));

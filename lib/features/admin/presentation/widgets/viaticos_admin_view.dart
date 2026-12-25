@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:printing/printing.dart';
 import '../providers/admin_provider.dart';
 import '../../domain/services/payment_duplicate_checker.dart';
 import '../../../trips/domain/models/viatico_model.dart';
@@ -7,7 +8,9 @@ import '../../../trips/domain/models/trip_model.dart';
 import '../../../trips/presentation/providers/trip_provider.dart';
 import '../../../auth/domain/models/user_model.dart';
 import '../../../auth/presentation/providers/auth_provider.dart';
+import '../../../../core/models/payment_record.dart';
 import '../../../../core/utils/chilean_holidays.dart';
+import '../../../../core/utils/pdf_generator.dart';
 import '../../../../core/utils/tms_backbone.dart';
 import '../../../../core/utils/app_logger.dart';
 import '../../../../core/utils/number_utils.dart';
@@ -113,11 +116,14 @@ class _ViaticosAdminViewState extends ConsumerState<ViaticosAdminView> {
       config: config,
     );
     if (created != null && context.mounted) {
+      final folioSuffix = created.payment?.folioEfectivo != null
+          ? ' · Folio ${created.payment!.folioEfectivo}'
+          : '';
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
           content: Text(
             created.isPagado
-                ? '✓ Viático Web registrado y pagado (${NumberUtils.formatClp(created.montoTotal)}).'
+                ? '✓ Viático Web registrado y pagado (${NumberUtils.formatClp(created.montoTotal)}$folioSuffix).'
                 : '✓ Viático Web registrado como pendiente (${NumberUtils.formatClp(created.montoTotal)}).',
           ),
           backgroundColor: const Color(0xFF059669),
@@ -152,6 +158,7 @@ class _ViaticosAdminViewState extends ConsumerState<ViaticosAdminView> {
           driver?.nombre ?? '',
           driver?.rut ?? '',
           v.id,
+          v.payment?.folioEfectivo ?? '',
           v.payment?.numeroOperacion ?? '',
           v.payment?.bancoOrigen ?? '',
           v.payment?.observacionPago ?? '',
@@ -311,6 +318,23 @@ class _ViaticosAdminViewState extends ConsumerState<ViaticosAdminView> {
                         '${_fmtDate(v.fechaInicio)}  →  ${_fmtDate(v.fechaFin)}',
                         style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 15),
                       ),
+                      if (v.isAutoConsolidated)
+                        Container(
+                          padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                          decoration: BoxDecoration(
+                            color: Colors.teal.withValues(alpha: 0.16),
+                            borderRadius: BorderRadius.circular(6),
+                            border: Border.all(color: Colors.teal.withValues(alpha: 0.5)),
+                          ),
+                          child: const Text(
+                            'AUTO',
+                            style: TextStyle(
+                              color: Colors.tealAccent,
+                              fontSize: 9.5,
+                              fontWeight: FontWeight.bold,
+                            ),
+                          ),
+                        ),
                       if (v.creadoDesdeWeb)
                         Container(
                           padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
@@ -402,9 +426,55 @@ class _ViaticosAdminViewState extends ConsumerState<ViaticosAdminView> {
                     style: TextStyle(fontWeight: FontWeight.bold, fontSize: 12)),
               )
             else
-              PaymentRowSummaryBadge(
-                payment: v.payment,
-                fallbackPaidDate: v.fechaPago,
+              Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.end,
+                children: [
+                  PaymentRowSummaryBadge(
+                    payment: v.payment,
+                    fallbackPaidDate: v.fechaPago,
+                  ),
+                  if (v.payment?.isCashPayment == true &&
+                      v.payment?.folioEfectivo != null) ...[
+                    const SizedBox(height: 6),
+                    Wrap(
+                      spacing: 6,
+                      runSpacing: 4,
+                      alignment: WrapAlignment.end,
+                      children: [
+                        OutlinedButton.icon(
+                          key: Key('vale_caja_pdf_${v.id}'),
+                          style: OutlinedButton.styleFrom(
+                            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                            minimumSize: Size.zero,
+                            tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                          ),
+                          onPressed: () => _exportValeCajaPdf(context, ref, v, chofer),
+                          icon: const Icon(Icons.picture_as_pdf_outlined, size: 13),
+                          label: const Text('Vale PDF', style: TextStyle(fontSize: 10.5)),
+                        ),
+                        if (v.isPendingCashConfirmation)
+                          ElevatedButton.icon(
+                            key: Key('confirm_fisico_viatico_${v.id}'),
+                            style: ElevatedButton.styleFrom(
+                              backgroundColor: Colors.amber,
+                              foregroundColor: Colors.black,
+                              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                              minimumSize: Size.zero,
+                              tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                            ),
+                            onPressed: () =>
+                                _showPhysicalContingencyDialog(context, ref, v, choferName),
+                            icon: const Icon(Icons.edit_document, size: 13),
+                            label: const Text(
+                              'Confirm. Física',
+                              style: TextStyle(fontSize: 10.5, fontWeight: FontWeight.bold),
+                            ),
+                          ),
+                      ],
+                    ),
+                  ],
+                ],
               ),
           ],
         ),
@@ -700,19 +770,22 @@ class _ViaticosAdminViewState extends ConsumerState<ViaticosAdminView> {
     if (result == null || !context.mounted) return;
 
     try {
-      await ref.read(adminRepositoryProvider).markViaticoPaid(
+      final savedPayment = await ref.read(adminRepositoryProvider).markViaticoPaid(
             v.id,
             result.amount,
             diasPagados: diasPagados,
             tripIds: tripIds,
             payment: result.payment,
+            adminNombre: actor?.nombre,
           );
       if (context.mounted) {
+        final summary = (savedPayment ?? result.payment).compactSummaryLine();
+        final cashNote = savedPayment?.folioEfectivo != null
+            ? ' Folio ${savedPayment!.folioEfectivo} pendiente de confirmación en APK.'
+            : ' El conductor verá el respaldo en APK.';
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
-            content: Text(
-              '✓ Viático pagado (${result.payment.compactSummaryLine()}). El conductor verá el respaldo en APK.',
-            ),
+            content: Text('✓ Viático pagado ($summary).$cashNote'),
             backgroundColor: Colors.green,
           ),
         );
@@ -853,6 +926,166 @@ class _ViaticosAdminViewState extends ConsumerState<ViaticosAdminView> {
       kmCtrl.dispose();
       guideCtrl.dispose();
     });
+  }
+
+  Future<void> _exportValeCajaPdf(
+    BuildContext context,
+    WidgetRef ref,
+    ViaticoModel v,
+    UserModel? chofer,
+  ) async {
+    final payment = v.payment;
+    if (payment == null || payment.folioEfectivo == null) return;
+    try {
+      final actor = ref.read(currentUserProfileProvider).value;
+      final config = ref.read(companyConfigProvider).value;
+      final company = ref.read(currentCompanyProvider).value;
+      final bytes = await PdfGenerator.generateValeCajaEfectivoPdf(
+        folioEfectivo: payment.folioEfectivo!,
+        monto: v.montoTotal ?? 0,
+        concepto: 'Viático período ${_fmtDate(v.fechaInicio)} al ${_fmtDate(v.fechaFin)}',
+        fechaPago: payment.fechaPago ?? v.fechaPago ?? DateTime.now(),
+        pagadorNombre: actor?.nombre ?? 'Administración',
+        receptorNombre: chofer?.nombre ?? 'Conductor ${v.idChofer}',
+        receptorRut: chofer?.rut,
+        hashVerificacion: payment.hashVerificacion,
+        estadoConformidad: payment.estadoConformidad,
+        confirmadoAt: payment.confirmadoAt,
+        motivoContingencia: payment.motivoContingencia,
+        observacion: payment.observacionPago,
+        config: config,
+        company: company,
+      );
+      await Printing.sharePdf(
+        bytes: bytes,
+        filename: '${payment.folioEfectivo!}.pdf',
+      );
+    } catch (e) {
+      if (context.mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Error al generar Vale de Caja PDF: $e'), backgroundColor: Colors.redAccent),
+        );
+      }
+    }
+  }
+
+  Future<void> _showPhysicalContingencyDialog(
+    BuildContext context,
+    WidgetRef ref,
+    ViaticoModel v,
+    String choferName,
+  ) async {
+    String selectedPreset = PaymentRecord.motivosContingenciaFisica.first;
+    final detailCtrl = TextEditingController();
+    final formKey = GlobalKey<FormState>();
+
+    final confirmedMotivo = await showDialog<String>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setDialogState) => AlertDialog(
+          backgroundColor: ctx.palette.bgSurfaceElevated,
+          title: Text(
+            'Confirmación Física (${v.payment?.folioEfectivo ?? 'Efectivo'})',
+            style: TextStyle(color: ctx.palette.textPrimary, fontWeight: FontWeight.bold, fontSize: 16),
+          ),
+          content: SizedBox(
+            width: adminResponsiveDialogWidth(ctx, 460),
+            child: Form(
+              key: formKey,
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    'Contingencia presencial para $choferName (${NumberUtils.formatClp(v.montoTotal)}). '
+                    'Asegúrate de contar con el Vale de Caja PDF firmado físicamente.',
+                    style: TextStyle(color: ctx.palette.textSecondary, fontSize: 12.5, height: 1.35),
+                  ),
+                  const SizedBox(height: 14),
+                  DropdownButtonFormField<String>(
+                    initialValue: selectedPreset,
+                    isExpanded: true,
+                    dropdownColor: ctx.palette.bgSurface,
+                    style: TextStyle(color: ctx.palette.textPrimary, fontSize: 13),
+                    decoration: InputDecoration(
+                      labelText: 'Motivo de contingencia *',
+                      filled: true,
+                      fillColor: ctx.palette.bgSurface,
+                      border: OutlineInputBorder(borderRadius: BorderRadius.circular(10)),
+                    ),
+                    items: PaymentRecord.motivosContingenciaFisica
+                        .map((m) => DropdownMenuItem(value: m, child: Text(m, overflow: TextOverflow.ellipsis)))
+                        .toList(),
+                    onChanged: (val) {
+                      if (val != null) setDialogState(() => selectedPreset = val);
+                    },
+                  ),
+                  const SizedBox(height: 12),
+                  TextFormField(
+                    key: const Key('contingencia_fisica_detalle_field'),
+                    controller: detailCtrl,
+                    maxLines: 2,
+                    maxLength: 200,
+                    style: TextStyle(color: ctx.palette.textPrimary, fontSize: 13),
+                    decoration: InputDecoration(
+                      labelText: 'Detalle adicional (opcional)',
+                      hintText: 'Ej: Vale firmado en oficina central por recepción en mano',
+                      filled: true,
+                      fillColor: ctx.palette.bgSurface,
+                      border: OutlineInputBorder(borderRadius: BorderRadius.circular(10)),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(ctx),
+              child: Text('Cancelar', style: TextStyle(color: ctx.palette.textSecondary)),
+            ),
+            ElevatedButton(
+              key: const Key('contingencia_fisica_confirm_btn'),
+              style: ElevatedButton.styleFrom(backgroundColor: Colors.amber, foregroundColor: Colors.black),
+              onPressed: () {
+                final extra = detailCtrl.text.trim();
+                final combined = extra.isEmpty ? selectedPreset : '$selectedPreset — $extra';
+                Navigator.pop(ctx, combined);
+              },
+              child: const Text('Confirmar Físicamente', style: TextStyle(fontWeight: FontWeight.bold)),
+            ),
+          ],
+        ),
+      ),
+    );
+    detailCtrl.dispose();
+
+    if (confirmedMotivo == null || !context.mounted) return;
+    final actor = ref.read(currentUserProfileProvider).value;
+    if (actor == null) return;
+
+    try {
+      await ref.read(adminRepositoryProvider).confirmCashViaticoPhysicalContingency(
+            viaticoId: v.id,
+            idEmpresa: v.idEmpresa,
+            motivoContingencia: confirmedMotivo,
+            actor: actor,
+          );
+      if (context.mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text('✓ Vale ${v.payment?.folioEfectivo ?? ''} confirmado por contingencia física.'),
+            backgroundColor: Colors.green,
+          ),
+        );
+      }
+    } catch (e) {
+      if (context.mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Error al confirmar físicamente: $e'), backgroundColor: Colors.redAccent),
+        );
+      }
+    }
   }
 
   String _fmtDate(DateTime dt) =>

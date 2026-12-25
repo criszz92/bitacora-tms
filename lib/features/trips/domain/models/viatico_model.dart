@@ -43,6 +43,8 @@ class ViaticoModel {
 
   bool get isPendiente => estado == 'pendiente';
   bool get isPagado => estado == 'pagado';
+  bool get isAutoConsolidated => id.startsWith('auto_');
+  bool get isPendingCashConfirmation => payment?.isPendingCashConfirmation ?? false;
   String get effectiveEstadoPago =>
       payment?.estadoPago ?? (isPagado ? PaymentRecord.estadoPagado : PaymentRecord.estadoPendiente);
 
