@@ -13,12 +13,16 @@ import '../../../trips/domain/services/container_validator.dart';
 import '../../../trips/presentation/providers/trip_provider.dart';
 import '../../domain/models/recurring_expense_model.dart';
 import '../../domain/models/company_config_model.dart';
+import '../../domain/models/infraestructura_vial_model.dart';
+import '../../data/repositories/infraestructura_repository.dart';
 import '../../../../core/utils/chilean_financial_calculator.dart';
 import '../../../../core/utils/number_utils.dart';
 import '../../../../core/utils/tms_backbone.dart';
 import '../../domain/services/modogps_service.dart';
 import '../../domain/services/tax_indicator_service.dart';
+import '../../domain/services/trip_toll_audit_service.dart';
 import '../../../trips/domain/services/route_tariff_baseline_service.dart';
+import 'edit_trip_tolls_section.dart';
 import 'web_expense_form_dialog.dart';
 import 'web_finalize_trip_dialog.dart';
 
@@ -1723,7 +1727,33 @@ class KpiDashboardView extends ConsumerWidget {
     });
   }
 
-  void _showEditTripDialog(BuildContext context, WidgetRef ref, dynamic t, List<VehicleModel> vehicles) {
+  @visibleForTesting
+  void openEditTripDialogForTest(
+    BuildContext context,
+    WidgetRef ref,
+    TripModel trip,
+    List<VehicleModel> vehicles, {
+    GpsHistoricalTrip? gpsOverride,
+    List<PuntoInfraestructuraModel>? tollPlazasOverride,
+  }) {
+    _showEditTripDialog(
+      context,
+      ref,
+      trip,
+      vehicles,
+      gpsOverride: gpsOverride,
+      tollPlazasOverride: tollPlazasOverride,
+    );
+  }
+
+  void _showEditTripDialog(
+    BuildContext context,
+    WidgetRef ref,
+    dynamic t,
+    List<VehicleModel> vehicles, {
+    GpsHistoricalTrip? gpsOverride,
+    List<PuntoInfraestructuraModel>? tollPlazasOverride,
+  }) {
     final originCtrl = TextEditingController(text: (t.origin ?? "").toString());
     final destCtrl = TextEditingController(text: (t.destination ?? "").toString());
     final clientCtrl = TextEditingController(text: (t.client ?? "").toString());
@@ -1734,7 +1764,8 @@ class KpiDashboardView extends ConsumerWidget {
     final containerCtrl = TextEditingController(text: (t.containerNumber ?? "").toString());
     final guideCtrl = TextEditingController(text: (t.guideNumber ?? "").toString());
     final kmCtrl = TextEditingController(text: (t.totalKm ?? 0).toStringAsFixed(1));
-    final matchedVehicle = TmsBackbone.findVehicle(t.vehicleId, vehicles);
+    final matchedVehicle = TmsBackbone.findVehicle(t.vehicleId, vehicles) ??
+        (t is TripModel ? TmsBackbone.findVehicle(t.vehicleDocId, vehicles) : null);
     String? selectedVehicle = matchedVehicle?.id;
     String selectedBillingType = (t is TripModel && TripModel.billingTypesValidos.contains(t.billingType))
         ? t.billingType
@@ -1757,21 +1788,39 @@ class KpiDashboardView extends ConsumerWidget {
       config: config,
     );
 
+    // Bloque 4C (0 lecturas Firestore extra): reutiliza `monthlyExpensesProvider` ya en memoria
+    // y el catálogo de peajes de sesión (si ya fue cargado por Despacho o Torre de Control).
+    final initialTripTolls =
+        TripTollAuditService.filterRegisteredTollsForTrip(expenses, t.id.toString());
+    final double initialRegisteredTolls =
+        initialTripTolls.fold<double>(0.0, (sum, e) => sum + e.amount);
+    final peajesCtrl = TextEditingController(text: initialRegisteredTolls.toStringAsFixed(0));
+    List<PuntoInfraestructuraModel> loadedTollPlazas =
+        tollPlazasOverride ?? TripTollAuditService.sessionCachedTollPlazas;
+    List<GpsDetectedTollPass> queuedGpsPasses = const [];
+    bool isLoadingTollCatalog = false;
+    final bool isTripLocked = t is TripModel && t.isBloqueadoPorLiquidacion;
+
     // B07A: Guarda segura de ventana GPS — JAMÁS consultar días acumulados si endDate == null o > 72 h
     GpsTelemetryWindowEvaluation gpsWindow = GpsTelemetryWindowGuard.evaluate(
       startDate: startTime,
       endDate: selectedEndDate,
     );
-    Future<GpsHistoricalTrip?> gpsHistoryFuture = (targetPlate.isEmpty || !gpsWindow.canQueryGps)
-        ? Future.value(null)
-        : modoGps.fetchTripInterval(
-            plate: targetPlate,
-            startTime: startTime,
-            endTime: selectedEndDate!,
-            idEmpresa: t.idEmpresa,
-          );
+    Future<GpsHistoricalTrip?> gpsHistoryFuture = gpsOverride != null
+        ? Future.value(gpsOverride)
+        : ((targetPlate.isEmpty || !gpsWindow.canQueryGps)
+            ? Future.value(null)
+            : modoGps.fetchTripInterval(
+                plate: targetPlate,
+                startTime: startTime,
+                endTime: selectedEndDate!,
+                idEmpresa: t.idEmpresa,
+              ));
 
-    showDialog(context: context, builder: (ctx) => Dialog(
+    Future<void>? routeCompleted;
+    showDialog(context: context, builder: (ctx) {
+      routeCompleted ??= ModalRoute.of(ctx)?.completed;
+      return Dialog(
       backgroundColor: context.palette.bgSurface,
       shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(24)),
       child: Container(
@@ -2001,6 +2050,60 @@ class KpiDashboardView extends ConsumerWidget {
                           _buildNumericField(extraCtrl, 'Extra Costos (\$)'),
                           SizedBox(height: 14),
                           _buildNumericField(sobreEstadiaCtrl, 'Sobre Estadía (\$)'),
+                          const SizedBox(height: 14),
+                          TextField(
+                            key: const Key('edit_trip_peajes_field'),
+                            controller: peajesCtrl,
+                            enabled: !isTripLocked,
+                            keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                            inputFormatters: [DecimalTextInputFormatter()],
+                            onChanged: (_) => setDialogState(() {
+                              queuedGpsPasses = const [];
+                            }),
+                            style: TextStyle(color: context.palette.textPrimary, fontSize: 14),
+                            decoration: InputDecoration(
+                              labelText: 'Peajes del Viaje (\$ · Exento)',
+                              labelStyle: const TextStyle(color: Colors.grey, fontSize: 13),
+                              prefixIcon: Icon(
+                                Icons.toll_rounded,
+                                size: 18,
+                                color: isTripLocked ? Colors.grey : context.palette.infoText,
+                              ),
+                              enabledBorder: OutlineInputBorder(
+                                borderRadius: BorderRadius.circular(12),
+                                borderSide: BorderSide(color: context.palette.textMuted),
+                              ),
+                              disabledBorder: OutlineInputBorder(
+                                borderRadius: BorderRadius.circular(12),
+                                borderSide: BorderSide(color: context.palette.borderSubtle),
+                              ),
+                              focusedBorder: OutlineInputBorder(
+                                borderRadius: BorderRadius.circular(12),
+                                borderSide: BorderSide(color: context.palette.textPrimary, width: 2),
+                              ),
+                              contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 16),
+                            ),
+                          ),
+                          Builder(builder: (_) {
+                            final parsedPeajes =
+                                NumberUtils.parseClpInt(peajesCtrl.text)?.toDouble() ?? 0.0;
+                            final delta = (parsedPeajes - initialRegisteredTolls).round();
+                            final hasDelta = delta != 0 || queuedGpsPasses.isNotEmpty;
+                            final deltaSign = delta > 0 ? '+' : '';
+                            return Padding(
+                              padding: const EdgeInsets.only(top: 5, left: 4),
+                              child: Text(
+                                hasDelta
+                                    ? 'Registrados: ${_fmt(initialRegisteredTolls)} · Ajuste al guardar: $deltaSign${_fmt(delta.toDouble())} (Exento IVA · no altera Ziyu)'
+                                    : 'Costo operativo exento IVA (${initialTripTolls.length} reg.) · no altera tarifa Ziyu',
+                                style: TextStyle(
+                                  color: hasDelta ? Colors.amber : context.palette.textMuted,
+                                  fontSize: 10.5,
+                                  fontWeight: hasDelta ? FontWeight.w600 : FontWeight.normal,
+                                ),
+                              ),
+                            );
+                          }),
                           SizedBox(height: 14),
                           Row(children: [
                             Icon(Icons.local_shipping, color: context.palette.textPrimary, size: 20),
@@ -2019,6 +2122,7 @@ class KpiDashboardView extends ConsumerWidget {
                                 flex: 2,
                                 child: DropdownButtonFormField<String>(
                                   initialValue: selectedBillingType,
+                                  isExpanded: true,
                                   dropdownColor: context.palette.bgSurface,
                                   style: TextStyle(color: context.palette.textPrimary, fontSize: 13),
                                   decoration: const InputDecoration(
@@ -2026,9 +2130,9 @@ class KpiDashboardView extends ConsumerWidget {
                                     labelStyle: TextStyle(color: Colors.grey, fontSize: 12),
                                   ),
                                   items: const [
-                                    DropdownMenuItem(value: TripModel.billingTypeOs, child: Text('OS (Ziyu)')),
-                                    DropdownMenuItem(value: TripModel.billingTypeOt, child: Text('OT')),
-                                    DropdownMenuItem(value: TripModel.billingTypeDirecto, child: Text('Directo')),
+                                    DropdownMenuItem(value: TripModel.billingTypeOs, child: Text('OS (Ziyu)', overflow: TextOverflow.ellipsis)),
+                                    DropdownMenuItem(value: TripModel.billingTypeOt, child: Text('OT', overflow: TextOverflow.ellipsis)),
+                                    DropdownMenuItem(value: TripModel.billingTypeDirecto, child: Text('Directo', overflow: TextOverflow.ellipsis)),
                                   ],
                                   onChanged: (val) {
                                     if (val != null) setDialogState(() => selectedBillingType = val);
@@ -2152,24 +2256,61 @@ class KpiDashboardView extends ConsumerWidget {
                           }
 
                           final hTrip = snapshot.data;
+                          final currentSelectedVehicle = selectedVehicle != null
+                              ? TmsBackbone.findVehicle(selectedVehicle, vehicles)
+                              : matchedVehicle;
                           final double kmCalculados = hTrip?.totalDistanceKm ?? t.totalKm ?? 0.0;
                           final int idleMin = hTrip?.idleMinutes ?? 0;
-                          final double ralentiLh = matchedVehicle?.consumoRalentiLitrosHora ?? 2.0;
+                          final double ralentiLh = currentSelectedVehicle?.consumoRalentiLitrosHora ?? 2.0;
                           final double idleLts = (idleMin / 60.0) * ralentiLh;
                           final double litrosRuta = kmCalculados > 0 ? (kmCalculados / rendimientoVigente) : 0.0;
                           final double litrosEstimados = litrosRuta + idleLts;
                           final double costoCombustibleEstimado = litrosEstimados * precioDieselNeto;
 
+                          final tollSummary = (t is TripModel)
+                              ? TripTollAuditService.buildAuditSummary(
+                                  trip: t,
+                                  monthlyExpenses: expenses,
+                                  gpsTrip: hTrip,
+                                  tollPlazas: loadedTollPlazas,
+                                  vehicle: currentSelectedVehicle,
+                                )
+                              : TripTollSummary.empty;
+                          final double displayedTollCost =
+                              NumberUtils.parseClpInt(peajesCtrl.text)?.toDouble() ??
+                                  tollSummary.registeredTotal;
+                          final bool hasPendingTollChange =
+                              (displayedTollCost - initialRegisteredTolls).abs() >= 1.0;
+
                           return SingleChildScrollView(
                             child: Column(
                               crossAxisAlignment: CrossAxisAlignment.start,
                               children: [
-                                Row(
+                                Wrap(
+                                  spacing: 8,
+                                  runSpacing: 6,
+                                  crossAxisAlignment: WrapCrossAlignment.center,
+                                  alignment: WrapAlignment.spaceBetween,
                                   children: [
-                                    Icon(Icons.satellite_alt, color: Colors.blueAccent, size: 18),
-                                    SizedBox(width: 8),
-                                    Text('TELEMETRÍA E HITOS DE RUTA', style: TextStyle(color: context.palette.textPrimary, fontSize: 12, fontWeight: FontWeight.bold, letterSpacing: 0.8)),
-                                    const Spacer(),
+                                    Row(
+                                      mainAxisSize: MainAxisSize.min,
+                                      children: [
+                                        const Icon(Icons.satellite_alt, color: Colors.blueAccent, size: 18),
+                                        const SizedBox(width: 8),
+                                        Flexible(
+                                          child: Text(
+                                            'TELEMETRÍA E HITOS DE RUTA',
+                                            style: TextStyle(
+                                              color: context.palette.textPrimary,
+                                              fontSize: 12,
+                                              fontWeight: FontWeight.bold,
+                                              letterSpacing: 0.8,
+                                            ),
+                                            overflow: TextOverflow.ellipsis,
+                                          ),
+                                        ),
+                                      ],
+                                    ),
                                     Container(
                                       padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
                                       decoration: BoxDecoration(
@@ -2193,56 +2334,103 @@ class KpiDashboardView extends ConsumerWidget {
                                 ),
                                 SizedBox(height: 16),
 
-                                // Métricas rápidas
-                                Row(
-                                  children: [
-                                    Expanded(
-                                      child: Container(
-                                        padding: const EdgeInsets.all(10),
-                                        decoration: BoxDecoration(color: context.palette.bgSurfaceElevated, borderRadius: BorderRadius.circular(10), border: Border.all(color: context.palette.borderSubtle)),
-                                        child: Column(
+                                // Métricas rápidas (4 tarjetas: Distancia GPS, Diesel + Ralentí, Costo Combustible y Costo Peajes)
+                                LayoutBuilder(
+                                  builder: (ctxCards, constraints) {
+                                    final distCard = Container(
+                                      padding: const EdgeInsets.all(10),
+                                      decoration: BoxDecoration(
+                                        color: context.palette.bgSurfaceElevated,
+                                        borderRadius: BorderRadius.circular(10),
+                                        border: Border.all(color: context.palette.borderSubtle),
+                                      ),
+                                      child: Column(
+                                        crossAxisAlignment: CrossAxisAlignment.start,
+                                        children: [
+                                          Text('Distancia GPS', style: TextStyle(color: context.palette.textMuted, fontSize: 10), maxLines: 1, overflow: TextOverflow.ellipsis),
+                                          const SizedBox(height: 4),
+                                          Text('${kmCalculados.toStringAsFixed(1)} KM', style: TextStyle(color: context.palette.successText, fontSize: 14, fontWeight: FontWeight.bold), maxLines: 1, overflow: TextOverflow.ellipsis),
+                                        ],
+                                      ),
+                                    );
+                                    final dieselCard = Container(
+                                      padding: const EdgeInsets.all(10),
+                                      decoration: BoxDecoration(
+                                        color: context.palette.bgSurfaceElevated,
+                                        borderRadius: BorderRadius.circular(10),
+                                        border: Border.all(color: context.palette.borderSubtle),
+                                      ),
+                                      child: Column(
+                                        crossAxisAlignment: CrossAxisAlignment.start,
+                                        children: [
+                                          Text('Diesel + Ralentí', style: TextStyle(color: context.palette.textMuted, fontSize: 10), maxLines: 1, overflow: TextOverflow.ellipsis),
+                                          const SizedBox(height: 4),
+                                          Text('${litrosEstimados.toStringAsFixed(1)} Lts', style: TextStyle(color: context.palette.accentText, fontSize: 14, fontWeight: FontWeight.bold), maxLines: 1, overflow: TextOverflow.ellipsis),
+                                          if (idleMin > 0)
+                                            Text('+${idleLts.toStringAsFixed(1)} L (${idleMin}m ralentí)', style: TextStyle(color: context.palette.textMuted, fontSize: 9), maxLines: 1, overflow: TextOverflow.ellipsis),
+                                        ],
+                                      ),
+                                    );
+                                    final fuelCostCard = Container(
+                                      padding: const EdgeInsets.all(10),
+                                      decoration: BoxDecoration(
+                                        color: context.palette.bgSurfaceElevated,
+                                        borderRadius: BorderRadius.circular(10),
+                                        border: Border.all(color: context.palette.borderSubtle),
+                                      ),
+                                      child: Column(
+                                        crossAxisAlignment: CrossAxisAlignment.start,
+                                        children: [
+                                          Text('Costo Combustible', style: TextStyle(color: context.palette.textMuted, fontSize: 10), maxLines: 1, overflow: TextOverflow.ellipsis),
+                                          const SizedBox(height: 4),
+                                          Text(_fmt(costoCombustibleEstimado), style: TextStyle(color: context.palette.accentText, fontSize: 14, fontWeight: FontWeight.bold), maxLines: 1, overflow: TextOverflow.ellipsis),
+                                        ],
+                                      ),
+                                    );
+                                    final tollCard = EditTripTollKpiCard(
+                                      key: const Key('edit_trip_toll_kpi_card'),
+                                      displayedTollCost: displayedTollCost,
+                                      summary: tollSummary,
+                                      hasPendingManualChange: hasPendingTollChange,
+                                      hasQueuedGpsApply: queuedGpsPasses.isNotEmpty,
+                                    );
+
+                                    if (constraints.maxWidth >= 430) {
+                                      return Row(
+                                        crossAxisAlignment: CrossAxisAlignment.start,
+                                        children: [
+                                          Expanded(child: distCard),
+                                          const SizedBox(width: 8),
+                                          Expanded(child: dieselCard),
+                                          const SizedBox(width: 8),
+                                          Expanded(child: fuelCostCard),
+                                          const SizedBox(width: 8),
+                                          Expanded(child: tollCard),
+                                        ],
+                                      );
+                                    }
+                                    return Column(
+                                      children: [
+                                        Row(
                                           crossAxisAlignment: CrossAxisAlignment.start,
                                           children: [
-                                            Text('Distancia GPS', style: TextStyle(color: context.palette.textMuted, fontSize: 10)),
-                                            const SizedBox(height: 4),
-                                            Text('${kmCalculados.toStringAsFixed(1)} KM', style: TextStyle(color: context.palette.successText, fontSize: 14, fontWeight: FontWeight.bold)),
+                                            Expanded(child: distCard),
+                                            const SizedBox(width: 8),
+                                            Expanded(child: dieselCard),
                                           ],
                                         ),
-                                      ),
-                                    ),
-                                    const SizedBox(width: 8),
-                                    Expanded(
-                                      child: Container(
-                                        padding: const EdgeInsets.all(10),
-                                        decoration: BoxDecoration(color: context.palette.bgSurfaceElevated, borderRadius: BorderRadius.circular(10), border: Border.all(color: context.palette.borderSubtle)),
-                                        child: Column(
+                                        const SizedBox(height: 8),
+                                        Row(
                                           crossAxisAlignment: CrossAxisAlignment.start,
                                           children: [
-                                            Text('Diesel + Ralentí', style: TextStyle(color: context.palette.textMuted, fontSize: 10)),
-                                            const SizedBox(height: 4),
-                                            Text('${litrosEstimados.toStringAsFixed(1)} Lts', style: TextStyle(color: context.palette.accentText, fontSize: 14, fontWeight: FontWeight.bold)),
-                                            if (idleMin > 0)
-                                              Text('+${idleLts.toStringAsFixed(1)} L (${idleMin}m ralentí)', style: TextStyle(color: context.palette.textMuted, fontSize: 9)),
+                                            Expanded(child: fuelCostCard),
+                                            const SizedBox(width: 8),
+                                            Expanded(child: tollCard),
                                           ],
                                         ),
-                                      ),
-                                    ),
-                                    const SizedBox(width: 8),
-                                    Expanded(
-                                      child: Container(
-                                        padding: const EdgeInsets.all(10),
-                                        decoration: BoxDecoration(color: context.palette.bgSurfaceElevated, borderRadius: BorderRadius.circular(10), border: Border.all(color: context.palette.borderSubtle)),
-                                        child: Column(
-                                          crossAxisAlignment: CrossAxisAlignment.start,
-                                          children: [
-                                            Text('Costo Combustible', style: TextStyle(color: context.palette.textMuted, fontSize: 10)),
-                                            const SizedBox(height: 4),
-                                            Text('\$${costoCombustibleEstimado.toStringAsFixed(0)}', style: TextStyle(color: context.palette.accentText, fontSize: 14, fontWeight: FontWeight.bold)),
-                                          ],
-                                        ),
-                                      ),
-                                    ),
-                                  ],
+                                      ],
+                                    );
+                                  },
                                 ),
                                 SizedBox(height: 16),
 
@@ -2401,6 +2589,48 @@ class KpiDashboardView extends ConsumerWidget {
                                       ],
                                     ),
                                   )),
+                                const SizedBox(height: 16),
+                                // Bloque 4C: Desglose auditable de plazas de peaje (registradas + detectadas GPS)
+                                EditTripTollsBreakdownSection(
+                                  key: const Key('edit_trip_tolls_breakdown'),
+                                  summary: tollSummary,
+                                  isLocked: isTripLocked,
+                                  hasQueuedGpsApply: queuedGpsPasses.isNotEmpty,
+                                  canLoadGpsCatalogOnDemand:
+                                      hTrip != null && hTrip.points.length >= 2 && loadedTollPlazas.isEmpty,
+                                  isLoadingCatalog: isLoadingTollCatalog,
+                                  onApplyGpsTolls: () {
+                                    setDialogState(() {
+                                      queuedGpsPasses = List<GpsDetectedTollPass>.from(
+                                        tollSummary.gpsUnregisteredPasses,
+                                      );
+                                      peajesCtrl.text =
+                                          tollSummary.combinedWithGpsTotal.toStringAsFixed(0);
+                                    });
+                                  },
+                                  onLoadGpsCatalog: () async {
+                                    setDialogState(() => isLoadingTollCatalog = true);
+                                    try {
+                                      final puntos =
+                                          await ref.read(puntosInfraestructuraProvider.future);
+                                      final peajes = puntos
+                                          .where((p) =>
+                                              p.activo && p.tipo == TipoPuntoInfraestructura.peaje)
+                                          .toList();
+                                      TripTollAuditService.seedSessionTollPlazas(peajes);
+                                      if (ctx.mounted) {
+                                        setDialogState(() {
+                                          loadedTollPlazas = peajes;
+                                          isLoadingTollCatalog = false;
+                                        });
+                                      }
+                                    } catch (_) {
+                                      if (ctx.mounted) {
+                                        setDialogState(() => isLoadingTollCatalog = false);
+                                      }
+                                    }
+                                  },
+                                ),
                                 if (t is TripModel && t.tramosRelevo != null && t.tramosRelevo!.isNotEmpty) ...[
                                   const SizedBox(height: 16),
                                   Text(
@@ -2506,9 +2736,47 @@ class KpiDashboardView extends ConsumerWidget {
                             map['sobreEstadia'] = NumberUtils.parseClpInt(sobreEstadiaCtrl.text)?.toDouble() ?? 0.0;
                             map['containerNumber'] = cleanCont.isEmpty ? null : ContainerValidator.clean(cleanCont);
                             map['guideNumber'] = guideCtrl.text.trim().isEmpty ? null : guideCtrl.text.trim();
-                            map['vehicleId'] = selectedVehicle;
+                            final chosenVeh = selectedVehicle != null
+                                ? TmsBackbone.findVehicle(selectedVehicle, vehicles)
+                                : matchedVehicle;
+                            map['vehicleId'] = chosenVeh?.patente ??
+                                (t is TripModel ? t.vehicleId : selectedVehicle);
+                            if (chosenVeh != null) {
+                              map['vehicleDocId'] = chosenVeh.id;
+                            } else if (t is TripModel &&
+                                t.vehicleDocId != null &&
+                                t.vehicleDocId!.isNotEmpty) {
+                              map['vehicleDocId'] = t.vehicleDocId;
+                            }
                             map['totalKm'] = NumberUtils.parseClDecimal(kmCtrl.text) ?? 0.0;
-                            await ref.read(adminRepositoryProvider).updateTripMap(t.id, map);
+                            final adminRepo = ref.read(adminRepositoryProvider);
+                            await adminRepo.updateTripMap(t.id, map);
+
+                            // Bloque 4C: sincronizar peajes en `gastos` solo si hubo cambio manual o aplicación GPS
+                            if (t is TripModel) {
+                              final parsedPeajes =
+                                  NumberUtils.parseClpInt(peajesCtrl.text)?.toDouble() ?? 0.0;
+                              final bool needsTollSync =
+                                  (parsedPeajes - initialRegisteredTolls).abs() >= 1.0 ||
+                                      queuedGpsPasses.isNotEmpty;
+                              if (needsTollSync) {
+                                final curUser = ref.read(currentUserProfileProvider).value;
+                                final syncedTrip = t.copyWith(
+                                  endDate: selectedEndDate ?? t.endDate,
+                                  vehicleId: chosenVeh?.patente ?? t.vehicleId,
+                                  vehicleDocId: chosenVeh?.id ?? t.vehicleDocId,
+                                );
+                                await adminRepo.syncTripTolls(
+                                  trip: syncedTrip,
+                                  existingTripTolls: initialTripTolls,
+                                  targetTotalClp: parsedPeajes,
+                                  adminUid: curUser?.uid ?? '',
+                                  adminNombre: curUser?.nombre,
+                                  vehicle: chosenVeh,
+                                  appliedGpsPasses: queuedGpsPasses,
+                                );
+                              }
+                            }
                             if (ctx.mounted) Navigator.pop(ctx);
                           } catch (e) {
                             if (context.mounted) {
@@ -2526,17 +2794,27 @@ class KpiDashboardView extends ConsumerWidget {
           ],
         )),
       ),
-    )).whenComplete(() {
-      originCtrl.dispose();
-      destCtrl.dispose();
-      clientCtrl.dispose();
-      valueCtrl.dispose();
-      extraCtrl.dispose();
-      sobreEstadiaCtrl.dispose();
-      osCtrl.dispose();
-      containerCtrl.dispose();
-      guideCtrl.dispose();
-      kmCtrl.dispose();
+    );
+    }).whenComplete(() {
+      void disposeControllers() {
+        originCtrl.dispose();
+        destCtrl.dispose();
+        clientCtrl.dispose();
+        valueCtrl.dispose();
+        extraCtrl.dispose();
+        sobreEstadiaCtrl.dispose();
+        osCtrl.dispose();
+        containerCtrl.dispose();
+        guideCtrl.dispose();
+        kmCtrl.dispose();
+        peajesCtrl.dispose();
+      }
+      final done = routeCompleted;
+      if (done != null) {
+        done.whenComplete(disposeControllers);
+      } else {
+        disposeControllers();
+      }
     });
   }
 

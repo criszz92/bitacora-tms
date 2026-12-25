@@ -1,6 +1,7 @@
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../domain/models/infraestructura_vial_model.dart';
+import '../../domain/services/trip_toll_audit_service.dart';
 
 class InfraestructuraRepository {
   final FirebaseFirestore _db;
@@ -28,9 +29,11 @@ class InfraestructuraRepository {
       query = query.where('activo', isEqualTo: true);
     }
     final snapshot = await query.get();
-    return snapshot.docs.map((doc) {
+    final list = snapshot.docs.map((doc) {
       return PuntoInfraestructuraModel.fromMap(doc.data() as Map<String, dynamic>, doc.id);
     }).toList();
+    TripTollAuditService.seedSessionTollPlazas(list);
+    return list;
   }
 
   /// Guarda o actualiza un punto en la colección universal

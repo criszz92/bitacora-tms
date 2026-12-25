@@ -8,8 +8,10 @@ import '../../../../core/utils/security_utils.dart';
 import '../../../../core/utils/tms_backbone.dart';
 import '../../domain/services/antifraud_guard_service.dart';
 import '../../domain/services/cierre_mensual_service.dart';
+import '../../domain/services/dispatch_toll_estimator_service.dart';
 import '../../domain/services/fleet_quota_service.dart';
 import '../../domain/services/tenant_excel_importer_service.dart';
+import '../../domain/services/trip_toll_audit_service.dart';
 import '../../../trips/data/repositories/trip_repository.dart';
 import '../../../trips/domain/services/container_validator.dart';
 import '../../../trips/domain/services/mop_compliance_service.dart';
@@ -775,6 +777,7 @@ class AdminRepository {
         contextLabel: 'Edición de Viaje',
       );
       payload['vehicleId'] = veh.patente;
+      payload['vehicleDocId'] = veh.id;
       if (nextStatus == 'En Ruta') {
         await _assertNoActiveTripConflictInDb(
           idEmpresa: targetEmpresa,
@@ -2636,6 +2639,106 @@ class AdminRepository {
       expense: finalExpense,
       message: 'Gasto registrado exitosamente.',
     );
+  }
+
+  /// Sincroniza en `gastos` el ajuste manual / detección GPS de peajes desde **Editar Viaje**
+  /// (Ola 2 · Bloque 4C) en un solo `WriteBatch` atómico con auditoría, sin alterar tarifas
+  /// ni romper Liquidaciones / Ziyu (`0` lecturas extra de `gastos`).
+  Future<TripTollSyncPlan> syncTripTolls({
+    required TripModel trip,
+    required List<ExpenseModel> existingTripTolls,
+    required double targetTotalClp,
+    required String adminUid,
+    String? adminNombre,
+    VehicleModel? vehicle,
+    List<GpsDetectedTollPass> appliedGpsPasses = const [],
+  }) async {
+    if (trip.isBloqueadoPorLiquidacion) {
+      throw StateError(
+        'Viaje bloqueado por liquidación/facturación (${trip.status}). No se pueden modificar sus peajes.',
+      );
+    }
+
+    final cleanEmpresa = trip.idEmpresa.trim();
+    if (cleanEmpresa.isEmpty) {
+      throw ArgumentError('idEmpresa es obligatorio para sincronizar peajes del viaje.');
+    }
+
+    final plan = TripTollAuditService.planManualTollSync(
+      trip: trip,
+      existingTripTolls: existingTripTolls,
+      targetTotalClp: targetTotalClp,
+      adminUid: adminUid,
+      vehicle: vehicle,
+      appliedGpsPasses: appliedGpsPasses,
+    );
+
+    if (!plan.hasChanges) {
+      return plan;
+    }
+
+    await _assertSubscriptionWritable(cleanEmpresa);
+
+    if (vehicle != null) {
+      for (final exp in [...plan.toCreate, ...plan.toUpdate]) {
+        AntiFraudGuardService.assertExpenseAllowedForVehicle(
+          expense: exp,
+          vehicle: vehicle,
+        );
+      }
+    }
+
+    final batch = _db.batch();
+    final affectedDates = <DateTime>[trip.startDate];
+    if (trip.endDate != null) affectedDates.add(trip.endDate!);
+
+    for (final exp in plan.toCreate) {
+      batch.set(_db.collection('gastos').doc(exp.id), exp.toMap());
+      affectedDates.add(exp.date);
+    }
+    for (final exp in plan.toUpdate) {
+      batch.set(_db.collection('gastos').doc(exp.id), exp.toMap(), SetOptions(merge: true));
+      affectedDates.add(exp.date);
+    }
+    for (final delId in plan.toDeleteIds) {
+      batch.delete(_db.collection('gastos').doc(delId));
+    }
+
+    final cleanAdmin = adminUid.trim();
+    if (cleanAdmin.isNotEmpty) {
+      final auditId = const Uuid().v4();
+      batch.set(
+        _db.collection('auditoria').doc(auditId),
+        _buildAuditPayload(
+          id: auditId,
+          idEmpresa: cleanEmpresa,
+          adminUid: cleanAdmin,
+          adminNombre: adminNombre,
+          accion: 'AJUSTE_PEAJES_VIAJE_WEB',
+          coleccion: 'gastos',
+          documentoId: trip.id,
+          detalles: {
+            'tripId': trip.id,
+            'previousTotal': existingTripTolls.fold<double>(0.0, (s, e) => s + e.amount),
+            'resultingTotal': plan.resultingTotal,
+            'createdCount': plan.toCreate.length,
+            'updatedCount': plan.toUpdate.length,
+            'deletedCount': plan.toDeleteIds.length,
+            if (vehicle != null) 'vehicleId': vehicle.patente,
+            if (vehicle != null) 'vehicleDocId': vehicle.id,
+          },
+        ),
+      );
+    }
+
+    await batch.commit();
+    await _queueHistoricalRecalcIfNeeded(cleanEmpresa, trip.startDate);
+    AdminCacheSyncBus.notify(
+      idEmpresa: cleanEmpresa,
+      topics: const {AdminCacheTopic.gastos},
+      affectedDates: affectedDates,
+    );
+    return plan;
   }
 
   Future<void> deleteExpense(String expenseId) async {
@@ -5595,6 +5698,9 @@ class AdminRepository {
       infraPoints = infraSnap.docs
           .map((d) => <String, dynamic>{'id': d.id, ...d.data()})
           .toList();
+      TripTollAuditService.seedSessionTollPlazas(
+        DispatchTollEstimatorService.parseTollPlazasFromMaps(infraPoints),
+      );
     } catch (_) {}
 
     return (
