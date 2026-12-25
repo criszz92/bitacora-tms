@@ -66,8 +66,12 @@ class KpiDashboardView extends ConsumerWidget {
     final allMonthlyTrips = tripsAsync.value ?? [];
 
     final screenWidth = MediaQuery.sizeOf(context).width;
-    return SingleChildScrollView(
-      padding: EdgeInsets.all(screenWidth < 1100 ? 20 : 40),
+    final horizontalPadding = screenWidth < 600 ? 14.0 : (screenWidth < 1100 ? 20.0 : 40.0);
+    return SafeArea(
+      top: false,
+      bottom: true,
+      child: SingleChildScrollView(
+      padding: EdgeInsets.all(horizontalPadding),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
@@ -98,8 +102,14 @@ class KpiDashboardView extends ConsumerWidget {
           Row(
             mainAxisAlignment: MainAxisAlignment.spaceBetween,
             children: [
-              Text('Viajes del Mes',
-                  style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold, color: AppTheme.primaryText(context))),
+              Expanded(
+                child: Text(
+                  'Viajes del Mes',
+                  style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold, color: AppTheme.primaryText(context)),
+                  overflow: TextOverflow.ellipsis,
+                ),
+              ),
+              const SizedBox(width: 8),
               Text('${trips.length} registros', style: TextStyle(color: AppTheme.secondaryText(context), fontSize: 12)),
             ],
           ),
@@ -115,8 +125,14 @@ class KpiDashboardView extends ConsumerWidget {
           Row(
             mainAxisAlignment: MainAxisAlignment.spaceBetween,
             children: [
-              Text('Gastos del Mes',
-                  style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold, color: AppTheme.primaryText(context))),
+              Expanded(
+                child: Text(
+                  'Gastos del Mes',
+                  style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold, color: AppTheme.primaryText(context)),
+                  overflow: TextOverflow.ellipsis,
+                ),
+              ),
+              const SizedBox(width: 8),
               Text('${expenses.length} registros', style: TextStyle(color: AppTheme.secondaryText(context), fontSize: 12)),
             ],
           ),
@@ -130,6 +146,7 @@ class KpiDashboardView extends ConsumerWidget {
           ),
         ],
       ),
+    ),
     );
   }
 
@@ -284,18 +301,66 @@ class KpiDashboardView extends ConsumerWidget {
   }
 
   Widget _buildOperationalKpis(BuildContext context, KpiData kpi) {
-    return Row(
-      children: [
-        _miniKpiCard(context, 'Viajes', '${kpi.totalViajes}', Icons.local_shipping_outlined, Colors.blue),
-        const SizedBox(width: 12),
-        _miniKpiCard(context, 'Ingreso Neto', _fmt(kpi.totalIngresosNetos), Icons.trending_up, Colors.green),
-        const SizedBox(width: 12),
-        _miniKpiCard(context, 'Gasto Bruto', _fmt(kpi.totalGastosBrutos), Icons.trending_down, Colors.orange),
-        const SizedBox(width: 12),
-        _miniKpiCard(context, 'Costo Personal', _fmt(kpi.totalPersonal), Icons.people_outline, Colors.purple),
-        const SizedBox(width: 12),
-        _miniKpiCard(context, 'Margen Neto Empresa', '${kpi.margenOperacional.toStringAsFixed(1)}%', Icons.pie_chart_outline, kpi.margenOperacional >= 0 ? AppColors.success : AppColors.error),
-      ],
+    final cardsData = [
+      ('Viajes', '${kpi.totalViajes}', Icons.local_shipping_outlined, Colors.blue),
+      ('Ingreso Neto', _fmt(kpi.totalIngresosNetos), Icons.trending_up, Colors.green),
+      ('Gasto Bruto', _fmt(kpi.totalGastosBrutos), Icons.trending_down, Colors.orange),
+      ('Costo Personal', _fmt(kpi.totalPersonal), Icons.people_outline, Colors.purple),
+      (
+        'Margen Neto Empresa',
+        '${kpi.margenOperacional.toStringAsFixed(1)}%',
+        Icons.pie_chart_outline,
+        kpi.margenOperacional >= 0 ? AppColors.success : AppColors.error,
+      ),
+    ];
+
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final maxW = constraints.maxWidth;
+        if (maxW >= 960) {
+          return Row(
+            children: [
+              for (int i = 0; i < cardsData.length; i++) ...[
+                if (i > 0) const SizedBox(width: 12),
+                Expanded(
+                  child: _miniKpiCard(
+                    context,
+                    cardsData[i].$1,
+                    cardsData[i].$2,
+                    cardsData[i].$3,
+                    cardsData[i].$4,
+                  ),
+                ),
+              ],
+            ],
+          );
+        }
+
+        const double spacing = 10;
+        final int cols = maxW < 320 ? 1 : 2;
+        final double itemWidth = cols == 1 ? maxW : (maxW - spacing) / 2;
+
+        return Wrap(
+          key: const Key('kpi_operational_responsive_grid'),
+          spacing: spacing,
+          runSpacing: spacing,
+          children: [
+            for (int i = 0; i < cardsData.length; i++)
+              SizedBox(
+                width: (cols == 2 && i == cardsData.length - 1 && cardsData.length.isOdd)
+                    ? maxW
+                    : itemWidth,
+                child: _miniKpiCard(
+                  context,
+                  cardsData[i].$1,
+                  cardsData[i].$2,
+                  cardsData[i].$3,
+                  cardsData[i].$4,
+                ),
+              ),
+          ],
+        );
+      },
     );
   }
 
@@ -315,372 +380,485 @@ class KpiDashboardView extends ConsumerWidget {
     final bool ley19764SinConfig = config == null || config.ley19764SinConfigurar;
     final double iepdPct = config?.resolveLey19764Percentage(selectedMonth) ?? 0.0;
 
-    return Container(
-      padding: const EdgeInsets.all(28),
-      decoration: AppTheme.panelDecoration(context, radius: 16),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Row(
-            children: [
-              const Icon(Icons.account_balance_outlined, color: AppColors.success, size: 22),
-              const SizedBox(width: 12),
-              Text('Análisis Financiero, F29 & Fuente de Verdad',
-                  style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold, color: AppTheme.primaryText(context))),
-              const Spacer(),
-              _infoBadge('Diesel Neto: \$${dieselUsed.toStringAsFixed(0)}', Colors.blueAccent),
-              const SizedBox(width: 8),
-              _infoBadge('UTM Mes: ${_fmt(utmUsed)}', Colors.orange),
-              const SizedBox(width: 8),
-              _infoBadge(
-                ley19764SinConfig
-                    ? 'Ley 19.764 sin configurar (0%)'
-                    : 'IEPD Ley 19.764: ${iepdPct % 1 == 0 ? iepdPct.toStringAsFixed(0) : iepdPct.toStringAsFixed(1)}%',
-                ley19764SinConfig ? Colors.amber : AppColors.success,
+    return LayoutBuilder(
+      builder: (context, panelConstraints) {
+        final isNarrowPanel = panelConstraints.maxWidth < 900;
+        final isStackedBlocks = panelConstraints.maxWidth < 1024;
+        final isCompactMaint = panelConstraints.maxWidth < 720;
+
+        final badges = <Widget>[
+          _infoBadge('Diesel Neto: \$${dieselUsed.toStringAsFixed(0)}', Colors.blueAccent),
+          _infoBadge('UTM Mes: ${_fmt(utmUsed)}', Colors.orange),
+          _infoBadge(
+            ley19764SinConfig
+                ? 'Ley 19.764 sin configurar (0%)'
+                : 'IEPD Ley 19.764: ${iepdPct % 1 == 0 ? iepdPct.toStringAsFixed(0) : iepdPct.toStringAsFixed(1)}%',
+            ley19764SinConfig ? Colors.amber : AppColors.success,
+          ),
+        ];
+
+        final block1 = Container(
+          padding: EdgeInsets.all(isNarrowPanel ? 16 : 20),
+          decoration: BoxDecoration(
+            color: innerBg,
+            borderRadius: BorderRadius.circular(14),
+            border: Border.all(color: innerBorder),
+          ),
+          child: _taxSubSection(
+            context: context,
+            title: '1. RESULTADO OPERATIVO (P&L NETO)',
+            items: [
+              _taxRow(context, 'Facturación Fletes (Neto)', kpi.totalIngresosNetos, isBold: true),
+              _taxRow(context, '(-) Gastos Operativos (Netos)', -kpi.gastosNetos, isNegative: true),
+              if (kpi.totalPeajesExentos > 0)
+                Padding(
+                  padding: const EdgeInsets.only(left: 12, bottom: 4),
+                  child: Text('• Incluye Peajes Exentos: ${_fmt(kpi.totalPeajesExentos)}',
+                      style: TextStyle(color: AppTheme.secondaryText(context), fontSize: 10, fontFeatures: const [FontFeature.tabularFigures()])),
+                ),
+              _taxRow(context, '(-) Costos de Personal (Haberes+SIS)', -kpi.totalPersonal, isNegative: true),
+              Divider(color: dividerColor, height: 20),
+              _taxRow(context, 'MARGEN NETO EMPRESA (POST FIJOS Y NÓMINA)', kpi.resultadoOperacional,
+                  isBold: true, customColor: kpi.resultadoOperacional >= 0 ? AppColors.success : AppColors.error),
+              const SizedBox(height: 6),
+              Align(
+                alignment: Alignment.centerRight,
+                child: _percentageBadge(kpi.margenOperacional, label: 'Margen Neto Empresa'),
               ),
             ],
           ),
-          const SizedBox(height: 12),
-          // Banner obligatorio Decisión #1 (`CNT-019`)
-          Container(
-            width: double.infinity,
-            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
-            decoration: BoxDecoration(
-              color: Colors.amber.withValues(alpha: 0.10),
-              borderRadius: BorderRadius.circular(10),
-              border: Border.all(color: Colors.amber.withValues(alpha: 0.45)),
-            ),
-            child: const Row(
-              children: [
-                Icon(Icons.info_outline_rounded, color: Colors.amber, size: 17),
-                SizedBox(width: 8),
-                Expanded(
-                  child: Text(
-                    ChileanFinancialCalculator.borradorTributarioBanner,
-                    style: TextStyle(color: Colors.amber, fontSize: 11.5, fontWeight: FontWeight.bold),
+        );
+
+        final block2 = Container(
+          padding: EdgeInsets.all(isNarrowPanel ? 16 : 20),
+          decoration: BoxDecoration(
+            color: innerBg,
+            borderRadius: BorderRadius.circular(14),
+            border: Border.all(color: innerBorder),
+          ),
+          child: _taxSubSection(
+            context: context,
+            title: '2. RADIOGRAFÍA TRIBUTARIA F29',
+            items: [
+              _taxRow(context, 'IVA Débito Fiscal (19%)', kpi.ivaDebito),
+              _taxRow(context, '(-) IVA Crédito (Compras/Diésel)', -kpi.ivaCredito, isNegative: true),
+              _taxRow(context, '(-) Beneficio Ley 19.764', -kpi.recuperacionDiesel, isNegative: true, isHighlight: true),
+              if (kpi.remanenteAnterior > 0)
+                _taxRow(context, '(-) Remanente IVA Anterior', -kpi.remanenteAnterior, isNegative: true, isHighlight: true),
+              _taxRow(context, '(+) PPM Obligatorio (${(config?.tasaPPM ?? 1.5).toStringAsFixed(1)}%)', kpi.ppmObligatorio, isHighlight: true),
+              Divider(color: dividerColor, height: 20),
+              if (kpi.nuevoRemanenteFavor > 0) ...[
+                _taxRow(context, 'IVA NETO A PAGAR', 0.0, isBold: true, customColor: AppColors.success),
+                Padding(
+                  padding: const EdgeInsets.symmetric(vertical: 2),
+                  child: Row(
+                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                    children: [
+                      Expanded(
+                        child: Text(
+                          '⭐ Remanente a Favor Mes Sig:',
+                          style: TextStyle(color: dark ? context.palette.infoText : const Color(0xFF0284C7), fontSize: 11, fontWeight: FontWeight.bold),
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      Text(_fmt(kpi.nuevoRemanenteFavor),
+                          style: TextStyle(
+                            color: dark ? context.palette.infoText : const Color(0xFF0284C7),
+                            fontSize: 12,
+                            fontWeight: FontWeight.bold,
+                            fontFeatures: const [FontFeature.tabularFigures()],
+                          )),
+                    ],
                   ),
                 ),
+              ] else ...[
+                _taxRow(context, 'IVA NETO A PAGAR', kpi.ivaNetoPagar, isBold: true, customColor: Colors.orangeAccent),
               ],
-            ),
+              _taxRow(context, 'TOTAL A PAGAR F29 (DÍA 20)', kpi.totalF29Pagar,
+                  isBold: true, customColor: kpi.totalF29Pagar > 0 ? Colors.orange : AppColors.success),
+            ],
           ),
-          if (taxHealth != null && (taxHealth.isStale || taxHealth.isFallback)) ...[
-            const SizedBox(height: 14),
-            Container(
-              width: double.infinity,
-              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
-              decoration: BoxDecoration(
-                color: Colors.amber.withValues(alpha: 0.12),
-                borderRadius: BorderRadius.circular(10),
-                border: Border.all(color: Colors.amber.withValues(alpha: 0.45)),
+        );
+
+        final block3 = Container(
+          padding: EdgeInsets.all(isNarrowPanel ? 16 : 20),
+          decoration: BoxDecoration(
+            color: innerBg,
+            borderRadius: BorderRadius.circular(14),
+            border: Border.all(color: innerBorder),
+          ),
+          child: Column(
+            children: [
+              _taxSubSection(
+                context: context,
+                title: '3. CAJA BANCARIA ("EN BOLSILLO")',
+                items: [
+                  _taxRow(context, 'Cobrado Clientes (Bruto)', kpi.ingresosBrutos),
+                  _taxRow(context, '(-) Gastos Desembolsados', -kpi.totalGastosBrutos, isNegative: true),
+                  _taxRow(context, '(-) Sueldos y Leyes Sociales', -kpi.totalPersonal, isNegative: true),
+                  _taxRow(context, '(-) Cargo F29 día 20', -kpi.totalF29Pagar, isNegative: true),
+                ],
               ),
-              child: Row(
+              const SizedBox(height: 12),
+              Row(
                 children: [
-                  const Icon(Icons.warning_amber_rounded, color: Colors.amber, size: 18),
-                  const SizedBox(width: 10),
                   Expanded(
-                    child: Text(
-                      taxHealth.staleWarningMessage ??
-                          'Indicadores UF/UTM desactualizados o en modo respaldo — verificar antes de declarar F29.',
-                      style: const TextStyle(color: Colors.amber, fontSize: 12, fontWeight: FontWeight.w600),
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(vertical: 12, horizontal: 8),
+                      decoration: BoxDecoration(
+                        color: kpi.flujoCajaReal >= 0
+                            ? AppColors.success.withValues(alpha: 0.08)
+                            : AppColors.error.withValues(alpha: 0.08),
+                        borderRadius: BorderRadius.circular(12),
+                        border: Border.all(
+                          color: kpi.flujoCajaReal >= 0
+                              ? AppColors.success.withValues(alpha: 0.25)
+                              : AppColors.error.withValues(alpha: 0.25),
+                        ),
+                      ),
+                      child: Column(
+                        children: [
+                          Text('DISP. CON IVA',
+                              textAlign: TextAlign.center,
+                              style: TextStyle(color: dark ? context.palette.infoText : const Color(0xFF0284C7), fontSize: 9, fontWeight: FontWeight.bold)),
+                          const SizedBox(height: 4),
+                          FittedBox(
+                            fit: BoxFit.scaleDown,
+                            child: Text(_fmt(kpi.flujoCajaReal),
+                                textAlign: TextAlign.center,
+                                style: TextStyle(
+                                    color: kpi.flujoCajaReal >= 0 ? AppTheme.primaryText(context) : AppColors.error,
+                                    fontSize: 16,
+                                    fontWeight: FontWeight.bold,
+                                    fontFeatures: const [FontFeature.tabularFigures()])),
+                          ),
+                          const SizedBox(height: 6),
+                          _percentageBadge(kpi.margenNetoCaja, label: 'Margen'),
+                        ],
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(vertical: 12, horizontal: 8),
+                      decoration: BoxDecoration(
+                        color: kpi.flujoCajaSinIva >= 0
+                            ? AppColors.primary.withValues(alpha: 0.08)
+                            : AppColors.error.withValues(alpha: 0.08),
+                        borderRadius: BorderRadius.circular(12),
+                        border: Border.all(
+                          color: kpi.flujoCajaSinIva >= 0
+                              ? AppColors.primary.withValues(alpha: 0.25)
+                              : AppColors.error.withValues(alpha: 0.25),
+                        ),
+                      ),
+                      child: Column(
+                        children: [
+                          Text('DISP. SIN IVA',
+                              textAlign: TextAlign.center,
+                              style: TextStyle(color: dark ? context.palette.accentText : AppLightColors.primary, fontSize: 9, fontWeight: FontWeight.bold)),
+                          const SizedBox(height: 4),
+                          FittedBox(
+                            fit: BoxFit.scaleDown,
+                            child: Text(_fmt(kpi.flujoCajaSinIva),
+                                textAlign: TextAlign.center,
+                                style: TextStyle(
+                                    color: kpi.flujoCajaSinIva >= 0 ? AppTheme.primaryText(context) : AppColors.error,
+                                    fontSize: 16,
+                                    fontWeight: FontWeight.bold,
+                                    fontFeatures: const [FontFeature.tabularFigures()])),
+                          ),
+                          const SizedBox(height: 6),
+                          _percentageBadge(kpi.margenCajaSinIva, label: 'Margen Sin IVA'),
+                        ],
+                      ),
                     ),
                   ),
                 ],
               ),
+            ],
+          ),
+        );
+
+        final maintBadge = Container(
+          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+          decoration: BoxDecoration(
+            color: kpi.saldoFondoMantenimiento >= 0
+                ? context.palette.successText.withValues(alpha: 0.1)
+                : Colors.orangeAccent.withValues(alpha: 0.1),
+            borderRadius: BorderRadius.circular(10),
+            border: Border.all(
+              color: kpi.saldoFondoMantenimiento >= 0 ? context.palette.successText : Colors.orangeAccent,
+              width: 1,
             ),
-          ],
-          const SizedBox(height: 24),
-
-          // ─── 3 BLOQUES EJECUTIVOS CONEXOS ───
-          Row(
-            crossAxisAlignment: CrossAxisAlignment.start,
+          ),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
             children: [
-              // BLOQUE 1: P&L OPERACIONAL NETO
-              Expanded(
-                flex: 3,
-                child: Container(
-                  padding: const EdgeInsets.all(20),
-                  decoration: BoxDecoration(
-                    color: innerBg,
-                    borderRadius: BorderRadius.circular(14),
-                    border: Border.all(color: innerBorder),
-                  ),
-                  child: _taxSubSection(
-                    context: context,
-                    title: '1. RESULTADO OPERATIVO (P&L NETO)',
-                    items: [
-                      _taxRow(context, 'Facturación Fletes (Neto)', kpi.totalIngresosNetos, isBold: true),
-                      _taxRow(context, '(-) Gastos Operativos (Netos)', -kpi.gastosNetos, isNegative: true),
-                      if (kpi.totalPeajesExentos > 0)
-                        Padding(
-                          padding: const EdgeInsets.only(left: 12, bottom: 4),
-                          child: Text('• Incluye Peajes Exentos: ${_fmt(kpi.totalPeajesExentos)}',
-                              style: TextStyle(color: AppTheme.secondaryText(context), fontSize: 10, fontFeatures: const [FontFeature.tabularFigures()])),
-                        ),
-                      _taxRow(context, '(-) Costos de Personal (Haberes+SIS)', -kpi.totalPersonal, isNegative: true),
-                      Divider(color: dividerColor, height: 20),
-                      _taxRow(context, 'MARGEN NETO EMPRESA (POST FIJOS Y NÓMINA)', kpi.resultadoOperacional,
-                          isBold: true, customColor: kpi.resultadoOperacional >= 0 ? AppColors.success : AppColors.error),
-                      const SizedBox(height: 6),
-                      Row(
-                        mainAxisAlignment: MainAxisAlignment.end,
-                        children: [
-                          _percentageBadge(kpi.margenOperacional, label: 'Margen Neto Empresa'),
-                        ],
-                      ),
-                    ],
-                  ),
-                ),
+              Icon(
+                kpi.saldoFondoMantenimiento >= 0 ? Icons.check_circle_outline : Icons.warning_amber_rounded,
+                color: kpi.saldoFondoMantenimiento >= 0 ? context.palette.successText : Colors.orangeAccent,
+                size: 16,
               ),
-
-              const SizedBox(width: 20),
-
-              // BLOQUE 2: RADIOGRAFÍA DEL F29
-              Expanded(
-                flex: 3,
-                child: Container(
-                  padding: const EdgeInsets.all(20),
-                  decoration: BoxDecoration(
-                    color: innerBg,
-                    borderRadius: BorderRadius.circular(14),
-                    border: Border.all(color: innerBorder),
+              const SizedBox(width: 8),
+              Flexible(
+                child: Text(
+                  (kpi.saldoFondoMantenimiento >= 0 ? 'Fondo Reserva: +' : 'Sobregasto Taller: ') +
+                      _fmt(kpi.saldoFondoMantenimiento),
+                  style: TextStyle(
+                    color: kpi.saldoFondoMantenimiento >= 0 ? context.palette.successText : Colors.orangeAccent,
+                    fontWeight: FontWeight.bold,
+                    fontSize: 12,
                   ),
-                  child: _taxSubSection(
-                    context: context,
-                    title: '2. RADIOGRAFÍA TRIBUTARIA F29',
-                    items: [
-                      _taxRow(context, 'IVA Débito Fiscal (19%)', kpi.ivaDebito),
-                      _taxRow(context, '(-) IVA Crédito (Compras/Diésel)', -kpi.ivaCredito, isNegative: true),
-                      _taxRow(context, '(-) Beneficio Ley 19.764', -kpi.recuperacionDiesel, isNegative: true, isHighlight: true),
-                      if (kpi.remanenteAnterior > 0)
-                        _taxRow(context, '(-) Remanente IVA Anterior', -kpi.remanenteAnterior, isNegative: true, isHighlight: true),
-                      _taxRow(context, '(+) PPM Obligatorio (${(config?.tasaPPM ?? 1.5).toStringAsFixed(1)}%)', kpi.ppmObligatorio, isHighlight: true),
-                      Divider(color: dividerColor, height: 20),
-                      if (kpi.nuevoRemanenteFavor > 0) ...[
-                        _taxRow(context, 'IVA NETO A PAGAR', 0.0, isBold: true, customColor: AppColors.success),
-                        Padding(
-                          padding: EdgeInsets.symmetric(vertical: 2),
-                          child: Row(
-                            mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                            children: [
-                              Text('⭐ Remanente a Favor Mes Sig:',
-                                  style: TextStyle(color: dark ? context.palette.infoText : const Color(0xFF0284C7), fontSize: 11, fontWeight: FontWeight.bold)),
-                              Text(_fmt(kpi.nuevoRemanenteFavor),
-                                  style: TextStyle(
-                                    color: dark ? context.palette.infoText : const Color(0xFF0284C7),
-                                    fontSize: 12,
-                                    fontWeight: FontWeight.bold,
-                                    fontFeatures: const [FontFeature.tabularFigures()],
-                                  )),
-                            ],
-                          ),
-                        ),
-                      ] else ...[
-                        _taxRow(context, 'IVA NETO A PAGAR', kpi.ivaNetoPagar, isBold: true, customColor: Colors.orangeAccent),
-                      ],
-                      _taxRow(context, 'TOTAL A PAGAR F29 (DÍA 20)', kpi.totalF29Pagar,
-                          isBold: true, customColor: kpi.totalF29Pagar > 0 ? Colors.orange : AppColors.success),
-                    ],
-                  ),
-                ),
-              ),
-
-              SizedBox(width: 20),
-
-              // BLOQUE 3: FLUJO DE CAJA LIBRE EN BANCO
-              Expanded(
-                flex: 3,
-                child: Container(
-                  padding: EdgeInsets.all(20),
-                  decoration: BoxDecoration(
-                    color: innerBg,
-                    borderRadius: BorderRadius.circular(14),
-                    border: Border.all(color: innerBorder),
-                  ),
-                  child: Column(
-                    children: [
-                      _taxSubSection(
-                        context: context,
-                        title: '3. CAJA BANCARIA ("EN BOLSILLO")',
-                        items: [
-                          _taxRow(context, 'Cobrado Clientes (Bruto)', kpi.ingresosBrutos),
-                          _taxRow(context, '(-) Gastos Desembolsados', -kpi.totalGastosBrutos, isNegative: true),
-                          _taxRow(context, '(-) Sueldos y Leyes Sociales', -kpi.totalPersonal, isNegative: true),
-                          _taxRow(context, '(-) Cargo F29 día 20', -kpi.totalF29Pagar, isNegative: true),
-                        ],
-                      ),
-                      SizedBox(height: 12),
-                      Row(
-                        children: [
-                          // TARJETA 1: DISPONIBLE CON RECUPERACIÓN DE IVA (CAJA BRUTA)
-                          Expanded(
-                            child: Container(
-                              padding: EdgeInsets.symmetric(vertical: 12, horizontal: 8),
-                              decoration: BoxDecoration(
-                                color: kpi.flujoCajaReal >= 0
-                                    ? AppColors.success.withValues(alpha: 0.08)
-                                    : AppColors.error.withValues(alpha: 0.08),
-                                borderRadius: BorderRadius.circular(12),
-                                border: Border.all(
-                                  color: kpi.flujoCajaReal >= 0
-                                      ? AppColors.success.withValues(alpha: 0.25)
-                                      : AppColors.error.withValues(alpha: 0.25),
-                                ),
-                              ),
-                              child: Column(
-                                children: [
-                                  Text('DISP. CON IVA',
-                                      textAlign: TextAlign.center,
-                                      style: TextStyle(color: dark ? context.palette.infoText : const Color(0xFF0284C7), fontSize: 9, fontWeight: FontWeight.bold)),
-                                  SizedBox(height: 4),
-                                  Text(_fmt(kpi.flujoCajaReal),
-                                      textAlign: TextAlign.center,
-                                      style: TextStyle(
-                                          color: kpi.flujoCajaReal >= 0 ? AppTheme.primaryText(context) : AppColors.error,
-                                          fontSize: 16,
-                                          fontWeight: FontWeight.bold,
-                                          fontFeatures: const [FontFeature.tabularFigures()])),
-                                  SizedBox(height: 6),
-                                  _percentageBadge(kpi.margenNetoCaja, label: 'Margen'),
-                                ],
-                              ),
-                            ),
-                          ),
-                          SizedBox(width: 8),
-                          // TARJETA 2: DISPONIBLE SIN IVA (OPERACIÓN PURA)
-                          Expanded(
-                            child: Container(
-                              padding: EdgeInsets.symmetric(vertical: 12, horizontal: 8),
-                              decoration: BoxDecoration(
-                                color: kpi.flujoCajaSinIva >= 0
-                                    ? AppColors.primary.withValues(alpha: 0.08)
-                                    : AppColors.error.withValues(alpha: 0.08),
-                                borderRadius: BorderRadius.circular(12),
-                                border: Border.all(
-                                  color: kpi.flujoCajaSinIva >= 0
-                                      ? AppColors.primary.withValues(alpha: 0.25)
-                                      : AppColors.error.withValues(alpha: 0.25),
-                                ),
-                              ),
-                              child: Column(
-                                children: [
-                                  Text('DISP. SIN IVA',
-                                      textAlign: TextAlign.center,
-                                      style: TextStyle(color: dark ? context.palette.accentText : AppLightColors.primary, fontSize: 9, fontWeight: FontWeight.bold)),
-                                  SizedBox(height: 4),
-                                  Text(_fmt(kpi.flujoCajaSinIva),
-                                      textAlign: TextAlign.center,
-                                      style: TextStyle(
-                                          color: kpi.flujoCajaSinIva >= 0 ? AppTheme.primaryText(context) : AppColors.error,
-                                          fontSize: 16,
-                                          fontWeight: FontWeight.bold,
-                                          fontFeatures: const [FontFeature.tabularFigures()])),
-                                  SizedBox(height: 6),
-                                  _percentageBadge(kpi.margenCajaSinIva, label: 'Margen Caja Sin IVA'),
-                                ],
-                              ),
-                            ),
-                          ),
-                        ],
-                      ),
-                    ],
-                  ),
+                  overflow: TextOverflow.ellipsis,
                 ),
               ),
             ],
           ),
+        );
 
-          SizedBox(height: 24),
-
-          // ─── BLOQUE 4: COMPARADOR DE MANTENIMIENTO: TEÓRICO SEGÚN KM vs. FACTURAS TALLER ───
-          Container(
-            padding: EdgeInsets.symmetric(horizontal: 20, vertical: 16),
-            decoration: BoxDecoration(
-              color: context.palette.borderSubtle.withValues(alpha: 0.45),
-              borderRadius: BorderRadius.circular(14),
-              border: Border.all(color: context.palette.borderSubtle.withValues(alpha: 0.45)),
-            ),
-            child: Row(
-              children: [
-                Icon(Icons.build_circle_outlined, color: context.palette.accentText, size: 26),
-                SizedBox(width: 14),
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text('CONTROL DE MANTENIMIENTO: DESGASTE TEÓRICO vs. GASTO EJECUTADO EN TALLER',
-                          style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold, color: context.palette.textPrimary)),
-                      const SizedBox(height: 4),
-                      Text(
-                        'Desgaste presupuestado por KM recorridos: ${_fmt(kpi.mantenimientoTeoricoKm)}  |  Facturas reales pagadas en taller: ${_fmt(kpi.mantenimientoRealEjecutado)}',
-                        style: TextStyle(color: Colors.grey, fontSize: 11),
-                      ),
-                    ],
-                  ),
-                ),
-                Container(
-                  padding: EdgeInsets.symmetric(horizontal: 14, vertical: 8),
-                  decoration: BoxDecoration(
-                    color: kpi.saldoFondoMantenimiento >= 0
-                        ? context.palette.successText.withValues(alpha: 0.1)
-                        : Colors.orangeAccent.withValues(alpha: 0.1),
-                    borderRadius: BorderRadius.circular(10),
-                    border: Border.all(
-                      color: kpi.saldoFondoMantenimiento >= 0 ? context.palette.successText : Colors.orangeAccent,
-                      width: 1,
+        return Container(
+          padding: EdgeInsets.all(isNarrowPanel ? 16 : 28),
+          decoration: AppTheme.panelDecoration(context, radius: 16),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              if (isNarrowPanel)
+                Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        const Padding(
+                          padding: EdgeInsets.only(top: 2),
+                          child: Icon(Icons.account_balance_outlined, color: AppColors.success, size: 20),
+                        ),
+                        const SizedBox(width: 10),
+                        Expanded(
+                          child: Text(
+                            'Análisis Financiero, F29 & Fuente de Verdad',
+                            style: TextStyle(
+                              fontSize: 16,
+                              fontWeight: FontWeight.bold,
+                              color: AppTheme.primaryText(context),
+                            ),
+                            softWrap: true,
+                          ),
+                        ),
+                      ],
                     ),
+                    const SizedBox(height: 10),
+                    Wrap(spacing: 8, runSpacing: 6, children: badges),
+                  ],
+                )
+              else
+                Row(
+                  children: [
+                    const Icon(Icons.account_balance_outlined, color: AppColors.success, size: 22),
+                    const SizedBox(width: 12),
+                    Expanded(
+                      child: Text(
+                        'Análisis Financiero, F29 & Fuente de Verdad',
+                        style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold, color: AppTheme.primaryText(context)),
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                    ),
+                    const SizedBox(width: 12),
+                    Wrap(spacing: 8, runSpacing: 6, children: badges),
+                  ],
+                ),
+              const SizedBox(height: 12),
+              // Banner obligatorio Decisión #1 (`CNT-019`)
+              Container(
+                width: double.infinity,
+                padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+                decoration: BoxDecoration(
+                  color: Colors.amber.withValues(alpha: 0.10),
+                  borderRadius: BorderRadius.circular(10),
+                  border: Border.all(color: Colors.amber.withValues(alpha: 0.45)),
+                ),
+                child: const Row(
+                  children: [
+                    Icon(Icons.info_outline_rounded, color: Colors.amber, size: 17),
+                    SizedBox(width: 8),
+                    Expanded(
+                      child: Text(
+                        ChileanFinancialCalculator.borradorTributarioBanner,
+                        style: TextStyle(color: Colors.amber, fontSize: 11.5, fontWeight: FontWeight.bold),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              if (taxHealth != null && (taxHealth.isStale || taxHealth.isFallback)) ...[
+                const SizedBox(height: 14),
+                Container(
+                  width: double.infinity,
+                  padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+                  decoration: BoxDecoration(
+                    color: Colors.amber.withValues(alpha: 0.12),
+                    borderRadius: BorderRadius.circular(10),
+                    border: Border.all(color: Colors.amber.withValues(alpha: 0.45)),
                   ),
                   child: Row(
                     children: [
-                      Icon(
-                        kpi.saldoFondoMantenimiento >= 0 ? Icons.check_circle_outline : Icons.warning_amber_rounded,
-                        color: kpi.saldoFondoMantenimiento >= 0 ? context.palette.successText : Colors.orangeAccent,
-                        size: 16,
-                      ),
-                      SizedBox(width: 8),
-                      Text(
-                        (kpi.saldoFondoMantenimiento >= 0 ? 'Fondo Reserva: +' : 'Sobregasto Taller: ') +
-                            _fmt(kpi.saldoFondoMantenimiento),
-                        style: TextStyle(
-                          color: kpi.saldoFondoMantenimiento >= 0 ? context.palette.successText : Colors.orangeAccent,
-                          fontWeight: FontWeight.bold,
-                          fontSize: 12,
+                      const Icon(Icons.warning_amber_rounded, color: Colors.amber, size: 18),
+                      const SizedBox(width: 10),
+                      Expanded(
+                        child: Text(
+                          taxHealth.staleWarningMessage ??
+                              'Indicadores UF/UTM desactualizados o en modo respaldo — verificar antes de declarar F29.',
+                          style: const TextStyle(color: Colors.amber, fontSize: 12, fontWeight: FontWeight.w600),
                         ),
                       ),
                     ],
                   ),
                 ),
               ],
-            ),
+              const SizedBox(height: 20),
+
+              // ─── 3 BLOQUES EJECUTIVOS CONEXOS ───
+              if (isStackedBlocks)
+                Column(
+                  children: [
+                    block1,
+                    const SizedBox(height: 14),
+                    block2,
+                    const SizedBox(height: 14),
+                    block3,
+                  ],
+                )
+              else
+                Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Expanded(flex: 3, child: block1),
+                    const SizedBox(width: 20),
+                    Expanded(flex: 3, child: block2),
+                    const SizedBox(width: 20),
+                    Expanded(flex: 3, child: block3),
+                  ],
+                ),
+
+              const SizedBox(height: 20),
+
+              // ─── BLOQUE 4: COMPARADOR DE MANTENIMIENTO: TEÓRICO SEGÚN KM vs. FACTURAS TALLER ───
+              Container(
+                padding: EdgeInsets.symmetric(horizontal: isNarrowPanel ? 14 : 20, vertical: 14),
+                decoration: BoxDecoration(
+                  color: context.palette.borderSubtle.withValues(alpha: 0.45),
+                  borderRadius: BorderRadius.circular(14),
+                  border: Border.all(color: context.palette.borderSubtle.withValues(alpha: 0.45)),
+                ),
+                child: isCompactMaint
+                    ? Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Row(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Icon(Icons.build_circle_outlined, color: context.palette.accentText, size: 22),
+                              const SizedBox(width: 10),
+                              Expanded(
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Text(
+                                      'CONTROL DE MANTENIMIENTO: TEÓRICO vs. TALLER',
+                                      style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold, color: context.palette.textPrimary),
+                                    ),
+                                    const SizedBox(height: 4),
+                                    Text(
+                                      'Desgaste KM: ${_fmt(kpi.mantenimientoTeoricoKm)} · Taller real: ${_fmt(kpi.mantenimientoRealEjecutado)}',
+                                      style: const TextStyle(color: Colors.grey, fontSize: 11),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                            ],
+                          ),
+                          const SizedBox(height: 10),
+                          maintBadge,
+                        ],
+                      )
+                    : Row(
+                        children: [
+                          Icon(Icons.build_circle_outlined, color: context.palette.accentText, size: 26),
+                          const SizedBox(width: 14),
+                          Expanded(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Text('CONTROL DE MANTENIMIENTO: DESGASTE TEÓRICO vs. GASTO EJECUTADO EN TALLER',
+                                    style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold, color: context.palette.textPrimary)),
+                                const SizedBox(height: 4),
+                                Text(
+                                  'Desgaste presupuestado por KM recorridos: ${_fmt(kpi.mantenimientoTeoricoKm)}  |  Facturas reales pagadas en taller: ${_fmt(kpi.mantenimientoRealEjecutado)}',
+                                  style: const TextStyle(color: Colors.grey, fontSize: 11),
+                                ),
+                              ],
+                            ),
+                          ),
+                          const SizedBox(width: 12),
+                          maintBadge,
+                        ],
+                      ),
+              ),
+            ],
           ),
-        ],
-      ),
+        );
+      },
     );
   }
 
   // --- WIDGETS AUXILIARES ---
 
   Widget _miniKpiCard(BuildContext context, String label, String value, IconData icon, Color color) {
-    return Expanded(
-      child: Container(
-        padding: const EdgeInsets.all(16),
-        decoration: AppTheme.panelDecoration(context, radius: 14),
-        child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-          Row(children: [
-            Icon(icon, color: color.withValues(alpha: 0.75), size: 14),
-            const SizedBox(width: 8),
-            Text(label, style: TextStyle(color: AppTheme.secondaryText(context), fontSize: 11, fontWeight: FontWeight.w500)),
-          ]),
+    return Container(
+      padding: const EdgeInsets.all(14),
+      decoration: AppTheme.panelDecoration(context, radius: 14),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Row(
+            children: [
+              Icon(icon, color: color.withValues(alpha: 0.75), size: 14),
+              const SizedBox(width: 6),
+              Expanded(
+                child: Text(
+                  label,
+                  style: TextStyle(
+                    color: AppTheme.secondaryText(context),
+                    fontSize: 11,
+                    fontWeight: FontWeight.w500,
+                  ),
+                  maxLines: 2,
+                  softWrap: true,
+                  overflow: TextOverflow.ellipsis,
+                ),
+              ),
+            ],
+          ),
           const SizedBox(height: 8),
-          Text(
-            value,
-            style: TextStyle(
-              color: AppTheme.primaryText(context),
-              fontSize: 17,
-              fontWeight: FontWeight.bold,
-              fontFeatures: const [FontFeature.tabularFigures()],
+          FittedBox(
+            fit: BoxFit.scaleDown,
+            alignment: Alignment.centerLeft,
+            child: Text(
+              value,
+              maxLines: 1,
+              style: TextStyle(
+                color: AppTheme.primaryText(context),
+                fontSize: 17,
+                fontWeight: FontWeight.bold,
+                fontFeatures: const [FontFeature.tabularFigures()],
+              ),
             ),
           ),
-        ]),
+        ],
       ),
     );
   }
@@ -690,7 +868,7 @@ class KpiDashboardView extends ConsumerWidget {
     final color = isPositive ? AppColors.success : AppColors.error;
     final formatted = '${isPositive ? '+' : ''}${value.toStringAsFixed(1)}%';
     return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
       decoration: BoxDecoration(
         color: color.withValues(alpha: 0.14),
         borderRadius: BorderRadius.circular(999),
@@ -698,6 +876,8 @@ class KpiDashboardView extends ConsumerWidget {
       ),
       child: Text(
         label != null ? '$label: $formatted' : formatted,
+        maxLines: 1,
+        overflow: TextOverflow.ellipsis,
         style: TextStyle(
           color: color,
           fontSize: 10.5,
@@ -709,22 +889,40 @@ class KpiDashboardView extends ConsumerWidget {
   }
 
   Widget _buildKpiShimmerSkeleton(BuildContext context) {
-    return Column(
-      children: [
-        Row(
-          children: List.generate(
-            5,
-            (i) => Expanded(
-              child: Padding(
-                padding: EdgeInsets.only(right: i < 4 ? 12 : 0),
-                child: const _DashboardShimmerBox(height: 78, radius: 14),
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final isWide = constraints.maxWidth >= 960;
+        return Column(
+          children: [
+            if (isWide)
+              Row(
+                children: List.generate(
+                  5,
+                  (i) => Expanded(
+                    child: Padding(
+                      padding: EdgeInsets.only(right: i < 4 ? 12 : 0),
+                      child: const _DashboardShimmerBox(height: 78, radius: 14),
+                    ),
+                  ),
+                ),
+              )
+            else
+              Wrap(
+                spacing: 10,
+                runSpacing: 10,
+                children: List.generate(
+                  4,
+                  (_) => SizedBox(
+                    width: (constraints.maxWidth - 10) / 2,
+                    child: const _DashboardShimmerBox(height: 74, radius: 14),
+                  ),
+                ),
               ),
-            ),
-          ),
-        ),
-        const SizedBox(height: 24),
-        const _DashboardShimmerBox(height: 260, radius: 16),
-      ],
+            const SizedBox(height: 24),
+            const _DashboardShimmerBox(height: 260, radius: 16),
+          ],
+        );
+      },
     );
   }
 
@@ -1102,203 +1300,249 @@ class KpiDashboardView extends ConsumerWidget {
               ? t.containerNumber!
               : (t.guideNumber ?? 'S/ID'));
 
-      return InkWell(
-        onTap: () => _showEditTripDialog(context, ref, t, vehicles),
-        child: Container(
-          margin: const EdgeInsets.only(bottom: 8),
-          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
-          decoration: AppTheme.panelDecoration(context, radius: 12),
-          child: Row(children: [
-            Container(width: 8, height: 8, decoration: BoxDecoration(color: t.billingType == 'OS' ? context.palette.textMuted : Colors.orange, shape: BoxShape.circle)),
-            const SizedBox(width: 12),
-            Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-              Row(children: [
-                Expanded(child: Text(t.displayRoute3Steps, style: const TextStyle(fontWeight: FontWeight.w500, fontSize: 13), overflow: TextOverflow.ellipsis)),
-                if (t.isBloqueadoPorLiquidacion) ...[
-                  const SizedBox(width: 6),
-                  Tooltip(
-                    message: 'Viaje bloqueado por liquidación/facturación (${t.status})',
-                    child: const Icon(Icons.lock_outline, size: 13, color: Colors.amber),
-                  ),
-                ],
-                if (isProgramado) ...[
-                  const SizedBox(width: 6),
-                  _infoBadge('Programado', Colors.blueAccent),
-                ] else if (isEnRuta) ...[
-                  const SizedBox(width: 6),
-                  _infoBadge('En Ruta', Colors.amber),
-                ] else if (t.status == 'Pendiente_Aprobacion') ...[
-                  const SizedBox(width: 6),
-                  _infoBadge('Pend. Aprob.', Colors.amber),
-                ] else if (t.status == 'Cancelado') ...[
-                  const SizedBox(width: 6),
-                  _infoBadge('Cancelado', Colors.redAccent),
-                ],
-                const SizedBox(width: 8),
-                Text(vehicle.patente, style: TextStyle(color: context.palette.textMuted, fontSize: 10))
-              ]),
-              Row(children: [
-                Expanded(
-                  child: Text(
-                    '[${DateFormat('dd/MM').format(t.startDate)}] ${t.client} | $idLabel'
-                    '${t.osNumber != null && t.containerNumber != null && t.containerNumber!.isNotEmpty ? ' · ${t.containerNumber}' : ''}',
-                    style: const TextStyle(color: Colors.grey, fontSize: 11),
-                    overflow: TextOverflow.ellipsis,
-                  ),
-                ),
-                if (anomaly.isAnomaly) ...[
-                  const SizedBox(width: 6),
-                  Tooltip(
-                    message: anomaly.reason,
-                    child: Container(
-                      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-                      decoration: BoxDecoration(
-                        color: anomaly.isCritical 
-                            ? Colors.redAccent.withValues(alpha: 0.15) 
-                            : Colors.amber.withValues(alpha: 0.15),
-                        borderRadius: BorderRadius.circular(4),
-                        border: Border.all(
-                          color: anomaly.isCritical 
-                              ? Colors.redAccent 
-                              : Colors.amber, 
-                          width: 0.8
-                        ),
-                      ),
-                      child: Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          Icon(
-                            Icons.warning_amber_rounded, 
-                            size: 11, 
-                            color: anomaly.isCritical 
-                                ? Colors.redAccent 
-                                : Colors.amber
-                          ),
-                          const SizedBox(width: 3),
-                          Text(
-                            anomaly.isCritical ? 'Tarifa Anómala' : 'Revisar Tarifa',
-                            style: TextStyle(
-                              fontSize: 9, 
-                              fontWeight: FontWeight.bold,
-                              color: anomaly.isCritical 
-                                  ? Colors.redAccent 
-                                  : Colors.amber
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-                  ),
-                ],
-              ]),
-            ])),
-            if (!t.isBloqueadoPorLiquidacion && (isProgramado || isEnRuta)) ...[
-              const SizedBox(width: 8),
-              if (isProgramado)
-                TextButton.icon(
-                  style: TextButton.styleFrom(
-                    foregroundColor: Colors.blueAccent,
-                    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-                    minimumSize: Size.zero,
-                    tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                  ),
-                  onPressed: () async {
-                    try {
-                      await ref.read(tripRepositoryProvider).iniciarViajeDesdeWeb(
-                            tripId: t.id,
-                            adminUid: currentUser?.uid ?? '',
-                            adminNombre: currentUser?.nombre,
-                          );
-                      if (context.mounted) {
-                        ScaffoldMessenger.of(context).showSnackBar(
-                          const SnackBar(
-                            content: Text('Viaje iniciado en ruta desde Web.'),
-                            backgroundColor: Color(0xFF059669),
-                          ),
-                        );
-                      }
-                    } catch (e) {
-                      if (context.mounted) {
-                        ScaffoldMessenger.of(context).showSnackBar(
-                          SnackBar(content: Text('Error al iniciar viaje: $e'), backgroundColor: Colors.redAccent),
-                        );
-                      }
-                    }
-                  },
-                  icon: const Icon(Icons.play_arrow_rounded, size: 15),
-                  label: const Text('Iniciar', style: TextStyle(fontSize: 11, fontWeight: FontWeight.bold)),
-                ),
-              if (isEnRuta)
-                PopupMenuButton<TripMilestone>(
-                  tooltip: 'Actualizar hito desde Web',
-                  onSelected: (m) async {
-                    try {
-                      await ref.read(tripRepositoryProvider).actualizarHitoDesdeWeb(
-                            tripId: t.id,
-                            milestone: m,
-                            adminUid: currentUser?.uid ?? '',
-                            adminNombre: currentUser?.nombre,
-                          );
-                      if (context.mounted) {
-                        ScaffoldMessenger.of(context).showSnackBar(
-                          SnackBar(
-                            content: Text('Hito actualizado: ${m.label}'),
-                            backgroundColor: const Color(0xFF059669),
-                          ),
-                        );
-                      }
-                    } catch (e) {
-                      if (context.mounted) {
-                        ScaffoldMessenger.of(context).showSnackBar(
-                          SnackBar(content: Text('Error al actualizar hito: $e'), backgroundColor: Colors.redAccent),
-                        );
-                      }
-                    }
-                  },
-                  itemBuilder: (_) => const [
-                    PopupMenuItem(value: TripMilestone.enRutaOrigen, child: Text('En Ruta a Origen')),
-                    PopupMenuItem(value: TripMilestone.enFaenaCarga, child: Text('En Faena (Carga / Retiro)')),
-                    PopupMenuItem(value: TripMilestone.enRutaDestino, child: Text('En Ruta a Destino')),
-                    PopupMenuItem(value: TripMilestone.enDestinoDescarga, child: Text('Llegada a Destino (Descarga)')),
-                    PopupMenuItem(value: TripMilestone.retornoBase, child: Text('Retorno a Base / Cierre')),
-                  ],
-                  child: const Padding(
-                    padding: EdgeInsets.symmetric(horizontal: 6, vertical: 4),
-                    child: Icon(Icons.flag_outlined, size: 16, color: Colors.blueAccent),
-                  ),
-                ),
+      final isCompactRow = MediaQuery.sizeOf(context).width < 680;
+      final totalAmountText = _fmt(t.value + (t.extraCostos ?? 0) + (t.sobreEstadia ?? 0));
+
+      Widget buildActions() {
+        if (t.isBloqueadoPorLiquidacion || (!isProgramado && !isEnRuta)) {
+          return const SizedBox.shrink();
+        }
+        return Wrap(
+          spacing: 6,
+          runSpacing: 4,
+          crossAxisAlignment: WrapCrossAlignment.center,
+          children: [
+            if (isProgramado)
               TextButton.icon(
                 style: TextButton.styleFrom(
-                  foregroundColor: const Color(0xFF059669),
+                  foregroundColor: Colors.blueAccent,
                   padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
                   minimumSize: Size.zero,
                   tapTargetSize: MaterialTapTargetSize.shrinkWrap,
                 ),
                 onPressed: () async {
-                  final closed = await WebFinalizeTripDialog.show(
-                    context: context,
-                    trip: t,
-                    vehicles: vehicles,
-                    drivers: drivers,
-                    config: config,
-                    allowFromProgramado: isProgramado,
-                  );
-                  if (closed == true && context.mounted) {
-                    ScaffoldMessenger.of(context).showSnackBar(
-                      const SnackBar(
-                        content: Text('✓ Viaje finalizado desde Web y odómetro actualizado.'),
-                        backgroundColor: Color(0xFF059669),
-                      ),
-                    );
+                  try {
+                    await ref.read(tripRepositoryProvider).iniciarViajeDesdeWeb(
+                          tripId: t.id,
+                          adminUid: currentUser?.uid ?? '',
+                          adminNombre: currentUser?.nombre,
+                        );
+                    if (context.mounted) {
+                      ScaffoldMessenger.of(context).showSnackBar(
+                        const SnackBar(
+                          content: Text('Viaje iniciado en ruta desde Web.'),
+                          backgroundColor: Color(0xFF059669),
+                        ),
+                      );
+                    }
+                  } catch (e) {
+                    if (context.mounted) {
+                      ScaffoldMessenger.of(context).showSnackBar(
+                        SnackBar(content: Text('Error al iniciar viaje: $e'), backgroundColor: Colors.redAccent),
+                      );
+                    }
                   }
                 },
-                icon: const Icon(Icons.task_alt_rounded, size: 14),
-                label: const Text('Finalizar', style: TextStyle(fontSize: 11, fontWeight: FontWeight.bold)),
+                icon: const Icon(Icons.play_arrow_rounded, size: 15),
+                label: const Text('Iniciar', style: TextStyle(fontSize: 11, fontWeight: FontWeight.bold)),
               ),
+            if (isEnRuta)
+              PopupMenuButton<TripMilestone>(
+                tooltip: 'Actualizar hito desde Web',
+                onSelected: (m) async {
+                  try {
+                    await ref.read(tripRepositoryProvider).actualizarHitoDesdeWeb(
+                          tripId: t.id,
+                          milestone: m,
+                          adminUid: currentUser?.uid ?? '',
+                          adminNombre: currentUser?.nombre,
+                        );
+                    if (context.mounted) {
+                      ScaffoldMessenger.of(context).showSnackBar(
+                        SnackBar(
+                          content: Text('Hito actualizado: ${m.label}'),
+                          backgroundColor: const Color(0xFF059669),
+                        ),
+                      );
+                    }
+                  } catch (e) {
+                    if (context.mounted) {
+                      ScaffoldMessenger.of(context).showSnackBar(
+                        SnackBar(content: Text('Error al actualizar hito: $e'), backgroundColor: Colors.redAccent),
+                      );
+                    }
+                  }
+                },
+                itemBuilder: (_) => const [
+                  PopupMenuItem(value: TripMilestone.enRutaOrigen, child: Text('En Ruta a Origen')),
+                  PopupMenuItem(value: TripMilestone.enFaenaCarga, child: Text('En Faena (Carga / Retiro)')),
+                  PopupMenuItem(value: TripMilestone.enRutaDestino, child: Text('En Ruta a Destino')),
+                  PopupMenuItem(value: TripMilestone.enDestinoDescarga, child: Text('Llegada a Destino (Descarga)')),
+                  PopupMenuItem(value: TripMilestone.retornoBase, child: Text('Retorno a Base / Cierre')),
+                ],
+                child: const Padding(
+                  padding: EdgeInsets.symmetric(horizontal: 6, vertical: 4),
+                  child: Icon(Icons.flag_outlined, size: 16, color: Colors.blueAccent),
+                ),
+              ),
+            TextButton.icon(
+              style: TextButton.styleFrom(
+                foregroundColor: const Color(0xFF059669),
+                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                minimumSize: Size.zero,
+                tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+              ),
+              onPressed: () async {
+                final closed = await WebFinalizeTripDialog.show(
+                  context: context,
+                  trip: t,
+                  vehicles: vehicles,
+                  drivers: drivers,
+                  config: config,
+                  allowFromProgramado: isProgramado,
+                );
+                if (closed == true && context.mounted) {
+                  ScaffoldMessenger.of(context).showSnackBar(
+                    const SnackBar(
+                      content: Text('✓ Viaje finalizado desde Web y odómetro actualizado.'),
+                      backgroundColor: Color(0xFF059669),
+                    ),
+                  );
+                }
+              },
+              icon: const Icon(Icons.task_alt_rounded, size: 14),
+              label: const Text('Finalizar', style: TextStyle(fontSize: 11, fontWeight: FontWeight.bold)),
+            ),
+          ],
+        );
+      }
+
+      return InkWell(
+        onTap: () => _showEditTripDialog(context, ref, t, vehicles),
+        child: Container(
+          margin: const EdgeInsets.only(bottom: 8),
+          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+          decoration: AppTheme.panelDecoration(context, radius: 12),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(children: [
+                Container(width: 8, height: 8, decoration: BoxDecoration(color: t.billingType == 'OS' ? context.palette.textMuted : Colors.orange, shape: BoxShape.circle)),
+                const SizedBox(width: 10),
+                Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                  Row(children: [
+                    Expanded(child: Text(t.displayRoute3Steps, style: const TextStyle(fontWeight: FontWeight.w500, fontSize: 13), overflow: TextOverflow.ellipsis)),
+                    if (t.isBloqueadoPorLiquidacion) ...[
+                      const SizedBox(width: 6),
+                      Tooltip(
+                        message: 'Viaje bloqueado por liquidación/facturación (${t.status})',
+                        child: const Icon(Icons.lock_outline, size: 13, color: Colors.amber),
+                      ),
+                    ],
+                    if (!isCompactRow) ...[
+                      if (isProgramado) ...[
+                        const SizedBox(width: 6),
+                        _infoBadge('Programado', Colors.blueAccent),
+                      ] else if (isEnRuta) ...[
+                        const SizedBox(width: 6),
+                        _infoBadge('En Ruta', Colors.amber),
+                      ] else if (t.status == 'Pendiente_Aprobacion') ...[
+                        const SizedBox(width: 6),
+                        _infoBadge('Pend. Aprob.', Colors.amber),
+                      ] else if (t.status == 'Cancelado') ...[
+                        const SizedBox(width: 6),
+                        _infoBadge('Cancelado', Colors.redAccent),
+                      ],
+                    ],
+                    const SizedBox(width: 6),
+                    Text(vehicle.patente, style: TextStyle(color: context.palette.textMuted, fontSize: 10))
+                  ]),
+                  Row(children: [
+                    Expanded(
+                      child: Text(
+                        '[${DateFormat('dd/MM').format(t.startDate)}] ${t.client} | $idLabel'
+                        '${t.osNumber != null && t.containerNumber != null && t.containerNumber!.isNotEmpty ? ' · ${t.containerNumber}' : ''}',
+                        style: const TextStyle(color: Colors.grey, fontSize: 11),
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                    ),
+                    if (anomaly.isAnomaly) ...[
+                      const SizedBox(width: 6),
+                      Tooltip(
+                        message: anomaly.reason,
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                          decoration: BoxDecoration(
+                            color: anomaly.isCritical
+                                ? Colors.redAccent.withValues(alpha: 0.15)
+                                : Colors.amber.withValues(alpha: 0.15),
+                            borderRadius: BorderRadius.circular(4),
+                            border: Border.all(
+                              color: anomaly.isCritical
+                                  ? Colors.redAccent
+                                  : Colors.amber,
+                              width: 0.8
+                            ),
+                          ),
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Icon(
+                                Icons.warning_amber_rounded,
+                                size: 11,
+                                color: anomaly.isCritical
+                                    ? Colors.redAccent
+                                    : Colors.amber
+                              ),
+                              const SizedBox(width: 3),
+                              Text(
+                                anomaly.isCritical ? 'Tarifa Anómala' : 'Revisar Tarifa',
+                                style: TextStyle(
+                                  fontSize: 9,
+                                  fontWeight: FontWeight.bold,
+                                  color: anomaly.isCritical
+                                      ? Colors.redAccent
+                                      : Colors.amber
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
+                    ],
+                  ]),
+                ])),
+                if (!isCompactRow && !t.isBloqueadoPorLiquidacion && (isProgramado || isEnRuta)) ...[
+                  const SizedBox(width: 8),
+                  buildActions(),
+                ],
+                const SizedBox(width: 8),
+                Text(
+                  totalAmountText,
+                  style: TextStyle(
+                    color: context.palette.textPrimary,
+                    fontWeight: FontWeight.bold,
+                    fontFeatures: const [FontFeature.tabularFigures()],
+                  ),
+                ),
+              ]),
+              if (isCompactRow && (!t.isBloqueadoPorLiquidacion && (isProgramado || isEnRuta) || isProgramado || isEnRuta || t.status == 'Pendiente_Aprobacion' || t.status == 'Cancelado')) ...[
+                const SizedBox(height: 6),
+                Wrap(
+                  spacing: 6,
+                  runSpacing: 4,
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  children: [
+                    if (isProgramado) _infoBadge('Programado', Colors.blueAccent),
+                    if (isEnRuta) _infoBadge('En Ruta', Colors.amber),
+                    if (t.status == 'Pendiente_Aprobacion') _infoBadge('Pend. Aprob.', Colors.amber),
+                    if (t.status == 'Cancelado') _infoBadge('Cancelado', Colors.redAccent),
+                    buildActions(),
+                  ],
+                ),
+              ],
             ],
-            const SizedBox(width: 8),
-            Text(_fmt(t.value + (t.extraCostos ?? 0) + (t.sobreEstadia ?? 0)), style: TextStyle(color: context.palette.textPrimary, fontWeight: FontWeight.bold)),
-          ]),
+          ),
         ),
       );
     }).toList());

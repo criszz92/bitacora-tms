@@ -31,10 +31,12 @@ import 'package:flutter/foundation.dart'
     show TargetPlatform, defaultTargetPlatform, kIsWeb, visibleForTesting;
 import 'package:package_info_plus/package_info_plus.dart';
 import 'package:url_launcher/url_launcher.dart';
+import '../../../../core/auth/admin_cabin_access_policy.dart';
 import '../../../../core/constants/app_branding.dart';
 import '../../../../core/utils/tms_backbone.dart';
 import '../../../../core/theme/app_theme.dart';
 import '../../../../core/widgets/glass_container.dart';
+import 'cabin_admin_quick_modules.dart';
 
 /// Lógica pura para ordenamiento cronológico y detección de nuevos despachos sin falsos positivos iniciales.
 class ScheduledTripsQueueLogic {
@@ -1223,6 +1225,7 @@ class _DriverDashboardScreenState extends ConsumerState<DriverDashboardScreen> {
 
   // ================= DRAWER (MENÚ LATERAL) =================
   Widget _buildDrawerItem({
+    Key? tileKey,
     required BuildContext context,
     required IconData icon,
     required Color iconColor,
@@ -1233,6 +1236,7 @@ class _DriverDashboardScreenState extends ConsumerState<DriverDashboardScreen> {
   }) {
     final colors = context.heirlogColors;
     return ListTile(
+      key: tileKey,
       dense: true,
       visualDensity: const VisualDensity(horizontal: 0, vertical: -1),
       contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 2),
@@ -1289,7 +1293,7 @@ class _DriverDashboardScreenState extends ConsumerState<DriverDashboardScreen> {
     final activeShift = ref.watch(activeShiftProvider).value;
     final activeTrips = ref.watch(activeTripsProvider).value ?? const <TripModel>[];
     final vehicles = ref.watch(vehiclesProvider).value ?? const <VehicleModel>[];
-    final isAdmin = user?.rol == 'ADMIN' || user?.isSuperAdmin == true;
+    final canUseAdminModules = AdminCabinAccessPolicy.canAccessCabinOperationalModules(user);
 
     String displayName = 'Conductor';
     String initial = 'C';
@@ -1586,14 +1590,73 @@ class _DriverDashboardScreenState extends ConsumerState<DriverDashboardScreen> {
                 },
               ),
 
-              if (isAdmin) ...[
+              if (canUseAdminModules) ...[
                 Divider(color: colors.border, height: 18),
-                _buildDrawerSectionHeader(context, 'ADMINISTRACIÓN'),
+                _buildDrawerSectionHeader(context, 'OPERACIÓN & ADMINISTRACIÓN'),
                 _buildDrawerItem(
+                  tileKey: const Key('cabin_drawer_quick_dispatch'),
+                  context: context,
+                  icon: Icons.hub_outlined,
+                  iconColor: colors.accentDeep,
+                  title: 'Despachar Servicio',
+                  subtitle: 'Asignación rápida y envío a cabina',
+                  onTap: () {
+                    final nav = Navigator.of(context);
+                    context.pop();
+                    unawaited(
+                      nav.push(
+                        MaterialPageRoute<void>(
+                          builder: (_) => const CabinQuickDispatchScreen(),
+                        ),
+                      ),
+                    );
+                  },
+                ),
+                _buildDrawerItem(
+                  tileKey: const Key('cabin_drawer_quick_tower'),
+                  context: context,
+                  icon: Icons.satellite_alt_outlined,
+                  iconColor: colors.info,
+                  title: 'Torre de Control rápida',
+                  subtitle: 'Estado de flota bajo demanda',
+                  onTap: () {
+                    final nav = Navigator.of(context);
+                    context.pop();
+                    unawaited(
+                      nav.push(
+                        MaterialPageRoute<void>(
+                          builder: (_) => const CabinQuickControlTowerScreen(),
+                        ),
+                      ),
+                    );
+                  },
+                ),
+                _buildDrawerItem(
+                  tileKey: const Key('cabin_drawer_quick_announcements'),
+                  context: context,
+                  icon: Icons.campaign_outlined,
+                  iconColor: colors.warning,
+                  title: 'Avisos Masivos',
+                  subtitle: 'Emitir comunicado oficial a la flota',
+                  onTap: () {
+                    final nav = Navigator.of(context);
+                    context.pop();
+                    unawaited(
+                      nav.push(
+                        MaterialPageRoute<void>(
+                          builder: (_) => const CabinQuickAnnouncementsScreen(),
+                        ),
+                      ),
+                    );
+                  },
+                ),
+                _buildDrawerItem(
+                  tileKey: const Key('cabin_switch_to_admin_btn'),
                   context: context,
                   icon: Icons.admin_panel_settings_outlined,
                   iconColor: colors.accentDeep,
                   title: 'Volver a Administración',
+                  subtitle: 'Panel administrativo completo',
                   titleColor: colors.accentDeep,
                   onTap: () {
                     context.pop();

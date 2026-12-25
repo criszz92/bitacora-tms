@@ -146,7 +146,7 @@ final appRouterProvider = Provider<GoRouter>((ref) {
         final isAdminPath = state.matchedLocation.startsWith('/admin');
 
         // REGLAS ESTRICTAS DE ROL
-        if (user.rol == 'ADMIN' || user.rol == 'SUPER_ADMIN') {
+        if (user.rol == 'ADMIN' || user.rol == 'SUPER_ADMIN' || user.isSuperAdmin) {
           // El Admin (Dueño de camión) tiene acceso total a ambos mundos.
           if (!isAdminPath && !isDriverPath) {
             // Si está en la Web (Computador), lo enviamos al Dashboard Administrativo.

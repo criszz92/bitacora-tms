@@ -3,6 +3,8 @@ import 'create_incidencia_dialog.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../providers/admin_provider.dart';
+import '../../domain/services/trailer_maintenance_evaluator.dart';
+import '../../../trips/domain/models/trip_model.dart';
 import '../../../trips/domain/models/vehicle_model.dart';
 import '../../domain/models/incidencia_model.dart';
 import 'package:intl/intl.dart';
@@ -14,22 +16,30 @@ class MantenimientoAdminView extends ConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
+    final isNarrow = MediaQuery.sizeOf(context).width < 900;
+    final hPad = isNarrow ? 16.0 : 40.0;
     return DefaultTabController(
       length: 2,
       child: Scaffold(
         backgroundColor: Colors.transparent,
         appBar: PreferredSize(
-          preferredSize: const Size.fromHeight(120),
+          preferredSize: Size.fromHeight(isNarrow ? 104 : 120),
           child: Padding(
-            padding: EdgeInsets.fromLTRB(40, 40, 40, 0),
+            padding: EdgeInsets.fromLTRB(hPad, isNarrow ? 16 : 40, hPad, 0),
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 Text(
                   'Gestión de Flota y Mantenimiento',
-                  style: TextStyle(fontSize: 24, fontWeight: FontWeight.bold, color: context.palette.textPrimary),
+                  style: TextStyle(
+                    fontSize: isNarrow ? 20 : 24,
+                    fontWeight: FontWeight.bold,
+                    color: context.palette.textPrimary,
+                  ),
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
                 ),
-                const SizedBox(height: 16),
+                SizedBox(height: isNarrow ? 10 : 16),
                 TabBar(
                   isScrollable: true,
                   tabAlignment: TabAlignment.start,
@@ -64,11 +74,15 @@ class MantenimientoAdminView extends ConsumerWidget {
             ),
           ),
         ),
-        body: const TabBarView(
-          children: [
-            _FleetStatusTab(),
-            _IncidenciasTab(),
-          ],
+        body: const SafeArea(
+          top: false,
+          bottom: true,
+          child: TabBarView(
+            children: [
+              _FleetStatusTab(),
+              _IncidenciasTab(),
+            ],
+          ),
         ),
       ),
     );
@@ -107,9 +121,10 @@ class _FleetStatusTabState extends ConsumerState<_FleetStatusTab> {
   @override
   Widget build(BuildContext context) {
     final vehiclesAsync = ref.watch(adminVehiclesProvider);
+    final isNarrow = MediaQuery.sizeOf(context).width < 900;
 
     return Padding(
-      padding: EdgeInsets.symmetric(horizontal: 40, vertical: 20),
+      padding: EdgeInsets.symmetric(horizontal: isNarrow ? 16 : 40, vertical: isNarrow ? 14 : 20),
       child: vehiclesAsync.when(
         loading: () => Center(child: CircularProgressIndicator(color: context.palette.textPrimary)),
         error: (e, s) => Center(child: Text('Error: $e', style: const TextStyle(color: Colors.red))),
@@ -175,6 +190,12 @@ class _FleetStatusTabState extends ConsumerState<_FleetStatusTab> {
   }
 
   Widget _buildVehicleCard(BuildContext context, WidgetRef ref, VehicleModel vehicle) {
+    if (vehicle.isSemirremolque) {
+      final sessionTrips = ref.read(adminSessionStoreProvider).cachedSessionTrips;
+      return _buildTrailerCard(context, ref, vehicle, sessionTrips);
+    }
+
+    final isNarrow = MediaQuery.sizeOf(context).width < 700;
     final nextService = vehicle.nextOilChangeKm ?? 0.0;
     final lastService = vehicle.lastServiceOdometer ?? 0.0;
     final remaining = nextService - vehicle.currentOdometer;
@@ -229,8 +250,9 @@ class _FleetStatusTabState extends ConsumerState<_FleetStatusTab> {
     }
 
     return AnimatedContainer(
+      key: Key('maintenance_tractor_card_${vehicle.patente}'),
       duration: const Duration(milliseconds: 300),
-      padding: EdgeInsets.all(20),
+      padding: EdgeInsets.all(isNarrow ? 14 : 20),
       decoration: BoxDecoration(
         color: context.palette.bgSurface,
         borderRadius: BorderRadius.circular(15),
@@ -246,93 +268,89 @@ class _FleetStatusTabState extends ConsumerState<_FleetStatusTab> {
         children: [
           // ── Fila superior: icono, patente, modelo, badge de estado ──
           Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               Container(
-                padding: EdgeInsets.all(12),
+                padding: EdgeInsets.all(isNarrow ? 10 : 12),
                 decoration: BoxDecoration(
                   color: statusColor.withValues(alpha: 0.1),
                   borderRadius: BorderRadius.circular(10),
                 ),
-                child: Icon(Icons.local_shipping, color: statusColor, size: 24),
+                child: Icon(Icons.local_shipping, color: statusColor, size: isNarrow ? 20 : 24),
               ),
-              SizedBox(width: 16),
+              SizedBox(width: isNarrow ? 12 : 16),
               Expanded(
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    Row(
+                    Wrap(
+                      spacing: 8,
+                      runSpacing: 4,
+                      crossAxisAlignment: WrapCrossAlignment.center,
                       children: [
                         Text(
                           vehicle.patente,
                           style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold, color: context.palette.textPrimary),
                         ),
-                        const SizedBox(width: 8),
                         Container(
                           padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
                           decoration: BoxDecoration(
-                            color: vehicle.isSemirremolque ? context.palette.infoSoft : context.palette.accentSoft,
+                            color: context.palette.accentSoft,
                             borderRadius: BorderRadius.circular(5),
                           ),
                           child: Text(
-                            vehicle.isSemirremolque ? 'RAMPLA' : 'TRACTO',
+                            'TRACTO',
                             style: TextStyle(
                               fontSize: 9.5,
                               fontWeight: FontWeight.w800,
-                              color: vehicle.isSemirremolque ? context.palette.infoText : context.palette.accentText,
+                              color: context.palette.accentText,
                             ),
                           ),
                         ),
                       ],
                     ),
                     Text(
-                      vehicle.isSemirremolque
-                          ? (vehicle.subtipoRampla ?? 'Semirremolque')
-                          : ('${vehicle.marca ?? ''} ${vehicle.modelo ?? ''}'.trim().isEmpty
-                              ? 'Vehículo sin datos'
-                              : '${vehicle.marca ?? ''} ${vehicle.modelo ?? ''}'.trim()),
+                      '${vehicle.marca ?? ''} ${vehicle.modelo ?? ''}'.trim().isEmpty
+                          ? 'Vehículo sin datos'
+                          : '${vehicle.marca ?? ''} ${vehicle.modelo ?? ''}'.trim(),
                       style: TextStyle(fontSize: 12, color: Colors.grey[500]),
+                      overflow: TextOverflow.ellipsis,
                     ),
-                    if (vehicle.isSemirremolque && vehicle.tieneEquipoAuxiliar)
-                      Padding(
-                        padding: const EdgeInsets.only(top: 3),
-                        child: Text(
-                          '❄️ ${vehicle.tipoEquipoAuxiliar ?? 'Auxiliar'} · Horómetro: ${vehicle.horometroActualAuxiliar != null ? '${vehicle.horometroActualAuxiliar!.toStringAsFixed(1)} h' : 'Sin registro'}',
-                          style: TextStyle(fontSize: 11, color: context.palette.infoText, fontWeight: FontWeight.w600),
-                        ),
-                      ),
                   ],
                 ),
               ),
-              // KM actuales
-              Column(
-                crossAxisAlignment: CrossAxisAlignment.end,
-                children: [
-                  Text(
-                    '${NumberFormat('#,###').format(vehicle.currentOdometer)} km',
-                    style: TextStyle(color: context.palette.textPrimary, fontWeight: FontWeight.bold, fontSize: 14),
-                  ),
-                  const Text('odómetro actual', style: TextStyle(color: Colors.grey, fontSize: 10)),
-                ],
-              ),
-              const SizedBox(width: 16),
-              // Badge de estado
-              Container(
-                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
-                decoration: BoxDecoration(
-                  color: statusColor.withValues(alpha: 0.1),
-                  borderRadius: BorderRadius.circular(12),
-                  border: Border.all(color: statusColor.withValues(alpha: 0.3)),
-                ),
-                child: Row(
-                  mainAxisSize: MainAxisSize.min,
+              if (!isNarrow) ...[
+                // KM actuales
+                Column(
+                  crossAxisAlignment: CrossAxisAlignment.end,
                   children: [
-                    Icon(statusIcon, size: 12, color: statusColor),
-                    const SizedBox(width: 4),
-                    Text(statusLabel, style: TextStyle(color: statusColor, fontWeight: FontWeight.bold, fontSize: 11)),
+                    Text(
+                      '${NumberFormat('#,###').format(vehicle.currentOdometer)} km',
+                      style: TextStyle(color: context.palette.textPrimary, fontWeight: FontWeight.bold, fontSize: 14),
+                    ),
+                    const Text('odómetro actual', style: TextStyle(color: Colors.grey, fontSize: 10)),
                   ],
                 ),
-              ),
-              const SizedBox(width: 12),
+                const SizedBox(width: 16),
+                // Badge de estado
+                Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+                  decoration: BoxDecoration(
+                    color: statusColor.withValues(alpha: 0.1),
+                    borderRadius: BorderRadius.circular(12),
+                    border: Border.all(color: statusColor.withValues(alpha: 0.3)),
+                  ),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Icon(statusIcon, size: 12, color: statusColor),
+                      const SizedBox(width: 4),
+                      Text(statusLabel, style: TextStyle(color: statusColor, fontWeight: FontWeight.bold, fontSize: 11)),
+                    ],
+                  ),
+                ),
+                const SizedBox(width: 12),
+              ],
               IconButton(
                 icon: const Icon(Icons.edit_note, color: Colors.grey),
                 tooltip: 'Gestionar mantenimiento',
@@ -340,45 +358,85 @@ class _FleetStatusTabState extends ConsumerState<_FleetStatusTab> {
               ),
             ],
           ),
+          if (isNarrow) ...[
+            const SizedBox(height: 10),
+            Wrap(
+              spacing: 10,
+              runSpacing: 6,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              children: [
+                Text(
+                  '${NumberFormat('#,###').format(vehicle.currentOdometer)} km · odómetro actual',
+                  style: TextStyle(color: context.palette.textPrimary, fontWeight: FontWeight.w700, fontSize: 12.5),
+                ),
+                Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                  decoration: BoxDecoration(
+                    color: statusColor.withValues(alpha: 0.1),
+                    borderRadius: BorderRadius.circular(10),
+                    border: Border.all(color: statusColor.withValues(alpha: 0.3)),
+                  ),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Icon(statusIcon, size: 12, color: statusColor),
+                      const SizedBox(width: 4),
+                      Text(statusLabel, style: TextStyle(color: statusColor, fontWeight: FontWeight.bold, fontSize: 11)),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+          ],
 
           // ── Barra de progreso con zonas de color ──
           const SizedBox(height: 16),
           if (nextService > 0) ...[
-            Row(
-              mainAxisAlignment: MainAxisAlignment.spaceBetween,
-              children: [
-                Text(
-                  'Progreso hacia próximo cambio de aceite',
-                  style: TextStyle(fontSize: 11, color: Colors.grey[600]),
-                ),
-                Text(
-                  remaining > 0
-                      ? '${NumberFormat('#,###').format(remaining.round())} km restantes'
-                      : 'Cambio vencido por ${NumberFormat('#,###').format(remaining.abs().round())} km',
-                  style: TextStyle(
-                    fontSize: 11,
-                    fontWeight: FontWeight.bold,
-                    color: remaining > 0 ? statusColor : Colors.redAccent,
+            SizedBox(
+              width: double.infinity,
+              child: Wrap(
+                alignment: WrapAlignment.spaceBetween,
+                spacing: 8,
+                runSpacing: 2,
+                children: [
+                  Text(
+                    'Progreso hacia próximo cambio de aceite',
+                    style: TextStyle(fontSize: 11, color: Colors.grey[600]),
                   ),
-                ),
-              ],
+                  Text(
+                    remaining > 0
+                        ? '${NumberFormat('#,###').format(remaining.round())} km restantes'
+                        : 'Cambio vencido por ${NumberFormat('#,###').format(remaining.abs().round())} km',
+                    style: TextStyle(
+                      fontSize: 11,
+                      fontWeight: FontWeight.bold,
+                      color: remaining > 0 ? statusColor : Colors.redAccent,
+                    ),
+                  ),
+                ],
+              ),
             ),
             const SizedBox(height: 6),
             _buildProgressBar(progressValue, progressColor),
             const SizedBox(height: 4),
             // Etiquetas de referencia bajo la barra
-            Row(
-              mainAxisAlignment: MainAxisAlignment.spaceBetween,
-              children: [
-                Text(
-                  '${NumberFormat('#,###').format(baseKm.toInt())} km (último)',
-                  style: TextStyle(fontSize: 10, color: context.palette.textMuted),
-                ),
-                Text(
-                  '${NumberFormat('#,###').format(nextService.toInt())} km (objetivo)',
-                  style: TextStyle(fontSize: 10, color: context.palette.textMuted),
-                ),
-              ],
+            SizedBox(
+              width: double.infinity,
+              child: Wrap(
+                alignment: WrapAlignment.spaceBetween,
+                spacing: 8,
+                runSpacing: 2,
+                children: [
+                  Text(
+                    '${NumberFormat('#,###').format(baseKm.toInt())} km (último)',
+                    style: TextStyle(fontSize: 10, color: context.palette.textMuted),
+                  ),
+                  Text(
+                    '${NumberFormat('#,###').format(nextService.toInt())} km (objetivo)',
+                    style: TextStyle(fontSize: 10, color: context.palette.textMuted),
+                  ),
+                ],
+              ),
             ),
           ] else
             Container(
@@ -391,13 +449,272 @@ class _FleetStatusTabState extends ConsumerState<_FleetStatusTab> {
                 children: [
                   Icon(Icons.info_outline, size: 14, color: Colors.grey[600]),
                   const SizedBox(width: 8),
-                  Text(
-                    'Configura el próximo cambio de aceite para ver el indicador de progreso',
-                    style: TextStyle(fontSize: 11, color: Colors.grey[600]),
+                  Expanded(
+                    child: Text(
+                      'Configura el próximo cambio de aceite para ver el indicador de progreso',
+                      style: TextStyle(fontSize: 11, color: Colors.grey[600]),
+                    ),
                   ),
                 ],
               ),
             ),
+        ],
+      ),
+    );
+  }
+
+  /// Tarjeta diferenciada para Semirremolques / Ramplas (`Sección 8.4.7`, 0 lecturas extra):
+  /// - Oculta odómetro propio y "próximo cambio de aceite" (no aplican a equipo sin motor).
+  /// - Muestra estado documental vigente (`Rev. Técnica`, `SOAP`, `Permiso Circ.`), estado operativo,
+  ///   horómetro auxiliar (si tiene Genset/Frío) y KM heredados de viajes en sesión.
+  Widget _buildTrailerCard(
+    BuildContext context,
+    WidgetRef ref,
+    VehicleModel trailer,
+    List<TripModel> sessionTrips,
+  ) {
+    final isNarrow = MediaQuery.sizeOf(context).width < 700;
+    final snap = TrailerMaintenanceEvaluator.evaluate(trailer, sessionTrips: sessionTrips);
+
+    final (Color statusColor, IconData statusIcon) = switch (snap.severity) {
+      TrailerInspectionSeverity.vencido => (Colors.redAccent, Icons.error_outline),
+      TrailerInspectionSeverity.critico => (Colors.orangeAccent, Icons.priority_high),
+      TrailerInspectionSeverity.proximo => (Colors.amber, Icons.warning_amber_outlined),
+      TrailerInspectionSeverity.alDia => (context.palette.successText, Icons.verified_outlined),
+      TrailerInspectionSeverity.sinConfigurar => (Colors.grey, Icons.help_outline),
+    };
+
+    final opLabel = switch (trailer.estadoOperativo.trim().toLowerCase()) {
+      'en_taller' => 'En Taller',
+      'fuera_servicio' => 'Fuera de Servicio',
+      _ => 'Disponible',
+    };
+
+    return AnimatedContainer(
+      key: Key('maintenance_trailer_card_${trailer.patente}'),
+      duration: const Duration(milliseconds: 300),
+      padding: EdgeInsets.all(isNarrow ? 14 : 20),
+      decoration: BoxDecoration(
+        color: context.palette.bgSurface,
+        borderRadius: BorderRadius.circular(15),
+        border: Border.all(
+          color: (snap.severity == TrailerInspectionSeverity.vencido ||
+                  snap.severity == TrailerInspectionSeverity.critico)
+              ? statusColor.withValues(alpha: 0.45)
+              : context.palette.borderSubtle.withValues(alpha: 0.45),
+          width: (snap.severity == TrailerInspectionSeverity.vencido ||
+                  snap.severity == TrailerInspectionSeverity.critico)
+              ? 1.5
+              : 1,
+        ),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Container(
+                padding: EdgeInsets.all(isNarrow ? 10 : 12),
+                decoration: BoxDecoration(
+                  color: context.palette.infoSoft,
+                  borderRadius: BorderRadius.circular(10),
+                ),
+                child: Icon(Icons.rv_hookup_outlined, color: context.palette.infoText, size: isNarrow ? 20 : 24),
+              ),
+              SizedBox(width: isNarrow ? 12 : 16),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Wrap(
+                      spacing: 8,
+                      runSpacing: 4,
+                      crossAxisAlignment: WrapCrossAlignment.center,
+                      children: [
+                        Text(
+                          trailer.patente,
+                          style: TextStyle(
+                            fontSize: 16,
+                            fontWeight: FontWeight.bold,
+                            color: context.palette.textPrimary,
+                          ),
+                        ),
+                        Container(
+                          padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                          decoration: BoxDecoration(
+                            color: context.palette.infoSoft,
+                            borderRadius: BorderRadius.circular(5),
+                          ),
+                          child: Text(
+                            'RAMPLA',
+                            style: TextStyle(
+                              fontSize: 9.5,
+                              fontWeight: FontWeight.w800,
+                              color: context.palette.infoText,
+                            ),
+                          ),
+                        ),
+                        Container(
+                          padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                          decoration: BoxDecoration(
+                            color: context.palette.bgSurfaceElevated,
+                            borderRadius: BorderRadius.circular(5),
+                            border: Border.all(color: context.palette.borderSubtle),
+                          ),
+                          child: Text(
+                            opLabel,
+                            style: TextStyle(
+                              fontSize: 9.5,
+                              fontWeight: FontWeight.w700,
+                              color: context.palette.textSecondary,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 2),
+                    Text(
+                      [
+                        trailer.subtipoRampla ?? 'Semirremolque',
+                        if ((trailer.tractoVinculadoPatente ?? '').trim().isNotEmpty)
+                          'Tracto habitual: ${trailer.tractoVinculadoPatente}'
+                        else
+                          'Pool libre',
+                      ].join(' · '),
+                      style: TextStyle(fontSize: 12, color: Colors.grey[500]),
+                    ),
+                    if (trailer.tieneEquipoAuxiliar)
+                      Padding(
+                        padding: const EdgeInsets.only(top: 4),
+                        child: Text(
+                          '❄️ ${trailer.tipoEquipoAuxiliar ?? 'Auxiliar'} · Horómetro: ${trailer.horometroActualAuxiliar != null ? '${trailer.horometroActualAuxiliar!.toStringAsFixed(1)} h' : 'Sin registro'}',
+                          style: TextStyle(fontSize: 11, color: context.palette.infoText, fontWeight: FontWeight.w600),
+                        ),
+                      ),
+                  ],
+                ),
+              ),
+              if (!isNarrow) ...[
+                Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+                  decoration: BoxDecoration(
+                    color: statusColor.withValues(alpha: 0.12),
+                    borderRadius: BorderRadius.circular(12),
+                    border: Border.all(color: statusColor.withValues(alpha: 0.35)),
+                  ),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Icon(statusIcon, size: 13, color: statusColor),
+                      const SizedBox(width: 5),
+                      Text(
+                        snap.statusLabel,
+                        style: TextStyle(color: statusColor, fontWeight: FontWeight.bold, fontSize: 11),
+                      ),
+                    ],
+                  ),
+                ),
+                const SizedBox(width: 8),
+              ],
+              IconButton(
+                icon: const Icon(Icons.edit_note, color: Colors.grey),
+                tooltip: 'Gestionar documentación e inspección de rampla',
+                onPressed: () => _showEditMaintenanceDialog(context, ref, trailer),
+              ),
+            ],
+          ),
+          const SizedBox(height: 12),
+          Container(
+            width: double.infinity,
+            padding: const EdgeInsets.all(12),
+            decoration: BoxDecoration(
+              color: context.palette.bgSurfaceElevated,
+              borderRadius: BorderRadius.circular(10),
+              border: Border.all(color: context.palette.borderSubtle),
+            ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 6,
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  children: [
+                    Text(
+                      'Inspección y Documentación de Rampla',
+                      style: TextStyle(
+                        color: context.palette.textPrimary,
+                        fontSize: 11.5,
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
+                    if (isNarrow)
+                      Container(
+                        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2.5),
+                        decoration: BoxDecoration(
+                          color: statusColor.withValues(alpha: 0.12),
+                          borderRadius: BorderRadius.circular(8),
+                          border: Border.all(color: statusColor.withValues(alpha: 0.35)),
+                        ),
+                        child: Text(
+                          snap.statusLabel,
+                          style: TextStyle(color: statusColor, fontWeight: FontWeight.bold, fontSize: 10.5),
+                        ),
+                      ),
+                    if (snap.coupledTripsInSession > 0)
+                      Text(
+                        '· ${snap.coupledTripsInSession} viajes acoplados (${NumberFormat('#,##0.0', 'es_CL').format(snap.inheritedKmInSession)} km heredados en sesión)',
+                        style: TextStyle(color: context.palette.infoText, fontSize: 11, fontWeight: FontWeight.w600),
+                      ),
+                  ],
+                ),
+                const SizedBox(height: 8),
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 6,
+                  children: snap.documents.map((doc) {
+                    final Color chipColor;
+                    final String detail;
+                    if (!doc.isConfigured) {
+                      chipColor = Colors.grey;
+                      detail = 'Sin fecha';
+                    } else if (doc.isExpired) {
+                      chipColor = Colors.redAccent;
+                      detail = 'Vencido (${-doc.diasRestantes!}d)';
+                    } else if (doc.isCritical) {
+                      chipColor = Colors.orangeAccent;
+                      detail = doc.diasRestantes == 0
+                          ? 'Vence HOY'
+                          : '${doc.diasRestantes}d (${DateFormat('dd/MM').format(doc.fechaVencimiento!)})';
+                    } else if (doc.isExpiringSoon) {
+                      chipColor = Colors.amber;
+                      detail = '${doc.diasRestantes}d (${DateFormat('dd/MM').format(doc.fechaVencimiento!)})';
+                    } else {
+                      chipColor = context.palette.successText;
+                      detail = DateFormat('dd/MM/yyyy').format(doc.fechaVencimiento!);
+                    }
+                    return Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 5),
+                      decoration: BoxDecoration(
+                        color: chipColor.withValues(alpha: 0.10),
+                        borderRadius: BorderRadius.circular(8),
+                        border: Border.all(color: chipColor.withValues(alpha: 0.35)),
+                      ),
+                      child: Text(
+                        '${doc.nombre}: $detail',
+                        style: TextStyle(
+                          color: chipColor,
+                          fontSize: 11,
+                          fontWeight: FontWeight.w700,
+                        ),
+                      ),
+                    );
+                  }).toList(),
+                ),
+              ],
+            ),
+          ),
         ],
       ),
     );
@@ -470,22 +787,26 @@ class _FleetStatusTabState extends ConsumerState<_FleetStatusTab> {
   }
 
   void _showEditMaintenanceDialog(BuildContext context, WidgetRef ref, VehicleModel vehicle) async {
-    // 1. Mostrar un pequeño loading mientras consultamos Firestore
-    unawaited(
-      showDialog(
-        context: context,
-        barrierDismissible: false,
-        builder: (_) => const Center(child: CircularProgressIndicator(color: Colors.orange)),
-      ),
-    );
+    double currentOdToUse = vehicle.currentOdometer;
 
-    // 2. Fetch the latest odometer for this specific vehicle from 'jornadas'
-    final latestOdometer = await ref.read(adminRepositoryProvider).getLatestOdometerForVehicle(vehicle.idEmpresa, vehicle.patente);
-    final currentOdToUse = latestOdometer ?? vehicle.currentOdometer;
+    // Semirremolques no tienen odómetro ni cambio de aceite: evitar lectura innecesaria a `jornadas`.
+    if (!vehicle.isSemirremolque) {
+      unawaited(
+        showDialog(
+          context: context,
+          barrierDismissible: false,
+          builder: (_) => const Center(child: CircularProgressIndicator(color: Colors.orange)),
+        ),
+      );
 
-    // 3. Quitar el loading
-    if (!context.mounted) return;
-    Navigator.of(context).pop();
+      final latestOdometer = await ref
+          .read(adminRepositoryProvider)
+          .getLatestOdometerForVehicle(vehicle.idEmpresa, vehicle.patente);
+      currentOdToUse = latestOdometer ?? vehicle.currentOdometer;
+
+      if (!context.mounted) return;
+      Navigator.of(context).pop();
+    }
 
     final lastServiceCtrl = TextEditingController(text: (vehicle.lastServiceOdometer ?? vehicle.currentOdometer).toStringAsFixed(0));
     final odometerCtrl = TextEditingController(text: currentOdToUse.toStringAsFixed(0));
@@ -513,11 +834,17 @@ class _FleetStatusTabState extends ConsumerState<_FleetStatusTab> {
             shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
             title: Row(
               children: [
-                const Icon(Icons.build_circle_outlined, color: Colors.orange, size: 22),
+                Icon(
+                  vehicle.isSemirremolque ? Icons.rv_hookup_outlined : Icons.build_circle_outlined,
+                  color: vehicle.isSemirremolque ? context.palette.infoText : Colors.orange,
+                  size: 22,
+                ),
                 const SizedBox(width: 10),
                 Expanded(
                   child: Text(
-                    'Mantenimiento: ${vehicle.patente}',
+                    vehicle.isSemirremolque
+                        ? 'Documentación Rampla: ${vehicle.patente}'
+                        : 'Mantenimiento: ${vehicle.patente}',
                     style: TextStyle(color: context.palette.textPrimary, fontSize: 16),
                   ),
                 ),
@@ -528,57 +855,61 @@ class _FleetStatusTabState extends ConsumerState<_FleetStatusTab> {
                 mainAxisSize: MainAxisSize.min,
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  // ── Sección cambio de aceite ──
-                  const Text(
-                    'CAMBIO DE ACEITE',
-                    style: TextStyle(color: Colors.orange, fontSize: 11, fontWeight: FontWeight.bold, letterSpacing: 1.5),
-                  ),
-                  const SizedBox(height: 12),
-                  _buildField('Último Cambio de Aceite (km)', lastServiceCtrl, Icons.history,
-                    onChanged: (_) => setState(() {})),
-                  const SizedBox(height: 12),
-                  _buildField('Kilometraje Actual (Chofer)', odometerCtrl, Icons.speed,
-                    onChanged: (_) => setState(() {})),
-                  const SizedBox(height: 12),
-                  _buildField('Kilómetros para próximo cambio', intervalCtrl, Icons.loop,
-                    hint: 'Ej: 15000',
-                    onChanged: (_) => setState(() {})),
-                  const SizedBox(height: 12),
-                  // Vista previa del cálculo automático
-                  Container(
-                    padding: const EdgeInsets.all(14),
-                    decoration: BoxDecoration(
-                      color: Colors.orange.withValues(alpha: 0.05),
-                      borderRadius: BorderRadius.circular(10),
-                      border: Border.all(color: Colors.orange.withValues(alpha: 0.2)),
+                  if (!vehicle.isSemirremolque) ...[
+                    // ── Sección cambio de aceite ──
+                    const Text(
+                      'CAMBIO DE ACEITE',
+                      style: TextStyle(color: Colors.orange, fontSize: 11, fontWeight: FontWeight.bold, letterSpacing: 1.5),
                     ),
-                    child: Row(
-                      children: [
-                        const Icon(Icons.auto_fix_high, color: Colors.orange, size: 16),
-                        const SizedBox(width: 10),
-                        Expanded(
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              const Text('Próximo cambio calculado automáticamente:', style: TextStyle(color: Colors.grey, fontSize: 11)),
-                              const SizedBox(height: 4),
-                              Text(
-                                '${NumberFormat('#,###').format(calculatedNextKm.round())} km',
-                                style: TextStyle(color: Colors.orange, fontWeight: FontWeight.bold, fontSize: 16),
-                              ),
-                            ],
+                    const SizedBox(height: 12),
+                    _buildField('Último Cambio de Aceite (km)', lastServiceCtrl, Icons.history,
+                      onChanged: (_) => setState(() {})),
+                    const SizedBox(height: 12),
+                    _buildField('Kilometraje Actual (Chofer)', odometerCtrl, Icons.speed,
+                      onChanged: (_) => setState(() {})),
+                    const SizedBox(height: 12),
+                    _buildField('Kilómetros para próximo cambio', intervalCtrl, Icons.loop,
+                      hint: 'Ej: 15000',
+                      onChanged: (_) => setState(() {})),
+                    const SizedBox(height: 12),
+                    // Vista previa del cálculo automático
+                    Container(
+                      padding: const EdgeInsets.all(14),
+                      decoration: BoxDecoration(
+                        color: Colors.orange.withValues(alpha: 0.05),
+                        borderRadius: BorderRadius.circular(10),
+                        border: Border.all(color: Colors.orange.withValues(alpha: 0.2)),
+                      ),
+                      child: Row(
+                        children: [
+                          const Icon(Icons.auto_fix_high, color: Colors.orange, size: 16),
+                          const SizedBox(width: 10),
+                          Expanded(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                const Text('Próximo cambio calculado automáticamente:', style: TextStyle(color: Colors.grey, fontSize: 11)),
+                                const SizedBox(height: 4),
+                                Text(
+                                  '${NumberFormat('#,###').format(calculatedNextKm.round())} km',
+                                  style: const TextStyle(color: Colors.orange, fontWeight: FontWeight.bold, fontSize: 16),
+                                ),
+                              ],
+                            ),
                           ),
-                        ),
-                      ],
+                        ],
+                      ),
                     ),
-                  ),
-                  SizedBox(height: 20),
-                  Divider(color: context.palette.borderSubtle),
-                  const SizedBox(height: 16),
+                    const SizedBox(height: 20),
+                    Divider(color: context.palette.borderSubtle),
+                    const SizedBox(height: 16),
+                  ],
                   // ── Sección documentación ──
-                  const Text(
-                    'DOCUMENTACIÓN DEL VEHÍCULO',
-                    style: TextStyle(color: Colors.grey, fontSize: 11, fontWeight: FontWeight.bold, letterSpacing: 1.5),
+                  Text(
+                    vehicle.isSemirremolque
+                        ? 'DOCUMENTACIÓN E INSPECCIÓN DE RAMPLA'
+                        : 'DOCUMENTACIÓN DEL VEHÍCULO',
+                    style: const TextStyle(color: Colors.grey, fontSize: 11, fontWeight: FontWeight.bold, letterSpacing: 1.5),
                   ),
                   const SizedBox(height: 12),
                   _buildDatePicker(context, 'Vencimiento Rev. Técnica', rtDate, (d) => setState(() => rtDate = d)),
@@ -599,20 +930,28 @@ class _FleetStatusTabState extends ConsumerState<_FleetStatusTab> {
                   shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
                 ),
                 onPressed: () async {
-                  final newLastService = NumberUtils.parseClpInt(lastServiceCtrl.text)?.toDouble() ??
-                      (vehicle.lastServiceOdometer ?? currentOdToUse);
-                  final newCurrent = NumberUtils.parseClpInt(odometerCtrl.text)?.toDouble() ?? currentOdToUse;
-                  final newInterval = NumberUtils.parseClpInt(intervalCtrl.text)?.toDouble() ?? 15000;
-                  final newNextKm = newLastService + newInterval;
-
-                  final updated = vehicle.copyWith(
-                    currentOdometer: newCurrent,
-                    nextOilChangeKm: newNextKm,
-                    lastServiceOdometer: newLastService,
-                    rtExpirationDate: rtDate,
-                    soapExpirationDate: soapDate,
-                    permisoExpirationDate: permisoDate,
-                  );
+                  final VehicleModel updated;
+                  if (vehicle.isSemirremolque) {
+                    updated = vehicle.copyWith(
+                      rtExpirationDate: rtDate,
+                      soapExpirationDate: soapDate,
+                      permisoExpirationDate: permisoDate,
+                    );
+                  } else {
+                    final newLastService = NumberUtils.parseClpInt(lastServiceCtrl.text)?.toDouble() ??
+                        (vehicle.lastServiceOdometer ?? currentOdToUse);
+                    final newCurrent = NumberUtils.parseClpInt(odometerCtrl.text)?.toDouble() ?? currentOdToUse;
+                    final newInterval = NumberUtils.parseClpInt(intervalCtrl.text)?.toDouble() ?? 15000;
+                    final newNextKm = newLastService + newInterval;
+                    updated = vehicle.copyWith(
+                      currentOdometer: newCurrent,
+                      nextOilChangeKm: newNextKm,
+                      lastServiceOdometer: newLastService,
+                      rtExpirationDate: rtDate,
+                      soapExpirationDate: soapDate,
+                      permisoExpirationDate: permisoDate,
+                    );
+                  }
                   await ref.read(adminRepositoryProvider).updateVehicle(updated);
                   if (context.mounted) Navigator.pop(context);
                 },

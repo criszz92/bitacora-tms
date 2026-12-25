@@ -9,6 +9,7 @@ import 'package:http/http.dart' as http;
 import 'package:intl/intl.dart';
 import 'package:latlong2/latlong.dart';
 import 'package:uuid/uuid.dart';
+import 'package:bitacora/core/auth/admin_cabin_access_policy.dart';
 import 'package:bitacora/core/theme/app_theme.dart';
 import '../../../../core/utils/chilean_financial_calculator.dart';
 import '../../../../core/utils/number_utils.dart';
@@ -442,6 +443,8 @@ class DispatchKmCascadeCalculator {
   }
 }
 
+enum _RightColumnSection { both, mapOnly, scheduleOnly }
+
 class DispatchCentralView extends ConsumerStatefulWidget {
   final VoidCallback? onOpenControlTower;
 
@@ -457,6 +460,8 @@ class DispatchCentralView extends ConsumerStatefulWidget {
 class _DispatchCentralViewState extends ConsumerState<DispatchCentralView> {
   int _leftTab = 0; // 0 = Camiones, 1 = Conductores
   int _rightPanelTab = 0; // 0 = Cronograma Diario, 1 = Borradores
+  bool _showFleetPanel = false;
+  int _mobileDispatchTab = 0; // 0 = Asignar, 1 = Mapa, 2 = Cronograma (< 900 px)
   String? _editingDraftTripId;
   String _tipoOperacion = 'importacion'; // 'importacion' | 'exportacion' | 'carga_general'
   DateTime _fechaProgramada = DateTime.now();
@@ -2095,10 +2100,14 @@ class _DispatchCentralViewState extends ConsumerState<DispatchCentralView> {
 
     return Container(
       color: bgCanvas,
-      padding: const EdgeInsets.all(20),
       child: LayoutBuilder(
         builder: (context, constraints) {
           final w = constraints.maxWidth;
+          final tier = AdminCabinAccessPolicy.resolveLayoutTier(w);
+          final isMobile = tier == AdminLayoutTier.mobile;
+          final isDesktop = tier == AdminLayoutTier.desktop;
+          final outerPad = isMobile ? 12.0 : 20.0;
+
           final centerCol = _buildCenterColumn(
             context: context,
             idEmpresa: user.idEmpresa,
@@ -2115,46 +2124,285 @@ class _DispatchCentralViewState extends ConsumerState<DispatchCentralView> {
             config: config,
             vehicles: vehicles,
             trips: trips,
-            embeddedInScroll: w < 1180,
+            embeddedInScroll: !isDesktop,
           );
-          if (w < 820) {
-            return ListView(
-              children: [
-                SizedBox(height: 440, child: leftCol),
-                const SizedBox(height: 16),
-                centerCol,
-                const SizedBox(height: 16),
-                SizedBox(height: 540, child: rightCol),
-              ],
+
+          final fleetToggleBar = _buildFleetPanelToggle(
+            context: context,
+            cardBg: cardBg,
+            cardBorder: cardBorder,
+            titleColor: titleColor,
+            fleetCount: fleetStatuses.length,
+            driversCount: driverStatuses.length,
+          );
+
+          if (isMobile) {
+            final mapOnly = _buildRightColumn(
+              context: context,
+              cardBg: cardBg,
+              cardBorder: cardBorder,
+              titleColor: titleColor,
+              trips: trips,
+              drivers: drivers,
+              vehicles: vehicles,
+              clients: clients,
+              fleetStatuses: fleetStatuses,
+              driverStatuses: driverStatuses,
+              config: config,
+              selectedDriver: selectedDriver,
+              section: _RightColumnSection.mapOnly,
             );
-          }
-          if (w < 1180) {
-            return ListView(
-              children: [
-                Row(
-                  crossAxisAlignment: CrossAxisAlignment.start,
+            final scheduleOnly = _buildRightColumn(
+              context: context,
+              cardBg: cardBg,
+              cardBorder: cardBorder,
+              titleColor: titleColor,
+              trips: trips,
+              drivers: drivers,
+              vehicles: vehicles,
+              clients: clients,
+              fleetStatuses: fleetStatuses,
+              driverStatuses: driverStatuses,
+              config: config,
+              selectedDriver: selectedDriver,
+              section: _RightColumnSection.scheduleOnly,
+            );
+
+            return SafeArea(
+              top: false,
+              bottom: true,
+              child: Padding(
+                padding: EdgeInsets.all(outerPad),
+                child: Column(
                   children: [
-                    SizedBox(width: 310, height: 640, child: leftCol),
-                    const SizedBox(width: 16),
-                    Expanded(child: centerCol),
+                    fleetToggleBar,
+                    if (_showFleetPanel) ...[
+                      const SizedBox(height: 10),
+                      SizedBox(height: 280, child: leftCol),
+                    ],
+                    const SizedBox(height: 10),
+                    Container(
+                      key: const Key('dispatch_mobile_tab_bar'),
+                      padding: const EdgeInsets.all(4),
+                      decoration: BoxDecoration(
+                        color: cardBg,
+                        borderRadius: BorderRadius.circular(12),
+                        border: Border.all(color: cardBorder),
+                      ),
+                      child: Row(
+                        children: [
+                          Expanded(
+                            child: _mobileTabPill(
+                              context,
+                              key: const Key('dispatch_mobile_tab_asignar'),
+                              icon: Icons.assignment_outlined,
+                              label: 'Asignar',
+                              active: _mobileDispatchTab == 0,
+                              onTap: () => setState(() => _mobileDispatchTab = 0),
+                            ),
+                          ),
+                          const SizedBox(width: 4),
+                          Expanded(
+                            child: _mobileTabPill(
+                              context,
+                              key: const Key('dispatch_mobile_tab_mapa'),
+                              icon: Icons.alt_route_rounded,
+                              label: 'Mapa',
+                              active: _mobileDispatchTab == 1,
+                              onTap: () => setState(() => _mobileDispatchTab = 1),
+                            ),
+                          ),
+                          const SizedBox(width: 4),
+                          Expanded(
+                            child: _mobileTabPill(
+                              context,
+                              key: const Key('dispatch_mobile_tab_cronograma'),
+                              icon: Icons.event_note_outlined,
+                              label: 'Cronograma',
+                              active: _mobileDispatchTab == 2,
+                              onTap: () => setState(() => _mobileDispatchTab = 2),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                    const SizedBox(height: 10),
+                    Expanded(
+                      child: switch (_mobileDispatchTab) {
+                        0 => SingleChildScrollView(child: centerCol),
+                        1 => SingleChildScrollView(child: mapOnly),
+                        _ => scheduleOnly,
+                      },
+                    ),
                   ],
                 ),
-                const SizedBox(height: 16),
-                SizedBox(height: 560, child: rightCol),
-              ],
+              ),
             );
           }
-          return Row(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              SizedBox(width: 315, child: leftCol),
-              const SizedBox(width: 16),
-              Expanded(flex: 5, child: centerCol),
-              const SizedBox(width: 16),
-              Expanded(flex: 4, child: rightCol),
-            ],
+
+          if (tier == AdminLayoutTier.notebook) {
+            return Padding(
+              padding: EdgeInsets.all(outerPad),
+              child: ListView(
+                children: [
+                  fleetToggleBar,
+                  if (_showFleetPanel) ...[
+                    const SizedBox(height: 12),
+                    SizedBox(height: 290, child: leftCol),
+                  ],
+                  const SizedBox(height: 14),
+                  Row(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Expanded(flex: 6, child: centerCol),
+                      const SizedBox(width: 14),
+                      Expanded(flex: 5, child: SizedBox(height: 760, child: rightCol)),
+                    ],
+                  ),
+                ],
+              ),
+            );
+          }
+
+          // Escritorio (>= 1360 px): Flota y Conductores en panel desplegable superior + columnas limpias
+          return Padding(
+            padding: EdgeInsets.all(outerPad),
+            child: Column(
+              children: [
+                fleetToggleBar,
+                if (_showFleetPanel) ...[
+                  const SizedBox(height: 12),
+                  SizedBox(height: 290, child: leftCol),
+                ],
+                const SizedBox(height: 14),
+                Expanded(
+                  child: Row(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      Expanded(flex: 5, child: centerCol),
+                      const SizedBox(width: 16),
+                      Expanded(flex: 4, child: rightCol),
+                    ],
+                  ),
+                ),
+              ],
+            ),
           );
         },
+      ),
+    );
+  }
+
+  Widget _buildFleetPanelToggle({
+    required BuildContext context,
+    required Color cardBg,
+    required Color cardBorder,
+    required Color titleColor,
+    required int fleetCount,
+    required int driversCount,
+  }) {
+    return InkWell(
+      key: const Key('dispatch_fleet_panel_toggle'),
+      borderRadius: BorderRadius.circular(12),
+      onTap: () => setState(() => _showFleetPanel = !_showFleetPanel),
+      child: Container(
+        width: double.infinity,
+        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+        decoration: BoxDecoration(
+          color: cardBg,
+          borderRadius: BorderRadius.circular(12),
+          border: Border.all(
+            color: _showFleetPanel
+                ? const Color(0xFFD97706).withValues(alpha: 0.55)
+                : cardBorder,
+          ),
+        ),
+        child: Row(
+          children: [
+            Icon(
+              Icons.local_shipping_outlined,
+              size: 18,
+              color: _showFleetPanel ? context.palette.accentText : context.palette.textSecondary,
+            ),
+            const SizedBox(width: 10),
+            Expanded(
+              child: Wrap(
+                spacing: 8,
+                runSpacing: 4,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                children: [
+                  Text(
+                    'Flota y Conductores',
+                    style: TextStyle(color: titleColor, fontSize: 13.5, fontWeight: FontWeight.w800),
+                  ),
+                  Text(
+                    '$fleetCount camiones · $driversCount choferes',
+                    style: TextStyle(color: context.palette.textSecondary, fontSize: 12),
+                  ),
+                ],
+              ),
+            ),
+            Text(
+              _showFleetPanel ? 'Ocultar' : 'Desplegar',
+              style: TextStyle(
+                color: context.palette.accentText,
+                fontSize: 12,
+                fontWeight: FontWeight.w700,
+              ),
+            ),
+            const SizedBox(width: 4),
+            Icon(
+              _showFleetPanel ? Icons.expand_less_rounded : Icons.expand_more_rounded,
+              color: context.palette.accentText,
+              size: 20,
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _mobileTabPill(
+    BuildContext context, {
+    required Key key,
+    required IconData icon,
+    required String label,
+    required bool active,
+    required VoidCallback onTap,
+  }) {
+    return InkWell(
+      key: key,
+      borderRadius: BorderRadius.circular(9),
+      onTap: onTap,
+      child: Container(
+        padding: const EdgeInsets.symmetric(vertical: 9, horizontal: 6),
+        decoration: BoxDecoration(
+          color: active ? context.palette.accentSoft : Colors.transparent,
+          borderRadius: BorderRadius.circular(9),
+        ),
+        child: Row(
+          mainAxisAlignment: MainAxisAlignment.center,
+          children: [
+            Icon(
+              icon,
+              size: 15,
+              color: active ? context.palette.accentText : context.palette.textSecondary,
+            ),
+            const SizedBox(width: 5),
+            Flexible(
+              child: Text(
+                label,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  color: active ? context.palette.accentText : context.palette.textSecondary,
+                  fontSize: 12,
+                  fontWeight: active ? FontWeight.w800 : FontWeight.w600,
+                ),
+              ),
+            ),
+          ],
+        ),
       ),
     );
   }
@@ -2762,30 +3010,27 @@ class _DispatchCentralViewState extends ConsumerState<DispatchCentralView> {
           ),
 
           const SizedBox(height: 14),
-          Row(
+          AdminResponsiveFormRow(
+            breakpoint: 520,
+            compactColumns: 1,
             children: [
-              Expanded(
-                child: _geoTxt(
-                  context,
-                  _originCtrl,
-                  _tipoOperacion == TripModel.opImportacion
-                      ? 'Puerto / Retiro Cargado'
-                      : (_tipoOperacion == TripModel.opExportacion
-                          ? 'Base / Retiro Vacío'
-                          : 'Origen / Punto de Carga'),
-                ),
+              _geoTxt(
+                context,
+                _originCtrl,
+                _tipoOperacion == TripModel.opImportacion
+                    ? 'Puerto / Retiro Cargado'
+                    : (_tipoOperacion == TripModel.opExportacion
+                        ? 'Base / Retiro Vacío'
+                        : 'Origen / Punto de Carga'),
               ),
-              const SizedBox(width: 10),
-              Expanded(
-                child: _geoTxt(
-                  context,
-                  _clientPlantaCtrl,
-                  _tipoOperacion == TripModel.opImportacion
-                      ? 'Cliente / Planta Descarga *'
-                      : (_tipoOperacion == TripModel.opExportacion
-                          ? 'Cliente / Planta Carga *'
-                          : 'Cliente / Planta *'),
-                ),
+              _geoTxt(
+                context,
+                _clientPlantaCtrl,
+                _tipoOperacion == TripModel.opImportacion
+                    ? 'Cliente / Planta Descarga *'
+                    : (_tipoOperacion == TripModel.opExportacion
+                        ? 'Cliente / Planta Carga *'
+                        : 'Cliente / Planta *'),
               ),
             ],
           ),
@@ -3038,80 +3283,77 @@ class _DispatchCentralViewState extends ConsumerState<DispatchCentralView> {
 
           // Fecha/Hora y Asignación Conductor/Unidad/Rampla
           const SizedBox(height: 14),
-          Row(
+          AdminResponsiveFormRow(
+            breakpoint: 520,
+            compactColumns: 1,
             children: [
-              Expanded(
-                child: InkWell(
-                  borderRadius: BorderRadius.circular(10),
-                  onTap: () async {
-                    final date = await showDatePicker(
-                      context: context,
-                      initialDate: _fechaProgramada,
-                      firstDate: DateTime.now().subtract(const Duration(days: 7)),
-                      lastDate: DateTime.now().add(const Duration(days: 90)),
-                    );
-                    if (date == null || !context.mounted) return;
-                    final time = await showTimePicker(
-                      context: context,
-                      initialTime: TimeOfDay.fromDateTime(_fechaProgramada),
-                    );
-                    if (!mounted) return;
-                    if (time != null) {
-                      setState(() {
-                        _fechaProgramada = DateTime(date.year, date.month, date.day, time.hour, time.minute);
-                        _hasCustomDate = true;
-                        _syncAvailabilityMonth(_fechaProgramada);
-                      });
-                      _syncDraftToProvider();
-                    }
-                  },
-                  child: InputDecorator(
-                    decoration: _deco(context, 'Fecha y Hora Programada'),
-                    child: Text(
-                      DateFormat('dd/MM/yyyy · HH:mm').format(_fechaProgramada),
-                      style: TextStyle(color: titleColor, fontSize: 13, fontWeight: FontWeight.w600),
-                    ),
+              InkWell(
+                borderRadius: BorderRadius.circular(10),
+                onTap: () async {
+                  final date = await showDatePicker(
+                    context: context,
+                    initialDate: _fechaProgramada,
+                    firstDate: DateTime.now().subtract(const Duration(days: 7)),
+                    lastDate: DateTime.now().add(const Duration(days: 90)),
+                  );
+                  if (date == null || !context.mounted) return;
+                  final time = await showTimePicker(
+                    context: context,
+                    initialTime: TimeOfDay.fromDateTime(_fechaProgramada),
+                  );
+                  if (!mounted) return;
+                  if (time != null) {
+                    setState(() {
+                      _fechaProgramada = DateTime(date.year, date.month, date.day, time.hour, time.minute);
+                      _hasCustomDate = true;
+                      _syncAvailabilityMonth(_fechaProgramada);
+                    });
+                    _syncDraftToProvider();
+                  }
+                },
+                child: InputDecorator(
+                  decoration: _deco(context, 'Fecha y Hora Programada'),
+                  child: Text(
+                    DateFormat('dd/MM/yyyy · HH:mm').format(_fechaProgramada),
+                    style: TextStyle(color: titleColor, fontSize: 13, fontWeight: FontWeight.w600),
                   ),
                 ),
               ),
-              const SizedBox(width: 10),
-              Expanded(
-                child: DropdownButtonFormField<String?>(
-                  key: ValueKey('driver_dd_$_formVersion'),
-                  isExpanded: true,
-                  initialValue: driverStatuses.any((d) => d.driver.uid == _selectedDriverId)
-                      ? _selectedDriverId
-                      : null,
-                  dropdownColor: cardBg,
-                  style: TextStyle(color: titleColor, fontSize: 13),
-                  decoration: _deco(context, 'Conductor *'),
-                  items: driverStatuses.map((st) {
-                    final modeTag = st.isChoferPasivo ? ' [SOLO WEB]' : '';
-                    final suffix = st.bloqueadoPorAusencia
-                        ? ' [AUSENTE]'
-                        : st.bloqueadoPorNorma
-                            ? ' [BLOQ. ART.25]'
-                            : st.tieneAdvertencia
-                                ? ' [⚠ ART.25]'
-                                : '';
-                    return DropdownMenuItem<String?>(
-                      value: st.driver.uid,
-                      enabled: !st.bloqueado,
-                      child: Text(
-                        '${st.driver.nombre}$modeTag$suffix',
-                        overflow: TextOverflow.ellipsis,
-                        style: TextStyle(
-                          color: st.bloqueado ? context.palette.textMuted : titleColor,
-                        ),
+              DropdownButtonFormField<String?>(
+                key: ValueKey('driver_dd_$_formVersion'),
+                isExpanded: true,
+                initialValue: driverStatuses.any((d) => d.driver.uid == _selectedDriverId)
+                    ? _selectedDriverId
+                    : null,
+                dropdownColor: cardBg,
+                style: TextStyle(color: titleColor, fontSize: 13),
+                decoration: _deco(context, 'Conductor *'),
+                items: driverStatuses.map((st) {
+                  final modeTag = st.isChoferPasivo ? ' [SOLO WEB]' : '';
+                  final suffix = st.bloqueadoPorAusencia
+                      ? ' [AUSENTE]'
+                      : st.bloqueadoPorNorma
+                          ? ' [BLOQ. ART.25]'
+                          : st.tieneAdvertencia
+                              ? ' [⚠ ART.25]'
+                              : '';
+                  return DropdownMenuItem<String?>(
+                    value: st.driver.uid,
+                    enabled: !st.bloqueado,
+                    child: Text(
+                      '${st.driver.nombre}$modeTag$suffix',
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        color: st.bloqueado ? context.palette.textMuted : titleColor,
                       ),
-                    );
-                  }).toList(),
-                  onChanged: (v) {
-                    if (v == null) return;
-                    final drv = driverStatuses.where((d) => d.driver.uid == v).firstOrNull?.driver;
-                    if (drv != null) _selectDriver(drv, vehicles, trips);
-                  },
-                ),
+                    ),
+                  );
+                }).toList(),
+                onChanged: (v) {
+                  if (v == null) return;
+                  final drv = driverStatuses.where((d) => d.driver.uid == v).firstOrNull?.driver;
+                  if (drv != null) _selectDriver(drv, vehicles, trips);
+                },
               ),
             ],
           ),
@@ -3624,29 +3866,35 @@ class _DispatchCentralViewState extends ConsumerState<DispatchCentralView> {
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    Row(
-                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                      children: [
-                        Text(
-                          'Rentabilidad Proyectada',
-                          style: TextStyle(color: titleColor, fontSize: 13, fontWeight: FontWeight.bold),
-                        ),
-                        Container(
-                          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-                          decoration: BoxDecoration(
-                            color: context.palette.accentSoft,
-                            borderRadius: BorderRadius.circular(8),
+                    SizedBox(
+                      width: double.infinity,
+                      child: Wrap(
+                        alignment: WrapAlignment.spaceBetween,
+                        crossAxisAlignment: WrapCrossAlignment.center,
+                        spacing: 8,
+                        runSpacing: 6,
+                        children: [
+                          Text(
+                            'Rentabilidad Proyectada',
+                            style: TextStyle(color: titleColor, fontSize: 13, fontWeight: FontWeight.bold),
                           ),
-                          child: Text(
-                            preview.chipLabel,
-                            style: TextStyle(
-                              color: context.palette.accentText,
-                              fontSize: 11,
-                              fontWeight: FontWeight.bold,
+                          Container(
+                            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                            decoration: BoxDecoration(
+                              color: context.palette.accentSoft,
+                              borderRadius: BorderRadius.circular(8),
+                            ),
+                            child: Text(
+                              preview.chipLabel,
+                              style: TextStyle(
+                                color: context.palette.accentText,
+                                fontSize: 11,
+                                fontWeight: FontWeight.bold,
+                              ),
                             ),
                           ),
-                        ),
-                      ],
+                        ],
+                      ),
                     ),
                     const SizedBox(height: 10),
                     Wrap(
@@ -3750,9 +3998,9 @@ class _DispatchCentralViewState extends ConsumerState<DispatchCentralView> {
           ],
 
           const SizedBox(height: 16),
-          Row(
-            children: [
-              OutlinedButton.icon(
+          LayoutBuilder(
+            builder: (context, actionConstraints) {
+              final draftButton = OutlinedButton.icon(
                 style: OutlinedButton.styleFrom(
                   foregroundColor: titleColor,
                   side: BorderSide(color: cardBorder),
@@ -3771,42 +4019,58 @@ class _DispatchCentralViewState extends ConsumerState<DispatchCentralView> {
                         ),
                 icon: const Icon(Icons.save_as_outlined, size: 18),
                 label: const Text('Guardar Borrador'),
-              ),
-              const SizedBox(width: 12),
-              Expanded(
-                child: ElevatedButton.icon(
-                  style: ElevatedButton.styleFrom(
-                    backgroundColor: const Color(0xFFD97706),
-                    foregroundColor: Colors.white,
-                    padding: const EdgeInsets.symmetric(vertical: 14),
-                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-                  ),
-                  onPressed: canDispatch
-                      ? () => _submitDispatch(
-                            idEmpresa: idEmpresa,
-                            asDraft: false,
-                            config: config,
-                            driver: selectedDriverStatus?.driver,
-                            client: selectedClient,
-                            clients: clients,
-                          )
-                      : null,
-                  icon: _isSubmitting
-                      ? const SizedBox(
-                          width: 16,
-                          height: 16,
-                          child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white),
-                        )
-                      : const Icon(Icons.send_rounded, size: 18),
-                  label: Text(
-                    selectedDriverStatus?.isChoferPasivo == true
-                        ? 'Asignar Servicio (Modo Web)'
-                        : 'Asignar y Enviar a Cabina',
-                    style: const TextStyle(fontWeight: FontWeight.bold),
-                  ),
+              );
+              final submitButton = ElevatedButton.icon(
+                style: ElevatedButton.styleFrom(
+                  backgroundColor: const Color(0xFFD97706),
+                  foregroundColor: Colors.white,
+                  padding: const EdgeInsets.symmetric(vertical: 14, horizontal: 14),
+                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
                 ),
-              ),
-            ],
+                onPressed: canDispatch
+                    ? () => _submitDispatch(
+                          idEmpresa: idEmpresa,
+                          asDraft: false,
+                          config: config,
+                          driver: selectedDriverStatus?.driver,
+                          client: selectedClient,
+                          clients: clients,
+                        )
+                    : null,
+                icon: _isSubmitting
+                    ? const SizedBox(
+                        width: 16,
+                        height: 16,
+                        child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white),
+                      )
+                    : const Icon(Icons.send_rounded, size: 18),
+                label: Text(
+                  selectedDriverStatus?.isChoferPasivo == true
+                      ? 'Asignar Servicio (Modo Web)'
+                      : 'Asignar y Enviar a Cabina',
+                  style: const TextStyle(fontWeight: FontWeight.bold),
+                ),
+              );
+
+              if (actionConstraints.maxWidth < 460) {
+                return Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    submitButton,
+                    const SizedBox(height: 10),
+                    draftButton,
+                  ],
+                );
+              }
+
+              return Row(
+                children: [
+                  draftButton,
+                  const SizedBox(width: 12),
+                  Expanded(child: submitButton),
+                ],
+              );
+            },
           ),
         ],
       ),
@@ -5092,6 +5356,7 @@ class _DispatchCentralViewState extends ConsumerState<DispatchCentralView> {
     required List<DriverAvailabilityStatus> driverStatuses,
     required CompanyConfigModel? config,
     required UserModel? selectedDriver,
+    _RightColumnSection section = _RightColumnSection.both,
   }) {
     final dayStart = DateTime(_scheduleDate.year, _scheduleDate.month, _scheduleDate.day);
     final dayEnd = dayStart.add(const Duration(days: 1));
@@ -5149,31 +5414,28 @@ class _DispatchCentralViewState extends ConsumerState<DispatchCentralView> {
       '$currentCoordKey|road:$isRealRoadPolyline|pts:${corridorPolyline.length}',
     );
 
-    return Column(
-      children: [
-        // Tarjeta superior oscura: panel vivo de monitoreo + mini mapa del corredor
-        Container(
-          width: double.infinity,
-          padding: const EdgeInsets.all(16),
-          decoration: BoxDecoration(
-            color: const Color(0xFF141820),
-            borderRadius: BorderRadius.circular(16),
-            border: Border.all(color: const Color(0xFF232936)),
-          ),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
+    final mapCard = Container(
+      width: double.infinity,
+      padding: const EdgeInsets.all(16),
+      decoration: BoxDecoration(
+        color: const Color(0xFF141820),
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(color: const Color(0xFF232936)),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
             children: [
-              Row(
-                children: [
-                  const Icon(Icons.alt_route_rounded, color: Color(0xFFF59E0B), size: 18),
-                  const SizedBox(width: 8),
-                  const Expanded(
-                    child: Text(
-                      'Monitoreo y Corredor de Ruta',
-                      style: TextStyle(color: Colors.white, fontSize: 15, fontWeight: FontWeight.bold),
-                      overflow: TextOverflow.ellipsis,
-                    ),
-                  ),
+              const Icon(Icons.alt_route_rounded, color: Color(0xFFF59E0B), size: 18),
+              const SizedBox(width: 8),
+              const Expanded(
+                child: Text(
+                  'Monitoreo y Corredor de Ruta',
+                  style: TextStyle(color: Colors.white, fontSize: 15, fontWeight: FontWeight.bold),
+                  overflow: TextOverflow.ellipsis,
+                ),
+              ),
                   if (_selectedTractorPlate != null && _selectedTractorPlate!.trim().isNotEmpty)
                     TextButton.icon(
                       style: TextButton.styleFrom(
@@ -5458,20 +5720,22 @@ class _DispatchCentralViewState extends ConsumerState<DispatchCentralView> {
               ),
             ],
           ),
-        ),
-        const SizedBox(height: 14),
-        // Tarjeta inferior: Cronograma Diario / Turnos + Conflictos + Edición en Vivo / Relevo
-        Expanded(
-          child: Container(
-            width: double.infinity,
-            decoration: BoxDecoration(
-              color: cardBg,
-              borderRadius: BorderRadius.circular(16),
-              border: Border.all(color: cardBorder),
-            ),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
+        );
+
+    if (section == _RightColumnSection.mapOnly) {
+      return mapCard;
+    }
+
+    final scheduleCard = Container(
+      width: double.infinity,
+      decoration: BoxDecoration(
+        color: cardBg,
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(color: cardBorder),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
                 Padding(
                   padding: const EdgeInsets.fromLTRB(14, 12, 14, 10),
                   child: Column(
@@ -6089,8 +6353,17 @@ class _DispatchCentralViewState extends ConsumerState<DispatchCentralView> {
                 ),
               ],
             ),
-          ),
-        ),
+          );
+
+    if (section == _RightColumnSection.scheduleOnly) {
+      return scheduleCard;
+    }
+
+    return Column(
+      children: [
+        mapCard,
+        const SizedBox(height: 14),
+        Expanded(child: scheduleCard),
       ],
     );
   }
