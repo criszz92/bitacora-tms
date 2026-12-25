@@ -245,24 +245,41 @@ service cloud.firestore {
         data.get('estadoLaboral', 'activo') != 'desvinculado';
     }
 
+    // Bloque 4F: eje operativo independiente del eje de autorización (`rol`).
+    // Un ADMIN/SUPER_ADMIN activo con `esConductorActivo == true` consume cupo en `choferesActivosCount`
+    // sin alterar ni otorgar privilegios administrativos.
+    function isOperationalDriverDoc(data) {
+      return isActiveData(data) && (
+        data.get('rol', '') == 'CHOFER' ||
+        data.get('esConductorActivo', false) == true
+      );
+    }
+
+    function isTargetSuperAdminDoc(data) {
+      return data.get('rol', '') == 'SUPER_ADMIN' ||
+        data.get('isSuperAdmin', false) == true;
+    }
+
     function validChoferReleaseProof(empresaId, relUid) {
+      let path = /databases/$(database)/documents/usuarios/$(relUid);
       return relUid is string &&
         relUid.size() > 0 &&
-        exists(/databases/$(database)/documents/usuarios/$(relUid)) &&
-        get(/databases/$(database)/documents/usuarios/$(relUid)).data.get('idEmpresa', '') == empresaId &&
-        isActiveRoleUserDoc(get(/databases/$(database)/documents/usuarios/$(relUid)).data, 'CHOFER') &&
-        existsAfter(/databases/$(database)/documents/usuarios/$(relUid)) &&
-        !isActiveRoleUserDoc(getAfter(/databases/$(database)/documents/usuarios/$(relUid)).data, 'CHOFER');
+        exists(path) &&
+        get(path).data.get('idEmpresa', '') == empresaId &&
+        isOperationalDriverDoc(get(path).data) &&
+        existsAfter(path) &&
+        !isOperationalDriverDoc(getAfter(path).data);
     }
 
     function validAdminReleaseProof(empresaId, relUid) {
+      let path = /databases/$(database)/documents/usuarios/$(relUid);
       return relUid is string &&
         relUid.size() > 0 &&
-        exists(/databases/$(database)/documents/usuarios/$(relUid)) &&
-        get(/databases/$(database)/documents/usuarios/$(relUid)).data.get('idEmpresa', '') == empresaId &&
-        isActiveRoleUserDoc(get(/databases/$(database)/documents/usuarios/$(relUid)).data, 'ADMIN') &&
-        existsAfter(/databases/$(database)/documents/usuarios/$(relUid)) &&
-        !isActiveRoleUserDoc(getAfter(/databases/$(database)/documents/usuarios/$(relUid)).data, 'ADMIN');
+        exists(path) &&
+        get(path).data.get('idEmpresa', '') == empresaId &&
+        isActiveRoleUserDoc(get(path).data, 'ADMIN') &&
+        existsAfter(path) &&
+        !isActiveRoleUserDoc(getAfter(path).data, 'ADMIN');
     }
 
     function validChoferCountTransition(empresaId, diffKeys) {
@@ -596,6 +613,7 @@ service cloud.firestore {
       return d.keys().size() <= 40 &&
         d.get('rol', '') in ['ADMIN', 'CHOFER'] &&
         !('isSuperAdmin' in d) &&
+        (!('esConductorActivo' in d) || d.esConductorActivo == false) &&
         ('idEmpresa' in d) &&
         d.idEmpresa is string &&
         d.idEmpresa.size() >= 3 &&
@@ -670,11 +688,15 @@ service cloud.firestore {
     }
 
     function canAdminUpdateUserFields(emp, r, d, changed) {
-      return !changed.hasAny(['isSuperAdmin']) &&
+      return !isTargetSuperAdminDoc(r) &&
+        !changed.hasAny(['isSuperAdmin']) &&
         d.get('rol', '') != 'SUPER_ADMIN' &&
+        (!('esConductorActivo' in d) || d.esConductorActivo is bool) &&
+        (isActiveData(d) || d.get('esConductorActivo', false) == false) &&
+        (d.get('rol', '') != 'CHOFER' || d.get('esConductorActivo', false) == false) &&
         (
-          isActiveRoleUserDoc(r, 'CHOFER') ||
-          !isActiveRoleUserDoc(d, 'CHOFER') ||
+          isOperationalDriverDoc(r) ||
+          !isOperationalDriverDoc(d) ||
           withinEmpresaChoferQuotaForNewSlot(emp)
         ) &&
         (
@@ -692,6 +714,18 @@ service cloud.firestore {
         validOptionalString(d, 'invitationId', 40) &&
         validOptionalList(d, 'licencias', 20) &&
         (!('chatLastReadAt' in d) || d.chatLastReadAt == null || d.chatLastReadAt is timestamp);
+    }
+
+    function canSuperAdminUpdateUserFields(r, d) {
+      let targetEmp = d.get('idEmpresa', '');
+      return (!('esConductorActivo' in d) || d.esConductorActivo is bool) &&
+        (isActiveData(d) || d.get('esConductorActivo', false) == false) && (
+          isOperationalDriverDoc(r) ||
+          !isOperationalDriverDoc(d) ||
+          targetEmp == '' ||
+          !exists(/databases/$(database)/documents/empresas/$(targetEmp)) ||
+          withinEmpresaChoferQuotaForNewSlot(targetEmp)
+        );
     }
 
     function canSelfUpdateUserFields(d, changed) {
@@ -724,7 +758,7 @@ service cloud.firestore {
       let changed = d.diff(r).affectedKeys();
       return d.keys().size() <= 50 && (
         isSuperAdminData(u)
-          ? true
+          ? canSuperAdminUpdateUserFields(r, d)
           : (
               emp != '' &&
               r.get('idEmpresa', '') == emp &&

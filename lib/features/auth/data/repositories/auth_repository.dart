@@ -243,11 +243,10 @@ class AuthRepository {
     final driversSnap = await _firestore
         .collection('usuarios')
         .where('idEmpresa', isEqualTo: idEmpresa)
-        .where('rol', isEqualTo: 'CHOFER')
         .get();
     final activeDrivers = driversSnap.docs
         .map((d) => UserModel.fromMap(d.data(), d.id))
-        .where((u) => u.isActiveAccount)
+        .where((u) => u.isOperationalDriver)
         .length;
 
     int pendingInvites = 0;

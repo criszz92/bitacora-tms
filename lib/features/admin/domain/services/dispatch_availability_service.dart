@@ -103,7 +103,8 @@ class DispatchAvailabilityService {
   /// Verifica de forma incondicional si el conductor está habilitado laboralmente para despacho (`CNT-017`).
   /// Bloquea cualquier cuenta con `activo == false` o `estadoLaboral != 'activo'`.
   static bool isDriverLaborallyActive(UserModel driver) {
-    return driver.activo && driver.estadoLaboral.trim().toLowerCase() == 'activo';
+    return driver.isOperationalDriver &&
+        driver.estadoLaboral.trim().toLowerCase() == 'activo';
   }
 
   /// Etiqueta legible para un estado laboral distinto de `'activo'`.

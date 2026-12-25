@@ -46,6 +46,10 @@ class UserModel {
   final bool activo; // Default true para no bloquear cuentas vigentes sin el campo
   final bool isSuperAdminFlag; // Mapea el campo booleano `isSuperAdmin` en Firestore (solo lectura cliente)
 
+  /// Eje operativo independiente del eje de autorización (`rol`) — Bloque 4F.
+  /// `false` por defecto para `ADMIN`/`SUPER_ADMIN`; jamás otorga ni altera privilegios administrativos.
+  final bool esConductorActivo;
+
   // Modo Chofer Pasivo 100% Web (`ARQ-008` / `B07A`)
   static const String modoActivoApk = 'activo_apk';
   static const String modoPasivoWeb = 'pasivo_web';
@@ -94,6 +98,35 @@ class UserModel {
   bool get isActiveAccount =>
       activo && estadoLaboral.trim().toLowerCase() != 'desvinculado';
 
+  /// Eje de autorización estricto (`rol` únicamente — jamás depende de `esConductorActivo`).
+  bool get isAdminRole =>
+      rol == 'ADMIN' || rol == 'SUPER_ADMIN' || isSuperAdminFlag == true;
+
+  /// Eje operativo unificado (Bloque 4F): cuenta activa que opera como conductor
+  /// (`rol == 'CHOFER'` o `ADMIN`/`SUPER_ADMIN` con `esConductorActivo == true`).
+  /// Jamás otorga ni modifica privilegios administrativos.
+  bool get isOperationalDriver =>
+      isActiveAccount && (rol == 'CHOFER' || esConductorActivo == true);
+
+  /// Miembro visible del padrón de conductores (incluye `CHOFER` inactivos para historial/reactivación
+  /// y cuentas administrativas con `esConductorActivo == true`).
+  bool get isDriverRosterMember =>
+      rol == 'CHOFER' || esConductorActivo == true;
+
+  /// Verdadero únicamente para `ADMIN`/`SUPER_ADMIN` habilitado en perfil dual como conductor.
+  bool get isDualAdminDriver => isAdminRole && esConductorActivo == true;
+
+  /// Insignia inequívoca de rol y condición operativa para UI (`conductores_view.dart`, Cabina).
+  String get operationalRoleBadgeLabel {
+    if (isSuperAdmin) {
+      return esConductorActivo ? 'SUPER_ADMIN · CONDUCTOR' : 'SUPER_ADMIN';
+    }
+    if (rol == 'ADMIN') {
+      return esConductorActivo ? 'ADMIN · CONDUCTOR' : 'ADMIN';
+    }
+    return 'CONDUCTOR';
+  }
+
   UserModel({
     required this.uid,
     required this.idEmpresa,
@@ -124,6 +157,7 @@ class UserModel {
     this.porcentajeComisionPersonalizado,
     this.activo = true,
     this.isSuperAdminFlag = false,
+    this.esConductorActivo = false,
     String modoOperacion = modoActivoApk,
     String? authUid,
     this.chatLastReadAt,
@@ -178,6 +212,7 @@ class UserModel {
       porcentajeComisionPersonalizado: (map['porcentajeComisionPersonalizado'] as num?)?.toDouble(),
       activo: map['activo'] is bool ? map['activo'] as bool : true,
       isSuperAdminFlag: map['isSuperAdmin'] == true,
+      esConductorActivo: map['esConductorActivo'] == true,
       modoOperacion: normalizeModoOperacion(
         map['modoOperacion'],
         usaAppMovil: map['usaAppMovil'] is bool ? map['usaAppMovil'] as bool : null,
@@ -220,6 +255,7 @@ class UserModel {
       'porcentajeComisionPersonalizado':
           tipoComision == 'porcentaje_personalizado' ? porcentajeComisionPersonalizado : null,
       'activo': activo,
+      if (esConductorActivo || rol != 'CHOFER') 'esConductorActivo': esConductorActivo,
       'modoOperacion': modoOperacion,
       if (authUid != null && authUid!.isNotEmpty) 'authUid': authUid,
       if (chatLastReadAt != null) 'chatLastReadAt': Timestamp.fromDate(chatLastReadAt!),
@@ -260,6 +296,7 @@ class UserModel {
     bool clearPorcentajeComisionPersonalizado = false,
     bool? activo,
     bool? isSuperAdminFlag,
+    bool? esConductorActivo,
     String? modoOperacion,
     String? authUid,
     bool clearAuthUid = false,
@@ -302,6 +339,7 @@ class UserModel {
               : (porcentajeComisionPersonalizado ?? this.porcentajeComisionPersonalizado),
       activo: activo ?? this.activo,
       isSuperAdminFlag: isSuperAdminFlag ?? this.isSuperAdminFlag,
+      esConductorActivo: esConductorActivo ?? this.esConductorActivo,
       modoOperacion: modoOperacion ?? this.modoOperacion,
       authUid: clearAuthUid ? null : (authUid ?? this.authUid),
       chatLastReadAt: clearChatLastReadAt ? null : (chatLastReadAt ?? this.chatLastReadAt),
@@ -342,6 +380,7 @@ class UserModel {
         other.porcentajeComisionPersonalizado == porcentajeComisionPersonalizado &&
         other.activo == activo &&
         other.isSuperAdminFlag == isSuperAdminFlag &&
+        other.esConductorActivo == esConductorActivo &&
         other.modoOperacion == modoOperacion &&
         other.authUid == authUid &&
         other.chatLastReadAt == chatLastReadAt &&
@@ -383,6 +422,7 @@ class UserModel {
         porcentajeComisionPersonalizado,
         activo,
         isSuperAdminFlag,
+        esConductorActivo,
         modoOperacion,
         authUid,
         chatLastReadAt,

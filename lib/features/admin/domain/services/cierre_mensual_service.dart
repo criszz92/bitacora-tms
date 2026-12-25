@@ -510,7 +510,7 @@ class CierreMensualService {
     required DateTime periodDate,
   }) {
     final params = config.resolveFiscalParamsForDate(periodDate);
-    final choferes = drivers.where((d) => d.rol == 'CHOFER').toList();
+    final choferes = drivers.where((d) => d.isDriverRosterMember).toList();
     return {
       'vigenciaDesde': params.vigenciaDesdeKey,
       'sueldoMinimo': config.sueldoMinimo,
@@ -649,10 +649,11 @@ class CierreMensualService {
             final driversSnap = await _db
                 .collection('usuarios')
                 .where('idEmpresa', isEqualTo: idEmpresa)
-                .where('rol', isEqualTo: 'CHOFER')
                 .get();
-            final drivers =
-                driversSnap.docs.map((d) => UserModel.fromMap(d.data(), d.id)).toList();
+            final drivers = driversSnap.docs
+                .map((d) => UserModel.fromMap(d.data(), d.id))
+                .where((u) => u.isDriverRosterMember)
+                .toList();
             taxSnap ??= buildTaxParamsSnapshot(
               config: config,
               periodDate: periodDate,
@@ -1202,7 +1203,6 @@ class CierreMensualService {
       _db
           .collection('usuarios')
           .where('idEmpresa', isEqualTo: idEmpresa)
-          .where('rol', isEqualTo: 'CHOFER')
           .get(),
       _db
           .collection('vehiculos')
@@ -1212,7 +1212,10 @@ class CierreMensualService {
 
     final allTrips = results[0].docs.map((d) => TripModel.fromMap(d.data(), d.id)).toList();
     final allExpenses = results[1].docs.map((d) => ExpenseModel.fromMap(d.data(), d.id)).toList();
-    final drivers = results[2].docs.map((d) => UserModel.fromMap(d.data(), d.id)).toList();
+    final drivers = results[2].docs
+        .map((d) => UserModel.fromMap(d.data(), d.id))
+        .where((u) => u.isDriverRosterMember)
+        .toList();
     final vehicles = results[3].docs.map((d) => VehicleModel.fromMap(d.data(), d.id)).toList();
 
     final cierresToWrite = <CierreMensualModel>[];

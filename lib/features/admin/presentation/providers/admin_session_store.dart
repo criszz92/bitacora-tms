@@ -822,12 +822,16 @@ class AdminSessionStore {
     });
   }
 
-  // ── 6. CHOFERES ────────────────────────────────────────────────────────────
+  // ── 6. CHOFERES Y ADMINS DEL TENANT (1 sola lectura .get() en RAM) ────────
+  List<UserModel>? _companyUsersCache;
   List<UserModel>? _choferesCache;
+  List<UserModel>? _adminsCache;
   bool _choferesLoaded = false;
   bool _choferesStale = false;
   Future<void>? _inFlightChoferes;
   final StreamController<List<UserModel>> _choferesController =
+      StreamController<List<UserModel>>.broadcast();
+  final StreamController<List<UserModel>> _adminsController =
       StreamController<List<UserModel>>.broadcast();
 
   Future<void> _ensureChoferesLoaded({bool force = false}) {
@@ -838,17 +842,29 @@ class AdminSessionStore {
     final future = () async {
       try {
         _totalGetQueriesExecuted++;
-        final list = await _repo.getChoferesOnce(idEmpresa);
+        final allUsers = await _repo.getCompanyUsersOnce(idEmpresa);
         if (_disposed) return;
-        _choferesCache = List<UserModel>.unmodifiable(list);
+        _companyUsersCache = List<UserModel>.unmodifiable(allUsers);
+        _choferesCache = List<UserModel>.unmodifiable(
+          allUsers.where((u) => u.isDriverRosterMember),
+        );
+        _adminsCache = List<UserModel>.unmodifiable(
+          allUsers.where((u) => u.isAdminRole),
+        );
         _choferesLoaded = true;
         _choferesStale = false;
         if (_choferesController.hasListener) {
           _emitTo(_choferesController, _choferesCache!);
         }
+        if (_adminsController.hasListener) {
+          _emitTo(_adminsController, _adminsCache!);
+        }
       } catch (e, s) {
         if (_choferesController.hasListener && !_choferesLoaded) {
           _emitErrorTo(_choferesController, e, s);
+        }
+        if (_adminsController.hasListener && !_choferesLoaded) {
+          _emitErrorTo(_adminsController, e, s);
         }
       } finally {
         _inFlightChoferes = null;
@@ -858,6 +874,8 @@ class AdminSessionStore {
     return future;
   }
 
+  List<UserModel>? get cachedCompanyUsers => _companyUsersCache;
+
   Stream<List<UserModel>> watchChoferesSession() {
     if (idEmpresa.isEmpty) return Stream.value(const <UserModel>[]);
     return Stream<List<UserModel>>.multi((emitter) {
@@ -865,6 +883,22 @@ class AdminSessionStore {
         emitter.add(_choferesCache!);
       }
       final sub = _choferesController.stream.listen(
+        emitter.add,
+        onError: emitter.addError,
+      );
+      unawaited(_ensureChoferesLoaded());
+      emitter.onCancel = sub.cancel;
+    });
+  }
+
+  /// Cuentas administrativas del tenant servidas desde la misma caché `.get()` (`0` lecturas extra).
+  Stream<List<UserModel>> watchCompanyAdminsSession() {
+    if (idEmpresa.isEmpty) return Stream.value(const <UserModel>[]);
+    return Stream<List<UserModel>>.multi((emitter) {
+      if (_choferesLoaded && _adminsCache != null) {
+        emitter.add(_adminsCache!);
+      }
+      final sub = _adminsController.stream.listen(
         emitter.add,
         onError: emitter.addError,
       );
@@ -1540,7 +1574,7 @@ class AdminSessionStore {
           break;
         case AdminCacheTopic.choferes:
           _choferesStale = true;
-          if (_choferesController.hasListener) {
+          if (_choferesController.hasListener || _adminsController.hasListener) {
             unawaited(_ensureChoferesLoaded(force: true));
           }
           break;
@@ -1698,7 +1732,7 @@ class AdminSessionStore {
     }
     if (_choferesLoaded) {
       _choferesStale = true;
-      if (_choferesController.hasListener) {
+      if (_choferesController.hasListener || _adminsController.hasListener) {
         unawaited(_ensureChoferesLoaded(force: true));
       }
     }
@@ -1786,6 +1820,7 @@ class AdminSessionStore {
     _pendingCountController.close();
     _vehiclesController.close();
     _choferesController.close();
+    _adminsController.close();
     _configController.close();
     _companyController.close();
     _cierresController.close();

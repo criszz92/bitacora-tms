@@ -239,7 +239,7 @@ class FleetQuotaService {
     }
 
     final activeDrivers = drivers
-        .where((u) => u.rol.trim().toUpperCase() == 'CHOFER' && u.isActiveAccount)
+        .where((u) => u.isOperationalDriver)
         .length;
     final pendingInvites =
         invitations.where((inv) => inv.isValidForRedemption(refNow)).length;

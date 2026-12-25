@@ -5,7 +5,8 @@
  * + 14 escenarios Bloque 3B + 12 escenarios Bloque 3C (Puerta Cerrada + Suscripción + Red-Team)
  * + 6 escenarios Bloque 1A (Colecciones SaaS HEIRLOG Console + soporte cross-tenant SUPER_ADMIN)
  * + 4 escenarios Gate 0C-2 (requireStrict = true, suscripcionVenceEn null "Sin fecha" y presupuesto <= 1.000 expresiones)
- * + 1 escenario Higiene Post 0C-2 (protección invitaciones ADMIN frente a ADMIN tenant + gastos.vehicleDocId) = 75/75.
+ * + 1 escenario Higiene Post 0C-2 (protección invitaciones ADMIN frente a ADMIN tenant + gastos.vehicleDocId)
+ * + 6 escenarios Bloque 4F (Perfil Dual Seguro: esConductorActivo, cupo atómico, baja dual y jerarquía ADMIN/SUPER_ADMIN) = 81/81.
  *
  * Uso: node scripts/run_chofer_rules_suite.js
  */
@@ -430,7 +431,7 @@ async function runSuite() {
     const tokChoferOff = makeJwt('chofer_a_off', 'off@alpha.cl');
     const tokChoferB = makeJwt('chofer_b', 'chofer@beta.cl');
 
-    console.log('\nHEIRLOG Firestore Rules Emulator Suite (75 escenarios)');
+    console.log('\nHEIRLOG Firestore Rules Emulator Suite (81 escenarios)');
 
     // ─── 1–29: Base CHOFER / Seguridad / Multi-Tenant ────────────────────────
     await check('01. CHOFER A lee su propio perfil', async () => {
@@ -2138,7 +2139,320 @@ async function runSuite() {
       );
     });
 
-    await check('75. [0C-2] Presupuesto <= 1.000 expresiones en firestore.rules (cero warnings de límite en stderr)', async () => {
+    // ─── 75–80: Bloque 4F (Perfil Dual Seguro: ADMIN / SUPER_ADMIN Operativo como Conductor) ───
+    await seedDoc('empresas/emp_4f', {
+      nombre: 'Transportes Dual 4F SpA',
+      idAdmin: 'admin_4f_1',
+      creadaEn: '2026-01-01T00:00:00.000Z',
+      activo: true,
+      estadoSuscripcion: 'activa',
+      maxCamiones: 2,
+      camionesActivosCount: 1,
+      maxChoferes: 2,
+      choferesActivosCount: 1,
+      maxAdmins: 2,
+      adminsActivosCount: 2,
+    });
+    await seedDoc('usuarios/super_4f', {
+      uid: 'super_4f',
+      nombre: 'Super 4F',
+      email: 'super4f@heirlog.cl',
+      rol: 'SUPER_ADMIN',
+      isSuperAdmin: true,
+      idEmpresa: 'emp_4f',
+      activo: true,
+      estadoLaboral: 'activo',
+      esConductorActivo: false,
+    });
+    await seedDoc('usuarios/admin_4f_1', {
+      uid: 'admin_4f_1',
+      nombre: 'Admin Dual 1',
+      email: 'admin1@4f.cl',
+      rol: 'ADMIN',
+      idEmpresa: 'emp_4f',
+      activo: true,
+      estadoLaboral: 'activo',
+      esConductorActivo: false,
+    });
+    await seedDoc('usuarios/admin_4f_2', {
+      uid: 'admin_4f_2',
+      nombre: 'Admin Dual 2',
+      email: 'admin2@4f.cl',
+      rol: 'ADMIN',
+      idEmpresa: 'emp_4f',
+      activo: true,
+      estadoLaboral: 'activo',
+      esConductorActivo: false,
+    });
+    await seedDoc('usuarios/chofer_4f', {
+      uid: 'chofer_4f',
+      nombre: 'Chofer 4F',
+      email: 'chofer@4f.cl',
+      rol: 'CHOFER',
+      idEmpresa: 'emp_4f',
+      activo: true,
+      estadoLaboral: 'activo',
+    });
+    const tokSuper4f = makeJwt('super_4f', 'super4f@heirlog.cl');
+    const tokAdmin4f1 = makeJwt('admin_4f_1', 'admin1@4f.cl');
+    const tokChofer4f = makeJwt('chofer_4f', 'chofer@4f.cl');
+
+    await check('75. [4F] Activación/desactivación atómica de esConductorActivo actualiza choferesActivosCount sin alterar rol/activo', async () => {
+      // Sin incrementar choferesActivosCount -> DENY
+      assertDeny(
+        await patchDoc('usuarios/admin_4f_1', { esConductorActivo: true }, tokAdmin4f1),
+        'enabling esConductorActivo without incrementing choferesActivosCount must fail'
+      );
+
+      // Activación atómica 1 -> 2 -> ALLOW
+      assertAllow(
+        await commitBatch(
+          [
+            writeUpdate('usuarios/admin_4f_1', { esConductorActivo: true }),
+            writeUpdate('empresas/emp_4f', {
+              choferesActivosCount: 2,
+              quotaReleaseChoferId: null,
+            }),
+          ],
+          tokAdmin4f1
+        ),
+        'atomic activation of ADMIN esConductorActivo with choferesActivosCount 1->2'
+      );
+
+      // Desactivación atómica 2 -> 1 con quotaReleaseChoferId -> ALLOW (cuenta ADMIN sigue activa)
+      assertAllow(
+        await commitBatch(
+          [
+            writeUpdate('usuarios/admin_4f_1', { esConductorActivo: false }),
+            writeUpdate('empresas/emp_4f', {
+              choferesActivosCount: 1,
+              quotaReleaseChoferId: 'admin_4f_1',
+            }),
+          ],
+          tokAdmin4f1
+        ),
+        'atomic deactivation of ADMIN esConductorActivo with choferesActivosCount 2->1'
+      );
+
+      // Intentar volver a decrementar choferesActivosCount sin transición real -> DENY
+      assertDeny(
+        await patchDoc(
+          'empresas/emp_4f',
+          { choferesActivosCount: 0, quotaReleaseChoferId: 'admin_4f_1' },
+          tokAdmin4f1
+        ),
+        'decrementing choferesActivosCount without active->inactive transition must fail'
+      );
+    });
+
+    await check('76. [4F] Cupo lleno (maxChoferes) bloquea activación de esConductorActivo tanto a ADMIN como a SUPER_ADMIN', async () => {
+      // Ocupar el último cupo (1 -> 2) con admin_4f_1
+      assertAllow(
+        await commitBatch(
+          [
+            writeUpdate('usuarios/admin_4f_1', { esConductorActivo: true }),
+            writeUpdate('empresas/emp_4f', {
+              choferesActivosCount: 2,
+              quotaReleaseChoferId: null,
+            }),
+          ],
+          tokAdmin4f1
+        ),
+        'fill last driver slot 1->2 with admin_4f_1'
+      );
+
+      // Segundo ADMIN bloqueado al exceder maxChoferes=2 (2 -> 3)
+      assertDeny(
+        await commitBatch(
+          [
+            writeUpdate('usuarios/admin_4f_2', { esConductorActivo: true }),
+            writeUpdate('empresas/emp_4f', {
+              choferesActivosCount: 3,
+              quotaReleaseChoferId: null,
+            }),
+          ],
+          tokAdmin4f1
+        ),
+        'ADMIN cannot activate second dual driver when maxChoferes is full'
+      );
+
+      // Incluso SUPER_ADMIN bloqueado al intentar activar esConductorActivo con cupo lleno (2 -> 3)
+      assertDeny(
+        await commitBatch(
+          [
+            writeUpdate('usuarios/super_4f', { esConductorActivo: true }),
+            writeUpdate('empresas/emp_4f', {
+              choferesActivosCount: 3,
+              quotaReleaseChoferId: null,
+            }),
+          ],
+          tokSuper4f
+        ),
+        'SUPER_ADMIN cannot bypass maxChoferes when activating esConductorActivo'
+      );
+
+      // Liberar cupo de admin_4f_1 (2 -> 1) y validar que SUPER_ADMIN sí puede habilitarse y deshabilitarse dentro de cupo
+      assertAllow(
+        await commitBatch(
+          [
+            writeUpdate('usuarios/admin_4f_1', { esConductorActivo: false }),
+            writeUpdate('empresas/emp_4f', {
+              choferesActivosCount: 1,
+              quotaReleaseChoferId: 'admin_4f_1',
+            }),
+          ],
+          tokAdmin4f1
+        ),
+        'release admin_4f_1 slot 2->1'
+      );
+      assertAllow(
+        await commitBatch(
+          [
+            writeUpdate('usuarios/super_4f', { esConductorActivo: true }),
+            writeUpdate('empresas/emp_4f', {
+              choferesActivosCount: 2,
+              quotaReleaseChoferId: null,
+            }),
+          ],
+          tokSuper4f
+        ),
+        'SUPER_ADMIN activates own esConductorActivo within quota 1->2'
+      );
+      assertAllow(
+        await commitBatch(
+          [
+            writeUpdate('usuarios/super_4f', { esConductorActivo: false }),
+            writeUpdate('empresas/emp_4f', {
+              choferesActivosCount: 1,
+              quotaReleaseChoferId: 'super_4f',
+            }),
+          ],
+          tokSuper4f
+        ),
+        'SUPER_ADMIN deactivates own esConductorActivo releasing slot 2->1'
+      );
+    });
+
+    await check('77. [4F] Baja lógica de ADMIN dual exige apagar esConductorActivo y permite liberar ambos contadores en 1 batch', async () => {
+      // Habilitar admin_4f_2 como conductor (choferesActivosCount 1 -> 2)
+      assertAllow(
+        await commitBatch(
+          [
+            writeUpdate('usuarios/admin_4f_2', { esConductorActivo: true }),
+            writeUpdate('empresas/emp_4f', {
+              choferesActivosCount: 2,
+              quotaReleaseChoferId: null,
+            }),
+          ],
+          tokAdmin4f1
+        ),
+        'enable admin_4f_2 as dual driver'
+      );
+
+      // Intentar desactivar cuenta ADMIN dejando esConductorActivo=true -> DENY
+      assertDeny(
+        await patchDoc(
+          'usuarios/admin_4f_2',
+          { activo: false, estadoLaboral: 'desvinculado' },
+          tokAdmin4f1
+        ),
+        'deactivating dual ADMIN while leaving esConductorActivo=true must fail'
+      );
+
+      // Baja atómica liberando adminsActivosCount (2->1) y choferesActivosCount (2->1) en el mismo batch -> ALLOW
+      assertAllow(
+        await commitBatch(
+          [
+            writeUpdate('usuarios/admin_4f_2', {
+              activo: false,
+              estadoLaboral: 'desvinculado',
+              esConductorActivo: false,
+            }),
+            writeUpdate('empresas/emp_4f', {
+              adminsActivosCount: 1,
+              quotaReleaseAdminId: 'admin_4f_2',
+              choferesActivosCount: 1,
+              quotaReleaseChoferId: 'admin_4f_2',
+            }),
+          ],
+          tokAdmin4f1
+        ),
+        'atomic deactivation of dual ADMIN releasing both admin and chofer counters'
+      );
+    });
+
+    await check('78. [4F] CHOFER bloqueado de tocar esConductorActivo, escalar rol/isSuperAdmin o modificar otros usuarios', async () => {
+      assertDeny(
+        await patchDoc('usuarios/chofer_4f', { esConductorActivo: true }, tokChofer4f),
+        'CHOFER cannot write esConductorActivo on own doc'
+      );
+      assertDeny(
+        await patchDoc('usuarios/chofer_4f', { rol: 'ADMIN' }, tokChofer4f),
+        'CHOFER cannot escalate own rol to ADMIN'
+      );
+      assertDeny(
+        await patchDoc('usuarios/chofer_4f', { isSuperAdmin: true }, tokChofer4f),
+        'CHOFER cannot set isSuperAdmin=true'
+      );
+      assertDeny(
+        await patchDoc('usuarios/admin_4f_1', { esConductorActivo: true }, tokChofer4f),
+        'CHOFER cannot modify ADMIN doc'
+      );
+      // ADMIN tampoco puede marcar esConductorActivo=true sobre un usuario de rol CHOFER
+      assertDeny(
+        await patchDoc('usuarios/chofer_4f', { esConductorActivo: true }, tokAdmin4f1),
+        'ADMIN cannot set esConductorActivo=true on a CHOFER doc'
+      );
+    });
+
+    await check('79. [4F] ADMIN bloqueado de modificar, habilitar o desactivar el perfil de un SUPER_ADMIN del mismo tenant', async () => {
+      assertDeny(
+        await commitBatch(
+          [
+            writeUpdate('usuarios/super_4f', { esConductorActivo: true }),
+            writeUpdate('empresas/emp_4f', { choferesActivosCount: 2 }),
+          ],
+          tokAdmin4f1
+        ),
+        'ADMIN cannot enable esConductorActivo on SUPER_ADMIN'
+      );
+      assertDeny(
+        await patchDoc('usuarios/super_4f', { nombre: 'Super Editado Por Admin' }, tokAdmin4f1),
+        'ADMIN cannot edit SUPER_ADMIN operational fields'
+      );
+      assertDeny(
+        await patchDoc('usuarios/super_4f', { activo: false, estadoLaboral: 'desvinculado' }, tokAdmin4f1),
+        'ADMIN cannot deactivate SUPER_ADMIN'
+      );
+      assertDeny(
+        await patchDoc('usuarios/super_4f', { rol: 'CHOFER' }, tokAdmin4f1),
+        'ADMIN cannot downgrade SUPER_ADMIN role'
+      );
+    });
+
+    await check('80. [4F] Alta de usuario con esConductorActivo=true desde cliente bloqueada (validUsuarioCreateBase)', async () => {
+      assertDeny(
+        await commitBatch(
+          [
+            writeSet('usuarios/pasivo_4f_hack', {
+              uid: 'pasivo_4f_hack',
+              idEmpresa: 'emp_4f',
+              nombre: 'Chofer Hack',
+              email: 'hack@4f.cl',
+              rol: 'CHOFER',
+              activo: true,
+              estadoLaboral: 'activo',
+              esConductorActivo: true,
+            }),
+            writeUpdate('empresas/emp_4f', { choferesActivosCount: 2 }),
+          ],
+          tokAdmin4f1
+        ),
+        'creating user with esConductorActivo=true must be denied'
+      );
+    });
+
+    await check('81. [0C-2 / 4F] Presupuesto <= 1.000 expresiones en firestore.rules (cero warnings de límite en stderr)', async () => {
       if (/maximum of 1000 expressions/i.test(stderrBuf)) {
         throw new Error(
           `Se alcanzó el tope de 1.000 expresiones en escenarios: [${exprLimitScenarios.join(' ; ')}]`

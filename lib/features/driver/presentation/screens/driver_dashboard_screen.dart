@@ -1410,6 +1410,28 @@ class _DriverDashboardScreenState extends ConsumerState<DriverDashboardScreen> {
                             ),
                             overflow: TextOverflow.ellipsis,
                           ),
+                          if (user != null) ...[
+                            const SizedBox(height: 3),
+                            Container(
+                              padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1.5),
+                              decoration: BoxDecoration(
+                                color: user.isDualAdminDriver
+                                    ? colors.accentSoft
+                                    : colors.infoSoft,
+                                borderRadius: BorderRadius.circular(5),
+                              ),
+                              child: Text(
+                                user.operationalRoleBadgeLabel,
+                                style: TextStyle(
+                                  color: user.isDualAdminDriver
+                                      ? colors.accentDeep
+                                      : colors.info,
+                                  fontSize: 9.5,
+                                  fontWeight: FontWeight.w800,
+                                ),
+                              ),
+                            ),
+                          ],
                           const SizedBox(height: 3),
                           Text(
                             unitSubtitle,

@@ -533,11 +533,10 @@ class AdminRepository {
     final driversSnap = await _db
         .collection('usuarios')
         .where('idEmpresa', isEqualTo: cleanEmpresa)
-        .where('rol', isEqualTo: 'CHOFER')
         .get();
     final activeDrivers = driversSnap.docs
         .map((d) => UserModel.fromMap(d.data(), d.id))
-        .where((u) => u.isActiveAccount)
+        .where((u) => u.isOperationalDriver)
         .length;
 
     // Contabilizar también invitaciones pendientes vigentes (índice #14 existente: idEmpresa ASC, creadaEn DESC)
@@ -4589,10 +4588,11 @@ class AdminRepository {
     final snap = await _db
         .collection('usuarios')
         .where('idEmpresa', isEqualTo: idEmpresa)
-        .where('rol', isEqualTo: 'CHOFER')
         .get();
     for (final doc in snap.docs) {
       if (excludeUid != null && doc.id == excludeUid) continue;
+      final candidate = UserModel.fromMap(doc.data(), doc.id);
+      if (!candidate.isDriverRosterMember) continue;
       final existingRaw = (doc.data()['rut'] as String?)?.trim() ?? '';
       if (existingRaw.isEmpty) continue;
       if (RutValidator.canonical(existingRaw) == canonicalRut) {
@@ -4778,21 +4778,243 @@ class AdminRepository {
     return newDriver;
   }
 
-  /// Todos los usuarios con rol CHOFER en la empresa.
+  /// Todos los conductores operativos del padrón (`rol == 'CHOFER'` o `ADMIN`/`SUPER_ADMIN` con `esConductorActivo == true`).
   Stream<List<UserModel>> watchChoferes(String idEmpresa) {
     return _db
         .collection('usuarios')
         .where('idEmpresa', isEqualTo: idEmpresa)
-        .where('rol', isEqualTo: 'CHOFER')
         .snapshots()
-        .map((s) => s.docs.map((d) => UserModel.fromMap(d.data(), d.id)).toList());
+        .map((s) => s.docs
+            .map((d) => UserModel.fromMap(d.data(), d.id))
+            .where((u) => u.isDriverRosterMember)
+            .toList());
   }
 
-  /// Actualiza los datos extendidos de un chofer (Nombre, RUT, Licencias, Sueldo, Modo, Estado, etc.)
-  /// sincronizando atómicamente `choferesActivosCount` ante activaciones o bajas lógicas (`desvinculado`).
-  Future<void> updateChoferProfile(UserModel user) async {
-    if (user.rol == 'SUPER_ADMIN' || user.isSuperAdminFlag) {
-      throw StateError('No se permite elevar privilegios de un conductor a SUPER_ADMIN.');
+  /// Habilita o deshabilita el modo conductor operativo (`esConductorActivo`) en un `ADMIN` o `SUPER_ADMIN`
+  /// mediante `WriteBatch` atómico sincronizando `empresas/{idEmpresa}.choferesActivosCount` (Bloque 4F).
+  ///
+  /// Reglas inquebrantables:
+  /// - Jamás altera `rol` ni desactiva `activo` de la cuenta administrativa.
+  /// - `CHOFER` jamás puede invocar esta operación; `ADMIN` jamás puede modificar a un `SUPER_ADMIN`.
+  /// - Activar (`false → true`) consume +1 cupo y bloquea si `choferesActivosCount >= effectiveMaxChoferes`.
+  /// - Desactivar (`true → false`) libera -1 cupo (piso 0) con prueba atómica `quotaReleaseChoferId`.
+  Future<UserModel> setAdminOperationalDriverStatus({
+    required String idEmpresa,
+    required String targetUid,
+    required bool enable,
+    required UserModel actor,
+  }) async {
+    final cleanEmpresa = idEmpresa.trim();
+    final cleanTargetUid = targetUid.trim();
+    if (cleanEmpresa.isEmpty || cleanTargetUid.isEmpty) {
+      throw ArgumentError('idEmpresa y targetUid son obligatorios.');
+    }
+    if (!actor.isAdminRole || !actor.isActiveAccount) {
+      throw StateError('Solo un ADMIN o SUPER_ADMIN activo puede gestionar el modo conductor.');
+    }
+    if (!actor.isSuperAdmin && actor.idEmpresa.trim() != cleanEmpresa) {
+      throw StateError('Acceso denegado: aislamiento multi-tenant.');
+    }
+
+    final userRef = _db.collection('usuarios').doc(cleanTargetUid);
+    final empRef = _db.collection('empresas').doc(cleanEmpresa);
+    final userSnap = await userRef.get();
+    final empSnap = await empRef.get();
+
+    if (!userSnap.exists || userSnap.data() == null) {
+      throw StateError('El usuario $cleanTargetUid no existe.');
+    }
+    final target = UserModel.fromMap(userSnap.data()!, userSnap.id);
+    if (target.idEmpresa.trim() != cleanEmpresa) {
+      throw StateError('Acceso denegado: el usuario pertenece a otra empresa.');
+    }
+    if (!target.isAdminRole) {
+      throw StateError('El interruptor de perfil dual aplica únicamente a cuentas ADMIN o SUPER_ADMIN.');
+    }
+    if (target.isSuperAdmin && !actor.isSuperAdmin) {
+      throw StateError('Un ADMIN no puede modificar el perfil de un SUPER_ADMIN.');
+    }
+    if (enable && !target.isActiveAccount) {
+      throw StateError('No se puede habilitar como conductor a una cuenta administrativa inactiva.');
+    }
+    if (target.esConductorActivo == enable) {
+      return target;
+    }
+
+    CompanyModel? company;
+    if (empSnap.exists && empSnap.data() != null) {
+      company = CompanyModel.fromMap(empSnap.data()!, empSnap.id);
+      if (!actor.isSuperAdmin) {
+        FleetQuotaService.assertSubscriptionWritable(company);
+      }
+    }
+
+    if (enable) {
+      await _assertDriverQuotaForNewActive(cleanEmpresa);
+      if (company != null) {
+        final currentChoferes = company.choferesActivosCount ?? 0;
+        FleetQuotaService.assertDriverTransitionAllowed(
+          idEmpresa: cleanEmpresa,
+          maxChoferes: company.effectiveMaxChoferes,
+          currentCount: currentChoferes,
+          requestedDelta: 1,
+        );
+      }
+    }
+
+    final batch = _db.batch();
+    batch.update(userRef, {
+      'esConductorActivo': enable,
+    });
+
+    if (company != null) {
+      final currentChoferes = company.choferesActivosCount ?? 0;
+      if (enable) {
+        batch.update(empRef, {
+          'choferesActivosCount': currentChoferes + 1,
+          'quotaReleaseChoferId': null,
+          'updatedAt': FieldValue.serverTimestamp(),
+        });
+      } else {
+        final nextChoferes = currentChoferes > 0 ? currentChoferes - 1 : 0;
+        batch.update(empRef, {
+          'choferesActivosCount': nextChoferes,
+          'quotaReleaseChoferId': cleanTargetUid,
+          'updatedAt': FieldValue.serverTimestamp(),
+        });
+      }
+    }
+
+    final auditId = const Uuid().v4();
+    batch.set(
+      _db.collection('auditoria').doc(auditId),
+      _buildAuditPayload(
+        id: auditId,
+        idEmpresa: cleanEmpresa,
+        adminUid: actor.uid,
+        adminNombre: actor.nombre,
+        accion: enable ? 'ACTIVAR_ADMIN_CONDUCTOR' : 'DESACTIVAR_ADMIN_CONDUCTOR',
+        coleccion: 'usuarios',
+        documentoId: cleanTargetUid,
+        detalles: {
+          'targetNombre': target.nombre,
+          'targetRol': target.rol,
+          'esConductorActivo': enable,
+        },
+      ),
+    );
+
+    await batch.commit();
+
+    AdminCacheSyncBus.notify(
+      idEmpresa: cleanEmpresa,
+      topics: const {AdminCacheTopic.choferes, AdminCacheTopic.empresa},
+    );
+    return target.copyWith(esConductorActivo: enable);
+  }
+
+  /// Baja lógica segura de una cuenta `ADMIN`: si tenía `esConductorActivo == true`,
+  /// apaga ambos flags y libera atómicamente `adminsActivosCount` y `choferesActivosCount`
+  /// en el mismo `WriteBatch` para evitar contadores fantasma (Bloque 4F).
+  Future<void> deactivateAdminAccountSafely({
+    required String idEmpresa,
+    required String targetAdminUid,
+    required UserModel actor,
+    String? motivo,
+  }) async {
+    final cleanEmpresa = idEmpresa.trim();
+    final cleanTargetUid = targetAdminUid.trim();
+    if (cleanEmpresa.isEmpty || cleanTargetUid.isEmpty) {
+      throw ArgumentError('idEmpresa y targetAdminUid son obligatorios.');
+    }
+    if (!actor.isAdminRole || !actor.isActiveAccount) {
+      throw StateError('Operación restringida a administradores activos.');
+    }
+    if (!actor.isSuperAdmin && actor.idEmpresa.trim() != cleanEmpresa) {
+      throw StateError('Acceso denegado: aislamiento multi-tenant.');
+    }
+
+    final userRef = _db.collection('usuarios').doc(cleanTargetUid);
+    final empRef = _db.collection('empresas').doc(cleanEmpresa);
+    final userSnap = await userRef.get();
+    final empSnap = await empRef.get();
+
+    if (!userSnap.exists || userSnap.data() == null) {
+      throw StateError('La cuenta $cleanTargetUid no existe.');
+    }
+    final target = UserModel.fromMap(userSnap.data()!, userSnap.id);
+    if (target.idEmpresa.trim() != cleanEmpresa) {
+      throw StateError('Acceso denegado: la cuenta pertenece a otra empresa.');
+    }
+    if (target.isSuperAdmin && !actor.isSuperAdmin) {
+      throw StateError('Un ADMIN no puede desactivar a un SUPER_ADMIN.');
+    }
+    if (!target.isAdminRole) {
+      throw StateError('Usa deactivateDriverSoftDelete para cuentas de rol CHOFER.');
+    }
+
+    final batch = _db.batch();
+    batch.update(userRef, {
+      'activo': false,
+      'estadoLaboral': 'desvinculado',
+      'esConductorActivo': false,
+    });
+
+    if (empSnap.exists && empSnap.data() != null && target.isActiveAccount) {
+      final company = CompanyModel.fromMap(empSnap.data()!, empSnap.id);
+      if (!actor.isSuperAdmin) {
+        FleetQuotaService.assertSubscriptionWritable(company);
+      }
+      final empUpdates = <String, dynamic>{
+        'updatedAt': FieldValue.serverTimestamp(),
+      };
+      if (target.rol == 'ADMIN') {
+        final curAdmins = company.adminsActivosCount ?? 0;
+        empUpdates['adminsActivosCount'] = curAdmins > 0 ? curAdmins - 1 : 0;
+        empUpdates['quotaReleaseAdminId'] = cleanTargetUid;
+      }
+      if (target.esConductorActivo) {
+        final curChoferes = company.choferesActivosCount ?? 0;
+        empUpdates['choferesActivosCount'] = curChoferes > 0 ? curChoferes - 1 : 0;
+        empUpdates['quotaReleaseChoferId'] = cleanTargetUid;
+      }
+      if (empUpdates.length > 1) {
+        batch.update(empRef, empUpdates);
+      }
+    }
+
+    final auditId = const Uuid().v4();
+    batch.set(
+      _db.collection('auditoria').doc(auditId),
+      _buildAuditPayload(
+        id: auditId,
+        idEmpresa: cleanEmpresa,
+        adminUid: actor.uid,
+        adminNombre: actor.nombre,
+        accion: 'BAJA_LOGICA_ADMIN',
+        coleccion: 'usuarios',
+        documentoId: cleanTargetUid,
+        detalles: {
+          'targetNombre': target.nombre,
+          'liberoCupoConductor': target.esConductorActivo,
+          if (motivo != null && motivo.trim().isNotEmpty) 'motivo': motivo.trim(),
+        },
+      ),
+    );
+
+    await batch.commit();
+    AdminCacheSyncBus.notify(
+      idEmpresa: cleanEmpresa,
+      topics: const {AdminCacheTopic.choferes, AdminCacheTopic.empresa},
+    );
+  }
+
+  /// Actualiza los datos extendidos de un conductor (CHOFER o perfil dual ADMIN/SUPER_ADMIN)
+  /// preservando estrictamente la separación entre eje de autorización (`rol`/`activo`) y eje operativo,
+  /// y sincronizando atómicamente `choferesActivosCount` ante activaciones o bajas de `CHOFER`.
+  Future<void> updateChoferProfile(UserModel user, {UserModel? actor}) async {
+    if (actor != null && (!actor.isAdminRole || !actor.isActiveAccount)) {
+      throw StateError('Solo administradores activos pueden editar fichas de conductores.');
     }
     final cleanNombre = SecurityUtils.sanitizeText(user.nombre.trim());
     if (cleanNombre.length < 2) {
@@ -4800,8 +5022,26 @@ class AdminRepository {
     }
 
     final cleanEmpresa = user.idEmpresa.trim();
-    if (cleanEmpresa.isNotEmpty) {
+    if (cleanEmpresa.isNotEmpty && !(actor?.isSuperAdmin ?? false)) {
       await _assertSubscriptionWritable(cleanEmpresa);
+    }
+
+    final userRef = _db.collection('usuarios').doc(user.uid);
+    final preSnap = await userRef.get();
+    final existing = (preSnap.exists && preSnap.data() != null)
+        ? UserModel.fromMap(preSnap.data()!, preSnap.id)
+        : null;
+
+    // Bloqueo de jerarquía y prevención de escalada de privilegios
+    if (existing != null) {
+      if (existing.isSuperAdmin && !(actor?.isSuperAdmin ?? false)) {
+        throw StateError('Un ADMIN no puede modificar el perfil de un SUPER_ADMIN.');
+      }
+      if (!existing.isSuperAdmin && (user.rol == 'SUPER_ADMIN' || user.isSuperAdminFlag)) {
+        throw StateError('No se permite elevar privilegios de un conductor a SUPER_ADMIN.');
+      }
+    } else if (user.rol == 'SUPER_ADMIN' || user.isSuperAdminFlag) {
+      throw StateError('No se permite elevar privilegios de un conductor a SUPER_ADMIN.');
     }
 
     String? formattedRut;
@@ -4821,7 +5061,39 @@ class AdminRepository {
       }
     }
 
-    // Baja lógica coherente: activo == false -> estadoLaboral 'desvinculado'
+    final bool isExistingAdmin = existing?.isAdminRole ?? user.isAdminRole;
+    if (isExistingAdmin) {
+      // Perfil Dual (`ADMIN` / `SUPER_ADMIN` operativo): jamas alterar `rol`, `isSuperAdmin`, `activo` ni `esConductorActivo` desde esta ficha.
+      final safeEstadoLaboral = user.estadoLaboral.trim().toLowerCase() == 'desvinculado'
+          ? (existing?.estadoLaboral ?? 'activo')
+          : user.estadoLaboral;
+      final sanitizedDual = user.copyWith(
+        nombre: cleanNombre,
+        rut: formattedRut,
+        rol: existing?.rol ?? user.rol,
+        activo: existing?.activo ?? user.activo,
+        isSuperAdminFlag: existing?.isSuperAdminFlag ?? user.isSuperAdminFlag,
+        esConductorActivo: existing?.esConductorActivo ?? user.esConductorActivo,
+        estadoLaboral: safeEstadoLaboral,
+      );
+      final payload = sanitizedDual.toMap();
+      if (formattedRut == null) {
+        payload['rut'] = null;
+      }
+      payload.remove('isSuperAdmin');
+      payload.remove('rol');
+      payload.remove('activo');
+      payload.remove('esConductorActivo');
+
+      await userRef.update(payload);
+      AdminCacheSyncBus.notify(
+        idEmpresa: user.idEmpresa,
+        topics: const {AdminCacheTopic.choferes},
+      );
+      return;
+    }
+
+    // Baja lógica coherente para rol CHOFER: activo == false -> estadoLaboral 'desvinculado'
     final normalizedEstadoLaboral = !user.activo
         ? 'desvinculado'
         : (user.estadoLaboral.trim().toLowerCase() == 'desvinculado'
@@ -4834,6 +5106,7 @@ class AdminRepository {
       rol: 'CHOFER',
       estadoLaboral: normalizedEstadoLaboral,
       isSuperAdminFlag: false,
+      esConductorActivo: false,
     );
 
     final payload = sanitizedUser.toMap();
@@ -4843,7 +5116,7 @@ class AdminRepository {
     payload.remove('isSuperAdmin');
 
     if (cleanEmpresa.isEmpty) {
-      await _db.collection('usuarios').doc(user.uid).update(payload);
+      await userRef.update(payload);
       AdminCacheSyncBus.notify(
         idEmpresa: user.idEmpresa,
         topics: const {AdminCacheTopic.choferes},
@@ -4851,15 +5124,11 @@ class AdminRepository {
       return;
     }
 
-    final userRef = _db.collection('usuarios').doc(user.uid);
     final empRef = _db.collection('empresas').doc(cleanEmpresa);
 
     // Pre-chequeo de cuota incluyendo invitaciones pendientes si es reactivación
-    final preSnap = await userRef.get();
-    final preActive = preSnap.exists && preSnap.data() != null
-        ? UserModel.fromMap(preSnap.data()!, preSnap.id).isActiveAccount
-        : true;
-    if (!preActive && sanitizedUser.isActiveAccount) {
+    final preActive = existing?.isOperationalDriver ?? true;
+    if (!preActive && sanitizedUser.isOperationalDriver) {
       await _assertDriverQuotaForNewActive(cleanEmpresa);
     }
 
@@ -4869,9 +5138,9 @@ class AdminRepository {
       final empSnap = await tx.get(empRef);
 
       final wasActive = beforeSnap.exists && beforeSnap.data() != null
-          ? UserModel.fromMap(beforeSnap.data()!, beforeSnap.id).isActiveAccount
+          ? UserModel.fromMap(beforeSnap.data()!, beforeSnap.id).isOperationalDriver
           : true;
-      final nowActive = sanitizedUser.isActiveAccount;
+      final nowActive = sanitizedUser.isOperationalDriver;
 
       if (empSnap.exists && empSnap.data() != null) {
         final company = CompanyModel.fromMap(empSnap.data()!, empSnap.id);
@@ -5359,11 +5628,10 @@ class AdminRepository {
       final existingDriversSnap = await _db
           .collection('usuarios')
           .where('idEmpresa', isEqualTo: cleanEmpresa)
-          .where('rol', isEqualTo: 'CHOFER')
           .get();
       final simulatedActiveDrivers = <String, bool>{
         for (final doc in existingDriversSnap.docs)
-          doc.id: UserModel.fromMap(doc.data(), doc.id).isActiveAccount,
+          doc.id: UserModel.fromMap(doc.data(), doc.id).isOperationalDriver,
       };
       final currentActiveDrivers =
           simulatedActiveDrivers.values.where((isActive) => isActive).length;
@@ -5934,18 +6202,26 @@ class AdminRepository {
     return snap.docs.map((d) => VehicleModel.fromMap(d.data(), d.id)).toList();
   }
 
-  /// Snapshot único de choferes de la empresa (`.get()` acotado).
-  Future<List<UserModel>> getChoferesOnce(
+  /// Snapshot único de todos los usuarios de la empresa (`.get()` acotado por `idEmpresa`, 0 índices nuevos).
+  Future<List<UserModel>> getCompanyUsersOnce(
     String idEmpresa, {
     int limit = 300,
   }) async {
     final snap = await _db
         .collection('usuarios')
         .where('idEmpresa', isEqualTo: idEmpresa)
-        .where('rol', isEqualTo: 'CHOFER')
         .limit(limit)
         .get();
     return snap.docs.map((d) => UserModel.fromMap(d.data(), d.id)).toList();
+  }
+
+  /// Snapshot único del padrón de conductores (`CHOFER` + `ADMIN`/`SUPER_ADMIN` con `esConductorActivo == true`).
+  Future<List<UserModel>> getChoferesOnce(
+    String idEmpresa, {
+    int limit = 300,
+  }) async {
+    final users = await getCompanyUsersOnce(idEmpresa, limit: limit);
+    return users.where((u) => u.isDriverRosterMember).toList();
   }
 
   /// Snapshot único de configuración de empresa (`configuraciones_empresa/{idEmpresa}`).

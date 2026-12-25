@@ -28,6 +28,7 @@ class _ConductoresViewState extends ConsumerState<ConductoresView> {
   UserModel? _selectedChofer;
   bool _isGeneratingCode = false;
   String? _lastGeneratedCode;
+  final Set<String> _togglingAdminUids = <String>{};
 
   @override
   Widget build(BuildContext context) {
@@ -53,10 +54,11 @@ class _ConductoresViewState extends ConsumerState<ConductoresView> {
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     _buildHeader(isMobile),
-                    SizedBox(height: 32),
-                    _buildToggleAndConfig(configAsync, isMobile),
-                    _buildPendingInvitationsSection(),
                     SizedBox(height: 24),
+                    _buildToggleAndConfig(configAsync, isMobile),
+                    _buildAdminDualDriverSection(),
+                    _buildPendingInvitationsSection(),
+                    SizedBox(height: 20),
                     Expanded(
                       child: choferesAsync.when(
                         loading: () => Center(child: CircularProgressIndicator(color: context.palette.textPrimary)),
@@ -98,8 +100,9 @@ class _ConductoresViewState extends ConsumerState<ConductoresView> {
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         _buildHeader(true),
-        SizedBox(height: 24),
+        SizedBox(height: 20),
         _buildToggleAndConfig(configAsync, true),
+        _buildAdminDualDriverSection(),
         _buildPendingInvitationsSection(),
         SizedBox(height: 16),
         Expanded(
@@ -141,7 +144,7 @@ class _ConductoresViewState extends ConsumerState<ConductoresView> {
     final invitations = InvitationModel.filterForDriverManagement(
       ref.watch(companyInvitationsProvider).value ?? const <InvitationModel>[],
     );
-    final activeDrivers = choferes.where((c) => c.rol == 'CHOFER' && c.activo).length;
+    final activeDrivers = choferes.where((c) => c.isOperationalDriver).length;
     final pendingInvites =
         invitations.where((i) => i.isChoferInvitation && i.isValidForRedemption()).length;
     final used = activeDrivers + pendingInvites;
@@ -227,6 +230,186 @@ class _ConductoresViewState extends ConsumerState<ConductoresView> {
         ],
       ),
     );
+  }
+
+  /// Panel de Perfil Dual Seguro (Bloque 4F): permite habilitar/deshabilitar cuentas
+  /// `ADMIN`/`SUPER_ADMIN` del tenant como conductores operativos respetando jerarquía y cupo.
+  /// Sirve desde `companyAdminsProvider` (misma lectura `.get()` de `AdminSessionStore`, 0 lecturas extra).
+  Widget _buildAdminDualDriverSection() {
+    final admins = (ref.watch(companyAdminsProvider).value ?? const <UserModel>[])
+        .where((a) => a.isActiveAccount)
+        .toList();
+    if (admins.isEmpty) return const SizedBox.shrink();
+
+    final currentUser = ref.watch(currentUserProfileProvider).value;
+    final company = ref.watch(currentCompanyProvider).value;
+    final choferes = ref.watch(choferesProvider).value ?? const <UserModel>[];
+    final invitations = InvitationModel.filterForDriverManagement(
+      ref.watch(companyInvitationsProvider).value ?? const <InvitationModel>[],
+    );
+    final maxChoferes = company?.effectiveMaxChoferes;
+    final activeDrivers = choferes.where((c) => c.isOperationalDriver).length;
+    final pendingInvites =
+        invitations.where((i) => i.isChoferInvitation && i.isValidForRedemption()).length;
+    final quotaUsed = activeDrivers + pendingInvites;
+
+    return Container(
+      key: const Key('admin_dual_driver_panel'),
+      margin: const EdgeInsets.only(top: 14),
+      padding: const EdgeInsets.all(12),
+      decoration: BoxDecoration(
+        color: context.palette.bgSurface,
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: context.palette.borderSubtle),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Icon(Icons.admin_panel_settings_outlined, size: 16, color: context.palette.accentText),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Text(
+                  'Administradores en Modo Conductor (Perfil Dual)',
+                  style: TextStyle(
+                    color: context.palette.textPrimary,
+                    fontSize: 12.5,
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 4),
+          Text(
+            'Habilitar un administrador como conductor consume 1 cupo operativo sin modificar su rol ni privilegios.',
+            style: TextStyle(color: context.palette.textSecondary, fontSize: 11),
+          ),
+          const SizedBox(height: 8),
+          ...admins.map((adm) {
+            final isBusy = _togglingAdminUids.contains(adm.uid);
+            final canManageTarget =
+                currentUser != null &&
+                currentUser.isAdminRole &&
+                (!adm.isSuperAdmin || currentUser.isSuperAdmin);
+            final quotaFullForNew =
+                !adm.esConductorActivo && maxChoferes != null && quotaUsed >= maxChoferes;
+            final canToggle = !isBusy && canManageTarget && !quotaFullForNew;
+
+            return Padding(
+              padding: const EdgeInsets.symmetric(vertical: 4),
+              child: Row(
+                children: [
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Wrap(
+                          spacing: 6,
+                          runSpacing: 4,
+                          crossAxisAlignment: WrapCrossAlignment.center,
+                          children: [
+                            Text(
+                              adm.nombre,
+                              style: TextStyle(
+                                color: context.palette.textPrimary,
+                                fontSize: 12.5,
+                                fontWeight: FontWeight.w700,
+                              ),
+                            ),
+                            _roleTypeBadge(adm, badgeKey: Key('admin_panel_role_badge_${adm.uid}')),
+                          ],
+                        ),
+                        if (!canManageTarget)
+                          Text(
+                            'Bloqueado: solo un SUPER_ADMIN puede gestionar este perfil.',
+                            style: TextStyle(color: context.palette.textMuted, fontSize: 10.5),
+                          )
+                        else if (quotaFullForNew)
+                          Text(
+                            'Cupo de conductores lleno ($quotaUsed/$maxChoferes).',
+                            style: TextStyle(color: context.palette.dangerText, fontSize: 10.5),
+                          ),
+                      ],
+                    ),
+                  ),
+                  if (isBusy)
+                    const SizedBox(
+                      width: 20,
+                      height: 20,
+                      child: CircularProgressIndicator(strokeWidth: 2),
+                    )
+                  else
+                    Switch(
+                      key: Key('toggle_admin_driver_${adm.uid}'),
+                      value: adm.esConductorActivo,
+                      activeThumbColor: context.palette.accent,
+                      onChanged: canToggle
+                          ? (nextVal) => _toggleAdminAsDriver(adm, nextVal)
+                          : null,
+                    ),
+                ],
+              ),
+            );
+          }),
+        ],
+      ),
+    );
+  }
+
+  Future<void> _toggleAdminAsDriver(UserModel targetAdmin, bool enable) async {
+    final actor = ref.read(currentUserProfileProvider).value;
+    if (actor == null || !actor.isAdminRole) return;
+    setState(() => _togglingAdminUids.add(targetAdmin.uid));
+    try {
+      final updated = await ref.read(adminRepositoryProvider).setAdminOperationalDriverStatus(
+            idEmpresa: targetAdmin.idEmpresa,
+            targetUid: targetAdmin.uid,
+            enable: enable,
+            actor: actor,
+          );
+      if (!mounted) return;
+      setState(() {
+        if (!enable && _selectedChofer?.uid == targetAdmin.uid) {
+          _selectedChofer = null;
+        } else if (enable && _selectedChofer?.uid == targetAdmin.uid) {
+          _selectedChofer = updated;
+        }
+      });
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            enable
+                ? '${targetAdmin.nombre} habilitado como ${updated.operationalRoleBadgeLabel} (1 cupo asignado).'
+                : '${targetAdmin.nombre} deshabilitado como conductor (cupo liberado; cuenta admin intacta).',
+          ),
+          backgroundColor: const Color(0xFF059669),
+        ),
+      );
+    } on FleetQuotaExceededException catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text(e.message), backgroundColor: Colors.red),
+        );
+      }
+    } on SubscriptionReadOnlyException catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text(e.message), backgroundColor: Colors.red),
+        );
+      }
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('No se pudo actualizar modo conductor: $e'), backgroundColor: Colors.red),
+        );
+      }
+    } finally {
+      if (mounted) {
+        setState(() => _togglingAdminUids.remove(targetAdmin.uid));
+      }
+    }
   }
 
   Widget _buildPendingInvitationsSection() {
@@ -470,30 +653,36 @@ class _ConductoresViewState extends ConsumerState<ConductoresView> {
   // ── VISTAS DE LISTA Y GRILLA ──────────────────────────────────────────────
 
   Widget _buildGridView(List<UserModel> choferes, bool isMobile) {
-    final width = MediaQuery.of(context).size.width;
-    int columns = 2;
-    double ratio = 2.8;
-    
-    if (width < 600) {
-      columns = 1;
-      ratio = 3.5;
-    } else if (width < 1200) {
-      columns = 2;
-      ratio = 2.5;
-    } else {
-      columns = 3;
-      ratio = 3.0;
-    }
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final availWidth = constraints.maxWidth.isFinite
+            ? constraints.maxWidth
+            : MediaQuery.of(context).size.width;
+        int columns = 2;
+        double ratio = 2.6;
 
-    return GridView.builder(
-      gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
-        crossAxisCount: columns,
-        childAspectRatio: ratio,
-        crossAxisSpacing: 16,
-        mainAxisSpacing: 16,
-      ),
-      itemCount: choferes.length,
-      itemBuilder: (context, index) => _choferCard(choferes[index], isMobile),
+        if (availWidth < 560) {
+          columns = 1;
+          ratio = 3.2;
+        } else if (availWidth < 1020) {
+          columns = 2;
+          ratio = 2.4;
+        } else {
+          columns = 3;
+          ratio = 2.8;
+        }
+
+        return GridView.builder(
+          gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
+            crossAxisCount: columns,
+            childAspectRatio: ratio,
+            crossAxisSpacing: 16,
+            mainAxisSpacing: 16,
+          ),
+          itemCount: choferes.length,
+          itemBuilder: (context, index) => _choferCard(choferes[index], isMobile),
+        );
+      },
     );
   }
 
@@ -546,6 +735,7 @@ class _ConductoresViewState extends ConsumerState<ConductoresView> {
                     spacing: 4,
                     runSpacing: 4,
                     children: [
+                      _roleTypeBadge(c),
                       _modeBadge(c),
                       if (!c.activo) _inactiveBadge(),
                       if (c.estadoLaboral != 'activo') _absenceBadge(c),
@@ -583,6 +773,10 @@ class _ConductoresViewState extends ConsumerState<ConductoresView> {
       trailing: Row(
         mainAxisSize: MainAxisSize.min,
         children: [
+          Padding(
+            padding: const EdgeInsets.only(right: 6),
+            child: _roleTypeBadge(c),
+          ),
           Padding(
             padding: const EdgeInsets.only(right: 6),
             child: _modeBadge(c),
@@ -652,6 +846,47 @@ class _ConductoresViewState extends ConsumerState<ConductoresView> {
     );
   }
 
+  /// Insignia inequívoca que diferencia `CONDUCTOR` vs. `ADMIN · CONDUCTOR` vs. `SUPER_ADMIN · CONDUCTOR`.
+  Widget _roleTypeBadge(UserModel c, {Key? badgeKey}) {
+    final label = c.operationalRoleBadgeLabel;
+    final Color color;
+    final IconData icon;
+    if (c.isSuperAdmin) {
+      color = const Color(0xFF9333EA);
+      icon = Icons.verified_user_outlined;
+    } else if (c.rol == 'ADMIN') {
+      color = const Color(0xFFD97706);
+      icon = Icons.admin_panel_settings_outlined;
+    } else {
+      color = const Color(0xFF0284C7);
+      icon = Icons.badge_outlined;
+    }
+    return Container(
+      key: badgeKey ?? Key('driver_role_badge_${c.uid}'),
+      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+      decoration: BoxDecoration(
+        color: color.withValues(alpha: 0.14),
+        borderRadius: BorderRadius.circular(4),
+        border: Border.all(color: color.withValues(alpha: 0.50), width: 0.7),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Icon(icon, size: 10, color: color),
+          const SizedBox(width: 3),
+          Flexible(
+            child: Text(
+              label,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(color: color, fontSize: 9, fontWeight: FontWeight.w800),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
   Widget _modeBadge(UserModel c) {
     final isPassive = c.isChoferPasivo;
     final Color color = isPassive ? const Color(0xFF8B5CF6) : const Color(0xFF10B981);
@@ -671,9 +906,13 @@ class _ConductoresViewState extends ConsumerState<ConductoresView> {
             color: color,
           ),
           const SizedBox(width: 3),
-          Text(
-            isPassive ? 'SOLO WEB' : 'APP MÓVIL',
-            style: TextStyle(color: color, fontSize: 9, fontWeight: FontWeight.w800),
+          Flexible(
+            child: Text(
+              isPassive ? 'SOLO WEB' : 'APP MÓVIL',
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(color: color, fontSize: 9, fontWeight: FontWeight.w800),
+            ),
           ),
         ],
       ),
@@ -773,11 +1012,15 @@ class _ConductoresViewState extends ConsumerState<ConductoresView> {
             child: _DriverEditForm(
               key: ValueKey(chofer.uid),
               chofer: chofer,
+              currentUser: ref.watch(currentUserProfileProvider).value,
               config: config,
               tractocamiones: tractocamiones,
               onSaved: (updated) async {
                 try {
-                  await ref.read(adminRepositoryProvider).updateChoferProfile(updated);
+                  final actor = ref.read(currentUserProfileProvider).value;
+                  await ref
+                      .read(adminRepositoryProvider)
+                      .updateChoferProfile(updated, actor: actor);
                   if (mounted) {
                     setState(() => _selectedChofer = updated);
                     ScaffoldMessenger.of(context).showSnackBar(
@@ -1288,12 +1531,14 @@ class _ConductoresViewState extends ConsumerState<ConductoresView> {
 
 class _DriverEditForm extends StatefulWidget {
   final UserModel chofer;
+  final UserModel? currentUser;
   final CompanyConfigModel? config;
   final List<VehicleModel> tractocamiones;
   final Function(UserModel) onSaved;
 
   const _DriverEditForm({
     required this.chofer,
+    this.currentUser,
     this.config,
     required this.tractocamiones,
     required this.onSaved,
@@ -1387,14 +1632,63 @@ class _DriverEditFormState extends State<_DriverEditForm> {
   @override
   Widget build(BuildContext context) {
     final isPassive = _modoOperacion == UserModel.modoPasivoWeb;
+    final isDualAdmin = widget.chofer.isAdminRole;
+    final isLockedByHierarchy =
+        widget.chofer.isSuperAdmin && !(widget.currentUser?.isSuperAdmin ?? false);
     return Form(
       key: _formKey,
       child: ListView(
         padding: const EdgeInsets.all(24),
         children: [
+          if (isDualAdmin) ...[
+            Container(
+              key: const Key('dual_admin_edit_banner'),
+              margin: const EdgeInsets.only(bottom: 16),
+              padding: const EdgeInsets.all(12),
+              decoration: BoxDecoration(
+                color: context.palette.accentSoft,
+                borderRadius: BorderRadius.circular(12),
+                border: Border.all(color: context.palette.accent.withValues(alpha: 0.45)),
+              ),
+              child: Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Icon(Icons.shield_outlined, size: 18, color: context.palette.accentText),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          'Perfil Dual · ${widget.chofer.operationalRoleBadgeLabel}',
+                          style: TextStyle(
+                            color: context.palette.accentText,
+                            fontSize: 12.5,
+                            fontWeight: FontWeight.w800,
+                          ),
+                        ),
+                        const SizedBox(height: 4),
+                        Text(
+                          isLockedByHierarchy
+                              ? 'Solo un SUPER_ADMIN puede editar este perfil. Vista en solo lectura.'
+                              : 'Aquí editas únicamente datos operativos (licencias, camión habitual, viáticos, comisión y remuneraciones). El rol y la cuenta administrativa están protegidos.',
+                          style: TextStyle(
+                            color: context.palette.textSecondary,
+                            fontSize: 11.5,
+                            height: 1.35,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ],
           _section('MODO DE OPERACIÓN Y CUENTA'),
           DropdownButtonFormField<String>(
             initialValue: _modoOperacion,
+            isExpanded: true,
             dropdownColor: context.palette.bgSurface,
             style: TextStyle(color: context.palette.textPrimary, fontSize: 13.5),
             decoration: _fieldDeco(
@@ -1404,16 +1698,24 @@ class _DriverEditFormState extends State<_DriverEditForm> {
             items: const [
               DropdownMenuItem(
                 value: UserModel.modoActivoApk,
-                child: Text('APP MÓVIL (Conductor usa APK en cabina)'),
+                child: Text(
+                  'APP MÓVIL (Conductor usa APK en cabina)',
+                  overflow: TextOverflow.ellipsis,
+                ),
               ),
               DropdownMenuItem(
                 value: UserModel.modoPasivoWeb,
-                child: Text('SOLO WEB (Modo Pasivo · gestionado desde oficina)'),
+                child: Text(
+                  'SOLO WEB (Modo Pasivo · gestionado desde oficina)',
+                  overflow: TextOverflow.ellipsis,
+                ),
               ),
             ],
-            onChanged: (val) {
-              if (val != null) setState(() => _modoOperacion = val);
-            },
+            onChanged: isLockedByHierarchy
+                ? null
+                : (val) {
+                    if (val != null) setState(() => _modoOperacion = val);
+                  },
           ),
           if (isPassive) ...[
             const SizedBox(height: 10),
@@ -1441,26 +1743,29 @@ class _DriverEditFormState extends State<_DriverEditForm> {
               ),
             ),
           ],
-          const SizedBox(height: 8),
-          SwitchListTile(
-            title: Text(
-              'Conductor Habilitado (Cuenta Activa)',
-              style: TextStyle(color: context.palette.textPrimary, fontSize: 13, fontWeight: FontWeight.bold),
+          if (!isDualAdmin) ...[
+            const SizedBox(height: 8),
+            SwitchListTile(
+              key: const Key('driver_active_account_switch'),
+              title: Text(
+                'Conductor Habilitado (Cuenta Activa)',
+                style: TextStyle(color: context.palette.textPrimary, fontSize: 13, fontWeight: FontWeight.bold),
+              ),
+              subtitle: Text(
+                _activo
+                    ? 'Habilitado para recibir despachos y operar.'
+                    : 'Desactivado (baja): bloqueado en Despacho Central sin borrar su historial contable.',
+                style: const TextStyle(color: Colors.grey, fontSize: 11),
+              ),
+              value: _activo,
+              onChanged: (val) => setState(() => _activo = val),
+              activeThumbColor: Colors.black,
+              activeTrackColor: Colors.white,
+              inactiveThumbColor: Colors.redAccent,
+              inactiveTrackColor: context.palette.borderSubtle,
+              contentPadding: EdgeInsets.zero,
             ),
-            subtitle: Text(
-              _activo
-                  ? 'Habilitado para recibir despachos y operar.'
-                  : 'Desactivado (baja): bloqueado en Despacho Central sin borrar su historial contable.',
-              style: const TextStyle(color: Colors.grey, fontSize: 11),
-            ),
-            value: _activo,
-            onChanged: (val) => setState(() => _activo = val),
-            activeThumbColor: Colors.black,
-            activeTrackColor: Colors.white,
-            inactiveThumbColor: Colors.redAccent,
-            inactiveTrackColor: context.palette.borderSubtle,
-            contentPadding: EdgeInsets.zero,
-          ),
+          ],
           const SizedBox(height: 20),
           _section('DATOS PERSONALES'),
           TextFormField(
@@ -1474,15 +1779,17 @@ class _DriverEditFormState extends State<_DriverEditForm> {
           const SizedBox(height: 12),
           TextFormField(
             controller: _emailController,
-            readOnly: !isPassive && widget.chofer.email.trim().isNotEmpty,
+            readOnly: isDualAdmin || (!isPassive && widget.chofer.email.trim().isNotEmpty),
             style: TextStyle(
-              color: (!isPassive && widget.chofer.email.trim().isNotEmpty)
+              color: (isDualAdmin || (!isPassive && widget.chofer.email.trim().isNotEmpty))
                   ? context.palette.textMuted
                   : context.palette.textPrimary,
               fontSize: 14,
             ),
             decoration: _fieldDeco(
-              isPassive ? 'Email (opcional)' : 'Email de cuenta APK',
+              isDualAdmin
+                  ? 'Email cuenta administrativa (protegido)'
+                  : (isPassive ? 'Email (opcional)' : 'Email de cuenta APK'),
               Icons.email_outlined,
             ),
             keyboardType: TextInputType.emailAddress,
@@ -1808,7 +2115,8 @@ class _DriverEditFormState extends State<_DriverEditForm> {
           
           const SizedBox(height: 40),
           ElevatedButton(
-            onPressed: _isSaving ? null : _save,
+            key: const Key('driver_edit_save_btn'),
+            onPressed: (_isSaving || isLockedByHierarchy) ? null : _save,
             style: ElevatedButton.styleFrom(
               backgroundColor: Colors.white,
               foregroundColor: Colors.black,
@@ -1821,7 +2129,10 @@ class _DriverEditFormState extends State<_DriverEditForm> {
                     height: 18,
                     child: CircularProgressIndicator(strokeWidth: 2, color: Colors.black),
                   )
-                : const Text('Guardar Cambios', style: TextStyle(fontWeight: FontWeight.bold)),
+                : Text(
+                    isLockedByHierarchy ? 'Solo SUPER_ADMIN puede editar' : 'Guardar Cambios',
+                    style: const TextStyle(fontWeight: FontWeight.bold),
+                  ),
           ),
         ],
       ),
@@ -1858,10 +2169,16 @@ class _DriverEditFormState extends State<_DriverEditForm> {
         _rutController.text = formattedRut;
       }
 
+      final isDualAdmin = widget.chofer.isAdminRole;
+      final effectiveActivo = isDualAdmin ? widget.chofer.activo : _activo;
+      final effectiveEstadoLaboral = isDualAdmin
+          ? _estadoLaboral
+          : (effectiveActivo ? _estadoLaboral : 'desvinculado');
+
       final updated = UserModel(
         uid: widget.chofer.uid,
         idEmpresa: widget.chofer.idEmpresa,
-        email: _emailController.text.trim().toLowerCase(),
+        email: isDualAdmin ? widget.chofer.email : _emailController.text.trim().toLowerCase(),
         nombre: _nombreController.text.trim(),
         rol: widget.chofer.rol,
         rut: formattedRut.isEmpty ? null : formattedRut,
@@ -1888,17 +2205,19 @@ class _DriverEditFormState extends State<_DriverEditForm> {
         fechaVencimientoLicencia: _fechaVencimientoLicencia,
         fechaVencimientoCedula: _fechaVencimientoCedula,
         fotoPerfilUrl: widget.chofer.fotoPerfilUrl,
-        estadoLaboral: _activo ? _estadoLaboral : 'desvinculado',
-        ausenciaDesde: (_activo && _estadoLaboral != 'activo') ? _ausenciaDesde : null,
-        ausenciaHasta: (_activo && _estadoLaboral != 'activo') ? _ausenciaHasta : null,
-        motivoAusencia: (!_activo || _estadoLaboral == 'activo')
+        estadoLaboral: effectiveEstadoLaboral,
+        ausenciaDesde: (effectiveActivo && _estadoLaboral != 'activo') ? _ausenciaDesde : null,
+        ausenciaHasta: (effectiveActivo && _estadoLaboral != 'activo') ? _ausenciaHasta : null,
+        motivoAusencia: (!effectiveActivo || _estadoLaboral == 'activo')
             ? null
             : (_motivoAusenciaController.text.trim().isEmpty ? null : _motivoAusenciaController.text.trim()),
         tipoComision: _tipoComision,
         porcentajeComisionPersonalizado: _tipoComision == 'porcentaje_personalizado'
             ? NumberUtils.parseClDecimal(_comisionPersonalizadaController.text)
             : null,
-        activo: _activo,
+        activo: effectiveActivo,
+        isSuperAdminFlag: widget.chofer.isSuperAdminFlag,
+        esConductorActivo: widget.chofer.esConductorActivo,
         modoOperacion: _modoOperacion,
         authUid: widget.chofer.authUid,
       );

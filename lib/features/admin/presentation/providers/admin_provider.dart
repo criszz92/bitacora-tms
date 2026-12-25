@@ -437,6 +437,21 @@ final choferesProvider = StreamProvider<List<UserModel>>((ref) {
   return ref.watch(adminSessionStoreProvider).watchChoferesSession();
 });
 
+/// Cuentas administrativas (`ADMIN` / `SUPER_ADMIN`) de la empresa servidas desde la misma
+/// consulta `.get()` en caché de `AdminSessionStore` (`0` lecturas extra, `0` índices nuevos).
+final companyAdminsProvider = StreamProvider<List<UserModel>>((ref) {
+  final userScope = ref.watch(
+    currentUserProfileProvider.select(
+      (u) => (isLoading: u.isLoading, idEmpresa: u.value?.idEmpresa ?? ''),
+    ),
+  );
+  if (userScope.isLoading && userScope.idEmpresa.isEmpty) {
+    return _pendingProfileStream<List<UserModel>>();
+  }
+  if (userScope.idEmpresa.isEmpty) return Stream.value(const <UserModel>[]);
+  return ref.watch(adminSessionStoreProvider).watchCompanyAdminsSession();
+});
+
 /// Invitaciones recientes de conductores de la empresa (`rol == 'CHOFER'` o legacy sin rol).
 /// Filtra en memoria las invitaciones `rol == 'ADMIN'` emitidas por `SUPER_ADMIN`
 /// manteniendo el índice existente `invitaciones: idEmpresa ASC, creadaEn DESC` (0 lecturas/índices extra).

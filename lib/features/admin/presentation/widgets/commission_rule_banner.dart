@@ -32,12 +32,14 @@ class CommissionRuleBanner extends StatelessWidget {
             children: [
               Icon(Icons.info_outline, size: 15, color: context.palette.accentText),
               const SizedBox(width: 6),
-              Text(
-                'Prioridad de Comisión (Cascada 3 Niveles)',
-                style: TextStyle(
-                  color: context.palette.textPrimary,
-                  fontSize: 12,
-                  fontWeight: FontWeight.bold,
+              Expanded(
+                child: Text(
+                  'Prioridad de Comisión (Cascada 3 Niveles)',
+                  style: TextStyle(
+                    color: context.palette.textPrimary,
+                    fontSize: 12,
+                    fontWeight: FontWeight.bold,
+                  ),
                 ),
               ),
             ],

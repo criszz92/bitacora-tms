@@ -556,7 +556,7 @@ class ChileanFinancialCalculator {
     // 4. Costos de Personal (con prorrateo por vehículo CNT-022 y relevos CNT-013)
     double totalCostosPersonal = 0;
     for (final driver in allDrivers) {
-      if (driver.rol == 'CHOFER') {
+      if (driver.isDriverRosterMember) {
         final double weight = driverProrationWeights != null
             ? (driverProrationWeights[driver.uid] ?? 0.0)
             : 1.0;
@@ -711,7 +711,7 @@ class ChileanFinancialCalculator {
     final Map<String, double> tripViaticos = {};
 
     for (final driver in allDrivers) {
-      if (driver.rol == 'CHOFER') {
+      if (driver.isDriverRosterMember) {
         final driverTrips = realizedTrips
             .where((t) => resolveDriverTripShare(t, driver.uid) > 0)
             .toList();

@@ -484,7 +484,12 @@ class _CabinQuickDispatchScreenState extends ConsumerState<CabinQuickDispatchScr
                               .map(
                                 (d) => DropdownMenuItem<String?>(
                                   value: d.uid,
-                                  child: Text(d.nombre, overflow: TextOverflow.ellipsis),
+                                  child: Text(
+                                    d.isDualAdminDriver
+                                        ? '${d.nombre} · ${d.operationalRoleBadgeLabel}'
+                                        : d.nombre,
+                                    overflow: TextOverflow.ellipsis,
+                                  ),
                                 ),
                               )
                               .toList(),
