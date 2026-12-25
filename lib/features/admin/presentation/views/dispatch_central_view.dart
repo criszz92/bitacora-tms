@@ -1562,7 +1562,8 @@ class _DispatchCentralViewState extends ConsumerState<DispatchCentralView> {
         !DispatchAvailabilityService.isDriverLaborallyActive(selectedDriverStatus.driver)) {
       return false;
     }
-    if (selectedUnitStatus == null || selectedUnitStatus.isBlocked) return false;
+    final blockInTaller = ref.read(companyConfigProvider).value?.bloquearDespachoEnTaller ?? true;
+    if (selectedUnitStatus == null || (selectedUnitStatus.isBlocked && blockInTaller)) return false;
 
     final isFuture = _fechaProgramada.isAfter(DateTime.now().add(const Duration(minutes: 15)));
     if (selectedUnitStatus.isEnRuta && !isFuture) return false;
@@ -3380,13 +3381,20 @@ class _DispatchCentralViewState extends ConsumerState<DispatchCentralView> {
                             : f.isBlocked
                                 ? ' [En Taller]'
                                 : '';
+                    final blockInTaller =
+                        ref.watch(companyConfigProvider).value?.bloquearDespachoEnTaller ?? true;
+                    final disabledByTaller = f.isBlocked && blockInTaller;
                     return DropdownMenuItem<String?>(
                       value: f.vehicle.patente,
-                      enabled: !f.isBlocked,
+                      enabled: !disabledByTaller,
                       child: Text(
                         '${f.vehicle.patente} · $sub$tag',
                         overflow: TextOverflow.ellipsis,
-                        style: TextStyle(color: f.isBlocked ? context.palette.textMuted : titleColor),
+                        style: TextStyle(
+                          color: disabledByTaller
+                              ? context.palette.textMuted
+                              : (f.isBlocked ? Colors.orangeAccent : titleColor),
+                        ),
                       ),
                     );
                   }).toList(),

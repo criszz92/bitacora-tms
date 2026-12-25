@@ -631,7 +631,6 @@ void main() {
       final tractoCard = find.byKey(const Key('maintenance_tractor_card_ABCD12'));
       final ramplaCard = find.byKey(const Key('maintenance_trailer_card_RAMP99'));
       expect(tractoCard, findsOneWidget);
-      expect(ramplaCard, findsOneWidget);
 
       // Tracto conserva odómetro y cambio de aceite
       expect(
@@ -642,6 +641,18 @@ void main() {
         find.descendant(of: tractoCard, matching: find.text('Progreso hacia próximo cambio de aceite')),
         findsOneWidget,
       );
+
+      // En 390×844 con la franja de 5 multi-contadores (Bloque 2D), la 2ª tarjeta queda bajo el pliegue: desplazar hasta hacerla visible
+      final fleetListScrollable = find
+          .descendant(
+            of: find.byType(ListView),
+            matching: find.byType(Scrollable),
+          )
+          .first;
+      await tester.scrollUntilVisible(ramplaCard, 200, scrollable: fleetListScrollable);
+      await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull);
+      expect(ramplaCard, findsOneWidget);
 
       // Rampla oculta odómetro y cambio de aceite, mostrando inspección y documentación
       expect(

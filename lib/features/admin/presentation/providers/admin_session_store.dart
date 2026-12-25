@@ -21,6 +21,7 @@ import '../../domain/models/cotizacion_model.dart';
 import '../../domain/models/cuenta_por_pagar_model.dart';
 import '../../domain/models/incidencia_model.dart';
 import '../../domain/models/liquidacion_model.dart';
+import '../../domain/models/mantenimiento_model.dart';
 import '../../domain/services/cierre_mensual_service.dart';
 
 /// Caché de sesión en memoria por tenant (`idEmpresa`) para el Panel Web (Bloque 2).
@@ -140,6 +141,23 @@ class AdminSessionStore {
     final key = periodoContable.trim().isEmpty ? '__ALL__' : periodoContable.trim();
     if (_staleCxpPeriodos.contains(key)) return null;
     return _cxpByPeriodo[key];
+  }
+
+  // ── 1C. MANTENIMIENTO 2.0 (Bloque 2D · caché en memoria bajo demanda, 0 listeners) ──
+  List<MantenimientoModel>? _cachedMantenimientos;
+  bool _mantenimientosStale = false;
+
+  List<MantenimientoModel> get cachedSessionMantenimientos =>
+      List<MantenimientoModel>.unmodifiable(_cachedMantenimientos ?? const []);
+
+  void cacheMantenimientos(List<MantenimientoModel> items) {
+    _cachedMantenimientos = List<MantenimientoModel>.unmodifiable(items);
+    _mantenimientosStale = false;
+  }
+
+  List<MantenimientoModel>? getCachedMantenimientos() {
+    if (_mantenimientosStale) return null;
+    return _cachedMantenimientos;
   }
 
   List<TripModel> _sliceTripsForMonth(String mKey) {
@@ -1698,6 +1716,9 @@ class AdminSessionStore {
         case AdminCacheTopic.cuentasPorPagar:
           _staleCxpPeriodos.addAll(_cxpByPeriodo.keys);
           break;
+        case AdminCacheTopic.mantenimientos:
+          _mantenimientosStale = true;
+          break;
       }
     }
   }
@@ -1843,6 +1864,7 @@ class AdminSessionStore {
       }
     }
     _staleCxpPeriodos.addAll(_cxpByPeriodo.keys);
+    _mantenimientosStale = true;
   }
 
   void dispose() {

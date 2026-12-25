@@ -82,6 +82,10 @@ class VehicleModel {
   final String? claseCargaPeligrosa;
   final Map<String, dynamic> especificacionesTecnicas;
 
+  /// Mapa resumen aditivo de multi-contadores preventivos y neumáticos por eje (Bloque 2D · Sección 8.6 F).
+  /// 1 sola clave top-level (omitida si está vacía para mantener retrocompatibilidad de 53 keys).
+  final Map<String, dynamic> planPreventivo;
+
   bool get isSemirremolque {
     final t = tipoUnidad.trim().toLowerCase();
     return t == 'semirremolque' || t == 'rampla' || t == 'remolque';
@@ -179,6 +183,7 @@ class VehicleModel {
     this.habilitadoCargasPeligrosas = false,
     this.claseCargaPeligrosa,
     this.especificacionesTecnicas = const {},
+    this.planPreventivo = const {},
   });
 
   Map<String, dynamic> toMap() {
@@ -247,6 +252,7 @@ class VehicleModel {
       if (creadoEn != null) 'creadoEn': Timestamp.fromDate(creadoEn!),
       if (viajeActivoId != null && viajeActivoId!.trim().isNotEmpty)
         'viajeActivoId': viajeActivoId!.trim(),
+      if (planPreventivo.isNotEmpty) 'planPreventivo': planPreventivo,
     };
   }
 
@@ -335,6 +341,9 @@ class VehicleModel {
       especificacionesTecnicas: map['especificacionesTecnicas'] is Map
           ? Map<String, dynamic>.from(map['especificacionesTecnicas'] as Map)
           : const {},
+      planPreventivo: map['planPreventivo'] is Map
+          ? Map<String, dynamic>.from(map['planPreventivo'] as Map)
+          : const {},
     );
   }
 
@@ -405,6 +414,7 @@ class VehicleModel {
     bool? habilitadoCargasPeligrosas,
     String? claseCargaPeligrosa,
     Map<String, dynamic>? especificacionesTecnicas,
+    Map<String, dynamic>? planPreventivo,
   }) {
     final nextPeligrosas = habilitadoCargasPeligrosas ?? this.habilitadoCargasPeligrosas;
     return VehicleModel(
@@ -476,6 +486,7 @@ class VehicleModel {
       habilitadoCargasPeligrosas: nextPeligrosas,
       claseCargaPeligrosa: nextPeligrosas ? (claseCargaPeligrosa ?? this.claseCargaPeligrosa) : null,
       especificacionesTecnicas: especificacionesTecnicas ?? this.especificacionesTecnicas,
+      planPreventivo: planPreventivo ?? this.planPreventivo,
     );
   }
 

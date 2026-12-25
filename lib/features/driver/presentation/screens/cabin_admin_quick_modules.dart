@@ -236,6 +236,26 @@ class _CabinQuickDispatchScreenState extends ConsumerState<CabinQuickDispatchScr
     final selectedClient = _clients.where((c) => c.id == _selectedClientId).firstOrNull;
     final selectedVehicle =
         _vehicles.where((v) => v.patente == _selectedTractorPlate).firstOrNull;
+    final selectedTrailer =
+        _vehicles.where((v) => v.patente == _selectedTrailerPlate).firstOrNull;
+    final blockInTaller = _config?.bloquearDespachoEnTaller ?? true;
+    final tractorInTaller =
+        selectedVehicle != null && selectedVehicle.estadoOperativo.trim().toLowerCase() != 'disponible';
+    final trailerInTaller =
+        selectedTrailer != null && selectedTrailer.estadoOperativo.trim().toLowerCase() != 'disponible';
+    if (blockInTaller && (tractorInTaller || trailerInTaller)) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            tractorInTaller
+                ? 'Unidad ${selectedVehicle.patente} bloqueada: figura EN TALLER.'
+                : 'Rampla ${selectedTrailer!.patente} bloqueada: figura EN TALLER.',
+          ),
+          backgroundColor: Colors.redAccent,
+        ),
+      );
+      return;
+    }
 
     // Cálculo de comisión estampada (fijo tramo > % chofer > % empresa)
     String comTipo = 'sin_comision';
@@ -364,6 +384,12 @@ class _CabinQuickDispatchScreenState extends ConsumerState<CabinQuickDispatchScr
       ..sort((a, b) => a.patente.compareTo(b.patente));
     final trailers = _vehicles.where((v) => v.isSemirremolqueActivo).toList()
       ..sort((a, b) => a.patente.compareTo(b.patente));
+    final blockInTaller = _config?.bloquearDespachoEnTaller ?? true;
+    final selectedTractorObj = tractors.where((v) => v.patente == _selectedTractorPlate).firstOrNull;
+    final selectedTrailerObj = trailers.where((v) => v.patente == _selectedTrailerPlate).firstOrNull;
+    final anySelectedInTaller =
+        (selectedTractorObj != null && selectedTractorObj.estadoOperativo.trim().toLowerCase() != 'disponible') ||
+        (selectedTrailerObj != null && selectedTrailerObj.estadoOperativo.trim().toLowerCase() != 'disponible');
     final selectedClient = _clients.where((c) => c.id == _selectedClientId).firstOrNull;
     final isContainerOp = _tipoOperacion != TripModel.opCargaGeneral;
 
@@ -508,13 +534,23 @@ class _CabinQuickDispatchScreenState extends ConsumerState<CabinQuickDispatchScr
                           decoration: _deco(context, 'Unidad Motorizada *'),
                           items: tractors
                               .map(
-                                (v) => DropdownMenuItem<String?>(
-                                  value: v.patente,
-                                  child: Text(
-                                    '${v.patente} · ${VehicleSpecCatalog.shortMotorizedSubtypeLabel(v.subtipoVehiculo)}',
-                                    overflow: TextOverflow.ellipsis,
-                                  ),
-                                ),
+                                (v) {
+                                  final inTaller = v.estadoOperativo.trim().toLowerCase() != 'disponible';
+                                  final blocked = inTaller && blockInTaller;
+                                  return DropdownMenuItem<String?>(
+                                    value: v.patente,
+                                    enabled: !blocked,
+                                    child: Text(
+                                      '${v.patente} · ${VehicleSpecCatalog.shortMotorizedSubtypeLabel(v.subtipoVehiculo)}${inTaller ? ' [En Taller]' : ''}',
+                                      overflow: TextOverflow.ellipsis,
+                                      style: TextStyle(
+                                        color: inTaller
+                                            ? (blocked ? context.palette.textMuted : Colors.orangeAccent)
+                                            : context.palette.textPrimary,
+                                      ),
+                                    ),
+                                  );
+                                },
                               )
                               .toList(),
                           validator: (v) => (v == null || v.isEmpty) ? 'Selecciona una unidad' : null,
@@ -533,17 +569,57 @@ class _CabinQuickDispatchScreenState extends ConsumerState<CabinQuickDispatchScr
                           items: [
                             const DropdownMenuItem<String?>(value: null, child: Text('Sin rampla')),
                             ...trailers.map(
-                              (r) => DropdownMenuItem<String?>(
-                                value: r.patente,
-                                child: Text(
-                                  '${r.patente}${r.subtipoRampla != null ? ' · ${r.subtipoRampla}' : ''}',
-                                  overflow: TextOverflow.ellipsis,
-                                ),
-                              ),
+                              (r) {
+                                final inTaller = r.estadoOperativo.trim().toLowerCase() != 'disponible';
+                                final blocked = inTaller && blockInTaller;
+                                return DropdownMenuItem<String?>(
+                                  value: r.patente,
+                                  enabled: !blocked,
+                                  child: Text(
+                                    '${r.patente}${r.subtipoRampla != null ? ' · ${r.subtipoRampla}' : ''}${inTaller ? ' [En Taller]' : ''}',
+                                    overflow: TextOverflow.ellipsis,
+                                    style: TextStyle(
+                                      color: inTaller
+                                          ? (blocked ? context.palette.textMuted : Colors.orangeAccent)
+                                          : context.palette.textPrimary,
+                                    ),
+                                  ),
+                                );
+                              },
                             ),
                           ],
                           onChanged: (v) => setState(() => _selectedTrailerPlate = v),
                         ),
+                        if (anySelectedInTaller) ...[
+                          const SizedBox(height: 10),
+                          Container(
+                            key: const Key('quick_dispatch_taller_warning'),
+                            padding: const EdgeInsets.all(10),
+                            decoration: BoxDecoration(
+                              color: Colors.orange.withValues(alpha: 0.14),
+                              borderRadius: BorderRadius.circular(10),
+                              border: Border.all(color: Colors.orange.withValues(alpha: 0.6)),
+                            ),
+                            child: Row(
+                              children: [
+                                const Icon(Icons.build_circle_outlined, color: Colors.orange, size: 18),
+                                const SizedBox(width: 8),
+                                Expanded(
+                                  child: Text(
+                                    blockInTaller
+                                        ? 'Unidad en taller: despacho bloqueado por política de mantenimiento.'
+                                        : 'Alerta Mantenimiento: la unidad seleccionada figura EN TALLER (bloqueo desactivado).',
+                                    style: TextStyle(
+                                      color: context.palette.textPrimary,
+                                      fontSize: 11.5,
+                                      fontWeight: FontWeight.w600,
+                                    ),
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ],
                         const SizedBox(height: 14),
 
                         // Ruta y tarifa

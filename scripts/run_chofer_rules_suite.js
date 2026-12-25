@@ -438,7 +438,7 @@ async function runSuite() {
     const tokChoferOff = makeJwt('chofer_a_off', 'off@alpha.cl');
     const tokChoferB = makeJwt('chofer_b', 'chofer@beta.cl');
 
-    console.log('\nHEIRLOG Firestore Rules Emulator Suite (94 escenarios)');
+    console.log('\nHEIRLOG Firestore Rules Emulator Suite (97 escenarios)');
 
     // ─── 1–29: Base CHOFER / Seguridad / Multi-Tenant ────────────────────────
     await check('01. CHOFER A lee su propio perfil', async () => {
@@ -3313,7 +3313,170 @@ async function runSuite() {
       );
     });
 
-    await check('94. [0C-2 / 4F / 2A / 2B / 2C] Cero compiler warnings y presupuesto <= 1.000 expresiones en firestore.rules', async () => {
+    // ─── 94–96: Bloque 2D (Mantenimiento 2.0: Hoja de Vida / OTs + planPreventivo) ───
+    await check('94. [2D] mantenimientos: CHOFER bloqueado (read/write/delete) y aislamiento multi-tenant estricto', async () => {
+      assertAllow(
+        await createDoc(
+          'mantenimientos',
+          'ot_emp_a_1',
+          {
+            idEmpresa: 'emp_a',
+            vehicleId: 'TRCK71',
+            vehicleDocId: 'emp_a_TRCK71',
+            esSemirremolque: false,
+            tipoIntervencion: 'PREVENTIVA',
+            estadoOt: 'PENDIENTE',
+            modalidadTaller: 'EXTERNO',
+            proveedorTaller: 'Taller Diesel Sur',
+            componentesAtendidos: ['aceiteMotor', 'filtrosDiesel'],
+            descripcion: 'Mantención 15.000 km aceite y filtros',
+            repuestos: [{ nombre: 'Filtro aceite', cantidad: 1, costoUnitario: 35000, subtotal: 35000 }],
+            costoManoObra: 80000,
+            costoRepuestos: 35000,
+            costoNeto: 96639,
+            costoTotal: 115000,
+            odometroRegistro: 250000,
+            fechaIntervencion: '2026-12-18T00:00:00.000Z',
+            creadoPor: 'admin_a',
+            creadoAt: new Date(),
+          },
+          tokAdminA
+        ),
+        'ADMIN A creates PREVENTIVA work order in mantenimientos'
+      );
+      assertDeny(await getDoc('mantenimientos/ot_emp_a_1', tokChoferA), 'CHOFER cannot get mantenimientos');
+      assertDeny(await listCol('mantenimientos', 'emp_a', tokChoferA), 'CHOFER cannot list mantenimientos');
+      assertDeny(
+        await createDoc(
+          'mantenimientos',
+          'ot_chofer_hack',
+          {
+            idEmpresa: 'emp_a',
+            vehicleId: 'TRCK71',
+            vehicleDocId: 'emp_a_TRCK71',
+            tipoIntervencion: 'CORRECTIVA',
+            estadoOt: 'PENDIENTE',
+            descripcion: 'Hack chofer',
+            costoTotal: 1000,
+          },
+          tokChoferA
+        ),
+        'CHOFER cannot create mantenimientos'
+      );
+      await seedDoc('mantenimientos/ot_emp_b_1', {
+        idEmpresa: 'emp_b',
+        vehicleId: 'BBBB11',
+        vehicleDocId: 'emp_b_BBBB11',
+        tipoIntervencion: 'CORRECTIVA',
+        estadoOt: 'EN_TALLER',
+        descripcion: 'Freno B',
+        costoTotal: 50000,
+      });
+      assertDeny(await getDoc('mantenimientos/ot_emp_b_1', tokAdminA), 'ADMIN A cannot get emp_b mantenimientos');
+      assertDeny(await listCol('mantenimientos', 'emp_b', tokAdminA), 'ADMIN A cannot list emp_b mantenimientos');
+      assertDeny(await deleteDoc('mantenimientos/ot_emp_a_1', tokAdminA), 'ADMIN cannot hard-delete mantenimientos');
+      assertDeny(await deleteDoc('mantenimientos/ot_emp_a_1', tokSuper), 'SUPER_ADMIN cannot hard-delete mantenimientos');
+    });
+
+    await check('95. [2D] mantenimientos: ciclo PENDIENTE -> EN_TALLER -> CERRADA, pago 2A/R2 + efectivo VE-AAAA-NNNN y rechazo de enums inválidos', async () => {
+      assertAllow(
+        await patchDoc(
+          'mantenimientos/ot_emp_a_1',
+          {
+            estadoOt: 'EN_TALLER',
+            updatedBy: 'admin_a',
+            updatedAt: new Date(),
+          },
+          tokAdminA
+        ),
+        'ADMIN transitions OT to EN_TALLER'
+      );
+      assertAllow(
+        await patchDoc(
+          'mantenimientos/ot_emp_a_1',
+          {
+            estadoOt: 'CERRADA',
+            fechaCierre: '2026-12-19T16:00:00.000Z',
+            estadoPago: 'PAGADO',
+            fechaPago: new Date(),
+            metodoPago: 'EFECTIVO',
+            pagadoPor: 'admin_a',
+            pagadoAt: new Date(),
+            folioEfectivo: 'VE-2026-0077',
+            estadoConformidad: 'ENTREGADO_POR_CONFIRMAR',
+            hashVerificacion: 'DEADBEEF00112233',
+            comprobanteKey: 'emp_a/mant/ot_emp_a_1.pdf',
+            comprobanteMime: 'application/pdf',
+            comprobanteSizeKb: 240,
+          },
+          tokAdminA
+        ),
+        'ADMIN closes OT with 2A/R2 + EFECTIVO VE-2026-0077'
+      );
+      assertDeny(
+        await patchDoc(
+          'mantenimientos/ot_emp_a_1',
+          {
+            estadoConformidad: 'CONFIRMADO_FISICO',
+            motivoContingencia: 'no',
+          },
+          tokAdminA
+        ),
+        'OT CONFIRMADO_FISICO rejects motivoContingencia < 5 chars'
+      );
+      assertAllow(
+        await patchDoc(
+          'mantenimientos/ot_emp_a_1',
+          {
+            estadoConformidad: 'CONFIRMADO_FISICO',
+            motivoContingencia: 'Vale físico firmado por jefe de taller',
+          },
+          tokAdminA
+        ),
+        'OT CONFIRMADO_FISICO allowed with valid motivoContingencia'
+      );
+      assertDeny(
+        await patchDoc('mantenimientos/ot_emp_a_1', { estadoOt: 'INVALIDA' }, tokAdminA),
+        'invalid estadoOt rejected'
+      );
+      assertDeny(
+        await patchDoc('mantenimientos/ot_emp_a_1', { vehicleDocId: 'emp_a_OTRO99' }, tokAdminA),
+        'mutating vehicleDocId on OT denied'
+      );
+    });
+
+    await check('96. [2D] vehiculos.planPreventivo: ADMIN actualiza mapa resumen (<= 15 claves) y neumáticos; rechaza mapa > 15 claves y CHOFER bloqueado', async () => {
+      assertAllow(
+        await patchDoc(
+          'vehiculos/emp_a_TRCK71',
+          {
+            planPreventivo: {
+              aceiteMotor: { ultimoKm: 250000, intervaloKm: 15000, ultimaFecha: '2026-12-19T00:00:00.000Z', intervaloDias: 180 },
+              filtrosDiesel: { ultimoKm: 250000, intervaloKm: 15000, ultimaFecha: '2026-12-19T00:00:00.000Z', intervaloDias: 180 },
+              neumaticos: [{ posicion: 'E1-I', marcaMedida: 'Bridgestone 295/80R22.5', kmPostura: 240000, estadoCiclo: 'NUEVO', recauchajesCount: 0 }],
+            },
+          },
+          tokAdminA
+        ),
+        'ADMIN updates vehiculos.planPreventivo map with counters + tires'
+      );
+      const bloatedPlan = {};
+      for (let i = 1; i <= 16; i++) bloatedPlan[`k${i}`] = { ultimoKm: i };
+      assertDeny(
+        await patchDoc('vehiculos/emp_a_TRCK71', { planPreventivo: bloatedPlan }, tokAdminA),
+        'planPreventivo with > 15 keys rejected'
+      );
+      assertDeny(
+        await patchDoc(
+          'vehiculos/emp_a_TRCK71',
+          { planPreventivo: { aceiteMotor: { ultimoKm: 999999 } } },
+          tokChoferA
+        ),
+        'CHOFER cannot modify vehiculos.planPreventivo'
+      );
+    });
+
+    await check('97. [0C-2 / 4F / 2A / 2B / 2C / 2D] Cero compiler warnings y presupuesto <= 1.000 expresiones en firestore.rules', async () => {
       if (compilerIssues.length > 0) {
         const formatted = compilerIssues
           .map((i) => `L${i.sourcePosition?.line ?? '?'}: ${i.description || JSON.stringify(i)}`)

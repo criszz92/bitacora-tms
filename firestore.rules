@@ -627,6 +627,7 @@ service cloud.firestore {
               )
             ) &&
             (!('creadoEn' in r) || r.creadoEn == null || d.get('creadoEn', null) == r.creadoEn) &&
+            (!('planPreventivo' in d) || d.planPreventivo == null || (d.planPreventivo is map && d.planPreventivo.keys().size() <= 15)) &&
             // Cupos motorizados y semirremolques
             (
               isMotorizedActiveVehicle(r) ||
@@ -2163,6 +2164,54 @@ service cloud.firestore {
       allow list: if isSuperAdmin() || (isCompanyAdmin() && isSameEmpresa());
       allow create: if userExists() && canCreateCuentaPorPagar(userData());
       allow update: if userExists() && canUpdateCuentaPorPagar(userData());
+      allow delete: if false;
+    }
+
+    // ─── 7D. MANTENIMIENTO 2.0: HOJA DE VIDA Y ÓRDENES DE TRABAJO (BLOQUE 2D · SECCIÓN 8.6 F) ───
+
+    function canCreateMantenimiento(u) {
+      let d = request.resource.data;
+      let emp = u.get('idEmpresa', '');
+      return (isSuperAdminData(u) || (isCompanyAdminData(u) && emp != '' && d.get('idEmpresa', '') == emp && isCompanySubscriptionActive(emp))) &&
+        d.keys().size() <= 45 &&
+        d.get('idEmpresa', '') is string && d.get('idEmpresa', '').size() > 0 && d.get('idEmpresa', '').size() <= 128 &&
+        d.get('vehicleId', '') is string && d.get('vehicleId', '').size() > 0 && d.get('vehicleId', '').size() <= 20 &&
+        d.get('vehicleDocId', '') is string && d.get('vehicleDocId', '').size() > 0 && d.get('vehicleDocId', '').size() <= 120 &&
+        d.get('tipoIntervencion', '') in ['PREVENTIVA', 'CORRECTIVA', 'INSPECCION'] &&
+        d.get('estadoOt', '') in ['PENDIENTE', 'EN_TALLER', 'CERRADA'] &&
+        d.get('modalidadTaller', 'EXTERNO') in ['PROPIO', 'EXTERNO'] &&
+        d.get('descripcion', '') is string && d.get('descripcion', '').size() > 0 && d.get('descripcion', '').size() <= 1000 &&
+        d.get('costoTotal', 0) is number && d.get('costoTotal', 0) >= 0 &&
+        validOptionalList(d, 'componentesAtendidos', 15) &&
+        validOptionalList(d, 'repuestos', 50) &&
+        validPaymentBlock(d);
+    }
+
+    function canUpdateMantenimiento(u) {
+      let d = request.resource.data;
+      let r = resource.data;
+      let emp = u.get('idEmpresa', '');
+      return (isSuperAdminData(u) || (isCompanyAdminData(u) && emp != '' && r.get('idEmpresa', '') == emp && isCompanySubscriptionActive(emp))) &&
+        d.get('idEmpresa', '') == r.get('idEmpresa', '') &&
+        d.get('vehicleDocId', '') == r.get('vehicleDocId', '') &&
+        d.keys().size() <= 45 &&
+        d.get('tipoIntervencion', '') in ['PREVENTIVA', 'CORRECTIVA', 'INSPECCION'] &&
+        d.get('estadoOt', '') in ['PENDIENTE', 'EN_TALLER', 'CERRADA'] &&
+        d.get('modalidadTaller', 'EXTERNO') in ['PROPIO', 'EXTERNO'] &&
+        d.get('costoTotal', 0) is number && d.get('costoTotal', 0) >= 0 &&
+        validOptionalList(d, 'componentesAtendidos', 15) &&
+        validOptionalList(d, 'repuestos', 50) &&
+        validPaymentBlock(d) && (
+          d.get('estadoConformidad', '') != 'CONFIRMADO_FISICO' ||
+          (d.get('motivoContingencia', '') is string && d.get('motivoContingencia', '').size() >= 5)
+        );
+    }
+
+    match /mantenimientos/{docId} {
+      allow get: if isSuperAdmin() || (isCompanyAdmin() && (resource == null || isSameEmpresa()));
+      allow list: if isSuperAdmin() || (isCompanyAdmin() && isSameEmpresa());
+      allow create: if userExists() && canCreateMantenimiento(userData());
+      allow update: if userExists() && canUpdateMantenimiento(userData());
       allow delete: if false;
     }
 

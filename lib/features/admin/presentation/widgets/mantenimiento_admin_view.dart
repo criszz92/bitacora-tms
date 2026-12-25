@@ -3,6 +3,7 @@ import 'create_incidencia_dialog.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../providers/admin_provider.dart';
+import '../../domain/services/mantenimiento_engine_service.dart';
 import '../../domain/services/trailer_maintenance_evaluator.dart';
 import '../../../trips/domain/models/trip_model.dart';
 import '../../../trips/domain/models/vehicle_model.dart';
@@ -10,6 +11,7 @@ import '../../domain/models/incidencia_model.dart';
 import 'package:intl/intl.dart';
 import 'package:bitacora/core/theme/app_theme.dart';
 import 'package:bitacora/core/utils/number_utils.dart';
+import 'mantenimiento_2d_tabs.dart';
 
 class MantenimientoAdminView extends ConsumerWidget {
   const MantenimientoAdminView({super.key});
@@ -19,7 +21,7 @@ class MantenimientoAdminView extends ConsumerWidget {
     final isNarrow = MediaQuery.sizeOf(context).width < 900;
     final hPad = isNarrow ? 16.0 : 40.0;
     return DefaultTabController(
-      length: 2,
+      length: 4,
       child: Scaffold(
         backgroundColor: Colors.transparent,
         appBar: PreferredSize(
@@ -48,12 +50,22 @@ class MantenimientoAdminView extends ConsumerWidget {
                   labelColor: context.palette.textPrimary,
                   unselectedLabelColor: context.palette.textMuted,
                   tabs: [
-                    Tab(
+                    const Tab(
                       child: Row(
                         children: [
-                          const Icon(Icons.local_shipping_outlined, size: 18),
-                          const SizedBox(width: 8),
-                          const Text('Estado de Flota'),
+                          Icon(Icons.local_shipping_outlined, size: 18),
+                          SizedBox(width: 8),
+                          Text('Estado de Flota'),
+                        ],
+                      ),
+                    ),
+                    const Tab(
+                      key: Key('maint_tab_hoja_vida'),
+                      child: Row(
+                        children: [
+                          Icon(Icons.assignment_outlined, size: 18),
+                          SizedBox(width: 8),
+                          Text('Hoja de Vida y OTs'),
                         ],
                       ),
                     ),
@@ -65,6 +77,16 @@ class MantenimientoAdminView extends ConsumerWidget {
                           const Text('Reportes de Choferes'),
                           const SizedBox(width: 8),
                           _buildBadge(ref),
+                        ],
+                      ),
+                    ),
+                    const Tab(
+                      key: Key('maint_tab_kpis'),
+                      child: Row(
+                        children: [
+                          Icon(Icons.analytics_outlined, size: 18),
+                          SizedBox(width: 8),
+                          Text('KPIs y Neumáticos'),
                         ],
                       ),
                     ),
@@ -80,7 +102,9 @@ class MantenimientoAdminView extends ConsumerWidget {
           child: TabBarView(
             children: [
               _FleetStatusTab(),
+              MantenimientoHojaVidaTab(),
               _IncidenciasTab(),
+              MantenimientoKpisNeumaticosTab(),
             ],
           ),
         ),
@@ -458,6 +482,11 @@ class _FleetStatusTabState extends ConsumerState<_FleetStatusTab> {
                 ],
               ),
             ),
+          VehiclePreventiveCountersStrip(
+            vehicle: vehicle,
+            statuses: MantenimientoEngineService.evaluatePreventiveCounters(vehicle),
+            onManageTires: () => showTireAxleDialog(context, ref, vehicle: vehicle),
+          ),
         ],
       ),
     );
@@ -714,6 +743,14 @@ class _FleetStatusTabState extends ConsumerState<_FleetStatusTab> {
                 ),
               ],
             ),
+          ),
+          VehiclePreventiveCountersStrip(
+            vehicle: trailer,
+            statuses: MantenimientoEngineService.evaluatePreventiveCounters(
+              trailer,
+              sessionTrips: sessionTrips,
+            ),
+            onManageTires: () => showTireAxleDialog(context, ref, vehicle: trailer),
           ),
         ],
       ),
@@ -1024,31 +1061,41 @@ class _IncidenciasTab extends ConsumerWidget {
   Widget build(BuildContext context, WidgetRef ref) {
     final incidenciasAsync = ref.watch(adminIncidenciasProvider);
     final vehicles = ref.watch(adminVehiclesProvider).value ?? [];
+    final isNarrow = MediaQuery.sizeOf(context).width < 700;
 
     return Padding(
-      padding: EdgeInsets.symmetric(horizontal: 40, vertical: 20),
+      padding: EdgeInsets.symmetric(horizontal: isNarrow ? 16 : 40, vertical: isNarrow ? 14 : 20),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Row(
-            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+          Wrap(
+            spacing: 12,
+            runSpacing: 10,
+            alignment: WrapAlignment.spaceBetween,
+            crossAxisAlignment: WrapCrossAlignment.center,
             children: [
-              Text('Control de Taller e Incidencias',
-                  style: TextStyle(color: context.palette.textPrimary, fontSize: 18, fontWeight: FontWeight.bold)),
+              Text(
+                'Control de Taller e Incidencias',
+                style: TextStyle(
+                  color: context.palette.textPrimary,
+                  fontSize: isNarrow ? 16 : 18,
+                  fontWeight: FontWeight.bold,
+                ),
+              ),
               ElevatedButton.icon(
                 style: ElevatedButton.styleFrom(
                   backgroundColor: Colors.orange,
                   foregroundColor: Colors.black,
-                  padding: EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+                  padding: EdgeInsets.symmetric(horizontal: isNarrow ? 12 : 16, vertical: 12),
                   shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
                 ),
-                icon: Icon(Icons.add, size: 18),
-                label: Text('Ingresar Mantención / Taller', style: TextStyle(fontWeight: FontWeight.bold)),
+                icon: const Icon(Icons.add, size: 18),
+                label: const Text('Ingresar Mantención / Taller', style: TextStyle(fontWeight: FontWeight.bold)),
                 onPressed: () => showCreateIncidenciaDialog(context, ref, vehicles),
               ),
             ],
           ),
-          SizedBox(height: 16),
+          const SizedBox(height: 16),
           Expanded(
             child: incidenciasAsync.when(
         loading: () => Center(child: CircularProgressIndicator(color: context.palette.textPrimary)),
@@ -1075,9 +1122,10 @@ class _IncidenciasTab extends ConsumerWidget {
 
   Widget _buildIncidenciaCard(BuildContext context, WidgetRef ref, IncidenciaModel incidencia) {
     final color = incidencia.estado == 'Pendiente' ? Colors.redAccent : (incidencia.estado == 'En Taller' ? Colors.orangeAccent : context.palette.successText);
+    final isNarrow = MediaQuery.sizeOf(context).width < 700;
     
     return Container(
-      padding: EdgeInsets.all(20),
+      padding: EdgeInsets.all(isNarrow ? 14 : 20),
       decoration: BoxDecoration(
         color: context.palette.bgSurface,
         borderRadius: BorderRadius.circular(15),
@@ -1086,24 +1134,29 @@ class _IncidenciasTab extends ConsumerWidget {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Row(
-            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+          Wrap(
+            spacing: 12,
+            runSpacing: 6,
+            alignment: WrapAlignment.spaceBetween,
+            crossAxisAlignment: WrapCrossAlignment.center,
             children: [
-              Row(
+              Wrap(
+                spacing: 10,
+                runSpacing: 6,
+                crossAxisAlignment: WrapCrossAlignment.center,
                 children: [
                   Container(
-                    padding: EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
                     decoration: BoxDecoration(color: color.withValues(alpha: 0.1), borderRadius: BorderRadius.circular(8)),
                     child: Text(incidencia.tipo, style: TextStyle(color: color, fontWeight: FontWeight.bold, fontSize: 12)),
                   ),
-                  SizedBox(width: 12),
                   Text(incidencia.vehiclePatente, style: TextStyle(color: context.palette.textPrimary, fontWeight: FontWeight.bold)),
                 ],
               ),
-              Text(DateFormat('dd/MM HH:mm').format(incidencia.fecha), style: TextStyle(color: Colors.grey, fontSize: 12)),
+              Text(DateFormat('dd/MM HH:mm').format(incidencia.fecha), style: const TextStyle(color: Colors.grey, fontSize: 12)),
             ],
           ),
-          SizedBox(height: 12),
+          const SizedBox(height: 12),
           Text(incidencia.descripcion, style: TextStyle(color: context.palette.textSecondary)),
           if (incidencia.fechaIngresoTaller != null || incidencia.fechaResolucion != null) ...[
             const SizedBox(height: 8),
@@ -1125,12 +1178,20 @@ class _IncidenciasTab extends ConsumerWidget {
             ),
           ],
           const SizedBox(height: 16),
-          Row(
+          Wrap(
+            spacing: 12,
+            runSpacing: 8,
+            alignment: WrapAlignment.spaceBetween,
+            crossAxisAlignment: WrapCrossAlignment.center,
             children: [
-              Icon(Icons.person_outline, color: Colors.grey[600], size: 14),
-              const SizedBox(width: 6),
-              Text(incidencia.choferNombre, style: TextStyle(color: Colors.grey[600], fontSize: 12)),
-              const Spacer(),
+              Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Icon(Icons.person_outline, color: Colors.grey[600], size: 14),
+                  const SizedBox(width: 6),
+                  Text(incidencia.choferNombre, style: TextStyle(color: Colors.grey[600], fontSize: 12)),
+                ],
+              ),
               _buildActionButtons(context, ref, incidencia),
             ],
           ),
@@ -1141,9 +1202,34 @@ class _IncidenciasTab extends ConsumerWidget {
 
   Widget _buildActionButtons(BuildContext context, WidgetRef ref, IncidenciaModel incidencia) {
     if (incidencia.estado == 'Solucionado') return Icon(Icons.check_circle, color: context.palette.successText, size: 20);
+    final vehicles = ref.read(adminVehiclesProvider).value ?? const <VehicleModel>[];
 
-    return Row(
+    return Wrap(
+      spacing: 4,
+      runSpacing: 4,
       children: [
+        if (vehicles.isNotEmpty)
+          TextButton.icon(
+            key: Key('incidencia_promote_ot_${incidencia.id}'),
+            onPressed: () async {
+              final created = await showCreateOrPromoteWorkOrderDialog(
+                context,
+                ref,
+                vehicles: vehicles,
+                origenIncidencia: incidencia,
+              );
+              if (created != null && context.mounted) {
+                ScaffoldMessenger.of(context).showSnackBar(
+                  SnackBar(
+                    content: Text('✓ Orden de Trabajo ${created.id} creada para ${created.vehicleId}.'),
+                    backgroundColor: const Color(0xFF059669),
+                  ),
+                );
+              }
+            },
+            icon: const Icon(Icons.assignment_add, size: 15),
+            label: const Text('Crear OT', style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold)),
+          ),
         if (incidencia.estado == 'Pendiente')
           TextButton(
             onPressed: () => ref.read(adminRepositoryProvider).updateIncidenciaEstado(incidencia.id, 'En Taller'),

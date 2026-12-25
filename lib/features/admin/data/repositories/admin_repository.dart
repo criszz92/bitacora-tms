@@ -54,6 +54,7 @@ enum AdminCacheTopic {
   cotizaciones,
   anuncios,
   cuentasPorPagar,
+  mantenimientos,
 }
 
 /// Evento emitido localmente tras una mutación confirmada en `AdminRepository` o vistas Web.

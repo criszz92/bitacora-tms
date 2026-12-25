@@ -242,6 +242,13 @@ class CompanyConfigModel {
   double resolveLey19764Ratio(DateTime periodDate) =>
       resolveLey19764Percentage(periodDate) / 100.0;
 
+  /// Control opcional de bloqueo en Despacho Central para unidades en estado `en_taller` (Bloque 2D).
+  /// `true` por defecto (bloqueo estricto); cuando es `false`, Despacho permite asignar con alerta visible.
+  bool get bloquearDespachoEnTaller =>
+      extras['bloquearDespachoEnTaller'] is bool
+          ? extras['bloquearDespachoEnTaller'] as bool
+          : true;
+
   factory CompanyConfigModel.fromMap(Map<String, dynamic> map, String id) {
     // Procesamos el mapa de historial asegurando tipos correctos
     final Map<String, double> history = {};
