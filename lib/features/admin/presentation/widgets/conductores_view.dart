@@ -138,9 +138,12 @@ class _ConductoresViewState extends ConsumerState<ConductoresView> {
     if (maxChoferes == null) return const SizedBox.shrink();
 
     final choferes = ref.watch(choferesProvider).value ?? const <UserModel>[];
-    final invitations = ref.watch(companyInvitationsProvider).value ?? const <InvitationModel>[];
+    final invitations = InvitationModel.filterForDriverManagement(
+      ref.watch(companyInvitationsProvider).value ?? const <InvitationModel>[],
+    );
     final activeDrivers = choferes.where((c) => c.rol == 'CHOFER' && c.activo).length;
-    final pendingInvites = invitations.where((i) => i.isValidForRedemption()).length;
+    final pendingInvites =
+        invitations.where((i) => i.isChoferInvitation && i.isValidForRedemption()).length;
     final used = activeDrivers + pendingInvites;
     final atLimit = used >= maxChoferes;
     final color = atLimit ? context.palette.dangerText : context.palette.infoText;
@@ -228,9 +231,9 @@ class _ConductoresViewState extends ConsumerState<ConductoresView> {
 
   Widget _buildPendingInvitationsSection() {
     final invitationsAsync = ref.watch(companyInvitationsProvider);
-    final pending = (invitationsAsync.value ?? const <InvitationModel>[])
-        .where((inv) => inv.isValidForRedemption())
-        .toList();
+    final pending = InvitationModel.filterForDriverManagement(
+      invitationsAsync.value ?? const <InvitationModel>[],
+    ).where((inv) => inv.isChoferInvitation && inv.isValidForRedemption()).toList();
     if (pending.isEmpty) return const SizedBox.shrink();
 
     return Container(

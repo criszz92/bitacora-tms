@@ -572,3 +572,4 @@ main().catch((err) => {
   console.error('Error en Gate 0C-2:', err.message || err);
   process.exit(1);
 });
+

@@ -500,7 +500,7 @@ void main() {
   group('B03B-5 — firestore.rules y firestore.indexes.json', () {
     test('firestore.rules endurece viajes con participantesUids, Pendiente_Aprobacion, campos de auditoría y keys().size() <= 85', () {
       final rules = File('firestore.rules').readAsStringSync();
-      const boundsHeader = 'function validViajeBounds(d)';
+      const boundsHeader = 'function validViajeBounds()';
       final start = rules.indexOf(boundsHeader);
       expect(start, greaterThan(-1));
       final subStart = rules.indexOf('match /puntos/{puntoId}', start);
@@ -508,8 +508,8 @@ void main() {
       final viajesBlock = rules.substring(start, subStart);
 
       expect(viajesBlock, contains('match /viajes/{docId} {'));
-      expect(viajesBlock, contains('canCreateViaje(userData())'));
-      expect(viajesBlock, contains('canUpdateViaje(userData())'));
+      expect(viajesBlock, contains('canCreateViaje()'));
+      expect(viajesBlock, contains('canUpdateViaje()'));
       expect(viajesBlock, contains("request.auth.uid in resource.data.get('participantesUids', [])"));
       expect(viajesBlock, contains('d.keys().size() <= 85'));
       expect(viajesBlock, isNot(contains('d.keys().size() <= 60')));

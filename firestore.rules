@@ -849,7 +849,13 @@ service cloud.firestore {
       // cero enumeración `list` por usuarios sin perfil o ajenos a la empresa.
       allow get: if isSignedIn() && (
         isSuperAdmin() ||
-        (userExists() && isActiveUser() && resource != null && resource.data.idEmpresa == getUserEmpresa()) ||
+        (
+          userExists() &&
+          isActiveUser() &&
+          resource != null &&
+          resource.data.idEmpresa == getUserEmpresa() &&
+          resource.data.get('rol', 'CHOFER') == 'CHOFER'
+        ) ||
         (
           !userExists() &&
           resource != null &&
@@ -888,10 +894,13 @@ service cloud.firestore {
         );
 
       allow update: if isSuperAdmin() || (
-        // Admin revocando código de su propia empresa (con suscripción activa)
+        // Admin revocando código CHOFER de su propia empresa (con suscripción activa).
+        // No puede revocar, editar ni escalar invitaciones rol == 'ADMIN' emitidas por SUPER_ADMIN.
         isCompanyAdmin() &&
         isEmpresaImmutable() &&
         isCompanySubscriptionActive(resource.data.idEmpresa) &&
+        resource.data.get('rol', 'CHOFER') == 'CHOFER' &&
+        request.resource.data.get('rol', 'CHOFER') == 'CHOFER' &&
         request.resource.data.keys().size() <= 18
       ) || (
         // Canje atómico en runTransaction (auth_repository.redeemInvitationTransaction — soporta CHOFER y ADMIN)
@@ -919,7 +928,8 @@ service cloud.firestore {
       allow delete: if isSuperAdmin() || (
         isCompanyAdmin() &&
         isSameEmpresa() &&
-        isCompanySubscriptionActive(resource.data.idEmpresa)
+        isCompanySubscriptionActive(resource.data.idEmpresa) &&
+        resource.data.get('rol', 'CHOFER') == 'CHOFER'
       );
     }
 
@@ -1240,6 +1250,7 @@ service cloud.firestore {
         validOptionalString(request.resource.data, 'description', 500) &&
         validOptionalString(request.resource.data, 'status', 40) &&
         validOptionalString(request.resource.data, 'vehicleId', 80) &&
+        validOptionalString(request.resource.data, 'vehicleDocId', 120) &&
         validOptionalString(request.resource.data, 'peajeFingerprint', 160) &&
         validOptionalString(request.resource.data, 'creadoPorAdminUid', 128);
 
@@ -1257,6 +1268,7 @@ service cloud.firestore {
           (request.resource.data.litros is number && request.resource.data.litros > 0 && request.resource.data.litros <= 2000)
         ) &&
         validOptionalString(request.resource.data, 'description', 500) &&
+        validOptionalString(request.resource.data, 'vehicleDocId', 120) &&
         validOptionalString(request.resource.data, 'peajeFingerprint', 160) &&
         validOptionalString(request.resource.data, 'creadoPorAdminUid', 128);
 

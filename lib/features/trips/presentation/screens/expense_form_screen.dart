@@ -23,6 +23,25 @@ class ExpenseFuelGuardLogic {
     return isEditingHistorical || activeShift != null;
   }
 
+  /// Resuelve los identificadores canónicos al registrar un gasto en cabina:
+  /// - `vehicleId`: patente normalizada legible (`JHBZ64`) para reportes y Rentabilidad por Patente.
+  /// - `vehicleDocId`: ID canónico del documento en `vehiculos` (`${idEmpresa}_${PATENTE}`) cuando existe.
+  static ({String vehicleId, String? vehicleDocId}) resolveExpenseVehicleIdentity({
+    required VehicleModel? selectedVehicle,
+    required String fallbackPlate,
+  }) {
+    final normFromVehicle = _norm(selectedVehicle?.patente);
+    final normFallback = _norm(fallbackPlate);
+    final resolvedPlate = normFromVehicle.isNotEmpty
+        ? normFromVehicle
+        : (normFallback.isNotEmpty ? normFallback : fallbackPlate.trim().toUpperCase());
+    final rawDocId = selectedVehicle?.id.trim();
+    return (
+      vehicleId: resolvedPlate,
+      vehicleDocId: (rawDocId != null && rawDocId.isNotEmpty) ? rawDocId : null,
+    );
+  }
+
   /// Determina si existe una unidad activa (rampla o rígido/van frigorífico) con equipo auxiliar/Genset.
   /// Un tractocamión nunca expone estanque auxiliar propio.
   static VehicleModel? resolveActiveAuxiliaryUnit({
@@ -174,7 +193,11 @@ class _ExpenseFormScreenState extends ConsumerState<ExpenseFormScreen> {
         ? NumberUtils.parseClDecimal(_onboardComputerController.text)
         : null;
 
-    final vehicleDocId = isAuxFuel ? auxUnit.id : (matchedVehicle?.id ?? shift.patenteCamion);
+    final targetVehicleForIdentity = isAuxFuel ? auxUnit : matchedVehicle;
+    final vehicleIdentity = ExpenseFuelGuardLogic.resolveExpenseVehicleIdentity(
+      selectedVehicle: targetVehicleForIdentity,
+      fallbackPlate: shift.patenteCamion,
+    );
     final String effectiveTipoDoc = _selectedType == 'Peaje'
         ? ExpenseModel.docComprobantePeaje
         : (_selectedTipoDocumento ?? ExpenseModel.defaultTipoDocumentoForCategory(_selectedType));
@@ -223,7 +246,8 @@ class _ExpenseFormScreenState extends ConsumerState<ExpenseFormScreen> {
         date: now,
         description: _descriptionController.text.trim(),
         status: 'Pendiente',
-        vehicleId: vehicleDocId,
+        vehicleId: vehicleIdentity.vehicleId,
+        vehicleDocId: vehicleIdentity.vehicleDocId,
         destinoCombustible: _isCombustible ? effectiveDestino : null,
         isFullTank: _isCombustible ? _isFullTank : false,
         odometerAtFill: odoValue,

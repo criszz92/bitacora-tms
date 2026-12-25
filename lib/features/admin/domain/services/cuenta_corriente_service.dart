@@ -1,7 +1,9 @@
 import '../../../../core/utils/file_downloader.dart';
 import '../../../../core/utils/number_utils.dart';
+import '../../../../core/utils/tms_backbone.dart';
 import '../../../trips/domain/models/expense_model.dart';
 import '../../../trips/domain/models/trip_model.dart';
+import '../../../trips/domain/models/vehicle_model.dart';
 import '../../../trips/domain/models/viatico_model.dart';
 import '../models/cuenta_corriente_model.dart';
 
@@ -495,6 +497,42 @@ class CuentaCorrienteService {
     );
   }
 
+  /// Normaliza una referencia de vehículo (`patente`, `vehicleId` o `vehicleDocId` tipo
+  /// `${idEmpresa}_${PATENTE}`) a una patente canónica única para agrupar Rentabilidad
+  /// sin fragmentar gastos móviles/web de una misma unidad.
+  static String normalizeRentabilidadPatente(
+    String? rawVehicleId, {
+    String? vehicleDocId,
+    List<VehicleModel> vehicles = const [],
+  }) {
+    final trimmedId = (rawVehicleId ?? '').trim();
+    final trimmedDocId = (vehicleDocId ?? '').trim();
+
+    if (vehicles.isNotEmpty) {
+      final matched = TmsBackbone.findVehicle(trimmedId, vehicles) ??
+          TmsBackbone.findVehicle(trimmedDocId, vehicles);
+      if (matched != null && matched.patente.trim().isNotEmpty) {
+        final normPlate = TmsBackbone.normalizePlate(matched.patente);
+        if (normPlate.isNotEmpty) return normPlate;
+      }
+    }
+
+    final candidate = trimmedId.isNotEmpty ? trimmedId : trimmedDocId;
+    if (candidate.isEmpty) return 'SIN PATENTE';
+
+    // Fallback seguro para IDs canónicos `${idEmpresa}_${PATENTE}` cuando la unidad no
+    // está en la lista en memoria (ej. unidad archivada o llamada sin catálogo de flota).
+    if (candidate.contains('_')) {
+      final suffix = TmsBackbone.normalizePlate(candidate.split('_').last);
+      if (suffix.length >= 5 && suffix.length <= 8 && !suffix.startsWith('VEH')) {
+        return suffix;
+      }
+    }
+
+    final norm = TmsBackbone.normalizePlate(candidate);
+    return norm.isEmpty ? 'SIN PATENTE' : norm;
+  }
+
   /// Calcula Rentabilidad Real por Patente y por Cliente cruzando ingresos netos
   /// (descontando Notas de Crédito y Descuentos Comerciales) contra costos directos
   /// (combustible, peajes, viáticos, comisiones y mantenimiento).
@@ -503,6 +541,7 @@ class CuentaCorrienteService {
     required List<TripModel> viajes,
     required List<ExpenseModel> gastos,
     required List<ViaticoModel> viaticos,
+    List<VehicleModel> vehicles = const [],
   }) {
     final Map<String, _RentAcc> accCliente = {};
     final Map<String, _RentAcc> accPatente = {};
@@ -512,8 +551,12 @@ class CuentaCorrienteService {
       return accCliente.putIfAbsent(key, () => _RentAcc(key));
     }
 
-    _RentAcc getPatente(String raw) {
-      final key = raw.trim().isEmpty ? 'SIN PATENTE' : raw.trim().toUpperCase();
+    _RentAcc getPatente(String? raw, {String? docId}) {
+      final key = normalizeRentabilidadPatente(
+        raw,
+        vehicleDocId: docId,
+        vehicles: vehicles,
+      );
       return accPatente.putIfAbsent(key, () => _RentAcc(key));
     }
 
@@ -563,7 +606,7 @@ class CuentaCorrienteService {
       final factor = factorNetoCliente(clienteName);
       final ingresoNetoViaje = t.totalFacturableNeto * factor;
 
-      final pat = getPatente(t.vehicleId ?? '');
+      final pat = getPatente(t.vehicleId, docId: t.vehicleDocId);
       pat.ingresosNetos += ingresoNetoViaje;
 
       // Si el cliente no tuvo movimientos en Cuenta Corriente, usar ingreso neto de viajes
@@ -587,8 +630,11 @@ class CuentaCorrienteService {
       final patKey = (g.vehicleId ?? '').trim().isNotEmpty
           ? g.vehicleId!
           : (trip?.vehicleId ?? '');
+      final patDocId = (g.vehicleDocId ?? '').trim().isNotEmpty
+          ? g.vehicleDocId
+          : trip?.vehicleDocId;
 
-      final pat = getPatente(patKey);
+      final pat = getPatente(patKey, docId: patDocId);
       _addExpenseToAcc(pat, tipoLower, g.amount);
 
       if (trip != null) {
@@ -611,7 +657,7 @@ class CuentaCorrienteService {
       if (covered.isEmpty) continue;
       final cuota = monto / covered.length;
       for (final t in covered) {
-        final pat = getPatente(t.vehicleId ?? '');
+        final pat = getPatente(t.vehicleId, docId: t.vehicleDocId);
         pat.costoViaticos += cuota;
 
         final clienteName =

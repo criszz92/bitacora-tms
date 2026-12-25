@@ -37,6 +37,15 @@ class InvitationModel {
   bool get isAdminInvitation => rol == rolAdmin;
   bool get isChoferInvitation => rol == rolChofer;
 
+  /// Filtra únicamente invitaciones de conductores (`rol == 'CHOFER'` o documentos
+  /// legacy sin campo `rol`), excluyendo explícitamente invitaciones `rol == 'ADMIN'`
+  /// emitidas por `SUPER_ADMIN` desde HEIRLOG Console.
+  static List<InvitationModel> filterForDriverManagement(
+    Iterable<InvitationModel> invitations,
+  ) {
+    return invitations.where((inv) => inv.isChoferInvitation).toList();
+  }
+
   /// Indica si la invitación venció respecto a [now] (por defecto `DateTime.now()`).
   bool isExpired([DateTime? now]) {
     if (expiresAt == null) return false;

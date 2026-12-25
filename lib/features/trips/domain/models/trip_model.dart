@@ -20,6 +20,7 @@ class TripModel {
   final double? totalKm;        // Kilómetros recorridos en este viaje
   final String? bookingNumber;
   final String? vehicleId;     // Patente del vehículo asociado
+  final String? vehicleDocId;  // ID canónico del documento en `vehiculos` (`${idEmpresa}_${PATENTE}`)
   final String comments;        // Mantenido en modelo por retrocompatibilidad, no se muestra en UI
   final double? extraCostos;
   final double? sobreEstadia;
@@ -213,6 +214,7 @@ class TripModel {
     required this.billingType,
     this.totalKm,
     this.vehicleId,
+    String? vehicleDocId,
     required this.comments,
     this.extraCostos,
     this.sobreEstadia,
@@ -257,7 +259,8 @@ class TripModel {
     String? osNumber,
     this.cerradoDesdeWeb = false,
     String? cerradoPorAdminUid,
-  })  : ultimoCambioResumen = normalizeOptionalString(ultimoCambioResumen),
+  })  : vehicleDocId = normalizeOptionalString(vehicleDocId),
+        ultimoCambioResumen = normalizeOptionalString(ultimoCambioResumen),
         osNumber = normalizeOptionalString(osNumber),
         cerradoPorAdminUid = normalizeOptionalString(cerradoPorAdminUid);
 
@@ -281,6 +284,8 @@ class TripModel {
       'billingType': billingType,
       'totalKm': totalKm,
       'vehicleId': vehicleId,
+      if (vehicleDocId != null && vehicleDocId!.trim().isNotEmpty)
+        'vehicleDocId': vehicleDocId!.trim(),
       'comments': comments,
       'extraCostos': extraCostos,
       'sobreEstadia': sobreEstadia,
@@ -362,6 +367,7 @@ class TripModel {
       billingType: map['billingType'] ?? 'OS',
       totalKm: map['totalKm']?.toDouble(),
       vehicleId: map['vehicleId'],
+      vehicleDocId: normalizeOptionalString(map['vehicleDocId']),
       comments: map['comments'] ?? '',
       extraCostos: map['extraCostos']?.toDouble(),
       sobreEstadia: map['sobreEstadia']?.toDouble(),
@@ -448,6 +454,8 @@ class TripModel {
     String? billingType,
     double? totalKm,
     String? vehicleId,
+    String? vehicleDocId,
+    bool clearVehicleDocId = false,
     String? comments,
     double? extraCostos,
     double? sobreEstadia,
@@ -512,6 +520,7 @@ class TripModel {
       billingType: billingType ?? this.billingType,
       totalKm: totalKm ?? this.totalKm,
       vehicleId: vehicleId ?? this.vehicleId,
+      vehicleDocId: clearVehicleDocId ? null : (vehicleDocId ?? this.vehicleDocId),
       comments: comments ?? this.comments,
       extraCostos: extraCostos ?? this.extraCostos,
       sobreEstadia: sobreEstadia ?? this.sobreEstadia,

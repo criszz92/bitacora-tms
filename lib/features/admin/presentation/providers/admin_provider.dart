@@ -437,14 +437,19 @@ final choferesProvider = StreamProvider<List<UserModel>>((ref) {
   return ref.watch(adminSessionStoreProvider).watchChoferesSession();
 });
 
-/// Invitaciones recientes de la empresa (usa índice `invitaciones: idEmpresa ASC, creadaEn DESC`).
+/// Invitaciones recientes de conductores de la empresa (`rol == 'CHOFER'` o legacy sin rol).
+/// Filtra en memoria las invitaciones `rol == 'ADMIN'` emitidas por `SUPER_ADMIN`
+/// manteniendo el índice existente `invitaciones: idEmpresa ASC, creadaEn DESC` (0 lecturas/índices extra).
 final companyInvitationsProvider =
     StreamProvider.autoDispose<List<InvitationModel>>((ref) {
   final idEmpresa = ref.watch(
     currentUserProfileProvider.select((u) => u.value?.idEmpresa ?? ''),
   );
   if (idEmpresa.isEmpty) return Stream.value(const <InvitationModel>[]);
-  return ref.watch(adminSessionStoreProvider).watchInvitations();
+  return ref
+      .watch(adminSessionStoreProvider)
+      .watchInvitations()
+      .map(InvitationModel.filterForDriverManagement);
 });
 
 /// Vehículos de la empresa: `.snapshots()` en vivo SOLO en `Despacho Central` (Tab 1) y

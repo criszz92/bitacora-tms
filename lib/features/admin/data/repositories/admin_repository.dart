@@ -548,7 +548,7 @@ class AdminRepository {
     final now = DateTime.now();
     final pendingInvites = invSnap.docs
         .map((d) => InvitationModel.fromMap(d.data(), d.id))
-        .where((inv) => inv.isValidForRedemption(now))
+        .where((inv) => inv.isChoferInvitation && inv.isValidForRedemption(now))
         .length;
 
     FleetQuotaService.assertDriverTransitionAllowed(

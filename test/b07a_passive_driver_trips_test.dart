@@ -713,19 +713,19 @@ void main() {
     test('usuarios y viajes mantienen margen >= 5, validan osNumber y protegen isSuperAdmin/CHOFER', () {
       final rules = File('firestore.rules').readAsStringSync();
 
-      // 1) Bloque usuarios
-      final usrStart = rules.indexOf('match /usuarios/{userId}');
+      // 1) Bloque usuarios (incluye helpers let validUsuarioCreateBase..canUpdateUsuario)
+      final usrStart = rules.indexOf('function validUsuarioCreateBase(d)');
       final usrEnd = rules.indexOf('match /empresas/{empresaId}', usrStart);
       expect(usrStart, greaterThan(-1));
       expect(usrEnd, greaterThan(usrStart));
       final usrBlock = rules.substring(usrStart, usrEnd);
 
-      expect(usrBlock, contains('request.resource.data.keys().size() <= 40'));
-      expect(usrBlock, contains('request.resource.data.keys().size() <= 50'));
-      expect(usrBlock, contains("validOptionalString(request.resource.data, 'modoOperacion', 30)"));
-      expect(usrBlock, contains("validOptionalString(request.resource.data, 'authUid', 128)"));
-      expect(usrBlock, contains("!('isSuperAdmin' in request.resource.data)"));
-      expect(usrBlock, contains('(isCompanyAdmin() && isCreatingForSameEmpresa())'));
+      expect(usrBlock, contains('d.keys().size() <= 40'));
+      expect(usrBlock, contains('d.keys().size() <= 50'));
+      expect(usrBlock, contains("validOptionalString(d, 'modoOperacion', 30)"));
+      expect(usrBlock, contains("validOptionalString(d, 'authUid', 128)"));
+      expect(usrBlock, contains("!('isSuperAdmin' in d)"));
+      expect(usrBlock, contains('isCompanyAdminData(u)'));
 
       final fullPassiveUser = UserModel(
         uid: 'pasivo_emp_1_abc',
@@ -765,15 +765,15 @@ void main() {
       expect(50 - maxUserUpdateKeys, greaterThanOrEqualTo(5));
 
       // 2) Bloque viajes (incluye helpers validViajeBounds / canCreateViaje / canUpdateViaje)
-      final trpStart = rules.indexOf('function validViajeBounds(d)');
+      final trpStart = rules.indexOf('function validViajeBounds()');
       final trpEnd = rules.indexOf('match /puntos/{puntoId}', trpStart);
       expect(trpStart, greaterThan(-1));
       expect(trpEnd, greaterThan(trpStart));
       final trpBlock = rules.substring(trpStart, trpEnd);
 
       expect(trpBlock, contains('match /viajes/{docId}'));
-      expect(trpBlock, contains('canCreateViaje(userData())'));
-      expect(trpBlock, contains('canUpdateViaje(userData())'));
+      expect(trpBlock, contains('canCreateViaje()'));
+      expect(trpBlock, contains('canUpdateViaje()'));
       expect(trpBlock, contains('d.keys().size() <= 85'));
       expect(trpBlock, contains("validOptionalString(d, 'osNumber', 60)"));
       expect(trpBlock, contains("validOptionalString(d, 'cerradoPorAdminUid', 128)"));

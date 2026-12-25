@@ -53,7 +53,8 @@ class ExpenseModel {
   final DateTime date;
   final String description;
   final String status;  // 'Pendiente', 'Rendido', 'Pagado'
-  final String? vehicleId; // Patente o ID del vehículo asociado
+  final String? vehicleId;    // Patente normalizada del vehículo asociado (ej: 'JHBZ64')
+  final String? vehicleDocId; // ID canónico del documento en `vehiculos` (`${idEmpresa}_${PATENTE}`)
 
   // --- CONTROL AVANZADO DE COMBUSTIBLE Y ESTANQUE DIGITAL ---
   final String? destinoCombustible; // 'CAMION' | 'AUXILIAR'
@@ -89,6 +90,7 @@ class ExpenseModel {
     required this.description,
     required this.status,
     this.vehicleId,
+    String? vehicleDocId,
     this.destinoCombustible = 'CAMION',
     this.isFullTank = false,
     this.odometerAtFill,
@@ -106,7 +108,10 @@ class ExpenseModel {
     this.peajeFingerprint,
     this.creadoDesdeWeb = false,
     String? creadoPorAdminUid,
-  }) : creadoPorAdminUid = (creadoPorAdminUid != null && creadoPorAdminUid.trim().isNotEmpty)
+  })  : vehicleDocId = (vehicleDocId != null && vehicleDocId.trim().isNotEmpty)
+            ? vehicleDocId.trim()
+            : null,
+        creadoPorAdminUid = (creadoPorAdminUid != null && creadoPorAdminUid.trim().isNotEmpty)
             ? creadoPorAdminUid.trim()
             : null;
 
@@ -292,6 +297,8 @@ class ExpenseModel {
       'description': description,
       'status': status,
       'vehicleId': vehicleId,
+      if (vehicleDocId != null && vehicleDocId!.trim().isNotEmpty)
+        'vehicleDocId': vehicleDocId!.trim(),
       'destinoCombustible': destinoCombustible,
       'isFullTank': isFullTank,
       'odometerAtFill': odometerAtFill,
@@ -349,6 +356,9 @@ class ExpenseModel {
       description: map['description'] ?? '',
       status: map['status'] ?? 'Pendiente',
       vehicleId: map['vehicleId'],
+      vehicleDocId: (map['vehicleDocId'] as String?)?.trim().isNotEmpty == true
+          ? (map['vehicleDocId'] as String).trim()
+          : null,
       destinoCombustible: map['destinoCombustible'] ?? 'CAMION',
       isFullTank: map['isFullTank'] as bool? ?? false,
       odometerAtFill: (map['odometerAtFill'] as num?)?.toDouble(),
@@ -386,6 +396,8 @@ class ExpenseModel {
     String? description,
     String? status,
     String? vehicleId,
+    String? vehicleDocId,
+    bool clearVehicleDocId = false,
     String? destinoCombustible,
     bool? isFullTank,
     double? odometerAtFill,
@@ -423,6 +435,7 @@ class ExpenseModel {
       description: description ?? this.description,
       status: status ?? this.status,
       vehicleId: clearVehicleId ? null : (vehicleId ?? this.vehicleId),
+      vehicleDocId: clearVehicleDocId ? null : (vehicleDocId ?? this.vehicleDocId),
       destinoCombustible: destinoCombustible ?? this.destinoCombustible,
       isFullTank: isFullTank ?? this.isFullTank,
       odometerAtFill: odometerAtFill ?? this.odometerAtFill,

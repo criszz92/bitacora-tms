@@ -1782,6 +1782,9 @@ class TripRepository {
         type: 'Combustible',
         vehicleId: (expense.vehicleId != null && expense.vehicleId!.trim().isNotEmpty)
             ? expense.vehicleId!.trim()
+            : (liveVeh.patente.trim().isNotEmpty ? liveVeh.patente.trim() : liveVeh.id),
+        vehicleDocId: (expense.vehicleDocId != null && expense.vehicleDocId!.trim().isNotEmpty)
+            ? expense.vehicleDocId!.trim()
             : liveVeh.id,
         destinoCombustible: isAux ? 'AUXILIAR' : 'CAMION',
         tipoDocumento: effectiveTipoDoc,
@@ -2250,7 +2253,9 @@ class TripRepository {
 
     // Candado 1 (Bloque 3B): impedir gastos propios de ruta/combustible tracción en semirremolques
     DocumentReference<Map<String, dynamic>>? expVehRef;
-    final rawVehKey = (normalizedExpense.vehicleId ?? '').trim();
+    final rawVehKey = (normalizedExpense.vehicleDocId ?? '').trim().isNotEmpty
+        ? normalizedExpense.vehicleDocId!.trim()
+        : (normalizedExpense.vehicleId ?? '').trim();
     final effectiveEmp = normalizedExpense.idEmpresa.trim().isNotEmpty
         ? normalizedExpense.idEmpresa.trim()
         : currentEmpresaId;
@@ -2272,11 +2277,17 @@ class TripRepository {
       }
     }
 
+    final expenseToPersist = (expVehRef != null &&
+            (normalizedExpense.vehicleDocId == null ||
+                normalizedExpense.vehicleDocId!.trim().isEmpty))
+        ? normalizedExpense.copyWith(vehicleDocId: expVehRef.id)
+        : normalizedExpense;
+
     await _awaitWriteOfflineSafe(
       _firestore
           .collection('gastos')
-          .doc(normalizedExpense.id)
-          .set(normalizedExpense.toMap()),
+          .doc(expenseToPersist.id)
+          .set(expenseToPersist.toMap()),
     );
     if (expVehRef != null) {
       try {

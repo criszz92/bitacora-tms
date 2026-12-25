@@ -449,32 +449,32 @@ void main() {
       expect(invBlock, contains("getAfter(userDocPath()).data.get('invitationId', '') == docId"));
 
       // 2) usuarios.create: cruce get/getAfter contra invitaciones/{invitationId} y pasivo ADMIN intacto
-      final usrStart = rules.indexOf('match /usuarios/{userId}');
+      final usrStart = rules.indexOf('function validUsuarioCreateBase(d)');
       final usrEnd = rules.indexOf('match /empresas/{empresaId}', usrStart);
       final usrBlock = rules.substring(usrStart, usrEnd);
 
-      expect(usrBlock, contains('request.resource.data.invitationId is string'));
+      expect(usrBlock, contains('d.invitationId is string'));
       expect(
         usrBlock,
-        contains('exists(/databases/\$(database)/documents/invitaciones/\$(request.resource.data.invitationId))'),
+        contains('exists(/databases/\$(database)/documents/invitaciones/\$(d.invitationId))'),
       );
       expect(
         usrBlock,
-        contains("get(/databases/\$(database)/documents/invitaciones/\$(request.resource.data.invitationId)).data.get('usada', true) == false"),
+        contains("invBefore.get('usada', true) == false"),
       );
       expect(
         usrBlock,
-        contains('get(/databases/\$(database)/documents/invitaciones/\$(request.resource.data.invitationId)).data.idEmpresa == request.resource.data.idEmpresa'),
+        contains('invBefore.idEmpresa == d.idEmpresa'),
       );
       expect(
         usrBlock,
-        contains('getAfter(/databases/\$(database)/documents/invitaciones/\$(request.resource.data.invitationId)).data.usada == true'),
+        contains('invAfter.usada == true'),
       );
       expect(
         usrBlock,
-        contains('getAfter(/databases/\$(database)/documents/invitaciones/\$(request.resource.data.invitationId)).data.usadaPor == request.auth.uid'),
+        contains('invAfter.usadaPor == request.auth.uid'),
       );
-      expect(usrBlock, contains('(isCompanyAdmin() && isCreatingForSameEmpresa())'));
+      expect(usrBlock, contains('isCompanyAdminData(u)'));
 
       // 3) configuraciones_empresa.create: rama bootstrap atómico Empresa B
       final cfgStart = rules.indexOf('match /configuraciones_empresa/{empresaId}');

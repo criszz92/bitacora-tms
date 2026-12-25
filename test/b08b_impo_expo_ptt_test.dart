@@ -874,18 +874,18 @@ void main() {
     test('verifica allowlist CHOFER con chatLastReadAt, límites de mensajes, viajes y 0 cambios en firestore.indexes.json', () {
       final rules = File('firestore.rules').readAsStringSync();
 
-      // 1) Bloque usuarios
-      final usrStart = rules.indexOf('match /usuarios/{userId}');
+      // 1) Bloque usuarios (incluye helpers let validUsuarioCreateBase..canUpdateUsuario)
+      final usrStart = rules.indexOf('function validUsuarioCreateBase(d)');
       final usrEnd = rules.indexOf('match /empresas/{empresaId}', usrStart);
       expect(usrStart, greaterThan(-1));
       expect(usrEnd, greaterThan(usrStart));
       final usrBlock = rules.substring(usrStart, usrEnd);
 
-      expect(usrBlock, contains('request.resource.data.keys().size() <= 40'));
-      expect(usrBlock, contains('request.resource.data.keys().size() <= 50'));
+      expect(usrBlock, contains('d.keys().size() <= 40'));
+      expect(usrBlock, contains('d.keys().size() <= 50'));
       expect(usrBlock, contains("'chatLastReadAt'"));
-      expect(usrBlock, contains('request.resource.data.chatLastReadAt is timestamp'));
-      expect(usrBlock, contains("!('isSuperAdmin' in request.resource.data)"));
+      expect(usrBlock, contains('d.chatLastReadAt is timestamp'));
+      expect(usrBlock, contains("!('isSuperAdmin' in d)"));
 
       // Conteo real de llaves de UserModel con chatLastReadAt incluido
       final fullUser = UserModel(
@@ -959,15 +959,15 @@ void main() {
       expect(20 - maxMsgKeys, greaterThanOrEqualTo(5));
 
       // 3) Bloque viajes con ultimoCambioResumen (incluye helpers validViajeBounds / canCreateViaje / canUpdateViaje)
-      final trpStart = rules.indexOf('function validViajeBounds(d)');
+      final trpStart = rules.indexOf('function validViajeBounds()');
       final trpEnd = rules.indexOf('match /puntos/{puntoId}', trpStart);
       expect(trpStart, greaterThan(-1));
       expect(trpEnd, greaterThan(trpStart));
       final trpBlock = rules.substring(trpStart, trpEnd);
 
       expect(trpBlock, contains('match /viajes/{docId}'));
-      expect(trpBlock, contains('canCreateViaje(userData())'));
-      expect(trpBlock, contains('canUpdateViaje(userData())'));
+      expect(trpBlock, contains('canCreateViaje()'));
+      expect(trpBlock, contains('canUpdateViaje()'));
       expect(trpBlock, contains('d.keys().size() <= 85'));
       expect(trpBlock, contains("validOptionalString(d, 'ultimoCambioResumen', 500)"));
       expect(trpBlock, contains("'ultimoCambioResumen'"));

@@ -4,7 +4,8 @@
  * Ejecuta 29 escenarios base de seguridad/CHOFER/multi-tenant + 9 escenarios Bloque 3
  * + 14 escenarios Bloque 3B + 12 escenarios Bloque 3C (Puerta Cerrada + Suscripción + Red-Team)
  * + 6 escenarios Bloque 1A (Colecciones SaaS HEIRLOG Console + soporte cross-tenant SUPER_ADMIN)
- * + 4 escenarios Gate 0C-2 (requireStrict = true, suscripcionVenceEn null "Sin fecha" y presupuesto <= 1.000 expresiones) = 74/74.
+ * + 4 escenarios Gate 0C-2 (requireStrict = true, suscripcionVenceEn null "Sin fecha" y presupuesto <= 1.000 expresiones)
+ * + 1 escenario Higiene Post 0C-2 (protección invitaciones ADMIN frente a ADMIN tenant + gastos.vehicleDocId) = 75/75.
  *
  * Uso: node scripts/run_chofer_rules_suite.js
  */
@@ -429,7 +430,7 @@ async function runSuite() {
     const tokChoferOff = makeJwt('chofer_a_off', 'off@alpha.cl');
     const tokChoferB = makeJwt('chofer_b', 'chofer@beta.cl');
 
-    console.log('\nHEIRLOG Firestore Rules Emulator Suite (74 escenarios)');
+    console.log('\nHEIRLOG Firestore Rules Emulator Suite (75 escenarios)');
 
     // ─── 1–29: Base CHOFER / Seguridad / Multi-Tenant ────────────────────────
     await check('01. CHOFER A lee su propio perfil', async () => {
@@ -2037,7 +2038,107 @@ async function runSuite() {
       );
     });
 
-    await check('74. [0C-2] Presupuesto <= 1.000 expresiones en firestore.rules (cero warnings de límite en stderr)', async () => {
+    await check('74. [Higiene 0C-2] ADMIN no puede leer (get), revocar (update), escalar ni borrar invitaciones ADMIN emitidas por SUPER_ADMIN', async () => {
+      const futureExp = new Date(Date.now() + 48 * 3600 * 1000);
+      assertAllow(
+        await createDoc(
+          'invitaciones',
+          'BIT-ADMN-PROT-0001',
+          {
+            codigo: 'BIT-ADMN-PROT-0001',
+            idEmpresa: 'emp_a',
+            rol: 'ADMIN',
+            usada: false,
+            revocada: false,
+            creadaEn: '2026-12-25T00:00:00.000Z',
+            expiresAt: futureExp,
+            creadoPor: 'super_1',
+          },
+          tokSuper
+        ),
+        'SUPER_ADMIN creates ADMIN invitation for emp_a'
+      );
+
+      // ADMIN de emp_a NO puede leer por get, revocar por update ni eliminar una invitación ADMIN
+      assertDeny(
+        await getDoc('invitaciones/BIT-ADMN-PROT-0001', tokAdminA),
+        'ADMIN cannot get ADMIN invitation of own company'
+      );
+      assertDeny(
+        await patchDoc('invitaciones/BIT-ADMN-PROT-0001', { revocada: true, usada: true }, tokAdminA),
+        'ADMIN cannot revoke ADMIN invitation of own company'
+      );
+      assertDeny(
+        await deleteDoc('invitaciones/BIT-ADMN-PROT-0001', tokAdminA),
+        'ADMIN cannot delete ADMIN invitation of own company'
+      );
+
+      // ADMIN sí opera normalmente sobre invitaciones CHOFER (crear, leer, revocar), pero no puede escalar rol a ADMIN
+      assertAllow(
+        await createDoc(
+          'invitaciones',
+          'BIT-CHOF-PROT-0001',
+          {
+            codigo: 'BIT-CHOF-PROT-0001',
+            idEmpresa: 'emp_a',
+            rol: 'CHOFER',
+            usada: false,
+            revocada: false,
+            creadaEn: '2026-12-25T00:00:00.000Z',
+            expiresAt: futureExp,
+            creadoPor: 'admin_a',
+          },
+          tokAdminA
+        ),
+        'ADMIN creates CHOFER invitation'
+      );
+      assertAllow(
+        await getDoc('invitaciones/BIT-CHOF-PROT-0001', tokAdminA),
+        'ADMIN reads own CHOFER invitation'
+      );
+      assertDeny(
+        await patchDoc('invitaciones/BIT-CHOF-PROT-0001', { rol: 'ADMIN' }, tokAdminA),
+        'ADMIN cannot escalate CHOFER invitation to ADMIN'
+      );
+      assertAllow(
+        await patchDoc('invitaciones/BIT-CHOF-PROT-0001', { revocada: true, usada: true }, tokAdminA),
+        'ADMIN revokes own CHOFER invitation'
+      );
+      assertAllow(
+        await listCol('invitaciones', 'emp_a', tokAdminA),
+        'ADMIN list by idEmpresa sigue operando sin índice compuesto nuevo'
+      );
+
+      // SUPER_ADMIN mantiene control total sobre invitaciones ADMIN
+      assertAllow(
+        await getDoc('invitaciones/BIT-ADMN-PROT-0001', tokSuper),
+        'SUPER_ADMIN reads ADMIN invitation'
+      );
+      assertAllow(
+        await patchDoc('invitaciones/BIT-ADMN-PROT-0001', { revocada: true, usada: true }, tokSuper),
+        'SUPER_ADMIN revokes ADMIN invitation'
+      );
+
+      // Gasto móvil con vehicleId=patente + vehicleDocId=canónico admitido por reglas
+      assertAllow(
+        await createDoc(
+          'gastos',
+          'gasto_higiene_vdoc_1',
+          {
+            idEmpresa: 'emp_a',
+            idChofer: 'chofer_a',
+            vehicleId: 'AA1122',
+            vehicleDocId: 'emp_a_AA1122',
+            type: 'Peaje',
+            amount: 8500,
+          },
+          tokChoferA
+        ),
+        'CHOFER creates gasto with vehicleId=patente and vehicleDocId=canonical'
+      );
+    });
+
+    await check('75. [0C-2] Presupuesto <= 1.000 expresiones en firestore.rules (cero warnings de límite en stderr)', async () => {
       if (/maximum of 1000 expressions/i.test(stderrBuf)) {
         throw new Error(
           `Se alcanzó el tope de 1.000 expresiones en escenarios: [${exprLimitScenarios.join(' ; ')}]`

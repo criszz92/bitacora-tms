@@ -10,6 +10,7 @@ import 'package:bitacora/core/utils/number_utils.dart';
 import '../../../auth/presentation/providers/auth_provider.dart';
 import '../../../trips/domain/models/expense_model.dart';
 import '../../../trips/domain/models/trip_model.dart';
+import '../../../trips/domain/models/vehicle_model.dart';
 import '../../../trips/domain/models/viatico_model.dart';
 import '../../data/repositories/cuenta_corriente_repository.dart';
 import '../../domain/models/client_tariff_model.dart';
@@ -2454,11 +2455,14 @@ class _CuentaCorrienteMandanteViewState
       return const Center(child: CircularProgressIndicator());
     }
     final range = _resolveAnalyticsRange();
+    final fleetVehicles =
+        ref.watch(adminVehiclesProvider).value ?? const <VehicleModel>[];
     final rent = CuentaCorrienteService.calcularRentabilidadReal(
       movimientos: _movimientos,
       viajes: _viajesPeriodo,
       gastos: _gastosPeriodo,
       viaticos: _viaticosPeriodo,
+      vehicles: fleetVehicles,
     );
 
     Widget buildTable(String title, List<RentabilidadItem> items) {

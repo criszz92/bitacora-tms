@@ -663,16 +663,21 @@ class ZiyuService {
             t.totalFacturableNeto > 0)
         .toList();
 
-    // Resolver patente real de cada viaje vía TmsBackbone.findVehicle (`CNT-027`)
-    // y filtrar viajes con patente no registrada / rampla / inactiva (Candado 3).
+    // Resolver patente real de cada viaje vía TmsBackbone.findVehicle (`CNT-027`, con fallback a vehicleDocId)
+    // y filtrar viajes con patente no registrada / rampla / inactiva (Candado 3, sin relajar).
+    final orphanLegacyVehRegex = RegExp(r'^VEH\d+$');
     final osBitacoraTrips = <TripModel>[];
     final resolvedPlateByTripId = <String, String>{};
     for (final trip in allOsBitacoraTrips) {
       final vehicle = vehicles.isNotEmpty
-          ? TmsBackbone.findVehicle(trip.vehicleId, vehicles)
+          ? (TmsBackbone.findVehicle(trip.vehicleId, vehicles) ??
+              TmsBackbone.findVehicle(trip.vehicleDocId, vehicles))
           : null;
+      final rawVehicleRef = (trip.vehicleId ?? '').trim().isNotEmpty
+          ? trip.vehicleId!.trim()
+          : (trip.vehicleDocId ?? '').trim();
       final resolvedPlate = TmsBackbone.normalizePlate(
-        vehicle?.patente ?? trip.vehicleId,
+        vehicle?.patente ?? rawVehicleRef,
       );
       if (checkFleetRegistry) {
         final isRegisteredActive = (vehicle != null && vehicle.isUnidadMotorizadaActiva) ||
@@ -682,14 +687,19 @@ class ZiyuService {
           if (orphanKey.isEmpty) orphanKey = (trip.containerNumber ?? '').trim();
           if (orphanKey.isEmpty) orphanKey = (trip.guideNumber ?? '').trim();
           if (orphanKey.isEmpty) orphanKey = trip.id;
+          final isOrphanLegacyId = orphanLegacyVehRegex.hasMatch(resolvedPlate);
+          final blockReason = isOrphanLegacyId
+              ? 'Viaje ${trip.id} bloqueado: ID legacy huérfano '
+                  '"${rawVehicleRef.isEmpty ? resolvedPlate : rawVehicleRef}" sin unidad asociada en flota activa '
+                  '(requiere backfill a patente canónica).'
+              : 'Viaje ${trip.id} bloqueado: patente "${resolvedPlate.isEmpty ? 'SIN PATENTE' : resolvedPlate}" '
+                  'no corresponde a una unidad motorizada activa registrada.';
           results.add(
             ReconciliationResult(
               status: ReconciliationStatus.unregisteredVehicle,
               tripModel: trip,
               matchKey: orphanKey,
-              blockReason:
-                  'Viaje ${trip.id} bloqueado: patente "${resolvedPlate.isEmpty ? 'SIN PATENTE' : resolvedPlate}" '
-                  'no corresponde a una unidad motorizada activa registrada.',
+              blockReason: blockReason,
             ),
           );
           continue;
