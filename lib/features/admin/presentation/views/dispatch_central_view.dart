@@ -14,6 +14,7 @@ import 'package:bitacora/core/theme/app_theme.dart';
 import '../../../../core/utils/chilean_financial_calculator.dart';
 import '../../../../core/utils/number_utils.dart';
 import '../../../../core/utils/tms_backbone.dart';
+import '../../../../core/widgets/heirlog_date_picker.dart';
 import '../../../auth/domain/models/user_model.dart';
 import '../../../auth/presentation/providers/auth_provider.dart';
 import '../../../trips/domain/models/shift_model.dart';
@@ -3291,7 +3292,7 @@ class _DispatchCentralViewState extends ConsumerState<DispatchCentralView> {
               InkWell(
                 borderRadius: BorderRadius.circular(10),
                 onTap: () async {
-                  final date = await showDatePicker(
+                  final date = await showHeirlogDatePicker(
                     context: context,
                     initialDate: _fechaProgramada,
                     firstDate: DateTime.now().subtract(const Duration(days: 7)),
@@ -4351,7 +4352,7 @@ class _DispatchCentralViewState extends ConsumerState<DispatchCentralView> {
                               const SizedBox(width: 10),
                               InkWell(
                                 onTap: () async {
-                                  final d = await showDatePicker(
+                                  final d = await showHeirlogDatePicker(
                                     context: ctx,
                                     initialDate: editDate,
                                     firstDate: DateTime.now().subtract(const Duration(days: 7)),
@@ -5794,7 +5795,7 @@ class _DispatchCentralViewState extends ConsumerState<DispatchCentralView> {
                                 ),
                                 InkWell(
                                   onTap: () async {
-                                    final picked = await showDatePicker(
+                                    final picked = await showHeirlogDatePicker(
                                       context: context,
                                       initialDate: _scheduleDate,
                                       firstDate: DateTime(2024),

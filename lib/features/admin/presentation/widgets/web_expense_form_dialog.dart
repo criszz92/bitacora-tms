@@ -5,6 +5,7 @@ import 'package:uuid/uuid.dart';
 import '../../../../core/theme/app_theme.dart';
 import '../../../../core/utils/number_utils.dart';
 import '../../../../core/utils/tms_backbone.dart';
+import '../../../../core/widgets/heirlog_date_picker.dart';
 import '../../../auth/domain/models/user_model.dart';
 import '../../../auth/presentation/providers/auth_provider.dart';
 import '../../../trips/domain/models/expense_model.dart';
@@ -438,7 +439,7 @@ class _WebExpenseFormDialogState extends ConsumerState<WebExpenseFormDialog> {
   }
 
   Future<void> _pickDate() async {
-    final picked = await showDatePicker(
+    final picked = await showHeirlogDatePicker(
       context: context,
       initialDate: _selectedDate,
       firstDate: DateTime(2020),

@@ -9,6 +9,7 @@ import '../../../../core/auth/admin_cabin_access_policy.dart';
 import '../../../../core/theme/app_theme.dart';
 import '../../../../core/utils/number_utils.dart';
 import '../../../../core/utils/tms_backbone.dart';
+import '../../../../core/widgets/heirlog_date_picker.dart';
 import '../../../admin/data/repositories/admin_repository.dart';
 import '../../../admin/domain/models/client_tariff_model.dart';
 import '../../../admin/domain/models/company_config_model.dart';
@@ -174,7 +175,7 @@ class _CabinQuickDispatchScreenState extends ConsumerState<CabinQuickDispatchScr
   }
 
   Future<void> _pickScheduleDateTime() async {
-    final pickedDate = await showDatePicker(
+    final pickedDate = await showHeirlogDatePicker(
       context: context,
       initialDate: _fechaProgramada,
       firstDate: DateTime.now().subtract(const Duration(days: 7)),

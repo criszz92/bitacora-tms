@@ -12,6 +12,7 @@ import '../../../auth/presentation/providers/auth_provider.dart';
 import '../../../../core/theme/app_theme.dart';
 import '../../../../core/utils/number_utils.dart';
 import '../../../../core/utils/tms_backbone.dart';
+import '../../../../core/widgets/heirlog_date_picker.dart';
 
 /// Pantalla para registrar un viaje que el conductor olvidó ingresar en su momento.
 /// No requiere jornada activa y permite seleccionar la fecha manualmente.
@@ -71,7 +72,7 @@ class _RetroTripFormScreenState extends ConsumerState<RetroTripFormScreen> {
   }
 
   Future<void> _pickDate() async {
-    final picked = await showDatePicker(
+    final picked = await showHeirlogDatePicker(
       context: context,
       initialDate: _selectedDate,
       firstDate: DateTime.now().subtract(const Duration(days: 30)),

@@ -3,6 +3,7 @@ import 'package:intl/intl.dart';
 import '../../../../core/models/payment_record.dart';
 import '../../../../core/theme/app_theme.dart';
 import '../../../../core/utils/number_utils.dart';
+import '../../../../core/widgets/heirlog_date_picker.dart';
 import '../../domain/services/payment_duplicate_checker.dart';
 import 'admin_responsive_header.dart';
 
@@ -207,7 +208,7 @@ class _RegistrarPagoModalState extends State<RegistrarPagoModal> {
   }
 
   Future<void> _pickFechaPago() async {
-    final picked = await showDatePicker(
+    final picked = await showHeirlogDatePicker(
       context: context,
       initialDate: _fechaPago,
       firstDate: DateTime(2020),

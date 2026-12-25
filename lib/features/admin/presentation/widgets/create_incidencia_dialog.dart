@@ -12,6 +12,7 @@ import '../providers/admin_provider.dart';
 import '../../../trips/domain/models/vehicle_model.dart';
 
 import '../../../../core/utils/chilean_holidays.dart';
+import '../../../../core/widgets/heirlog_date_picker.dart';
 
 import '../../../auth/presentation/providers/auth_provider.dart';
 
@@ -249,7 +250,7 @@ void showCreateIncidenciaDialog(BuildContext context, WidgetRef ref, List<Vehicl
 
                           onTap: () async {
 
-                            final d = await showDatePicker(
+                            final d = await showHeirlogDatePicker(
 
                               context: context,
 
@@ -304,7 +305,7 @@ void showCreateIncidenciaDialog(BuildContext context, WidgetRef ref, List<Vehicl
 
                           onTap: () async {
 
-                            final d = await showDatePicker(
+                            final d = await showHeirlogDatePicker(
 
                               context: context,
 

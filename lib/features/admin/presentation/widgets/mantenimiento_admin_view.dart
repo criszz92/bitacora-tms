@@ -11,6 +11,7 @@ import '../../domain/models/incidencia_model.dart';
 import 'package:intl/intl.dart';
 import 'package:bitacora/core/theme/app_theme.dart';
 import 'package:bitacora/core/utils/number_utils.dart';
+import '../../../../core/widgets/heirlog_date_picker.dart';
 import 'mantenimiento_2d_tabs.dart';
 
 class MantenimientoAdminView extends ConsumerWidget {
@@ -1042,7 +1043,7 @@ class _FleetStatusTabState extends ConsumerState<_FleetStatusTab> {
       ),
       trailing: const Icon(Icons.calendar_month, color: Colors.grey, size: 18),
       onTap: () async {
-        final picked = await showDatePicker(
+        final picked = await showHeirlogDatePicker(
           context: context,
           initialDate: date ?? DateTime.now(),
           firstDate: DateTime(2020),

@@ -3,6 +3,7 @@ import 'package:intl/intl.dart';
 import '../../../../core/models/payment_record.dart';
 import '../../../../core/theme/app_theme.dart';
 import '../../../../core/utils/number_utils.dart';
+import '../../../../core/widgets/heirlog_date_picker.dart';
 
 /// Pestañas uniformes de estado para todas las bandejas de pago (Fase 2 · Bloque 2A · 2.2).
 enum PaymentTrayStatusFilter {
@@ -124,7 +125,7 @@ class PaymentTrayFilterBar extends StatelessWidget {
           start: DateTime(now.year, now.month, 1),
           end: DateTime(now.year, now.month, now.day),
         );
-    final picked = await showDateRangePicker(
+    final picked = await showHeirlogDateRangePicker(
       context: context,
       firstDate: DateTime(2020),
       lastDate: DateTime(2100),

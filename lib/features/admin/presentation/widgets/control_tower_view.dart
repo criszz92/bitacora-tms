@@ -3,6 +3,7 @@ import 'dart:math' as math;
 import '../providers/admin_provider.dart';
 import '../../../../core/utils/tms_backbone.dart';
 import '../../../../core/utils/app_logger.dart';
+import '../../../../core/widgets/heirlog_date_picker.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_riverpod/legacy.dart';
@@ -1954,21 +1955,11 @@ class _ControlTowerViewState extends ConsumerState<ControlTowerView> with Single
           const SizedBox(height: 6),
           InkWell(
             onTap: () async {
-              final picked = await showDatePicker(
+              final picked = await showHeirlogDatePicker(
                 context: context,
                 initialDate: _selectedDate,
                 firstDate: DateTime(2024, 1),
                 lastDate: DateTime.now(),
-                builder: (pickerCtx, child) {
-                  return Theme(
-                    data: Theme.of(pickerCtx).copyWith(
-                      colorScheme: Theme.of(pickerCtx).colorScheme.copyWith(
-                        primary: pickerCtx.palette.accent,
-                      ),
-                    ),
-                    child: child!,
-                  );
-                },
               );
               if (!mounted) return;
               if (picked != null) {

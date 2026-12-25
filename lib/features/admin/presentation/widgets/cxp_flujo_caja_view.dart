@@ -6,6 +6,7 @@ import 'package:printing/printing.dart';
 import '../../../../core/theme/app_theme.dart';
 import '../../../../core/utils/number_utils.dart';
 import '../../../../core/utils/pdf_generator.dart';
+import '../../../../core/widgets/heirlog_date_picker.dart';
 import '../../../auth/presentation/providers/auth_provider.dart';
 import '../../../trips/domain/models/expense_model.dart';
 import '../../data/repositories/cuenta_por_pagar_repository.dart';
@@ -509,7 +510,7 @@ class _CxpFlujoCajaViewState extends ConsumerState<CxpFlujoCajaView> {
                           Expanded(
                             child: OutlinedButton.icon(
                               onPressed: () async {
-                                final d = await showDatePicker(
+                                final d = await showHeirlogDatePicker(
                                   context: ctx,
                                   initialDate: fechaDoc,
                                   firstDate: DateTime(2020),
@@ -528,7 +529,7 @@ class _CxpFlujoCajaViewState extends ConsumerState<CxpFlujoCajaView> {
                           Expanded(
                             child: OutlinedButton.icon(
                               onPressed: () async {
-                                final d = await showDatePicker(
+                                final d = await showHeirlogDatePicker(
                                   context: ctx,
                                   initialDate: fechaVenc,
                                   firstDate: DateTime(2020),

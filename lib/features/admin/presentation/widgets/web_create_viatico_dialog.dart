@@ -7,6 +7,7 @@ import '../../../../core/theme/app_theme.dart';
 import '../../../../core/utils/chilean_holidays.dart';
 import '../../../../core/utils/number_utils.dart';
 import '../../../../core/utils/tms_backbone.dart';
+import '../../../../core/widgets/heirlog_date_picker.dart';
 import '../../../auth/domain/models/user_model.dart';
 import '../../../auth/presentation/providers/auth_provider.dart';
 import '../../../trips/domain/models/trip_model.dart';
@@ -180,7 +181,7 @@ class _WebCreateViaticoDialogState extends ConsumerState<WebCreateViaticoDialog>
       'end' => _endDate,
       _ => _fechaPago,
     };
-    final picked = await showDatePicker(
+    final picked = await showHeirlogDatePicker(
       context: context,
       initialDate: initial,
       firstDate: DateTime(2020),

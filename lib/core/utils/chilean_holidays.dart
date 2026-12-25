@@ -1,8 +1,22 @@
+/// Metadata de un feriado legal oficial de Chile.
+class ChileanHolidayInfo {
+  final DateTime date;
+  final String name;
+  final bool irrenunciable;
+
+  const ChileanHolidayInfo({
+    required this.date,
+    required this.name,
+    this.irrenunciable = false,
+  });
+}
+
 /// Utilidad oficial para cálculo dinámico de feriados y días hábiles comerciales en Chile (`CNT-018`).
 /// Regla estricta: Lunes a Sábado, excluyendo Domingos y Feriados legales nacionales de Chile.
 /// Toda aritmética de fechas calendario usa `DateTime(y, m, d + 1)` (inmune a cambios de hora DST).
 class ChileanHolidays {
   static final Map<int, Set<String>> _cacheByYear = {};
+  static final Map<int, Map<String, ChileanHolidayInfo>> _infoCacheByYear = {};
 
   /// Formatea fecha calendario como `YYYY-MM-DD`.
   static String dateKey(DateTime date) =>
@@ -71,52 +85,135 @@ class ChileanHolidays {
     return DateTime(year, 6, (mod4 == 0 || mod4 == 1) ? 20 : 21);
   }
 
+  /// Calcula dinámicamente los feriados nacionales oficiales de Chile con nombre legal
+  /// para cualquier [year], indexados por `dateKey` (`YYYY-MM-DD`).
+  static Map<String, ChileanHolidayInfo> getFeriadosMapForYear(int year) {
+    return _infoCacheByYear.putIfAbsent(year, () {
+      final easter = computeEasterSunday(year);
+      final viernesSanto = DateTime(easter.year, easter.month, easter.day - 2);
+      final sabadoSanto = DateTime(easter.year, easter.month, easter.day - 1);
+      final sep18 = DateTime(year, 9, 18);
+      final sep19 = DateTime(year, 9, 19);
+
+      final items = <ChileanHolidayInfo>[
+        ChileanHolidayInfo(
+          date: DateTime(year, 1, 1),
+          name: 'Año Nuevo',
+          irrenunciable: true,
+        ),
+        ChileanHolidayInfo(date: viernesSanto, name: 'Viernes Santo'),
+        ChileanHolidayInfo(date: sabadoSanto, name: 'Sábado Santo'),
+        ChileanHolidayInfo(
+          date: DateTime(year, 5, 1),
+          name: 'Día Internacional del Trabajo',
+          irrenunciable: true,
+        ),
+        ChileanHolidayInfo(
+          date: DateTime(year, 5, 21),
+          name: 'Día de las Glorias Navales',
+        ),
+        ChileanHolidayInfo(
+          date: _computePueblosIndigenas(year),
+          name: 'Día Nacional de los Pueblos Indígenas',
+        ),
+        ChileanHolidayInfo(
+          date: _applyLey19668(DateTime(year, 6, 29)),
+          name: 'San Pedro y San Pablo',
+        ),
+        ChileanHolidayInfo(
+          date: DateTime(year, 7, 16),
+          name: 'Día de la Virgen del Carmen',
+        ),
+        ChileanHolidayInfo(
+          date: DateTime(year, 8, 15),
+          name: 'Asunción de la Virgen',
+        ),
+        ChileanHolidayInfo(
+          date: sep18,
+          name: 'Independencia Nacional',
+          irrenunciable: true,
+        ),
+        ChileanHolidayInfo(
+          date: sep19,
+          name: 'Día de las Glorias del Ejército',
+          irrenunciable: true,
+        ),
+        ChileanHolidayInfo(
+          date: _applyLey19668(DateTime(year, 10, 12)),
+          name: 'Encuentro de Dos Mundos',
+        ),
+        ChileanHolidayInfo(
+          date: _applyIglesiasEvangelicas(year),
+          name: 'Día de las Iglesias Evangélicas',
+        ),
+        ChileanHolidayInfo(
+          date: DateTime(year, 11, 1),
+          name: 'Día de Todos los Santos',
+        ),
+        ChileanHolidayInfo(
+          date: DateTime(year, 12, 8),
+          name: 'Inmaculada Concepción',
+        ),
+        ChileanHolidayInfo(
+          date: DateTime(year, 12, 25),
+          name: 'Navidad',
+          irrenunciable: true,
+        ),
+      ];
+
+      // Ley 20.215 y Ley 20.983 (feriados adicionales de Fiestas Patrias)
+      if (sep18.weekday == DateTime.tuesday ||
+          sep18.weekday == DateTime.saturday) {
+        items.add(
+          ChileanHolidayInfo(
+            date: DateTime(year, 9, 17),
+            name: 'Feriado Adicional Fiestas Patrias',
+          ),
+        );
+      }
+      if (sep19.weekday == DateTime.thursday) {
+        items.add(
+          ChileanHolidayInfo(
+            date: DateTime(year, 9, 20),
+            name: 'Feriado Adicional Fiestas Patrias',
+          ),
+        );
+      }
+
+      return {for (final item in items) dateKey(item.date): item};
+    });
+  }
+
   /// Calcula dinámicamente los feriados nacionales oficiales de Chile para cualquier [year].
   /// Incluye siempre 18 y 19 de septiembre (irrenunciables) y feriados adicionales de Fiestas Patrias
   /// (Ley 20.215 / Ley 20.983: 17 o 20 de septiembre cuando corresponde).
   static Set<DateTime> getFeriadosForYear(int year) {
-    final easter = computeEasterSunday(year);
-    final viernesSanto = DateTime(easter.year, easter.month, easter.day - 2);
-    final sabadoSanto = DateTime(easter.year, easter.month, easter.day - 1);
-
-    final sep18 = DateTime(year, 9, 18);
-    final sep19 = DateTime(year, 9, 19);
-
-    final holidays = <DateTime>{
-      DateTime(year, 1, 1), // Año Nuevo (irrenunciable)
-      viernesSanto, // Viernes Santo
-      sabadoSanto, // Sábado Santo
-      DateTime(year, 5, 1), // Día del Trabajo (irrenunciable)
-      DateTime(year, 5, 21), // Día de las Glorias Navales
-      _computePueblosIndigenas(year), // Día Nacional de los Pueblos Indígenas
-      _applyLey19668(DateTime(year, 6, 29)), // San Pedro y San Pablo
-      DateTime(year, 7, 16), // Día de la Virgen del Carmen
-      DateTime(year, 8, 15), // Asunción de la Virgen
-      sep18, // Independencia Nacional (irrenunciable)
-      sep19, // Día de las Glorias del Ejército (irrenunciable)
-      _applyLey19668(DateTime(year, 10, 12)), // Encuentro de Dos Mundos
-      _applyIglesiasEvangelicas(year), // Día de las Iglesias Evangélicas
-      DateTime(year, 11, 1), // Día de Todos los Santos
-      DateTime(year, 12, 8), // Inmaculada Concepción
-      DateTime(year, 12, 25), // Navidad (irrenunciable)
-    };
-
-    // Ley 20.215 y Ley 20.983 (feriados adicionales de Fiestas Patrias)
-    if (sep18.weekday == DateTime.tuesday || sep18.weekday == DateTime.saturday) {
-      holidays.add(DateTime(year, 9, 17));
-    }
-    if (sep19.weekday == DateTime.thursday) {
-      holidays.add(DateTime(year, 9, 20));
-    }
-
-    return holidays;
+    return getFeriadosMapForYear(year).values.map((e) => e.date).toSet();
   }
 
   static Set<String> _holidayKeysForYear(int year) {
     return _cacheByYear.putIfAbsent(
       year,
-      () => getFeriadosForYear(year).map(dateKey).toSet(),
+      () => getFeriadosMapForYear(year).keys.toSet(),
     );
+  }
+
+  /// Retorna la ficha legal del feriado chileno para [date], o `null` si no es feriado.
+  static ChileanHolidayInfo? getFeriadoInfo(DateTime date) {
+    return getFeriadosMapForYear(date.year)[dateKey(date)];
+  }
+
+  /// Retorna el nombre del feriado chileno para [date], o `null` si no es feriado.
+  static String? getFeriadoNombre(DateTime date) => getFeriadoInfo(date)?.name;
+
+  /// Lista cronológica de feriados oficiales de Chile presentes en `[year, month]`.
+  static List<ChileanHolidayInfo> getFeriadosInMonth(int year, int month) {
+    final list = getFeriadosMapForYear(year)
+        .values
+        .where((h) => h.date.month == month)
+        .toList()
+      ..sort((a, b) => a.date.day.compareTo(b.date.day));
+    return list;
   }
 
   /// Verifica si una fecha dada es feriado oficial en Chile (dinámico para cualquier año).

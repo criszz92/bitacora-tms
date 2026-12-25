@@ -15,6 +15,7 @@ import 'package:bitacora/core/utils/number_utils.dart';
 import 'package:bitacora/core/utils/pdf_generator.dart';
 import 'package:printing/printing.dart';
 import 'package:bitacora/core/theme/app_theme.dart';
+import 'package:bitacora/core/widgets/heirlog_date_picker.dart';
 class MonthlySummaryScreen extends ConsumerStatefulWidget {
   final String? userId; // Si es null, usa el usuario actual (Conductor)
   
@@ -1329,7 +1330,7 @@ class _MonthlySummaryScreenState extends ConsumerState<MonthlySummaryScreen> {
   Future<void> _selectMonth(BuildContext context) async {
     // Selector simple de mes/año (puedes mejorar esto con un picker especializado)
     final now = DateTime.now();
-    final DateTime? picked = await showDatePicker(
+    final DateTime? picked = await showHeirlogDatePicker(
       context: context,
       initialDate: _selectedMonth,
       firstDate: DateTime(2024),

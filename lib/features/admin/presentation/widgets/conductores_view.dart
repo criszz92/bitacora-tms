@@ -15,6 +15,7 @@ import '../../../auth/presentation/providers/auth_provider.dart';
 import 'package:bitacora/core/theme/app_theme.dart';
 import 'package:bitacora/core/utils/number_utils.dart';
 import 'package:bitacora/core/utils/rut_validator.dart';
+import '../../../../core/widgets/heirlog_date_picker.dart';
 import 'commission_rule_banner.dart';
 
 class ConductoresView extends ConsumerStatefulWidget {
@@ -1900,20 +1901,11 @@ class _DriverEditFormState extends State<_DriverEditForm> {
                   title: 'Licencia Conducir',
                   date: _fechaVencimientoLicencia,
                   onPick: () async {
-                    final picked = await showDatePicker(
+                    final picked = await showHeirlogDatePicker(
                       context: context,
                       initialDate: _fechaVencimientoLicencia ?? DateTime.now().add(const Duration(days: 365)),
                       firstDate: DateTime(2020),
                       lastDate: DateTime(2040),
-                      builder: (ctx, child) => Theme(
-                        data: Theme.of(ctx).copyWith(
-                          colorScheme: Theme.of(ctx).colorScheme.copyWith(
-                                primary: ctx.palette.accent,
-                                surface: ctx.palette.bgSurface,
-                              ),
-                        ),
-                        child: child!,
-                      ),
                     );
                     if (!mounted) return;
                     if (picked != null) setState(() => _fechaVencimientoLicencia = picked);
@@ -1926,20 +1918,11 @@ class _DriverEditFormState extends State<_DriverEditForm> {
                   title: 'Cédula de Identidad',
                   date: _fechaVencimientoCedula,
                   onPick: () async {
-                    final picked = await showDatePicker(
+                    final picked = await showHeirlogDatePicker(
                       context: context,
                       initialDate: _fechaVencimientoCedula ?? DateTime.now().add(const Duration(days: 365)),
                       firstDate: DateTime(2020),
                       lastDate: DateTime(2040),
-                      builder: (ctx, child) => Theme(
-                        data: Theme.of(ctx).copyWith(
-                          colorScheme: Theme.of(ctx).colorScheme.copyWith(
-                                primary: ctx.palette.accent,
-                                surface: ctx.palette.bgSurface,
-                              ),
-                        ),
-                        child: child!,
-                      ),
                     );
                     if (!mounted) return;
                     if (picked != null) setState(() => _fechaVencimientoCedula = picked);
@@ -2007,7 +1990,7 @@ class _DriverEditFormState extends State<_DriverEditForm> {
                     title: 'Ausencia Desde *',
                     date: _ausenciaDesde,
                     onPick: () async {
-                      final picked = await showDatePicker(
+                      final picked = await showHeirlogDatePicker(
                         context: context,
                         initialDate: _ausenciaDesde ?? DateTime.now(),
                         firstDate: DateTime(2020),
@@ -2024,7 +2007,7 @@ class _DriverEditFormState extends State<_DriverEditForm> {
                     title: 'Ausencia Hasta *',
                     date: _ausenciaHasta,
                     onPick: () async {
-                      final picked = await showDatePicker(
+                      final picked = await showHeirlogDatePicker(
                         context: context,
                         initialDate: _ausenciaHasta ?? _ausenciaDesde ?? DateTime.now().add(const Duration(days: 7)),
                         firstDate: DateTime(2020),

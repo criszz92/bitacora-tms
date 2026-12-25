@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:intl/intl.dart';
 import '../../../../core/theme/app_theme.dart';
+import '../../../../core/utils/chilean_holidays.dart';
 import '../../../trips/domain/models/viatico_model.dart';
 
 /// Modal interactivo de calendario mensual con guía cromática para viáticos:
@@ -11,11 +12,13 @@ import '../../../trips/domain/models/viatico_model.dart';
 class ViaticosCalendarPickerModal extends StatefulWidget {
   final List<ViaticoModel> existingViaticos;
   final DateTimeRange? initialRange;
+  final DateTime? initialMonth;
 
   const ViaticosCalendarPickerModal({
     super.key,
     required this.existingViaticos,
     this.initialRange,
+    this.initialMonth,
   });
 
   static Future<DateTimeRange?> show({
@@ -49,7 +52,8 @@ class _ViaticosCalendarPickerModalState extends State<ViaticosCalendarPickerModa
   void initState() {
     super.initState();
     final now = DateTime.now();
-    _currentMonth = DateTime(now.year, now.month, 1);
+    final anchor = widget.initialMonth ?? widget.initialRange?.start ?? now;
+    _currentMonth = DateTime(anchor.year, anchor.month, 1);
     if (widget.initialRange != null) {
       _rangeStart = DateUtils.dateOnly(widget.initialRange!.start);
       _rangeEnd = DateUtils.dateOnly(widget.initialRange!.end);
@@ -259,6 +263,10 @@ class _ViaticosCalendarPickerModalState extends State<ViaticosCalendarPickerModa
                       color: colors.textMuted,
                       label: 'Disponible',
                     ),
+                    _LegendIndicator(
+                      color: colors.danger,
+                      label: 'Feriado',
+                    ),
                   ],
                 ),
               ),
@@ -332,7 +340,10 @@ class _ViaticosCalendarPickerModalState extends State<ViaticosCalendarPickerModa
                     border = Border.all(color: colors.border, width: 0.8);
                   }
 
-                  return InkWell(
+                  final holiday = ChileanHolidays.getFeriadoInfo(dayDate);
+                  final dayKey = ChileanHolidays.dateKey(dayDate);
+
+                  final cell = InkWell(
                     borderRadius: BorderRadius.circular(8),
                     onTap: () => _onDayTapped(dayDate),
                     child: Container(
@@ -342,15 +353,39 @@ class _ViaticosCalendarPickerModalState extends State<ViaticosCalendarPickerModa
                         border: border,
                       ),
                       alignment: Alignment.center,
-                      child: Text(
-                        '$dayNumber',
-                        style: TextStyle(
-                          fontWeight: (isStart || isEnd || viatico != null) ? FontWeight.bold : FontWeight.w500,
-                          color: textColor,
-                          fontSize: 13,
-                        ),
+                      child: Column(
+                        mainAxisAlignment: MainAxisAlignment.center,
+                        children: [
+                          Text(
+                            '$dayNumber',
+                            style: TextStyle(
+                              fontWeight: (isStart || isEnd || viatico != null) ? FontWeight.bold : FontWeight.w500,
+                              color: textColor,
+                              fontSize: 13,
+                              height: 1.05,
+                            ),
+                          ),
+                          if (holiday != null) ...[
+                            const SizedBox(height: 2),
+                            Container(
+                              key: Key('viaticos_holiday_dot_$dayKey'),
+                              width: 4.5,
+                              height: 4.5,
+                              decoration: BoxDecoration(
+                                color: colors.danger,
+                                shape: BoxShape.circle,
+                              ),
+                            ),
+                          ],
+                        ],
                       ),
                     ),
+                  );
+
+                  if (holiday == null) return cell;
+                  return Tooltip(
+                    message: '${holiday.name}${holiday.irrenunciable ? ' (Irrenunciable)' : ' (Feriado Chile)'}',
+                    child: cell,
                   );
                 },
               ),

@@ -18,6 +18,7 @@ import '../../data/repositories/infraestructura_repository.dart';
 import '../../../../core/utils/chilean_financial_calculator.dart';
 import '../../../../core/utils/number_utils.dart';
 import '../../../../core/utils/tms_backbone.dart';
+import '../../../../core/widgets/heirlog_date_picker.dart';
 import '../../domain/services/modogps_service.dart';
 import '../../domain/services/payment_duplicate_checker.dart';
 import '../../domain/services/tax_indicator_service.dart';
@@ -1614,7 +1615,7 @@ class KpiDashboardView extends ConsumerWidget {
                           Expanded(
                             child: InkWell(
                               onTap: () async {
-                                final d = await showDatePicker(context: context, initialDate: selectedStartDate, firstDate: DateTime(2020), lastDate: DateTime(2100));
+                                final d = await showHeirlogDatePicker(context: context, initialDate: selectedStartDate, firstDate: DateTime(2020), lastDate: DateTime(2100));
                                 if (d == null || !context.mounted) return;
                                 final t = await showTimePicker(context: context, initialTime: TimeOfDay.fromDateTime(selectedStartDate));
                                 if (!context.mounted) return;
@@ -1649,7 +1650,7 @@ class KpiDashboardView extends ConsumerWidget {
                           Expanded(
                             child: InkWell(
                               onTap: () async {
-                                final d = await showDatePicker(context: context, initialDate: selectedEndDate, firstDate: DateTime(2020), lastDate: DateTime(2100));
+                                final d = await showHeirlogDatePicker(context: context, initialDate: selectedEndDate, firstDate: DateTime(2020), lastDate: DateTime(2100));
                                 if (d == null || !context.mounted) return;
                                 final t = await showTimePicker(context: context, initialTime: TimeOfDay.fromDateTime(selectedEndDate));
                                 if (!context.mounted) return;
@@ -2334,7 +2335,7 @@ class KpiDashboardView extends ConsumerWidget {
                           InkWell(
                             onTap: () async {
                               final base = selectedEndDate ?? startTime;
-                              final d = await showDatePicker(
+                              final d = await showHeirlogDatePicker(
                                 context: context,
                                 initialDate: base,
                                 firstDate: DateTime(2020),

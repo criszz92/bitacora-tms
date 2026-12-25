@@ -7,6 +7,7 @@ import 'package:uuid/uuid.dart';
 import 'package:bitacora/core/theme/app_theme.dart';
 import 'package:bitacora/core/utils/file_downloader.dart';
 import 'package:bitacora/core/utils/number_utils.dart';
+import '../../../../core/widgets/heirlog_date_picker.dart';
 import '../../../auth/presentation/providers/auth_provider.dart';
 import '../../../trips/domain/models/expense_model.dart';
 import '../../../trips/domain/models/trip_model.dart';
@@ -381,7 +382,7 @@ class _CuentaCorrienteMandanteViewState
                         Expanded(
                           child: OutlinedButton.icon(
                             onPressed: () async {
-                              final picked = await showDatePicker(
+                              final picked = await showHeirlogDatePicker(
                                 context: ctx,
                                 initialDate: fechaDoc,
                                 firstDate: DateTime(2020),
@@ -404,7 +405,7 @@ class _CuentaCorrienteMandanteViewState
                         Expanded(
                           child: OutlinedButton.icon(
                             onPressed: () async {
-                              final picked = await showDatePicker(
+                              final picked = await showHeirlogDatePicker(
                                 context: ctx,
                                 initialDate: fechaVenc ?? fechaDoc,
                                 firstDate: DateTime(2020),

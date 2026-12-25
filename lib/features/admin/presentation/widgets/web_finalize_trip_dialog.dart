@@ -5,6 +5,7 @@ import '../../../../core/theme/app_theme.dart';
 import '../../../../core/utils/chilean_financial_calculator.dart';
 import '../../../../core/utils/number_utils.dart';
 import '../../../../core/utils/tms_backbone.dart';
+import '../../../../core/widgets/heirlog_date_picker.dart';
 import '../../../auth/domain/models/user_model.dart';
 import '../../../auth/presentation/providers/auth_provider.dart';
 import '../../../trips/domain/models/trip_model.dart';
@@ -201,7 +202,7 @@ class _WebFinalizeTripDialogState extends ConsumerState<WebFinalizeTripDialog> {
 
   Future<void> _pickDateTime({required bool isStart}) async {
     final initial = isStart ? _startDate : _endDate;
-    final date = await showDatePicker(
+    final date = await showHeirlogDatePicker(
       context: context,
       initialDate: initial,
       firstDate: DateTime(2020),
