@@ -12,7 +12,6 @@ import 'package:uuid/uuid.dart';
 import 'package:bitacora/core/theme/app_theme.dart';
 import '../../../../core/utils/chilean_financial_calculator.dart';
 import '../../../../core/utils/number_utils.dart';
-import '../../../../core/utils/tms_backbone.dart';
 import '../../../auth/domain/models/user_model.dart';
 import '../../../auth/presentation/providers/auth_provider.dart';
 import '../../../trips/domain/models/shift_model.dart';
@@ -22,15 +21,20 @@ import '../../../trips/domain/models/vehicle_model.dart';
 import '../../../trips/domain/models/vehicle_spec_catalog.dart';
 import '../../../trips/domain/services/container_validator.dart';
 import '../../../trips/domain/services/mop_compliance_service.dart';
+import '../../../trips/domain/services/route_tariff_baseline_service.dart';
 import '../../../trips/presentation/widgets/axle_schematic_widget.dart';
 import '../../../trips/presentation/providers/trip_provider.dart';
 import '../../domain/models/client_tariff_model.dart';
 import '../../domain/models/company_config_model.dart';
+import '../../domain/models/infraestructura_vial_model.dart';
 import '../../domain/services/dispatch_availability_service.dart';
+import '../../domain/services/dispatch_pricing_service.dart';
+import '../../domain/services/dispatch_toll_estimator_service.dart';
 import '../providers/admin_provider.dart';
 import '../providers/dispatch_draft_provider.dart';
 import '../widgets/control_tower_view.dart';
 import '../widgets/admin_responsive_header.dart';
+import '../widgets/dispatch_route_tariff_selector.dart';
 import '../widgets/web_finalize_trip_dialog.dart';
 
 /// Resultado cacheable de una consulta OSRM real por carretera.
@@ -485,6 +489,7 @@ class _DispatchCentralViewState extends ConsumerState<DispatchCentralView> {
   final _horasAuxCtrl = TextEditingController();
   bool _dieselInitDone = false;
   List<Map<String, dynamic>> _officialRoutes = const [];
+  List<PuntoInfraestructuraModel> _tollPlazas = const [];
   Map<String, ({double lat, double lng})> _geofenceCoords = const {};
   List<String> _knownGeofenceNames = const [];
   List<String> _tenantPlaceSuggestions = const [];
@@ -494,6 +499,12 @@ class _DispatchCentralViewState extends ConsumerState<DispatchCentralView> {
   String? _osrmActiveKey;
   String? _lastRoutedCoordsKey;
   String? _manualKmCoordsKey;
+  String? _manualPeajesCoordsKey;
+  String _peajesSourceLabel = 'Manual';
+  double? _selectedTramoPeajesEstimados;
+  double? _customMargenObjetivoPct;
+  List<TripModel>? _lastBaselineTripsRef;
+  Map<String, RouteTariffStats> _cachedRouteBaseline = const {};
   Timer? _routeDebounceTimer;
   int _routeRequestSeq = 0;
   String _kmSourceLabel = 'Manual';
@@ -736,7 +747,7 @@ class _DispatchCentralViewState extends ConsumerState<DispatchCentralView> {
   Future<void> _ensureOfficialRoutesLoaded(String idEmpresa, {bool forceReload = false}) async {
     if (idEmpresa.isEmpty) return;
     if (!forceReload &&
-        ((_loadedOfficialRoutesEmpresa == idEmpresa && _geofenceCoords.isNotEmpty) ||
+        (_loadedOfficialRoutesEmpresa == idEmpresa ||
             (_isLoadingOfficialRoutes && _loadingOfficialRoutesEmpresa == idEmpresa))) {
       return;
     }
@@ -747,6 +758,7 @@ class _DispatchCentralViewState extends ConsumerState<DispatchCentralView> {
       final coords = <String, ({double lat, double lng})>{};
       final displayNames = <String>{};
       List<Map<String, dynamic>> officialRoutes = _officialRoutes;
+      List<PuntoInfraestructuraModel> tollPlazas = _tollPlazas;
 
       // 1) Catálogo privado CSV y puertos Biobío hardcodeados retirados (`SEC-012` / `B09B`):
       //    las sugerencias y coordenadas provienen exclusivamente de clientes, tarifario,
@@ -756,10 +768,34 @@ class _DispatchCentralViewState extends ConsumerState<DispatchCentralView> {
       try {
         final sources = await ref.read(adminRepositoryProvider).getDispatchRouteSources(idEmpresa);
         officialRoutes = sources.officialRoutes;
+        tollPlazas = DispatchTollEstimatorService.parseTollPlazasFromMaps(
+          sources.infraestructuraPoints,
+        );
         for (final r in officialRoutes) {
           for (final field in const ['originName', 'clientName', 'destinationName']) {
             final key = DispatchKmCascadeCalculator.normalizePlace((r[field] ?? '').toString());
             if (key.isNotEmpty) displayNames.add(key);
+          }
+          final rawPts = (r['points'] as List?) ?? const [];
+          if (rawPts.length >= 2) {
+            final firstPt = rawPts.first;
+            final lastPt = rawPts.last;
+            if (firstPt is Map) {
+              final lat = (firstPt['lat'] as num?)?.toDouble();
+              final lng = (firstPt['lng'] as num?)?.toDouble();
+              final origKey = DispatchKmCascadeCalculator.normalizePlace((r['originName'] ?? '').toString());
+              if (origKey.isNotEmpty && lat != null && lng != null) {
+                coords.putIfAbsent(origKey, () => (lat: lat, lng: lng));
+              }
+            }
+            if (lastPt is Map) {
+              final lat = (lastPt['lat'] as num?)?.toDouble();
+              final lng = (lastPt['lng'] as num?)?.toDouble();
+              final destKey = DispatchKmCascadeCalculator.normalizePlace((r['destinationName'] ?? '').toString());
+              if (destKey.isNotEmpty && lat != null && lng != null) {
+                coords.putIfAbsent(destKey, () => (lat: lat, lng: lng));
+              }
+            }
           }
         }
         for (final d in sources.infraestructuraPoints) {
@@ -795,12 +831,15 @@ class _DispatchCentralViewState extends ConsumerState<DispatchCentralView> {
       _loadedOfficialRoutesEmpresa = idEmpresa;
       setState(() {
         _officialRoutes = officialRoutes;
+        _tollPlazas = tollPlazas;
         _geofenceCoords = coords;
         _knownGeofenceNames = sortedNames;
       });
       if (_pendingRouteRestore) {
         _pendingRouteRestore = false;
         _onRouteStopsChanged(immediate: true);
+      } else {
+        _syncCorridorTollsIfAutomatic();
       }
     } finally {
       if (_loadingOfficialRoutesEmpresa == idEmpresa) {
@@ -808,6 +847,140 @@ class _DispatchCentralViewState extends ConsumerState<DispatchCentralView> {
         _loadingOfficialRoutesEmpresa = null;
       }
     }
+  }
+
+  Map<String, RouteTariffStats> _getOrBuildRouteBaseline(List<TripModel> trips) {
+    if (!identical(_lastBaselineTripsRef, trips)) {
+      _lastBaselineTripsRef = trips;
+      _cachedRouteBaseline = RouteTariffBaselineService.buildRouteBaseline(trips);
+    }
+    return _cachedRouteBaseline;
+  }
+
+  VehicleModel? _findSelectedVehicleInMemory() {
+    final plate = _selectedTractorPlate;
+    if (plate == null || plate.trim().isEmpty) return null;
+    final vehicles = ref.read(adminVehiclesProvider).value ?? const <VehicleModel>[];
+    return vehicles
+        .where((v) => v.isUnidadMotorizadaActiva && v.patente == plate)
+        .firstOrNull;
+  }
+
+  ({
+    List<String> rawNodes,
+    List<({int number, String label, LatLng point})> resolvedStops,
+    List<String> missingNodes,
+    String currentCoordKey,
+    bool hasOfficialGeom,
+    bool isRealRoadPolyline,
+    List<LatLng> corridorPolyline,
+  }) _computeCorridorGeometry() {
+    final rawNodes = DispatchKmCascadeCalculator.buildLegNodes(
+      origin: _originCtrl.text,
+      clientPlanta: _clientPlantaCtrl.text,
+      intermediateStops: _paradaCtrls.map((c) => c.text).toList(),
+      destination: _destinationCtrl.text,
+    );
+    final resolvedStops = <({int number, String label, LatLng point})>[];
+    final missingNodes = <String>[];
+    for (int i = 0; i < rawNodes.length; i++) {
+      final coord = DispatchKmCascadeCalculator.findGeofenceCoord(rawNodes[i], _geofenceCoords);
+      if (coord != null) {
+        resolvedStops.add((number: i + 1, label: rawNodes[i], point: LatLng(coord.lat, coord.lng)));
+      } else {
+        missingNodes.add(rawNodes[i]);
+      }
+    }
+    final currentCoordKey = resolvedStops
+        .map((s) => '${s.point.longitude.toStringAsFixed(5)},${s.point.latitude.toStringAsFixed(5)}')
+        .join(';');
+    final hasOfficialGeom = DispatchKmCascadeCalculator.hasFullOfficialGeometry(
+      nodes: rawNodes,
+      officialRoutes: _officialRoutes,
+    );
+    final osrmPointsForCurrent = (_osrmActiveKey == currentCoordKey && _osrmActivePoints.length >= 2)
+        ? _osrmActivePoints
+        : (_osrmCache[currentCoordKey]?.points ?? const <LatLng>[]);
+
+    final bool isRealRoadPolyline;
+    final List<LatLng> corridorPolyline;
+    if (resolvedStops.length < 2) {
+      isRealRoadPolyline = false;
+      corridorPolyline = const <LatLng>[];
+    } else if (hasOfficialGeom) {
+      isRealRoadPolyline = true;
+      corridorPolyline = DispatchKmCascadeCalculator.buildCorridorPolylinePoints(
+        nodes: rawNodes,
+        officialRoutes: _officialRoutes,
+        geofenceCoords: _geofenceCoords,
+      );
+    } else if (osrmPointsForCurrent.length >= 2) {
+      isRealRoadPolyline = true;
+      corridorPolyline = osrmPointsForCurrent;
+    } else {
+      isRealRoadPolyline = false;
+      corridorPolyline = DispatchKmCascadeCalculator.buildCorridorPolylinePoints(
+        nodes: rawNodes,
+        officialRoutes: _officialRoutes,
+        geofenceCoords: _geofenceCoords,
+      );
+    }
+
+    return (
+      rawNodes: rawNodes,
+      resolvedStops: resolvedStops,
+      missingNodes: missingNodes,
+      currentCoordKey: currentCoordKey,
+      hasOfficialGeom: hasOfficialGeom,
+      isRealRoadPolyline: isRealRoadPolyline,
+      corridorPolyline: corridorPolyline,
+    );
+  }
+
+  /// Actualiza `Peajes Est. ($)` automáticamente desde el catálogo `infraestructura_vial` cuando
+  /// hay geometría vial real y el usuario no bloqueó manualmente el monto ni el tramo trae peajes fijos.
+  CorridorTollEstimate _syncCorridorTollsIfAutomatic({
+    VehicleModel? vehicleOverride,
+    bool forceAutoApply = false,
+  }) {
+    final geom = _computeCorridorGeometry();
+    final vehicle = vehicleOverride ?? _findSelectedVehicleInMemory();
+    final estimate = DispatchTollEstimatorService.estimateAlongCorridor(
+      polyline: geom.corridorPolyline,
+      tollPlazas: _tollPlazas,
+      vehicle: vehicle,
+      isRealRoadPolyline: geom.isRealRoadPolyline,
+    );
+
+    final hasTramoTolls =
+        _selectedTramoPeajesEstimados != null && _selectedTramoPeajesEstimados! > 0;
+    final isManualLocked =
+        !forceAutoApply && _manualPeajesCoordsKey != null && _manualPeajesCoordsKey == geom.currentCoordKey;
+
+    if (forceAutoApply || (!isManualLocked && !hasTramoTolls)) {
+      if (estimate.hasTolls && estimate.totalEstimado > 0) {
+        final nextText = estimate.totalEstimado.round().toString();
+        if (_peajesEstCtrl.text != nextText || _peajesSourceLabel != 'Peajes Vial') {
+          _isHydratingDraft = true;
+          _peajesEstCtrl.text = nextText;
+          _isHydratingDraft = false;
+          _peajesSourceLabel = 'Peajes Vial';
+          _syncDraftToProvider();
+        }
+      } else if (_peajesSourceLabel == 'Peajes Vial') {
+        _isHydratingDraft = true;
+        _peajesEstCtrl.clear();
+        _isHydratingDraft = false;
+        _peajesSourceLabel = 'Manual';
+        _syncDraftToProvider();
+      }
+    }
+    return estimate;
+  }
+
+  String _formatDecimalKm(double km) {
+    final rounded1 = double.parse(km.toStringAsFixed(1));
+    return ContractedRouteTariff.formatKmEstimados(rounded1);
   }
 
   DispatchKmEstimate? _recalculateKmCascade({double? overrideTramoKm}) {
@@ -903,6 +1076,10 @@ class _DispatchCentralViewState extends ConsumerState<DispatchCentralView> {
     _osrmActiveKey = null;
     if (!fromTramoSelection) {
       _selectedTramoKmEstimados = null;
+      _selectedTramoPeajesEstimados = null;
+      if (_peajesSourceLabel == 'Tarifario') {
+        _peajesSourceLabel = 'Manual';
+      }
     }
 
     final allowAutoKm = _manualKmCoordsKey != newKey;
@@ -916,7 +1093,7 @@ class _DispatchCentralViewState extends ConsumerState<DispatchCentralView> {
         geofenceCoords: _geofenceCoords,
       );
       if (localEstimate != null && localEstimate.distanceKm > 0) {
-        _kmEstimadosCtrl.text = ContractedRouteTariff.formatKmEstimados(localEstimate.distanceKm);
+        _kmEstimadosCtrl.text = _formatDecimalKm(localEstimate.distanceKm);
         _kmSourceLabel = localEstimate.source;
         _estimatedDurationMinutes = localEstimate.durationMinutes;
       } else {
@@ -928,6 +1105,7 @@ class _DispatchCentralViewState extends ConsumerState<DispatchCentralView> {
 
     if (!hasTwoStops) {
       _isRecalculatingKm = false;
+      _syncCorridorTollsIfAutomatic();
       return;
     }
 
@@ -937,6 +1115,7 @@ class _DispatchCentralViewState extends ConsumerState<DispatchCentralView> {
     );
     if (hasOfficialGeom) {
       _isRecalculatingKm = false;
+      _syncCorridorTollsIfAutomatic();
       return;
     }
 
@@ -947,10 +1126,11 @@ class _DispatchCentralViewState extends ConsumerState<DispatchCentralView> {
       _osrmActiveKey = newKey;
       _isRecalculatingKm = false;
       if (allowAutoKm && (!fromTramoSelection || _selectedTramoKmEstimados == null || _selectedTramoKmEstimados! <= 0)) {
-        _kmEstimadosCtrl.text = cached.distanceKm.toStringAsFixed(0);
+        _kmEstimadosCtrl.text = _formatDecimalKm(cached.distanceKm);
         _kmSourceLabel = 'Ruta Vial (OSRM)';
-        _estimatedDurationMinutes = cached.durationMinutes;
       }
+      _estimatedDurationMinutes = cached.durationMinutes;
+      _syncCorridorTollsIfAutomatic();
       return;
     }
 
@@ -962,12 +1142,14 @@ class _DispatchCentralViewState extends ConsumerState<DispatchCentralView> {
       if (!mounted || seq != _routeRequestSeq) return;
       setState(() {
         _isRecalculatingKm = false;
-        if (osrmRes != null &&
-            _manualKmCoordsKey != newKey &&
-            (!fromTramoSelection || _selectedTramoKmEstimados == null || _selectedTramoKmEstimados! <= 0)) {
-          _kmEstimadosCtrl.text = osrmRes.distanceKm.toStringAsFixed(0);
-          _kmSourceLabel = 'Ruta Vial (OSRM)';
+        if (osrmRes != null) {
           _estimatedDurationMinutes = osrmRes.durationMinutes;
+          if (_manualKmCoordsKey != newKey &&
+              (!fromTramoSelection || _selectedTramoKmEstimados == null || _selectedTramoKmEstimados! <= 0)) {
+            _kmEstimadosCtrl.text = _formatDecimalKm(osrmRes.distanceKm);
+            _kmSourceLabel = 'Ruta Vial (OSRM)';
+          }
+          _syncCorridorTollsIfAutomatic();
         }
       });
     }
@@ -1009,6 +1191,7 @@ class _DispatchCentralViewState extends ConsumerState<DispatchCentralView> {
 
       // Intentar trazado vial real con OSRM si no hay geometría oficial completa
       _manualKmCoordsKey = null;
+      _manualPeajesCoordsKey = null;
       final seq = ++_routeRequestSeq;
       _lastRoutedCoordsKey = DispatchKmCascadeCalculator.buildCoordsKey(nodes, _geofenceCoords);
       OsrmRouteResult? osrmRes;
@@ -1028,18 +1211,25 @@ class _DispatchCentralViewState extends ConsumerState<DispatchCentralView> {
             missing.add(n);
           }
         }
+        late CorridorTollEstimate tollEst;
         setState(() {
-          _kmEstimadosCtrl.text = osrmRes!.distanceKm.toStringAsFixed(0);
+          _kmEstimadosCtrl.text = _formatDecimalKm(osrmRes!.distanceKm);
           _kmSourceLabel = 'Ruta Vial (OSRM)';
           _estimatedDurationMinutes = osrmRes.durationMinutes;
+          tollEst = _syncCorridorTollsIfAutomatic(
+            forceAutoApply: _selectedTramoPeajesEstimados == null || _selectedTramoPeajesEstimados! <= 0,
+          );
         });
         final legsCount = nodes.length - 1;
         final legsText = legsCount == 1 ? '1 pierna' : '$legsCount piernas';
+        final tollNote = tollEst.hasTolls
+            ? ' · ${tollEst.passes.length} peaje(s): ${NumberUtils.formatClp(tollEst.totalEstimado)}'
+            : '';
         final missingNote = missing.isNotEmpty ? ' · Sin coord.: ${missing.join(', ')}' : '';
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
             content: Text(
-              'KM recalculados desde Ruta Vial (OSRM): ${osrmRes.distanceKm.toStringAsFixed(0)} km ($legsText)$missingNote',
+              'KM recalculados desde Ruta Vial (OSRM): ${_formatDecimalKm(osrmRes.distanceKm)} km ($legsText)$tollNote$missingNote',
             ),
             backgroundColor: const Color(0xFF059669),
           ),
@@ -1048,22 +1238,32 @@ class _DispatchCentralViewState extends ConsumerState<DispatchCentralView> {
       }
 
       late final DispatchKmEstimate? estimate;
+      late CorridorTollEstimate tollEst;
       setState(() {
         estimate = _recalculateKmCascade();
+        if (osrmRes != null && osrmRes.durationMinutes > 0) {
+          _estimatedDurationMinutes = osrmRes.durationMinutes;
+        }
         if (estimate == null || estimate!.distanceKm <= 0) {
           _kmSourceLabel = 'Manual';
         }
+        tollEst = _syncCorridorTollsIfAutomatic(
+          forceAutoApply: _selectedTramoPeajesEstimados == null || _selectedTramoPeajesEstimados! <= 0,
+        );
       });
 
       if (estimate != null && estimate!.distanceKm > 0) {
         final legsText = estimate!.legsCount == 1 ? '1 pierna' : '${estimate!.legsCount} piernas';
+        final tollNote = tollEst.hasTolls
+            ? ' · ${tollEst.passes.length} peaje(s): ${NumberUtils.formatClp(tollEst.totalEstimado)}'
+            : '';
         final missingNote = estimate!.missingNodes.isNotEmpty
             ? ' · Sin coord.: ${estimate!.missingNodes.join(', ')}'
             : '';
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
             content: Text(
-              'KM recalculados desde ${estimate!.source}: ${estimate!.distanceKm.toStringAsFixed(0)} km ($legsText)$missingNote',
+              'KM recalculados desde ${estimate!.source}: ${_formatDecimalKm(estimate!.distanceKm)} km ($legsText)$tollNote$missingNote',
             ),
             backgroundColor: const Color(0xFF059669),
           ),
@@ -1092,14 +1292,59 @@ class _DispatchCentralViewState extends ConsumerState<DispatchCentralView> {
       _originCtrl.text = tramo.origen;
       _clientPlantaCtrl.text = tramo.clientePlanta.isNotEmpty ? tramo.clientePlanta : client.razonSocial;
       _destinationCtrl.text = tramo.destino;
-      _tarifaCtrl.text = tramo.tarifaFlete.toStringAsFixed(0);
-      _peajesEstCtrl.text = tramo.peajesEstimados > 0 ? tramo.peajesEstimados.toStringAsFixed(0) : '';
+
+      // Poblar paradas intermedias del tramo (si existen) sin dejar residuos previos
+      for (final c in _paradaCtrls) {
+        c.removeListener(_onFormControllerChanged);
+        c.dispose();
+      }
+      _paradaCtrls.clear();
+      for (final stop in tramo.paradasIntermedias) {
+        final clean = stop.trim();
+        if (clean.isEmpty) continue;
+        final ctrl = TextEditingController(text: clean);
+        ctrl.addListener(_onFormControllerChanged);
+        _paradaCtrls.add(ctrl);
+      }
+
+      _tarifaCtrl.text = tramo.tarifaFlete.round().toString();
+      if (tramo.peajesEstimados > 0) {
+        _peajesEstCtrl.text = tramo.peajesEstimados.round().toString();
+        _peajesSourceLabel = 'Tarifario';
+        _selectedTramoPeajesEstimados = tramo.peajesEstimados;
+      } else {
+        _peajesEstCtrl.clear();
+        _peajesSourceLabel = 'Manual';
+        _selectedTramoPeajesEstimados = null;
+      }
       _tramoComisionFija = tramo.comisionConductor > 0 ? tramo.comisionConductor : null;
-      _selectedTramoKmEstimados = tramo.kmEstimados;
+      _selectedTramoKmEstimados = (tramo.kmEstimados != null && tramo.kmEstimados! > 0)
+          ? tramo.kmEstimados
+          : null;
+      if (_selectedTramoKmEstimados != null) {
+        _kmEstimadosCtrl.text = _formatDecimalKm(_selectedTramoKmEstimados!);
+        _kmSourceLabel = 'Tarifario';
+        _estimatedDurationMinutes = _selectedTramoKmEstimados;
+      }
       _manualKmCoordsKey = null;
+      _manualPeajesCoordsKey = null;
       _lastRoutedCoordsKey = null;
       _formVersion++;
       _onRouteStopsChanged(immediate: true, fromTramoSelection: true);
+    });
+    _syncDraftToProvider();
+  }
+
+  void _clearSelectedTramo() {
+    setState(() {
+      _selectedTramoId = null;
+      _tramoComisionFija = null;
+      _selectedTramoKmEstimados = null;
+      _selectedTramoPeajesEstimados = null;
+      if (_peajesSourceLabel == 'Tarifario') {
+        _peajesSourceLabel = 'Manual';
+      }
+      _formVersion++;
     });
     _syncDraftToProvider();
   }
@@ -1131,6 +1376,10 @@ class _DispatchCentralViewState extends ConsumerState<DispatchCentralView> {
       if (chosenPlate != null) _selectedTractorPlate = chosenPlate;
       if (linkedTrailer != null) _selectedTrailerPlate = linkedTrailer.patente;
       _formVersion++;
+      if (_peajesSourceLabel == 'Peajes Vial' && chosenPlate != null) {
+        final chosenVehicle = vehicles.where((v) => v.patente == chosenPlate).firstOrNull;
+        _syncCorridorTollsIfAutomatic(vehicleOverride: chosenVehicle);
+      }
     });
     _syncDraftToProvider();
   }
@@ -1166,6 +1415,10 @@ class _DispatchCentralViewState extends ConsumerState<DispatchCentralView> {
         _kmSourceLabel = 'Manual';
         _estimatedDurationMinutes = null;
         _selectedTramoKmEstimados = null;
+        _selectedTramoPeajesEstimados = null;
+        _peajesSourceLabel = 'Manual';
+        _manualPeajesCoordsKey = null;
+        _customMargenObjetivoPct = null;
         _osrmActivePoints = const [];
         _osrmActiveKey = null;
         _lastRoutedCoordsKey = null;
@@ -1442,7 +1695,7 @@ class _DispatchCentralViewState extends ConsumerState<DispatchCentralView> {
     if (draft.client.trim().isEmpty) missing.add('Cliente/Planta');
     if (dest.isEmpty) missing.add('Destino');
     if (draft.idChofer.trim().isEmpty) missing.add('Conductor');
-    if ((draft.vehicleId ?? '').trim().isEmpty) missing.add('Tractocamión');
+    if ((draft.vehicleId ?? '').trim().isEmpty) missing.add('Unidad Motorizada');
     if (fare <= 0) missing.add('Tarifa > \$0');
 
     final tipo = TripModel.normalizeTipoOperacion(draft.tipoOperacion);
@@ -1949,6 +2202,9 @@ class _DispatchCentralViewState extends ConsumerState<DispatchCentralView> {
               setState(() {
                 _selectedTractorPlate = unit.vehicle.patente;
                 _formVersion++;
+                if (_peajesSourceLabel == 'Peajes Vial') {
+                  _syncCorridorTollsIfAutomatic(vehicleOverride: unit.vehicle);
+                }
               });
               _syncDraftToProvider();
             },
@@ -1968,15 +2224,41 @@ class _DispatchCentralViewState extends ConsumerState<DispatchCentralView> {
             Row(
               mainAxisAlignment: MainAxisAlignment.spaceBetween,
               children: [
-                Text(
-                  unit.vehicle.patente,
-                  style: TextStyle(
-                    color: titleColor,
-                    fontSize: 15,
-                    fontWeight: FontWeight.w900,
-                    letterSpacing: 1.1,
+                Expanded(
+                  child: Wrap(
+                    spacing: 6,
+                    runSpacing: 4,
+                    crossAxisAlignment: WrapCrossAlignment.center,
+                    children: [
+                      Text(
+                        unit.vehicle.patente,
+                        style: TextStyle(
+                          color: titleColor,
+                          fontSize: 15,
+                          fontWeight: FontWeight.w900,
+                          letterSpacing: 1.1,
+                        ),
+                      ),
+                      Container(
+                        padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                        decoration: BoxDecoration(
+                          color: context.palette.bgSurface,
+                          borderRadius: BorderRadius.circular(5),
+                          border: Border.all(color: cardBorder),
+                        ),
+                        child: Text(
+                          VehicleSpecCatalog.shortMotorizedSubtypeLabel(unit.vehicle.subtipoVehiculo),
+                          style: TextStyle(
+                            color: context.palette.textSecondary,
+                            fontSize: 9.5,
+                            fontWeight: FontWeight.w700,
+                          ),
+                        ),
+                      ),
+                    ],
                   ),
                 ),
+                const SizedBox(width: 6),
                 Container(
                   padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
                   decoration: BoxDecoration(color: badgeBg, borderRadius: BorderRadius.circular(6)),
@@ -2202,15 +2484,39 @@ class _DispatchCentralViewState extends ConsumerState<DispatchCentralView> {
     bool embeddedInScroll = false,
   }) {
     final tarifa = NumberUtils.parseClpInt(_tarifaCtrl.text)?.toDouble() ?? 0.0;
-    final preview = _computeCommissionPreview(
-      tarifa: tarifa,
-      config: config,
-      driver: selectedDriverStatus?.driver,
-    );
     final selectedTrailerForMop = trailers.where((r) => r.patente == _selectedTrailerPlate).firstOrNull;
     final selectedTramoForMop = selectedClient?.tramosContratados
         .where((t) => t.id == _selectedTramoId)
         .firstOrNull;
+    final kmEstForPricing = ContractedRouteTariff.parseKmEstimados(_kmEstimadosCtrl.text) ?? 0.0;
+    final peajesForPricing = NumberUtils.parseClpInt(_peajesEstCtrl.text)?.toDouble() ?? 0.0;
+    final dieselForPricing = NumberUtils.parseClDecimal(_dieselRefCtrl.text);
+    final horasAuxForPricing = NumberUtils.parseClDecimal(_horasAuxCtrl.text) ?? 0.0;
+    final routeBaseline = _getOrBuildRouteBaseline(trips);
+    final pricingResult = DispatchPricingService.calculate(
+      config: config,
+      selectedVehicle: selectedUnitStatus?.vehicle,
+      fleetVehicles: vehicles,
+      selectedTrailer: selectedTrailerForMop,
+      selectedDriver: selectedDriverStatus?.driver,
+      kmEstimados: kmEstForPricing,
+      peajesEstimados: peajesForPricing,
+      precioDieselNeto: dieselForPricing,
+      horasAuxiliar: horasAuxForPricing,
+      tarifaIngresada: tarifa,
+      margenObjetivoPct: _customMargenObjetivoPct,
+      tramoComisionFija: _tramoComisionFija,
+      clients: clients,
+      historicalTrips: trips,
+      precomputedBaseline: routeBaseline,
+      selectedClientId: _selectedClientId,
+      selectedTramoId: _selectedTramoId,
+      mandante: selectedClient?.razonSocial ?? _clientPlantaCtrl.text.trim(),
+      origin: _originCtrl.text.trim(),
+      clientPlanta: _clientPlantaCtrl.text.trim(),
+      destination: _destinationCtrl.text.trim(),
+      periodDate: _fechaProgramada,
+    );
     final pesoCargaForMop = NumberUtils.parseClDecimal(_pesoCargaCtrl.text);
     final isContainerOp = _tipoOperacion != 'carga_general';
     final effectiveTipoContenedor = isContainerOp ? _tipoContenedor : null;
@@ -2358,69 +2664,55 @@ class _DispatchCentralViewState extends ConsumerState<DispatchCentralView> {
           ],
 
           const SizedBox(height: 16),
-          // Cliente y Tramo Contratado
-          Row(
-            children: [
-              Expanded(
-                child: DropdownButtonFormField<String?>(
-                  key: ValueKey('client_dd_$_formVersion'),
-                  isExpanded: true,
-                  initialValue: clients.any((c) => c.id == _selectedClientId) ? _selectedClientId : null,
-                  dropdownColor: cardBg,
-                  style: TextStyle(color: titleColor, fontSize: 13),
-                  decoration: _deco(context, 'Cliente (Tarifario opcional)'),
-                  items: [
-                    const DropdownMenuItem<String?>(value: null, child: Text('Ingreso manual')),
-                    ...clients.map(
-                      (c) => DropdownMenuItem<String?>(
-                        value: c.id,
-                        child: Text(c.razonSocial, overflow: TextOverflow.ellipsis),
-                      ),
-                    ),
-                  ],
-                  onChanged: (v) {
-                    setState(() {
-                      _selectedClientId = v;
-                      _selectedTramoId = null;
-                      _tramoComisionFija = null;
-                      final cli = clients.where((c) => c.id == v).firstOrNull;
-                      if (cli != null && _clientPlantaCtrl.text.trim().isEmpty) {
-                        _clientPlantaCtrl.text = cli.razonSocial;
-                      }
-                    });
-                    _syncDraftToProvider();
-                  },
-                ),
-              ),
-              const SizedBox(width: 10),
-              Expanded(
-                child: DropdownButtonFormField<String?>(
-                  key: ValueKey('tramo_dd_${_selectedClientId}_$_formVersion'),
-                  isExpanded: true,
-                  initialValue: selectedClient?.tramosContratados.any((t) => t.id == _selectedTramoId) == true
-                      ? _selectedTramoId
-                      : null,
-                  dropdownColor: cardBg,
-                  style: TextStyle(color: titleColor, fontSize: 13),
-                  decoration: _deco(context, 'Tramo Contratado'),
-                  items: [
-                    const DropdownMenuItem<String?>(value: null, child: Text('Seleccionar tramo...')),
-                    ...(selectedClient?.tramosContratados ?? const <ContractedRouteTariff>[]).map(
-                      (t) => DropdownMenuItem<String?>(
-                        value: t.id,
-                        child: Text('${t.nombreTramo} (\$${_clp.format(t.tarifaFlete)})',
-                            overflow: TextOverflow.ellipsis),
-                      ),
-                    ),
-                  ],
-                  onChanged: (v) {
-                    if (v == null || selectedClient == null) return;
-                    final tramo = selectedClient.tramosContratados.where((t) => t.id == v).firstOrNull;
-                    if (tramo != null) _applyTramo(selectedClient, tramo);
-                  },
+          // Cliente (Tarifario) + Selector Enriquecido de Tramo Contratado
+          DropdownButtonFormField<String?>(
+            key: ValueKey('client_dd_$_formVersion'),
+            isExpanded: true,
+            initialValue: clients.any((c) => c.id == _selectedClientId) ? _selectedClientId : null,
+            dropdownColor: cardBg,
+            style: TextStyle(color: titleColor, fontSize: 13),
+            decoration: _deco(context, 'Cliente (Tarifario opcional)'),
+            items: [
+              const DropdownMenuItem<String?>(value: null, child: Text('Ingreso manual')),
+              ...clients.map(
+                (c) => DropdownMenuItem<String?>(
+                  value: c.id,
+                  child: Text(c.razonSocial, overflow: TextOverflow.ellipsis),
                 ),
               ),
             ],
+            onChanged: (v) {
+              setState(() {
+                _selectedClientId = v;
+                _selectedTramoId = null;
+                _tramoComisionFija = null;
+                _selectedTramoKmEstimados = null;
+                _selectedTramoPeajesEstimados = null;
+                if (_peajesSourceLabel == 'Tarifario') {
+                  _peajesSourceLabel = 'Manual';
+                }
+                final cli = clients.where((c) => c.id == v).firstOrNull;
+                if (cli != null && _clientPlantaCtrl.text.trim().isEmpty) {
+                  _clientPlantaCtrl.text = cli.razonSocial;
+                  _onRouteStopsChanged(immediate: true);
+                }
+              });
+              _syncDraftToProvider();
+            },
+          ),
+          const SizedBox(height: 10),
+          DispatchRouteTariffSelector(
+            client: selectedClient,
+            selectedTramo: selectedTramoForMop,
+            onSelected: (tramo) {
+              if (selectedClient != null) {
+                _applyTramo(selectedClient, tramo);
+              }
+            },
+            onCleared: selectedTramoForMop != null ? _clearSelectedTramo : null,
+            cardBg: cardBg,
+            cardBorder: cardBorder,
+            titleColor: titleColor,
           ),
 
           const SizedBox(height: 12),
@@ -2555,6 +2847,14 @@ class _DispatchCentralViewState extends ConsumerState<DispatchCentralView> {
                 ],
               );
             },
+          ),
+          _buildTariffSuggestionPanel(
+            context: context,
+            pricing: pricingResult,
+            config: config,
+            selectedTruck: selectedUnitStatus?.vehicle,
+            cardBorder: cardBorder,
+            titleColor: titleColor,
           ),
           const SizedBox(height: 10),
           // N° OS + Tipo Facturación + Checkbox Documentos Pendientes (`ARQ-010`)
@@ -2787,8 +3087,9 @@ class _DispatchCentralViewState extends ConsumerState<DispatchCentralView> {
                       : null,
                   dropdownColor: cardBg,
                   style: TextStyle(color: titleColor, fontSize: 13),
-                  decoration: _deco(context, 'Unidad Asignada (Tracto) *'),
+                  decoration: _deco(context, 'Unidad Motorizada *'),
                   items: fleetStatuses.map((f) {
+                    final sub = VehicleSpecCatalog.shortMotorizedSubtypeLabel(f.vehicle.subtipoVehiculo);
                     final tag = f.isHabitual
                         ? ' ★ Habitual'
                         : f.isEnRuta
@@ -2800,14 +3101,20 @@ class _DispatchCentralViewState extends ConsumerState<DispatchCentralView> {
                       value: f.vehicle.patente,
                       enabled: !f.isBlocked,
                       child: Text(
-                        '${f.vehicle.patente}$tag',
+                        '${f.vehicle.patente} · $sub$tag',
                         overflow: TextOverflow.ellipsis,
                         style: TextStyle(color: f.isBlocked ? context.palette.textMuted : titleColor),
                       ),
                     );
                   }).toList(),
                   onChanged: (v) {
-                    setState(() => _selectedTractorPlate = v);
+                    setState(() {
+                      _selectedTractorPlate = v;
+                      if (_peajesSourceLabel == 'Peajes Vial') {
+                        final chosen = vehicles.where((u) => u.patente == v).firstOrNull;
+                        _syncCorridorTollsIfAutomatic(vehicleOverride: chosen);
+                      }
+                    });
                     _syncDraftToProvider();
                   },
                 ),
@@ -3109,6 +3416,7 @@ class _DispatchCentralViewState extends ConsumerState<DispatchCentralView> {
               final kmField = TextField(
                 controller: _kmEstimadosCtrl,
                 keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                inputFormatters: const [DecimalTextInputFormatter()],
                 style: TextStyle(color: titleColor, fontSize: 13),
                 decoration: _deco(context, 'KM Estimados').copyWith(
                   suffixText: _isRecalculatingKm ? 'Recalculando ruta...' : _kmSourceLabel,
@@ -3125,7 +3433,7 @@ class _DispatchCentralViewState extends ConsumerState<DispatchCentralView> {
                 }),
               );
               final recalcBtn = Tooltip(
-                message: 'Recalcular KM (Tarifario → Ruta Oficial → Geocercas)',
+                message: 'Recalcular KM, Tiempo y Peajes (Tarifario → Ruta Vial → Infraestructura)',
                 child: OutlinedButton.icon(
                   style: OutlinedButton.styleFrom(
                     foregroundColor: context.palette.infoText,
@@ -3147,7 +3455,29 @@ class _DispatchCentralViewState extends ConsumerState<DispatchCentralView> {
                   ),
                 ),
               );
-              final peajesField = _txt(context, _peajesEstCtrl, 'Peajes Est. (\$)', isNumber: true);
+              final peajesField = TextField(
+                controller: _peajesEstCtrl,
+                keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                style: TextStyle(color: titleColor, fontSize: 13),
+                decoration: _deco(context, 'Peajes Est. (\$)').copyWith(
+                  suffixText: _peajesSourceLabel != 'Manual' ? _peajesSourceLabel : null,
+                  suffixStyle: TextStyle(
+                    color: _peajesSourceLabel == 'Peajes Vial'
+                        ? context.palette.accentText
+                        : context.palette.infoText,
+                    fontSize: 10,
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+                onChanged: (_) {
+                  setState(() {
+                    _peajesSourceLabel = 'Manual';
+                    _manualPeajesCoordsKey = _lastRoutedCoordsKey;
+                    _selectedTramoPeajesEstimados = null;
+                  });
+                  _syncDraftToProvider();
+                },
+              );
               final dieselField = TextField(
                 controller: _dieselRefCtrl,
                 keyboardType: const TextInputType.numberWithOptions(decimal: true),
@@ -3221,33 +3551,33 @@ class _DispatchCentralViewState extends ConsumerState<DispatchCentralView> {
           const SizedBox(height: 12),
           Builder(
             builder: (context) {
-              final kmEst = NumberUtils.parseClDecimal(_kmEstimadosCtrl.text) ?? 0.0;
-              final peajes = NumberUtils.parseClpInt(_peajesEstCtrl.text)?.toDouble() ?? 0.0;
-              final dieselPrice = NumberUtils.parseClDecimal(_dieselRefCtrl.text) ??
-                  (config?.precioDieselNeto ?? 800.0);
-              final selectedTruck = selectedUnitStatus?.vehicle;
-              final selectedTrailer = trailers.where((r) => r.patente == _selectedTrailerPlate).firstOrNull;
-              final rend = TmsBackbone.resolveVehicleEfficiency(selectedTruck).clamp(0.5, 20.0);
-              final dieselEst = kmEst > 0 ? (kmEst / rend) * dieselPrice : 0.0;
-              final horasAux = NumberUtils.parseClDecimal(_horasAuxCtrl.text) ?? 0.0;
-              final dieselAuxEst = (selectedTrailer != null && selectedTrailer.tieneEquipoAuxiliar && horasAux > 0)
-                  ? horasAux * selectedTrailer.consumoHoraAuxiliar * dieselPrice
-                  : 0.0;
-              final maintPerKm = config != null
-                  ? TmsBackbone.resolveMaintenanceCostPerKm(selectedTruck, config)
-                  : (selectedTruck?.costoMantenimientoPorKm ?? 49.0);
-              final desgasteEst = kmEst > 0 ? kmEst * maintPerKm : 0.0;
-              final margenNeto = tarifa - dieselEst - dieselAuxEst - peajes - preview.monto - desgasteEst;
-              final margenPct = tarifa > 0 ? (margenNeto / tarifa) * 100.0 : 0.0;
-              final isHealthy = margenNeto > 0 && margenPct >= 10.0;
-              final marginColor = isHealthy ? const Color(0xFF059669) : context.palette.dangerText;
+              final p = pricingResult;
+              final Color marginColor;
+              if (p.alertLevel == DispatchMarginAlertLevel.negative) {
+                marginColor = context.palette.dangerText;
+              } else if (p.alertLevel == DispatchMarginAlertLevel.warning) {
+                marginColor = context.palette.accentText;
+              } else if (p.isHealthyMargin) {
+                marginColor = const Color(0xFF059669);
+              } else {
+                marginColor = context.palette.textSecondary;
+              }
+              final effText = p.rendimientoKmPorLitro.toStringAsFixed(1).replaceAll('.', ',');
+              final unitBasisLabel = p.usaPromedioFlota
+                  ? 'Base: prom. flota ($effText km/L)'
+                  : 'Base: ${selectedUnitStatus?.vehicle.patente ?? 'unidad'} ($effText km/L)';
 
               return Container(
+                key: const Key('dispatch_profitability_card'),
                 padding: const EdgeInsets.all(14),
                 decoration: BoxDecoration(
                   color: context.palette.bgSurfaceElevated,
                   borderRadius: BorderRadius.circular(12),
-                  border: Border.all(color: cardBorder),
+                  border: Border.all(
+                    color: p.alertLevel == DispatchMarginAlertLevel.negative
+                        ? context.palette.dangerText.withValues(alpha: 0.45)
+                        : cardBorder,
+                  ),
                 ),
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
@@ -3255,9 +3585,20 @@ class _DispatchCentralViewState extends ConsumerState<DispatchCentralView> {
                     Row(
                       mainAxisAlignment: MainAxisAlignment.spaceBetween,
                       children: [
-                        Text(
-                          'Rentabilidad Proyectada',
-                          style: TextStyle(color: titleColor, fontSize: 13, fontWeight: FontWeight.bold),
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                'Rentabilidad Proyectada',
+                                style: TextStyle(color: titleColor, fontSize: 13, fontWeight: FontWeight.bold),
+                              ),
+                              Text(
+                                '$unitBasisLabel · Paridad Cotizador',
+                                style: TextStyle(color: context.palette.textMuted, fontSize: 10.5),
+                              ),
+                            ],
+                          ),
                         ),
                         Container(
                           padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
@@ -3266,7 +3607,7 @@ class _DispatchCentralViewState extends ConsumerState<DispatchCentralView> {
                             borderRadius: BorderRadius.circular(8),
                           ),
                           child: Text(
-                            preview.chipLabel,
+                            p.comisionChipLabel,
                             style: TextStyle(
                               color: context.palette.accentText,
                               fontSize: 11,
@@ -3281,13 +3622,13 @@ class _DispatchCentralViewState extends ConsumerState<DispatchCentralView> {
                       spacing: 14,
                       runSpacing: 6,
                       children: [
-                        _metricItem(context, 'Ingreso Flete', '\$${_clp.format(tarifa)}', titleColor),
-                        _metricItem(context, 'Diésel Est.', '-\$${_clp.format(dieselEst)}', context.palette.textSecondary),
-                        if (dieselAuxEst > 0)
-                          _metricItem(context, 'Diésel Auxiliar', '-\$${_clp.format(dieselAuxEst)}', context.palette.infoText),
-                        _metricItem(context, 'Peajes', '-\$${_clp.format(peajes)}', context.palette.textSecondary),
-                        _metricItem(context, 'Comisión Chofer', '-\$${_clp.format(preview.monto)}', context.palette.textSecondary),
-                        _metricItem(context, 'Desgaste Flota', '-\$${_clp.format(desgasteEst)}', context.palette.textSecondary),
+                        _metricItem(context, 'Ingreso Flete', NumberUtils.formatClp(p.tarifaIngresada), titleColor),
+                        _metricItem(context, 'Diésel Est.', '-${NumberUtils.formatClp(p.dieselEfectivo)}', context.palette.textSecondary),
+                        if (p.dieselAuxiliar > 0)
+                          _metricItem(context, 'Diésel Auxiliar', '-${NumberUtils.formatClp(p.dieselAuxiliar)}', context.palette.infoText),
+                        _metricItem(context, 'Peajes', '-${NumberUtils.formatClp(p.peajes)}', context.palette.textSecondary),
+                        _metricItem(context, 'Comisión Chofer', '-${NumberUtils.formatClp(p.comisionChofer)}', context.palette.textSecondary),
+                        _metricItem(context, 'Desgaste Flota', '-${NumberUtils.formatClp(p.desgasteFlota)}', context.palette.textSecondary),
                       ],
                     ),
                     Divider(color: cardBorder, height: 18),
@@ -3301,7 +3642,8 @@ class _DispatchCentralViewState extends ConsumerState<DispatchCentralView> {
                           ),
                         ),
                         Text(
-                          '\$${_clp.format(margenNeto)} (${margenPct.toStringAsFixed(1)}%)',
+                          '${NumberUtils.formatClp(p.margenNeto)} (${p.margenPorcentaje.toStringAsFixed(1)}%)',
+                          key: const Key('dispatch_profitability_margin_text'),
                           style: TextStyle(
                             color: marginColor,
                             fontSize: 16,
@@ -3407,8 +3749,10 @@ class _DispatchCentralViewState extends ConsumerState<DispatchCentralView> {
         ? trip.billingType
         : TripModel.billingTypeOs;
 
-    final tractos = vehicles.where((v) => v.isTractocamion).toList();
-    final ramplas = vehicles.where((v) => v.isSemirremolque && v.estadoOperativo == 'disponible').toList();
+    final tractos = vehicles.where((v) => v.isUnidadMotorizadaActiva).toList();
+    final ramplas = vehicles
+        .where((v) => v.isSemirremolqueActivo && v.estadoOperativo == 'disponible')
+        .toList();
 
     String? selectedDriverId = drivers.any((d) => d.uid == trip.idChofer) ? trip.idChofer : null;
     String? selectedPlate = tractos.any((t) => t.patente == trip.vehicleId) ? trip.vehicleId : null;
@@ -3763,16 +4107,17 @@ class _DispatchCentralViewState extends ConsumerState<DispatchCentralView> {
                                   initialValue: selectedPlate,
                                   dropdownColor: ctx.palette.bgSurface,
                                   style: TextStyle(color: ctx.palette.textPrimary, fontSize: 13),
-                                  decoration: _deco(ctx, 'Tractocamión'),
+                                  decoration: _deco(ctx, 'Unidad Motorizada'),
                                   items: [
                                     const DropdownMenuItem<String?>(value: null, child: Text('Mantener actual')),
                                     ...tractos.map((v) {
                                       final blocked = v.estadoOperativo != 'disponible';
+                                      final sub = VehicleSpecCatalog.shortMotorizedSubtypeLabel(v.subtipoVehiculo);
                                       return DropdownMenuItem<String?>(
                                         value: v.patente,
                                         enabled: !blocked || v.patente == trip.vehicleId,
                                         child: Text(
-                                          '${v.displayName}${blocked ? ' [En Taller]' : ''}',
+                                          '${v.patente} · $sub${blocked ? ' [En Taller]' : ''}',
                                           overflow: TextOverflow.ellipsis,
                                           style: TextStyle(
                                             color: blocked ? ctx.palette.textMuted : ctx.palette.textPrimary,
@@ -4513,7 +4858,9 @@ class _DispatchCentralViewState extends ConsumerState<DispatchCentralView> {
     if (trip.isBloqueadoPorLiquidacion || trip.status != 'En Ruta') return;
     final kmACtrl = TextEditingController();
     final motivoCtrl = TextEditingController();
-    final tractos = vehicles.where((v) => v.isTractocamion && v.estadoOperativo == 'disponible').toList();
+    final tractos = vehicles
+        .where((v) => v.isUnidadMotorizadaActiva && v.estadoOperativo == 'disponible')
+        .toList();
     String? conductorBId;
     String selectedPlateB = trip.vehicleId ?? (tractos.isNotEmpty ? tractos.first.patente : '');
     final conductorA = drivers.where((d) => d.uid == trip.idChofer).firstOrNull;
@@ -4558,8 +4905,17 @@ class _DispatchCentralViewState extends ConsumerState<DispatchCentralView> {
                         : (tractos.isNotEmpty ? tractos.first.patente : null),
                     dropdownColor: ctx.palette.bgSurface,
                     style: TextStyle(color: ctx.palette.textPrimary, fontSize: 13),
-                    decoration: _deco(ctx, 'Tractocamión para Tramo B'),
-                    items: tractos.map((v) => DropdownMenuItem(value: v.patente, child: Text(v.displayName))).toList(),
+                    decoration: _deco(ctx, 'Unidad Motorizada para Tramo B'),
+                    items: tractos
+                        .map(
+                          (v) => DropdownMenuItem(
+                            value: v.patente,
+                            child: Text(
+                              '${v.patente} · ${VehicleSpecCatalog.shortMotorizedSubtypeLabel(v.subtipoVehiculo)}',
+                            ),
+                          ),
+                        )
+                        .toList(),
                     onChanged: (v) {
                       if (v != null) setDlgState(() => selectedPlateB = v);
                     },
@@ -4665,7 +5021,7 @@ class _DispatchCentralViewState extends ConsumerState<DispatchCentralView> {
     }).toList();
 
     final driverNames = {for (final d in drivers) d.uid: d.nombre};
-    final kmEst = NumberUtils.parseClDecimal(_kmEstimadosCtrl.text) ?? 0.0;
+    final kmEst = ContractedRouteTariff.parseKmEstimados(_kmEstimadosCtrl.text) ?? 0.0;
     final peajesEst = NumberUtils.parseClpInt(_peajesEstCtrl.text)?.toDouble() ?? 0.0;
     final estMins = (_estimatedDurationMinutes != null && _estimatedDurationMinutes! > 0)
         ? _estimatedDurationMinutes!.round()
@@ -4674,57 +5030,24 @@ class _DispatchCentralViewState extends ConsumerState<DispatchCentralView> {
         ? '${estMins ~/ 60}h ${estMins % 60}m'
         : (estMins > 0 ? '${estMins}m' : '—');
 
-    final rawNodes = DispatchKmCascadeCalculator.buildLegNodes(
-      origin: _originCtrl.text,
-      clientPlanta: _clientPlantaCtrl.text,
-      intermediateStops: _paradaCtrls.map((c) => c.text).toList(),
-      destination: _destinationCtrl.text,
-    );
+    final geom = _computeCorridorGeometry();
+    final rawNodes = geom.rawNodes;
     final displayNodes = rawNodes.isNotEmpty ? rawNodes : const ['Origen', 'Cliente / Planta', 'Destino Final'];
-    final resolvedStops = <({int number, String label, LatLng point})>[];
-    final missingNodes = <String>[];
-    for (int i = 0; i < rawNodes.length; i++) {
-      final coord = DispatchKmCascadeCalculator.findGeofenceCoord(rawNodes[i], _geofenceCoords);
-      if (coord != null) {
-        resolvedStops.add((number: i + 1, label: rawNodes[i], point: LatLng(coord.lat, coord.lng)));
-      } else {
-        missingNodes.add(rawNodes[i]);
-      }
-    }
-    final currentCoordKey = resolvedStops
-        .map((s) => '${s.point.longitude.toStringAsFixed(5)},${s.point.latitude.toStringAsFixed(5)}')
-        .join(';');
-    final hasOfficialGeom = DispatchKmCascadeCalculator.hasFullOfficialGeometry(
-      nodes: rawNodes,
-      officialRoutes: _officialRoutes,
-    );
-    final osrmPointsForCurrent = (_osrmActiveKey == currentCoordKey && _osrmActivePoints.length >= 2)
-        ? _osrmActivePoints
-        : (_osrmCache[currentCoordKey]?.points ?? const <LatLng>[]);
+    final resolvedStops = geom.resolvedStops;
+    final missingNodes = geom.missingNodes;
+    final currentCoordKey = geom.currentCoordKey;
+    final isRealRoadPolyline = geom.isRealRoadPolyline;
+    final corridorPolyline = geom.corridorPolyline;
 
-    final bool isRealRoadPolyline;
-    final List<LatLng> corridorPolyline;
-    if (resolvedStops.length < 2) {
-      isRealRoadPolyline = false;
-      corridorPolyline = const <LatLng>[];
-    } else if (hasOfficialGeom) {
-      isRealRoadPolyline = true;
-      corridorPolyline = DispatchKmCascadeCalculator.buildCorridorPolylinePoints(
-        nodes: rawNodes,
-        officialRoutes: _officialRoutes,
-        geofenceCoords: _geofenceCoords,
-      );
-    } else if (osrmPointsForCurrent.length >= 2) {
-      isRealRoadPolyline = true;
-      corridorPolyline = osrmPointsForCurrent;
-    } else {
-      isRealRoadPolyline = false;
-      corridorPolyline = DispatchKmCascadeCalculator.buildCorridorPolylinePoints(
-        nodes: rawNodes,
-        officialRoutes: _officialRoutes,
-        geofenceCoords: _geofenceCoords,
-      );
-    }
+    final selectedUnitForTolls = vehicles
+        .where((v) => v.isUnidadMotorizadaActiva && v.patente == _selectedTractorPlate)
+        .firstOrNull;
+    final corridorTolls = DispatchTollEstimatorService.estimateAlongCorridor(
+      polyline: corridorPolyline,
+      tollPlazas: _tollPlazas,
+      vehicle: selectedUnitForTolls,
+      isRealRoadPolyline: isRealRoadPolyline,
+    );
 
     final mergedMarkers = DispatchKmCascadeCalculator.mergeRoundTripMarkers(resolvedStops);
     final mapBoundsPoints = corridorPolyline.length >= 2
@@ -4936,7 +5259,8 @@ class _DispatchCentralViewState extends ConsumerState<DispatchCentralView> {
                 runSpacing: 6,
                 children: [
                   Text(
-                    'KM Est.: ${kmEst > 0 ? '${kmEst.toStringAsFixed(0)} km' : '—'}',
+                    'KM Est.: ${kmEst > 0 ? '${_formatDecimalKm(kmEst)} km' : '—'}',
+                    key: const Key('corridor_km_summary_text'),
                     style: const TextStyle(color: Color(0xFFFBBF24), fontSize: 11.5, fontWeight: FontWeight.bold),
                   ),
                   Text(
@@ -4944,14 +5268,98 @@ class _DispatchCentralViewState extends ConsumerState<DispatchCentralView> {
                     style: const TextStyle(color: Colors.white70, fontSize: 11.5),
                   ),
                   Text(
-                    'Peajes: \$${_clp.format(peajesEst)}',
+                    'Peajes: ${NumberUtils.formatClp(peajesEst)}',
+                    key: const Key('corridor_tolls_summary_text'),
                     style: const TextStyle(color: Colors.white70, fontSize: 11.5),
                   ),
                 ],
               ),
+              if (corridorTolls.hasTolls) ...[
+                const SizedBox(height: 8),
+                Container(
+                  key: const Key('corridor_detected_tolls_panel'),
+                  width: double.infinity,
+                  padding: const EdgeInsets.all(10),
+                  decoration: BoxDecoration(
+                    color: Colors.white.withValues(alpha: 0.05),
+                    borderRadius: BorderRadius.circular(10),
+                    border: Border.all(color: const Color(0xFFF59E0B).withValues(alpha: 0.3)),
+                  ),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Row(
+                        children: [
+                          const Icon(Icons.toll_outlined, size: 14, color: Color(0xFFFBBF24)),
+                          const SizedBox(width: 6),
+                          Expanded(
+                            child: Text(
+                              'Plazas de peaje detectadas (${corridorTolls.passes.length}) · ${NumberUtils.formatClp(corridorTolls.totalEstimado)}',
+                              style: const TextStyle(
+                                color: Colors.white,
+                                fontSize: 11,
+                                fontWeight: FontWeight.w700,
+                              ),
+                            ),
+                          ),
+                          if ((peajesEst - corridorTolls.totalEstimado).abs() >= 1.0 &&
+                              corridorTolls.totalEstimado > 0)
+                            TextButton(
+                              style: TextButton.styleFrom(
+                                foregroundColor: const Color(0xFFFBBF24),
+                                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+                                minimumSize: Size.zero,
+                                tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                              ),
+                              onPressed: () {
+                                setState(() {
+                                  _peajesEstCtrl.text = corridorTolls.totalEstimado.round().toString();
+                                  _peajesSourceLabel = 'Peajes Vial';
+                                  _manualPeajesCoordsKey = null;
+                                  _selectedTramoPeajesEstimados = null;
+                                });
+                                _syncDraftToProvider();
+                              },
+                              child: Text(
+                                'Usar ${NumberUtils.formatClp(corridorTolls.totalEstimado)}',
+                                style: const TextStyle(fontSize: 10.5, fontWeight: FontWeight.w800),
+                              ),
+                            ),
+                        ],
+                      ),
+                      const SizedBox(height: 6),
+                      Wrap(
+                        spacing: 6,
+                        runSpacing: 5,
+                        children: corridorTolls.grouped.map((g) {
+                          final mult = g.passCount > 1 ? ' ×${g.passCount}' : '';
+                          final tagNote = g.peaje.admiteTag ? ' · TAG' : '';
+                          return Container(
+                            padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
+                            decoration: BoxDecoration(
+                              color: Colors.white.withValues(alpha: 0.08),
+                              borderRadius: BorderRadius.circular(6),
+                              border: Border.all(color: Colors.white12),
+                            ),
+                            child: Text(
+                              '${g.peaje.nombre}$mult · ${NumberUtils.formatClp(g.totalTarifa)}$tagNote',
+                              style: const TextStyle(
+                                color: Colors.white70,
+                                fontSize: 10.5,
+                                fontWeight: FontWeight.w600,
+                              ),
+                            ),
+                          );
+                        }).toList(),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
               const SizedBox(height: 4),
               Text(
                 'Unidad: ${_selectedTractorPlate ?? 'Por asignar'}'
+                '${selectedUnitForTolls != null ? ' (${VehicleSpecCatalog.shortMotorizedSubtypeLabel(selectedUnitForTolls.subtipoVehiculo)})' : ''}'
                 '${_selectedTrailerPlate != null ? ' + $_selectedTrailerPlate' : ''}'
                 ' · Chofer: ${selectedDriver?.nombre ?? 'Por asignar'}',
                 style: const TextStyle(color: Colors.white60, fontSize: 11),
@@ -5003,9 +5411,12 @@ class _DispatchCentralViewState extends ConsumerState<DispatchCentralView> {
                         Row(
                           mainAxisAlignment: MainAxisAlignment.spaceBetween,
                           children: [
-                            Text(
-                              'Cronograma Diario',
-                              style: TextStyle(color: titleColor, fontSize: 14, fontWeight: FontWeight.bold),
+                            Flexible(
+                              child: Text(
+                                'Cronograma Diario',
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(color: titleColor, fontSize: 14, fontWeight: FontWeight.bold),
+                              ),
                             ),
                             Row(
                               children: [
@@ -5589,6 +6000,264 @@ class _DispatchCentralViewState extends ConsumerState<DispatchCentralView> {
           ),
         ),
       ],
+    );
+  }
+
+  Widget _buildTariffSuggestionPanel({
+    required BuildContext context,
+    required DispatchPricingResult pricing,
+    required CompanyConfigModel? config,
+    required VehicleModel? selectedTruck,
+    required Color cardBorder,
+    required Color titleColor,
+  }) {
+    final hasAnyContent = pricing.hasSuggestion ||
+        pricing.tarifaSugeridaInviable ||
+        pricing.alertLevel != DispatchMarginAlertLevel.none ||
+        pricing.reference != null;
+    if (!hasAnyContent) return const SizedBox.shrink();
+
+    final configMargin = config?.margenObjetivoCotizacion ?? 25.0;
+    final ref = pricing.reference;
+    final bool showRefLine = ref != null &&
+        ref.amount > 0 &&
+        (pricing.sugerenciaFuente == 'Costos + Margen' ||
+            (ref.amount - pricing.tarifaSugerida).abs() >= 100);
+    final effStr = pricing.rendimientoKmPorLitro.toStringAsFixed(1).replaceAll('.', ',');
+    final fleetNote = pricing.usaPromedioFlota
+        ? 'Prom. flota ($effStr km/L)'
+        : '${selectedTruck?.patente ?? 'Unidad'} ($effStr km/L)';
+
+    return Padding(
+      padding: const EdgeInsets.only(top: 8),
+      child: Container(
+        key: const Key('dispatch_tariff_suggestion_panel'),
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+        decoration: BoxDecoration(
+          color: context.palette.bgSurfaceElevated,
+          borderRadius: BorderRadius.circular(11),
+          border: Border.all(
+            color: pricing.alertLevel == DispatchMarginAlertLevel.negative
+                ? context.palette.dangerText.withValues(alpha: 0.45)
+                : pricing.alertLevel == DispatchMarginAlertLevel.warning
+                    ? const Color(0xFFD97706).withValues(alpha: 0.45)
+                    : cardBorder,
+          ),
+        ),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            if (pricing.tarifaSugeridaInviable)
+              Row(
+                children: [
+                  Icon(Icons.error_outline, size: 15, color: context.palette.dangerText),
+                  const SizedBox(width: 6),
+                  Expanded(
+                    child: Text(
+                      'Margen objetivo (${pricing.margenObjetivoPct.toStringAsFixed(0)}%) + comisión (${pricing.pctComisionEfectivo.toStringAsFixed(1)}%) ≥ 100%: ajusta el margen objetivo.',
+                      style: TextStyle(
+                        color: context.palette.dangerText,
+                        fontSize: 11.5,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                  ),
+                ],
+              )
+            else if (pricing.hasSuggestion)
+              Wrap(
+                spacing: 10,
+                runSpacing: 8,
+                alignment: WrapAlignment.spaceBetween,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                children: [
+                  Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Wrap(
+                        spacing: 7,
+                        runSpacing: 4,
+                        crossAxisAlignment: WrapCrossAlignment.center,
+                        children: [
+                          Icon(
+                            Icons.auto_awesome_outlined,
+                            size: 14,
+                            color: context.palette.accentText,
+                          ),
+                          Text(
+                            'Sugerido: ${NumberUtils.formatClp(pricing.tarifaSugeridaClp)}',
+                            key: const Key('dispatch_suggested_tariff_text'),
+                            style: TextStyle(
+                              color: titleColor,
+                              fontSize: 12.5,
+                              fontWeight: FontWeight.w800,
+                              fontFeatures: const [FontFeature.tabularFigures()],
+                            ),
+                          ),
+                          PopupMenuButton<double?>(
+                            tooltip: 'Configurar margen objetivo (%)',
+                            onSelected: (val) {
+                              setState(() => _customMargenObjetivoPct = val);
+                            },
+                            itemBuilder: (_) => [
+                              PopupMenuItem<double?>(
+                                value: null,
+                                child: Text('Empresa (${configMargin.toStringAsFixed(0)}%)'),
+                              ),
+                              for (final pct in const [15.0, 20.0, 25.0, 30.0, 35.0, 40.0])
+                                PopupMenuItem<double?>(
+                                  value: pct,
+                                  child: Text('Margen objetivo ${pct.toStringAsFixed(0)}%'),
+                                ),
+                            ],
+                            child: Container(
+                              padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                              decoration: BoxDecoration(
+                                color: context.palette.accentSoft,
+                                borderRadius: BorderRadius.circular(5),
+                              ),
+                              child: Row(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  Text(
+                                    pricing.sugerenciaFuente == 'Costos + Margen'
+                                        ? 'Obj. ${pricing.margenObjetivoPct.toStringAsFixed(0)}%'
+                                        : pricing.sugerenciaFuente,
+                                    style: TextStyle(
+                                      color: context.palette.accentText,
+                                      fontSize: 10,
+                                      fontWeight: FontWeight.w700,
+                                    ),
+                                  ),
+                                  Icon(
+                                    Icons.arrow_drop_down,
+                                    size: 14,
+                                    color: context.palette.accentText,
+                                  ),
+                                ],
+                              ),
+                            ),
+                          ),
+                          if (pricing.sugerenciaFuente == 'Costos + Margen')
+                            Text(
+                              fleetNote,
+                              style: TextStyle(color: context.palette.textMuted, fontSize: 10.5),
+                            ),
+                        ],
+                      ),
+                      const SizedBox(height: 3),
+                      Text(
+                        pricing.costoSinComision > 0
+                            ? 'Costo directo: ${NumberUtils.formatClp(pricing.costoDirectoEnSugerida)}'
+                                ' · Margen proy.: ${NumberUtils.formatClp(pricing.margenProyectadoEnSugerida)} (${pricing.margenPctEnSugerida.toStringAsFixed(1)}%)'
+                                ' · Equilibrio: ${NumberUtils.formatClp(pricing.puntoEquilibrio)}'
+                            : (ref != null ? '${ref.source}: ${ref.label}' : 'Referencia comercial disponible'),
+                        style: TextStyle(
+                          color: context.palette.textSecondary,
+                          fontSize: 11,
+                          fontFeatures: const [FontFeature.tabularFigures()],
+                        ),
+                      ),
+                    ],
+                  ),
+                  OutlinedButton.icon(
+                    key: const Key('dispatch_apply_suggested_tariff_btn'),
+                    style: OutlinedButton.styleFrom(
+                      foregroundColor: context.palette.accentText,
+                      backgroundColor: context.palette.accentSoft,
+                      side: BorderSide(color: const Color(0xFFD97706).withValues(alpha: 0.55)),
+                      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
+                      minimumSize: Size.zero,
+                      tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+                    ),
+                    onPressed: () {
+                      setState(() {
+                        _tarifaCtrl.text = pricing.tarifaSugeridaClp.toString();
+                      });
+                      _syncDraftToProvider();
+                    },
+                    icon: const Icon(Icons.check_rounded, size: 14),
+                    label: const Text(
+                      'Aplicar sugerido',
+                      style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w700),
+                    ),
+                  ),
+                ],
+              ),
+
+            if (showRefLine) ...[
+              const SizedBox(height: 6),
+              Row(
+                children: [
+                  Icon(Icons.history_rounded, size: 13, color: context.palette.infoText),
+                  const SizedBox(width: 5),
+                  Expanded(
+                    child: Text(
+                      'Ref. ${ref.source}: ${NumberUtils.formatClp(ref.amount)} (${ref.label})'
+                      '${ref.lastTripAmount != null && (ref.lastTripAmount! - ref.amount).abs() >= 100 ? ' · Últ. viaje: ${NumberUtils.formatClp(ref.lastTripAmount)}' : ''}',
+                      style: TextStyle(
+                        color: context.palette.textSecondary,
+                        fontSize: 10.8,
+                        fontFeatures: const [FontFeature.tabularFigures()],
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ],
+
+            if (pricing.alertLevel != DispatchMarginAlertLevel.none &&
+                pricing.alertMessage != null) ...[
+              const SizedBox(height: 7),
+              Container(
+                key: const Key('dispatch_margin_alert_banner'),
+                width: double.infinity,
+                padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 6),
+                decoration: BoxDecoration(
+                  color: pricing.alertLevel == DispatchMarginAlertLevel.negative
+                      ? context.palette.dangerSoft
+                      : context.palette.accentSoft,
+                  borderRadius: BorderRadius.circular(8),
+                  border: Border.all(
+                    color: (pricing.alertLevel == DispatchMarginAlertLevel.negative
+                            ? context.palette.dangerText
+                            : const Color(0xFFD97706))
+                        .withValues(alpha: 0.4),
+                  ),
+                ),
+                child: Row(
+                  children: [
+                    Icon(
+                      pricing.alertLevel == DispatchMarginAlertLevel.negative
+                          ? Icons.warning_amber_rounded
+                          : Icons.info_outline_rounded,
+                      size: 14,
+                      color: pricing.alertLevel == DispatchMarginAlertLevel.negative
+                          ? context.palette.dangerText
+                          : context.palette.accentText,
+                    ),
+                    const SizedBox(width: 6),
+                    Expanded(
+                      child: Text(
+                        pricing.alertMessage!,
+                        style: TextStyle(
+                          color: pricing.alertLevel == DispatchMarginAlertLevel.negative
+                              ? context.palette.dangerText
+                              : context.palette.accentText,
+                          fontSize: 11,
+                          fontWeight: FontWeight.w700,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          ],
+        ),
+      ),
     );
   }
 

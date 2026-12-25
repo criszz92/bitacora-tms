@@ -145,6 +145,21 @@ class VehicleSpecCatalog {
     'Clase 9 - Misceláneos',
   ];
 
+  /// Devuelve etiqueta corta y clara del subtipo motorizado para selectores y tarjetas de Despacho
+  /// (`Tracto`, `Rígido`, `3/4`, `Furgón`, `Camioneta`, `Pasajeros`).
+  static String shortMotorizedSubtypeLabel(String? subtipoVehiculo) {
+    final clean = (subtipoVehiculo ?? '').trim();
+    if (clean.isEmpty) return 'Tracto';
+    final low = clean.toLowerCase();
+    if (low.contains('tracto')) return 'Tracto';
+    if (low.contains('rígido') || low.contains('rigido')) return 'Rígido';
+    if (low.contains('3/4')) return '3/4';
+    if (low.contains('furg') || low.contains('van')) return 'Furgón';
+    if (low.contains('camioneta') || low.contains('escolta')) return 'Camioneta';
+    if (low.contains('pasajero') || low.contains('bus')) return 'Pasajeros';
+    return clean.split(' / ').first;
+  }
+
   /// Normaliza subtipos legacy de rampla ('Plana' -> 'Plana / Abierta', etc.)
   static String normalizeRamplaSubtype(String? raw) {
     final s = (raw ?? '').trim();

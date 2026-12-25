@@ -6,6 +6,7 @@ class ContractedRouteTariff {
   final String origen;
   final String clientePlanta;
   final String destino;
+  final List<String> paradasIntermedias;
   final String tipoOperacion; // 'importacion' | 'exportacion' | 'carga_general'
   final double tarifaFlete;
   final double comisionConductor;
@@ -23,6 +24,7 @@ class ContractedRouteTariff {
     required this.origen,
     required this.clientePlanta,
     required this.destino,
+    this.paradasIntermedias = const [],
     this.tipoOperacion = 'carga_general',
     this.tarifaFlete = 0.0,
     this.comisionConductor = 0.0,
@@ -60,12 +62,17 @@ class ContractedRouteTariff {
   }
 
   factory ContractedRouteTariff.fromMap(Map<String, dynamic> map) {
+    final rawParadas = (map['paradasIntermedias'] as List?) ?? const [];
     return ContractedRouteTariff(
       id: (map['id'] ?? '').toString(),
       nombreTramo: (map['nombreTramo'] ?? '').toString(),
       origen: (map['origen'] ?? '').toString(),
       clientePlanta: (map['clientePlanta'] ?? '').toString(),
       destino: (map['destino'] ?? '').toString(),
+      paradasIntermedias: rawParadas
+          .map((e) => e.toString().trim())
+          .where((s) => s.isNotEmpty)
+          .toList(),
       tipoOperacion: (map['tipoOperacion'] as String?)?.trim().isNotEmpty == true
           ? (map['tipoOperacion'] as String).trim()
           : 'carga_general',
@@ -95,6 +102,7 @@ class ContractedRouteTariff {
       'origen': origen,
       'clientePlanta': clientePlanta,
       'destino': destino,
+      if (paradasIntermedias.isNotEmpty) 'paradasIntermedias': paradasIntermedias,
       'tipoOperacion': tipoOperacion,
       'tarifaFlete': tarifaFlete,
       'comisionConductor': comisionConductor,
@@ -113,6 +121,7 @@ class ContractedRouteTariff {
     String? origen,
     String? clientePlanta,
     String? destino,
+    List<String>? paradasIntermedias,
     String? tipoOperacion,
     double? tarifaFlete,
     double? comisionConductor,
@@ -129,6 +138,7 @@ class ContractedRouteTariff {
       origen: origen ?? this.origen,
       clientePlanta: clientePlanta ?? this.clientePlanta,
       destino: destino ?? this.destino,
+      paradasIntermedias: paradasIntermedias ?? this.paradasIntermedias,
       tipoOperacion: tipoOperacion ?? this.tipoOperacion,
       tarifaFlete: tarifaFlete ?? this.tarifaFlete,
       comisionConductor: comisionConductor ?? this.comisionConductor,

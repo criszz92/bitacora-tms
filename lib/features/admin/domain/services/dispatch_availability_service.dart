@@ -125,7 +125,8 @@ class DispatchAvailabilityService {
     return !driver.activo ? '$base (Cuenta inactiva)' : base;
   }
 
-  /// Clasifica los tractocamiones de la empresa y los ordena inteligentemente según el conductor elegido:
+  /// Clasifica las unidades motorizadas activas de la empresa (excluyendo semirremolques y bajas/fuera de servicio)
+  /// y las ordena inteligentemente según el conductor elegido:
   /// 1) Unidad habitual (`patenteAsignada`, `isHabitual = true`)
   /// 2) Resto de `disponible`
   /// 3) `enRuta` (habilitados solo para programación futura)
@@ -139,7 +140,7 @@ class DispatchAvailabilityService {
     final habitualNorm = _normPlate(selectedDriver?.patenteAsignada);
 
     final statuses = <FleetUnitStatus>[];
-    for (final v in vehicles.where((u) => u.isTractocamion)) {
+    for (final v in vehicles.where((u) => u.isUnidadMotorizadaActiva)) {
       final plateNorm = _normPlate(v.patente);
       final isHabitual = habitualNorm.isNotEmpty && plateNorm == habitualNorm;
 
@@ -191,7 +192,9 @@ class DispatchAvailabilityService {
     String? selectedTractorPlate,
   }) {
     final tractoNorm = _normPlate(selectedTractorPlate);
-    final trailers = vehicles.where((v) => v.isSemirremolque && v.estadoOperativo == 'disponible').toList();
+    final trailers = vehicles
+        .where((v) => v.isSemirremolqueActivo && v.estadoOperativo == 'disponible')
+        .toList();
 
     int priority(VehicleModel r) {
       final linkedNorm = _normPlate(r.tractoVinculadoPatente);

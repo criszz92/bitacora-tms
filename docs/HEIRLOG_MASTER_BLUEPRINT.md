@@ -364,6 +364,15 @@ Medidas arquitectónicas obligatorias de contención:
    * **Notebook (`900 – 1359 px`):** Barra de navegación lateral colapsable a **tira compacta de íconos** (`NavigationRail`) + área de trabajo en **2 columnas** (*Formulario* / *Mapa y Cronograma*).
    * **Teléfono y Tablet vertical (`< 900 px`):** Menú principal en **Drawer hamburguesa**, formularios en **1 columna** limpia y `Despacho Central` organizado en **3 pestañas superiores** (`Asignar` · `Mapa` · `Cronograma`).
 
+#### 8.4.1 Cierre del Bloque 4 — Paridad Web en Despacho Central (Entregado en código)
+
+Implementado en modo API-First (`0` listeners `.snapshots()` nuevos, `firestore.indexes.json` intacto en 24 índices, `0` lecturas en `build()` y `0` impacto en batería móvil):
+* **Selector completo de tramos (`DispatchRouteTariffSelector`):** Reemplaza el dropdown acotado en `Despacho Central` por un selector enriquecido y buscable (filtro sin tildes + filtro de modalidad) que despliega sin cortes nombre, modalidad (`Importación` / `Exportación` / `Carga General`), ruta completa (`Origen / Retiro → Cliente / Planta → Paradas` + `Depósito Devolución`), `KM` con decimales reales (`274,2 km`), `Peajes Est.` y `Tarifa Pactada ($)` en CLP. Soporte aditivo retrocompatible para `paradasIntermedias` en `ContractedRouteTariff`. Al seleccionar autocompleta todos los campos y actualiza al instante `Monitoreo y Corredor de Ruta` y `Rentabilidad Proyectada`.
+* **Motor de Sugerencia de Valor API-First (`DispatchPricingService`):** Servicio puro y determinista desacoplado de Flutter que reutiliza directamente `ChileanFinancialCalculator.calculateTripQuote` (100% paridad matemática con el Cotizador: diésel Art. 15 D.L. 825 + Ley 19.764, peajes, comisión en cascada, desgaste de flota y margen objetivo configurable; promedio automático de flota motorizada activa cuando aún no se elige unidad) más referencia complementaria del tarifario/histórico en memoria. En `Despacho Central` muestra chip compacto con `Sugerido: $XXX.XXX`, desglose costo directo vs. margen proyectado, botón de 1 clic **`Aplicar sugerido`** (jamás sobrescribe tarifas manuales o pactadas) y alerta sobria ámbar/rojo si la tarifa queda bajo el punto de equilibrio o con margen negativo.
+* **Paridad Web de Peajes, Corredor y Rentabilidad en Vivo (`DispatchTollEstimatorService`):** Reutiliza los documentos de `infraestructura_vial` ya cargados por `getDispatchRouteSources` (`0` lecturas extra) para detectar plazas de peaje sobre la polilínea vial real (`rutas_oficiales` / OSRM), diferenciando `camion_2_ejes` vs. `camion_mas_2_ejes`, soportando ida y vuelta (`×2`) y desempate *Nearest Gate*, con resumen compacto de plazas en `Monitoreo y Corredor de Ruta` y edición manual libre sin romper el cálculo. Se corrige el truncamiento entero de `KM Estimados` en OSRM, cascada y panel corredor (soporte decimal real `,` y `.`).
+* **Alineación Operativa Bloque 3B (`Unidad Motorizada *`):** Etiqueta actualizada a `Unidad Motorizada *` mostrando el subtipo real (`Tracto`, `Rígido`, `3/4`, `Furgón`, `Camioneta`, `Pasajeros`) en selector, tarjetas de flota y diálogos de edición/relevo, con filtrado estricto por `isUnidadMotorizadaActiva` en `DispatchAvailabilityService.evaluateFleet` (excluyendo semirremolques y unidades dadas de baja / fuera de servicio).
+* **Cobertura de pruebas:** `test/bloque_4_despacho_paridad_web_test.dart` (11 pruebas unitarias y de widget).
+
 ---
 
 ### 8.5 (E) Identidad Operativa, Cabina y GPS Híbrido (Integrado en Fases 4–6)
@@ -384,3 +393,37 @@ Estas definiciones precisan y aterrizan la ejecución de **Fase 4 (`V1.4`)**, **
    * **Contenido estructurado:** (a) georreferencia exacta del **portón de ingreso de camiones**, (b) **checklist de EPP exigido** (casco, chaleco reflectante, antiparras, cubre lentes, calzado de seguridad, etc.), (c) **requisitos de recepción/portería** (cédula de identidad, licencia profesional vigente, carpeta/documentos del camión), (d) **servicios disponibles para el conductor** (baños habilitados, duchas, zona de descanso), y (e) **restricciones internas de seguridad** (limpieza de unidad/rampla, prohibición de descender en patio, velocidad interna), contemplando opción futura para que el chofer reporte novedades desde terreno sujetas a validación administrativa en Web.
 6. **Foco estratégico y poda (PTT / Canal de Voz):**
    * Congelar el módulo **PTT (Push-to-Talk)** dejándolo operativo **únicamente como respaldo silencioso de contingencia**, sin destinarle nuevas horas de desarrollo ni presupuesto adicional de lecturas/escrituras en Firestore.
+
+---
+
+## 9. Arquitectura de Gobernanza SaaS — HEIRLOG Console (Back-Office SUPER_ADMIN)
+
+### 9.1 Decisión Arquitectónica (Separación Operación vs. Negocio SaaS)
+HEIRLOG opera como empresa SaaS independiente de cualquier flota cliente (siendo la operación propia simplemente el Tenant #1). Para evitar contaminar la app operativa con finanzas, soporte y CRM SaaS —y garantizar reacción inmediata desde teléfono o cualquier PC—, se adopta una arquitectura de **Backend Único + Frontends Desacoplados**:
+
+| Capa | Decisión | Justificación |
+| :--- | :--- | :--- |
+| **Backend / Base de Datos** | **1 solo proyecto Firebase (`bitacora-tms`)** | Gobernanza directa sobre `empresas`, `invitaciones`, `usuarios` y `antifraud_signals` bajo el mismo `Firebase Auth` y `firestore.rules`, sin sincronizaciones duplicadas ni costo extra. |
+| **App 1 — HEIRLOG TMS** | **Repo actual (Flutter Web + APK Cabina)** | 100% enfocado en operación de flotas multi-tenant. Sin código de administración SaaS ni peso extra en la APK. |
+| **App 2 — HEIRLOG Console** | **Repo independiente en Next.js (exportación estática) + Tailwind CSS + shadcn/ui (PWA *mobile-first*)** | Carga instantánea (~150–300 KB) en datos móviles/señal débil, UX nativa en teléfono, botón de 1 toque para compartir invitaciones por WhatsApp y acceso desde cualquier PC sin instalación. |
+| **Hosting** | **Segundo sitio en Firebase Hosting (mismo proyecto)** | Costo `$0` adicional en infraestructura (ej. `console.heirlog.cl` separado de `bitacora-tms.web.app`). |
+
+### 9.2 Frontera de Datos en Firestore (`firestore.rules`)
+- **Zona Operativa (Multi-tenant):** `empresas`, `vehiculos`, `viajes`, `jornadas`, `gastos`, `invitaciones`, `liquidaciones`, etc. Acceso aislado estrictamente por `idEmpresa`.
+- **Zona SaaS (Exclusiva `SUPER_ADMIN`):** colecciones completamente invisibles (`read/write` bloqueado para `ADMIN` y `CHOFER`):
+  - `antifraud_signals`: bandeja de alertas del Radar Antifraude Silencioso.
+  - `saas_planes`: catálogo de planes y precios por unidad motorizada.
+  - `saas_pagos`: registro de pagos mensuales, MRR, historial de cobros y vencimientos.
+  - `saas_tickets`: bitácora de soporte, liberaciones excepcionales y correcciones.
+
+### 9.3 Alcance MVP de HEIRLOG Console (Diseño *Mobile-First*)
+1. **Gestión de Clientes (Tenants):** listado con buscador, semáforo de `estadoSuscripcion` (`activa` / `pendiente` / `suspendida`), cupos en uso (`maxCamiones`, `maxSemirremolques`, `maxChoferes`, `maxAdmins`) y ajuste rápido de plan o `suscripcionVenceEn`.
+2. **Alta en 1 Paso (Puerta Cerrada — Opción 1):** crear empresa con cupo inicial + emitir invitación `ADMIN` de 1 uso + acción directa **"Compartir por WhatsApp"** (`navigator.share` / portapapeles).
+3. **Soporte y Emergencias en Ruta:** liberar manualmente `cupoBloqueadoHasta` (venta/siniestro), corregir patentes bloqueadas tras historial y suspender/reactivar cuentas (modo solo lectura inmediato por mora).
+4. **Caja SaaS y Radar Antifraude:** panel de ingresos mensuales (MRR), próximos vencimientos y revisión/resolución de alertas en `antifraud_signals`.
+
+### 9.4 Secuencia de Ejecución Acordada Post-3C
+1. **Despliegue de Seguridad (3B + 3C):** `git commit/push` + `firebase deploy --only firestore:rules,functions,hosting` + limpieza de rampla de prueba (`GDS12`) y carga de contadores iniciales en el tenant productivo.
+2. **Bloque 4 (HEIRLOG TMS) — CERRADO EN CÓDIGO:** Paridad Web en Despacho Central (selector enriquecido de tramos, peajes por corredor desde `infraestructura_vial`, motor API-First de sugerencia de valor con paridad Cotizador y alineación `Unidad Motorizada *` Bloque 3B). Pendiente commit/push y deploy Web junto con el siguiente corte.
+3. **Cierre Móvil (Post-OTA):** Compilar y publicar nueva APK/OTA (Branding Opción 1 + `vehicleDocId`), migrar vehículos legacy `VEH-*` a `${idEmpresa}_${PATENTE}` y activar `requireStrict = true` en `firestore.rules`.
+4. **Construcción de HEIRLOG Console:** Inicializar el proyecto independiente en Next.js estático + Tailwind + shadcn/ui conectado al proyecto Firebase `bitacora-tms`.

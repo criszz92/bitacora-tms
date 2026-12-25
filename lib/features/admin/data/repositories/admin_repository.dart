@@ -5592,7 +5592,9 @@ class AdminRepository {
           .collection('infraestructura_vial')
           .limit(infraestructuraLimit)
           .get();
-      infraPoints = infraSnap.docs.map((d) => d.data()).toList();
+      infraPoints = infraSnap.docs
+          .map((d) => <String, dynamic>{'id': d.id, ...d.data()})
+          .toList();
     } catch (_) {}
 
     return (
