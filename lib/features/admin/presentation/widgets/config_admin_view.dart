@@ -56,6 +56,7 @@ class _ConfigAdminViewState extends ConsumerState<ConfigAdminView> {
   
   String _tipoViatico = 'POR_JORNADA';
   bool _exigirArt25BisEstricto = false;
+  bool _bloquearDespachoEnTaller = true;
   bool _usaGpsSatelital = false;
   bool _integracionZiyuHabilitada = false;
   bool _modogpsHabilitado = false;
@@ -139,6 +140,7 @@ class _ConfigAdminViewState extends ConsumerState<ConfigAdminView> {
     _emailCtrl.text = config.emisorEmail;
     _tipoViatico = config.tipoViatico;
     _exigirArt25BisEstricto = config.extras['exigirArt25BisEstricto'] as bool? ?? false;
+    _bloquearDespachoEnTaller = config.bloquearDespachoEnTaller;
     _usaGpsSatelital = config.usaGpsSatelital;
     _integracionZiyuHabilitada = config.integracionZiyuHabilitada;
     _modogpsHabilitado = config.modogpsHabilitado;
@@ -332,6 +334,7 @@ class _ConfigAdminViewState extends ConsumerState<ConfigAdminView> {
         extras: {
           ...(currentConfig?.extras ?? {}),
           'exigirArt25BisEstricto': _exigirArt25BisEstricto,
+          'bloquearDespachoEnTaller': _bloquearDespachoEnTaller,
         },
         emisorRazonSocial: _razonSocialCtrl.text.trim(),
         emisorRut: formattedRut,
@@ -1111,7 +1114,13 @@ class _ConfigAdminViewState extends ConsumerState<ConfigAdminView> {
                   Row(
                     mainAxisAlignment: MainAxisAlignment.spaceBetween,
                     children: [
-                      Text('Define reglas dinámicas para el cálculo del costo de desgaste por kilómetro.', style: TextStyle(color: context.palette.textSecondary, fontSize: 13)),
+                      Expanded(
+                        child: Text(
+                          'Define reglas dinámicas para el cálculo del costo de desgaste por kilómetro.',
+                          style: TextStyle(color: context.palette.textSecondary, fontSize: 13),
+                        ),
+                      ),
+                      const SizedBox(width: 12),
                       ElevatedButton.icon(
                         onPressed: _addMaintenanceRule,
                         icon: Icon(Icons.add, size: 16),
@@ -1201,6 +1210,26 @@ class _ConfigAdminViewState extends ConsumerState<ConfigAdminView> {
                     value: _exigirArt25BisEstricto,
                     activeThumbColor: context.palette.accent,
                     onChanged: (val) => setState(() => _exigirArt25BisEstricto = val),
+                  ),
+                  Divider(height: 20, color: context.palette.borderSubtle),
+                  SwitchListTile(
+                    key: const Key('switch_bloquear_despacho_taller'),
+                    contentPadding: EdgeInsets.zero,
+                    title: Text(
+                      'Bloquear despacho de unidades EN TALLER',
+                      style: TextStyle(
+                        color: context.palette.textPrimary,
+                        fontWeight: FontWeight.bold,
+                        fontSize: 14,
+                      ),
+                    ),
+                    subtitle: Text(
+                      'Impide asignar tractocamiones o ramplas en estado EN TALLER desde Despacho Central Web y Cabina Rápida. Si se desactiva, se muestra solo una advertencia visible.',
+                      style: TextStyle(color: context.palette.textSecondary, fontSize: 12.5),
+                    ),
+                    value: _bloquearDespachoEnTaller,
+                    activeThumbColor: context.palette.accent,
+                    onChanged: (val) => setState(() => _bloquearDespachoEnTaller = val),
                   ),
                 ],
               ),

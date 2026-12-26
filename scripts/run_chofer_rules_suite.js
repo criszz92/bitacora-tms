@@ -438,7 +438,7 @@ async function runSuite() {
     const tokChoferOff = makeJwt('chofer_a_off', 'off@alpha.cl');
     const tokChoferB = makeJwt('chofer_b', 'chofer@beta.cl');
 
-    console.log('\nHEIRLOG Firestore Rules Emulator Suite (97 escenarios)');
+    console.log('\nHEIRLOG Firestore Rules Emulator Suite (100 escenarios)');
 
     // ─── 1–29: Base CHOFER / Seguridad / Multi-Tenant ────────────────────────
     await check('01. CHOFER A lee su propio perfil', async () => {
@@ -3476,7 +3476,135 @@ async function runSuite() {
       );
     });
 
-    await check('97. [0C-2 / 4F / 2A / 2B / 2C / 2D] Cero compiler warnings y presupuesto <= 1.000 expresiones en firestore.rules', async () => {
+    // ─── 97–99: Bloque 6A — Catálogos Empaquetados (`empresas/{idEmpresa}/meta/catalogos`) ───
+    await check('97. [6A] meta/catalogos: ADMIN del tenant y SUPER_ADMIN leen/escriben; CHOFER 100% bloqueado (protege PII/tarifario)', async () => {
+      const validBundle = {
+        schemaVersion: 1,
+        idEmpresa: 'emp_a',
+        vehiculos: [{ id: 'emp_a_TRCK71', idEmpresa: 'emp_a', patente: 'TRCK71' }],
+        usuarios: [{ id: 'chofer_a', uid: 'chofer_a', idEmpresa: 'emp_a', rol: 'CHOFER' }],
+        clientes: [{ id: 'cli_a', idEmpresa: 'emp_a', razonSocial: 'Cliente A' }],
+        clientesPacked: true,
+        vehiculosCount: 1,
+        usuariosCount: 1,
+        clientesCount: 1,
+      };
+      assertDeny(
+        await createDoc('empresas/emp_a/meta', 'catalogos', validBundle, tokChoferA),
+        'CHOFER cannot write empresas/emp_a/meta/catalogos'
+      );
+      assertAllow(
+        await createDoc('empresas/emp_a/meta', 'catalogos', validBundle, tokAdminA),
+        'ADMIN A creates empresas/emp_a/meta/catalogos'
+      );
+      assertAllow(
+        await getDoc('empresas/emp_a/meta/catalogos', tokAdminA),
+        'ADMIN A reads empresas/emp_a/meta/catalogos'
+      );
+      assertAllow(
+        await getDoc('empresas/emp_a/meta/catalogos', tokSuper),
+        'SUPER_ADMIN reads empresas/emp_a/meta/catalogos'
+      );
+      assertDeny(
+        await getDoc('empresas/emp_a/meta/catalogos', tokChoferA),
+        'CHOFER cannot read empresas/emp_a/meta/catalogos (contains payroll/tariffs)'
+      );
+      assertDeny(
+        await getDoc('empresas/emp_a/meta', tokAdminA),
+        'list on empresas/emp_a/meta denied'
+      );
+      assertDeny(
+        await deleteDoc('empresas/emp_a/meta/catalogos', tokAdminA),
+        'ADMIN cannot delete meta/catalogos'
+      );
+      assertDeny(
+        await deleteDoc('empresas/emp_a/meta/catalogos', tokSuper),
+        'SUPER_ADMIN cannot delete meta/catalogos'
+      );
+    });
+
+    await check('98. [6A] meta/catalogos: aislamiento multi-tenant estricto y rechazo de metaDoc arbitrario o esquema inválido', async () => {
+      const validBundleA = {
+        schemaVersion: 1,
+        idEmpresa: 'emp_a',
+        vehiculos: [],
+        usuarios: [],
+        clientes: [],
+        clientesPacked: true,
+      };
+      assertDeny(
+        await getDoc('empresas/emp_a/meta/catalogos', tokAdminB),
+        'ADMIN B cannot read emp_a meta/catalogos'
+      );
+      assertDeny(
+        await patchDoc('empresas/emp_a/meta/catalogos', { schemaVersion: 2 }, tokAdminB),
+        'ADMIN B cannot update emp_a meta/catalogos'
+      );
+      assertDeny(
+        await createDoc('empresas/emp_a/meta', 'otro_doc', validBundleA, tokAdminA),
+        'arbitrary meta/{other} doc creation denied'
+      );
+      assertDeny(
+        await createDoc(
+          'empresas/emp_b/meta',
+          'catalogos',
+          { ...validBundleA, idEmpresa: 'emp_a' },
+          tokAdminB
+        ),
+        'mismatched payload idEmpresa rejected in meta/catalogos'
+      );
+      assertDeny(
+        await createDoc(
+          'empresas/emp_b/meta',
+          'catalogos',
+          { schemaVersion: 0, idEmpresa: 'emp_b', vehiculos: [], usuarios: [], clientes: [] },
+          tokAdminB
+        ),
+        'schemaVersion < 1 rejected in meta/catalogos'
+      );
+    });
+
+    await check('99. [6A] meta/catalogos: tenant suspendido queda en modo solo lectura (ADMIN bloqueado en write, lectura permitida)', async () => {
+      await seedDoc('empresas/emp_susp_6a', {
+        nombre: 'Empresa Suspendida 6A',
+        maxCamiones: 2,
+        camionesActivosCount: 0,
+        estadoSuscripcion: 'suspendida',
+      });
+      await seedDoc('usuarios/adm_susp_6a', {
+        idEmpresa: 'emp_susp_6a',
+        rol: 'ADMIN',
+        activo: true,
+        nombre: 'Admin Susp 6A',
+      });
+      await seedDoc('empresas/emp_susp_6a/meta/catalogos', {
+        schemaVersion: 1,
+        idEmpresa: 'emp_susp_6a',
+        vehiculos: [],
+        usuarios: [],
+        clientes: [],
+        clientesPacked: true,
+      });
+      const tokAdminSusp6a = makeJwt('adm_susp_6a', 'adm6a@susp.cl');
+      assertAllow(
+        await getDoc('empresas/emp_susp_6a/meta/catalogos', tokAdminSusp6a),
+        'suspended tenant ADMIN can still read meta/catalogos (read-only mode)'
+      );
+      assertDeny(
+        await patchDoc('empresas/emp_susp_6a/meta/catalogos', { schemaVersion: 2 }, tokAdminSusp6a),
+        'suspended tenant ADMIN cannot write meta/catalogos'
+      );
+      assertAllow(
+        await patchDoc(
+          'empresas/emp_susp_6a/meta/catalogos',
+          { schemaVersion: 2, idEmpresa: 'emp_susp_6a', vehiculos: [], usuarios: [], clientes: [] },
+          tokSuper
+        ),
+        'SUPER_ADMIN can still maintain meta/catalogos on suspended tenant'
+      );
+    });
+
+    await check('100. [0C-2 / 4F / 2A / 2B / 2C / 2D / 6A] Cero compiler warnings y presupuesto <= 1.000 expresiones en firestore.rules', async () => {
       if (compilerIssues.length > 0) {
         const formatted = compilerIssues
           .map((i) => `L${i.sourcePosition?.line ?? '?'}: ${i.description || JSON.stringify(i)}`)

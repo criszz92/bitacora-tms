@@ -848,11 +848,14 @@ class _MantenimientoHojaVidaTabState extends ConsumerState<MantenimientoHojaVida
 
   String _estadoFilter = 'TODOS';
   String? _selectedVehicleDocId;
+  int? _selectedYear;
+  int? _loadedYear;
 
-  Future<void> _loadOnce(String idEmpresa, {bool force = false}) async {
+  Future<void> _loadOnce(String idEmpresa, {bool force = false, int? year}) async {
     final emp = idEmpresa.trim();
     if (emp.isEmpty) return;
-    if (!force && _loadedEmp == emp && !_isLoading) return;
+    final targetYear = year ?? _selectedYear;
+    if (!force && _loadedEmp == emp && _loadedYear == targetYear && !_isLoading) return;
 
     setState(() {
       _isLoading = true;
@@ -860,14 +863,18 @@ class _MantenimientoHojaVidaTabState extends ConsumerState<MantenimientoHojaVida
     });
     try {
       final store = ref.read(adminSessionStoreProvider);
-      final cached = force ? null : store.getCachedMantenimientos();
+      final cached = force ? null : store.getCachedMantenimientos(year: targetYear);
       final list = cached ??
-          await ref.read(mantenimientoRepositoryProvider).fetchMantenimientos(idEmpresa: emp);
-      if (cached == null) store.cacheMantenimientos(list);
+          await ref.read(mantenimientoRepositoryProvider).fetchMantenimientos(
+                idEmpresa: emp,
+                year: targetYear,
+              );
+      if (cached == null) store.cacheMantenimientos(list, year: targetYear);
       if (!mounted) return;
       setState(() {
         _items = list;
         _loadedEmp = emp;
+        _loadedYear = targetYear;
         _isLoading = false;
       });
     } catch (e) {
@@ -1123,31 +1130,63 @@ class _MantenimientoHojaVidaTabState extends ConsumerState<MantenimientoHojaVida
           ),
           if (vehicles.isNotEmpty) ...[
             const SizedBox(height: 10),
-            SizedBox(
-              width: isNarrow ? double.infinity : 300,
-              child: DropdownButtonFormField<String?>(
-                initialValue: vehicles.any((v) => v.id == _selectedVehicleDocId)
-                    ? _selectedVehicleDocId
-                    : null,
-                isExpanded: true,
-                dropdownColor: p.bgSurface,
-                style: TextStyle(color: p.textPrimary, fontSize: 12.5),
-                decoration: InputDecoration(
-                  labelText: 'Filtrar por unidad',
-                  isDense: true,
-                  filled: true,
-                  fillColor: p.bgSurface,
-                  border: OutlineInputBorder(borderRadius: BorderRadius.circular(10)),
+            Wrap(
+              spacing: 10,
+              runSpacing: 8,
+              children: [
+                SizedBox(
+                  width: isNarrow ? double.infinity : 280,
+                  child: DropdownButtonFormField<String?>(
+                    initialValue: vehicles.any((v) => v.id == _selectedVehicleDocId)
+                        ? _selectedVehicleDocId
+                        : null,
+                    isExpanded: true,
+                    dropdownColor: p.bgSurface,
+                    style: TextStyle(color: p.textPrimary, fontSize: 12.5),
+                    decoration: InputDecoration(
+                      labelText: 'Filtrar por unidad',
+                      isDense: true,
+                      filled: true,
+                      fillColor: p.bgSurface,
+                      border: OutlineInputBorder(borderRadius: BorderRadius.circular(10)),
+                    ),
+                    items: [
+                      const DropdownMenuItem<String?>(value: null, child: Text('Toda la flota')),
+                      ...vehicles.map((v) => DropdownMenuItem<String?>(
+                            value: v.id,
+                            child: Text('${v.patente} (${v.isSemirremolque ? 'Rampla' : 'Tracto'})'),
+                          )),
+                    ],
+                    onChanged: (v) => setState(() => _selectedVehicleDocId = v),
+                  ),
                 ),
-                items: [
-                  const DropdownMenuItem<String?>(value: null, child: Text('Toda la flota')),
-                  ...vehicles.map((v) => DropdownMenuItem<String?>(
-                        value: v.id,
-                        child: Text('${v.patente} (${v.isSemirremolque ? 'Rampla' : 'Tracto'})'),
-                      )),
-                ],
-                onChanged: (v) => setState(() => _selectedVehicleDocId = v),
-              ),
+                SizedBox(
+                  width: isNarrow ? double.infinity : 180,
+                  child: DropdownButtonFormField<int?>(
+                    key: const Key('mantenimiento_year_filter'),
+                    initialValue: _selectedYear,
+                    isExpanded: true,
+                    dropdownColor: p.bgSurface,
+                    style: TextStyle(color: p.textPrimary, fontSize: 12.5),
+                    decoration: InputDecoration(
+                      labelText: 'Año (acotado Spark)',
+                      isDense: true,
+                      filled: true,
+                      fillColor: p.bgSurface,
+                      border: OutlineInputBorder(borderRadius: BorderRadius.circular(10)),
+                    ),
+                    items: [
+                      const DropdownMenuItem<int?>(value: null, child: Text('Todos los años')),
+                      for (int y = DateTime.now().year; y >= 2023; y--)
+                        DropdownMenuItem<int?>(value: y, child: Text('Año $y')),
+                    ],
+                    onChanged: (y) {
+                      setState(() => _selectedYear = y);
+                      _loadOnce(idEmpresa, force: false, year: y);
+                    },
+                  ),
+                ),
+              ],
             ),
           ],
           if (_error != null) ...[

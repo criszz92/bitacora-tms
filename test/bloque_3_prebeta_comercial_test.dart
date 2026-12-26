@@ -424,8 +424,8 @@ void main() {
             ).toMap(),
           );
 
-      // Verificación estricta de consultas por idEmpresa
-      final choferesB = await repo.watchChoferes('emp_b').first;
+      // Verificación estricta de consultas por idEmpresa (vía .get() tras poda de watchChoferes en Bloque 6A)
+      final choferesB = await repo.getChoferesOnce('emp_b');
       expect(choferesB.map((u) => u.uid), ['drv_b']);
       expect(choferesB.any((u) => u.uid == 'drv_a'), isFalse);
 

@@ -961,7 +961,11 @@ class _CotizadorScreenState extends ConsumerState<CotizadorScreen> {
       tooltip: 'Cambiar estado',
       onSelected: (nuevoEstado) async {
         if (nuevoEstado != c.estado) {
-          await ref.read(adminRepositoryProvider).updateCotizacionStatus(c.id, nuevoEstado);
+          await ref.read(adminRepositoryProvider).updateCotizacionStatus(
+            c.id,
+            nuevoEstado,
+            idEmpresa: c.idEmpresa,
+          );
         }
       },
       itemBuilder: (BuildContext context) => <PopupMenuEntry<String>>[
@@ -1023,7 +1027,10 @@ class _CotizadorScreenState extends ConsumerState<CotizadorScreen> {
 
     if (confirmar == true) {
       try {
-        await ref.read(adminRepositoryProvider).softDeleteCotizacion(c.id);
+        await ref.read(adminRepositoryProvider).softDeleteCotizacion(
+          c.id,
+          idEmpresa: c.idEmpresa,
+        );
         if (mounted) {
           ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Cotización anulada')));
           // Si estaba editando esa misma, la limpiamos del form

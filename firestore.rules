@@ -857,6 +857,30 @@ service cloud.firestore {
       allow delete: if isSuperAdmin();
     }
 
+    // Bloque 6A (8.3.5): Paquete compacto de catálogos por tenant (`empresas/{idEmpresa}/meta/catalogos`).
+    // Exclusivo ADMIN del tenant activo y SUPER_ADMIN (CHOFER bloqueado por contener nómina/tarifario).
+    function canWriteTenantCatalogBundle(empresaId) {
+      let u = userData();
+      let d = request.resource.data;
+      return (
+        isSuperAdminData(u) ||
+        (
+          isCompanyAdminData(u) &&
+          u.get('idEmpresa', '') == empresaId &&
+          isCompanySubscriptionActive(empresaId)
+        )
+      ) &&
+      d.keys().size() <= 16 &&
+      d.get('idEmpresa', '') == empresaId &&
+      d.get('schemaVersion', 0) is int &&
+      d.get('schemaVersion', 0) >= 1 &&
+      d.get('vehiculos', []) is list &&
+      d.get('usuarios', []) is list &&
+      d.get('clientes', []) is list &&
+      (!('clientesPacked' in d) || d.clientesPacked is bool) &&
+      (!('config' in d) || d.config == null || d.config is map);
+    }
+
     // ─── 2. EMPRESAS Y CANAL DE FLOTA (SEC-003, SEC-005, SEC-028, BLOQUE 3C PUERTA CERRADA) ───
 
     match /empresas/{empresaId} {
@@ -898,6 +922,17 @@ service cloud.firestore {
         : canIncrementCompanyUserCountOnInviteRedeem(empresaId);
 
       allow delete: if false;
+
+      // Bloque 6A (8.3.5): Catálogos empaquetados del tenant (`meta/catalogos`).
+      // Lectura y escritura exclusivas de ADMIN del tenant y SUPER_ADMIN (protege PII/nómina ante CHOFER).
+      match /meta/{metaDoc} {
+        allow get: if metaDoc == 'catalogos' && (
+          isSuperAdmin() || (isCompanyAdmin() && getUserEmpresa() == empresaId)
+        );
+        allow list: if false;
+        allow create, update: if metaDoc == 'catalogos' && userExists() && canWriteTenantCatalogBundle(empresaId);
+        allow delete: if false;
+      }
 
       match /mensajes/{mensajeId} {
         allow read: if isActiveUser() && getUserEmpresa() == empresaId;

@@ -49,6 +49,97 @@ class AdminSessionStore {
   int _totalGetQueriesExecuted = 0;
   int get totalGetQueriesExecuted => _totalGetQueriesExecuted;
 
+  int _catalogBundleReadAttempts = 0;
+  int get catalogBundleReadAttempts => _catalogBundleReadAttempts;
+
+  int _catalogBundleHits = 0;
+  int get catalogBundleHits => _catalogBundleHits;
+
+  int _catalogBundleFallbacks = 0;
+  int get catalogBundleFallbacks => _catalogBundleFallbacks;
+
+  bool _catalogBundleChecked = false;
+  Future<void>? _inFlightCatalogBundle;
+
+  /// Hidrata en **1 sola lectura `.get()`** (`empresas/{idEmpresa}/meta/catalogos`) los
+  /// catálogos maestros del tenant (`vehiculos`, `usuarios`, `clientes`, `config`).
+  /// Si el paquete aún no existe o supera el tamaño seguro, marca `_catalogBundleChecked = true`
+  /// y cada catálogo realiza fallback transparente a su colección canónica (`Bloque 6A`).
+  Future<void> _ensureCatalogBundleHydratedOnce() {
+    if (_catalogBundleChecked || idEmpresa.isEmpty) return Future.value();
+    final existing = _inFlightCatalogBundle;
+    if (existing != null) return existing;
+
+    final future = () async {
+      try {
+        _catalogBundleReadAttempts++;
+        _totalGetQueriesExecuted++;
+        final bundle = await _repo.getCatalogBundleOnce(idEmpresa);
+        if (_disposed) return;
+        _catalogBundleChecked = true;
+        if (bundle == null) {
+          _catalogBundleFallbacks++;
+          return;
+        }
+        _catalogBundleHits++;
+
+        if (!_vehiclesLoaded) {
+          _vehiclesCache = List<VehicleModel>.unmodifiable(bundle.vehiculos);
+          _vehiclesLoaded = true;
+          _vehiclesStale = false;
+          if (_vehiclesController.hasListener) {
+            _emitTo(_vehiclesController, _vehiclesCache!);
+          }
+        }
+
+        if (!_choferesLoaded) {
+          _companyUsersCache = List<UserModel>.unmodifiable(bundle.usuarios);
+          _choferesCache = List<UserModel>.unmodifiable(
+            bundle.usuarios.where((u) => u.isDriverRosterMember),
+          );
+          _adminsCache = List<UserModel>.unmodifiable(
+            bundle.usuarios.where((u) => u.isAdminRole),
+          );
+          _choferesLoaded = true;
+          _choferesStale = false;
+          if (_choferesController.hasListener) {
+            _emitTo(_choferesController, _choferesCache!);
+          }
+          if (_adminsController.hasListener) {
+            _emitTo(_adminsController, _adminsCache!);
+          }
+        }
+
+        if (!_clientsLoaded && bundle.clientesPacked) {
+          _clientsCache = List<ClientTariffModel>.unmodifiable(bundle.clientes);
+          _clientsLoaded = true;
+          _clientsStale = false;
+          _onClientsSynced?.call(_clientsCache!);
+          if (_clientsController.hasListener) {
+            _emitTo(_clientsController, _clientsCache!);
+          }
+        }
+
+        if (!_configLoaded && bundle.config != null) {
+          _configCache = bundle.config;
+          _configLoaded = true;
+          _configStale = false;
+          if (_configController.hasListener) {
+            _emitTo(_configController, _configCache);
+          }
+        }
+      } catch (_) {
+        _catalogBundleChecked = true;
+        _catalogBundleFallbacks++;
+      } finally {
+        _inFlightCatalogBundle = null;
+      }
+    }();
+
+    _inFlightCatalogBundle = future;
+    return future;
+  }
+
   void registerLiveSnapshotStart() {
     _activeFirestoreSnapshotListeners++;
   }
@@ -143,21 +234,28 @@ class AdminSessionStore {
     return _cxpByPeriodo[key];
   }
 
-  // ── 1C. MANTENIMIENTO 2.0 (Bloque 2D · caché en memoria bajo demanda, 0 listeners) ──
-  List<MantenimientoModel>? _cachedMantenimientos;
-  bool _mantenimientosStale = false;
+  // ── 1C. MANTENIMIENTO 2.0 (Bloque 2D / 6A · caché por año bajo demanda, 0 listeners) ──
+  final Map<int?, List<MantenimientoModel>> _mantenimientosByYear = {};
+  final Set<int?> _staleMantenimientosYears = {};
 
-  List<MantenimientoModel> get cachedSessionMantenimientos =>
-      List<MantenimientoModel>.unmodifiable(_cachedMantenimientos ?? const []);
-
-  void cacheMantenimientos(List<MantenimientoModel> items) {
-    _cachedMantenimientos = List<MantenimientoModel>.unmodifiable(items);
-    _mantenimientosStale = false;
+  List<MantenimientoModel> get cachedSessionMantenimientos {
+    final byId = <String, MantenimientoModel>{};
+    for (final list in _mantenimientosByYear.values) {
+      for (final item in list) {
+        byId[item.id] = item;
+      }
+    }
+    return List<MantenimientoModel>.unmodifiable(byId.values);
   }
 
-  List<MantenimientoModel>? getCachedMantenimientos() {
-    if (_mantenimientosStale) return null;
-    return _cachedMantenimientos;
+  void cacheMantenimientos(List<MantenimientoModel> items, {int? year}) {
+    _mantenimientosByYear[year] = List<MantenimientoModel>.unmodifiable(items);
+    _staleMantenimientosYears.remove(year);
+  }
+
+  List<MantenimientoModel>? getCachedMantenimientos({int? year}) {
+    if (_staleMantenimientosYears.contains(year)) return null;
+    return _mantenimientosByYear[year];
   }
 
   List<TripModel> _sliceTripsForMonth(String mKey) {
@@ -848,6 +946,10 @@ class AdminSessionStore {
 
     final future = () async {
       try {
+        if (!force && !_catalogBundleChecked) {
+          await _ensureCatalogBundleHydratedOnce();
+          if (_disposed || (_vehiclesLoaded && !_vehiclesStale)) return;
+        }
         _totalGetQueriesExecuted++;
         final list = await _repo.getVehiclesOnce(idEmpresa);
         if (_disposed) return;
@@ -903,6 +1005,10 @@ class AdminSessionStore {
 
     final future = () async {
       try {
+        if (!force && !_catalogBundleChecked) {
+          await _ensureCatalogBundleHydratedOnce();
+          if (_disposed || (_choferesLoaded && !_choferesStale)) return;
+        }
         _totalGetQueriesExecuted++;
         final allUsers = await _repo.getCompanyUsersOnce(idEmpresa);
         if (_disposed) return;
@@ -984,6 +1090,10 @@ class AdminSessionStore {
 
     final future = () async {
       try {
+        if (!force && !_catalogBundleChecked) {
+          await _ensureCatalogBundleHydratedOnce();
+          if (_disposed || (_configLoaded && !_configStale)) return;
+        }
         _totalGetQueriesExecuted++;
         final cfg = await _repo.getCompanyConfigOnce(idEmpresa);
         if (_disposed) return;
@@ -1139,6 +1249,10 @@ class AdminSessionStore {
 
     final future = () async {
       try {
+        if (!force && !_catalogBundleChecked) {
+          await _ensureCatalogBundleHydratedOnce();
+          if (_disposed || (_clientsLoaded && !_clientsStale)) return;
+        }
         _totalGetQueriesExecuted++;
         final list = await _repo.getClientTariffsOnce(idEmpresa);
         if (_disposed) return;
@@ -1567,7 +1681,7 @@ class AdminSessionStore {
 
   void _handleMutationEvent(AdminCacheMutationEvent event) {
     if (_disposed || idEmpresa.isEmpty) return;
-    if (event.idEmpresa != '*' && event.idEmpresa != idEmpresa) return;
+    if (event.idEmpresa != idEmpresa) return;
 
     final affectedMonthKeys = event.affectedDates.map(monthKey).toSet();
 
@@ -1575,6 +1689,11 @@ class AdminSessionStore {
       switch (topic) {
         case AdminCacheTopic.viajes:
           _baselineCache.clear();
+          // Reconciliación explícita de eliminaciones incluso en meses con >= 600 docs (Bloque 6A).
+          for (final delId in event.deletedIds) {
+            _tripsById.remove(delId);
+            _tripUpdatedAt.remove(delId);
+          }
           final targetMonths = affectedMonthKeys.isNotEmpty
               ? affectedMonthKeys
               : _loadedTripMonths.toSet();
@@ -1641,6 +1760,10 @@ class AdminSessionStore {
           }
           break;
         case AdminCacheTopic.viaticos:
+          for (final delId in event.deletedIds) {
+            _viaticosById.remove(delId);
+            _viaticoUpdatedAt.remove(delId);
+          }
           _viaticosStale = true;
           _pendingCountStale = true;
           if (_viaticosController.hasListener) {
@@ -1702,6 +1825,10 @@ class AdminSessionStore {
           }
           break;
         case AdminCacheTopic.cotizaciones:
+          for (final delId in event.deletedIds) {
+            _cotizacionesById.remove(delId);
+            _cotizacionUpdatedAt.remove(delId);
+          }
           _cotizacionesStale = true;
           if (_cotizacionesController.hasListener) {
             unawaited(_ensureCotizacionesLoaded(force: true, incremental: false));
@@ -1717,7 +1844,7 @@ class AdminSessionStore {
           _staleCxpPeriodos.addAll(_cxpByPeriodo.keys);
           break;
         case AdminCacheTopic.mantenimientos:
-          _mantenimientosStale = true;
+          _staleMantenimientosYears.addAll(_mantenimientosByYear.keys);
           break;
       }
     }
@@ -1864,7 +1991,7 @@ class AdminSessionStore {
       }
     }
     _staleCxpPeriodos.addAll(_cxpByPeriodo.keys);
-    _mantenimientosStale = true;
+    _staleMantenimientosYears.addAll(_mantenimientosByYear.keys);
   }
 
   void dispose() {

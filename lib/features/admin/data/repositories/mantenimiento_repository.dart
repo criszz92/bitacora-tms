@@ -31,11 +31,13 @@ class MantenimientoRepository {
   MantenimientoRepository({FirebaseFirestore? db})
       : _db = db ?? FirebaseFirestore.instance;
 
-  /// Consulta acotada bajo demanda de la Hoja de Vida / OTs de la empresa (o de una unidad específica).
-  /// Usa únicamente cláusulas de igualdad (`0` índices compuestos requeridos).
+  /// Consulta acotada bajo demanda de la Hoja de Vida / OTs de la empresa (o de una unidad/año específicos).
+  /// Usa únicamente cláusulas de igualdad (`idEmpresa`, opcional `vehicleDocId`, opcional `anioIntervencion`)
+  /// → **0 índices compuestos requeridos** (Bloque 6A: soporta flotas con > 300 OTs históricas).
   Future<List<MantenimientoModel>> fetchMantenimientos({
     required String idEmpresa,
     String? vehicleDocId,
+    int? year,
     int limit = 300,
   }) async {
     final emp = idEmpresa.trim();
@@ -48,10 +50,14 @@ class MantenimientoRepository {
     if (vDoc.isNotEmpty) {
       query = query.where('vehicleDocId', isEqualTo: vDoc);
     }
+    if (year != null) {
+      query = query.where('anioIntervencion', isEqualTo: year);
+    }
 
     final snap = await query.limit(limit).get();
     final list = snap.docs
         .map((d) => MantenimientoModel.fromMap(d.data(), d.id))
+        .where((m) => year == null || m.fechaIntervencion.year == year)
         .toList()
       ..sort((a, b) => b.fechaIntervencion.compareTo(a.fechaIntervencion));
     return list;

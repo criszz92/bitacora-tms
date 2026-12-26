@@ -35,6 +35,7 @@ import '../../domain/models/company_config_model.dart';
 import '../../domain/models/incidencia_model.dart';
 import '../../domain/models/recurring_expense_model.dart';
 import '../../domain/models/cotizacion_model.dart';
+import '../../domain/models/tenant_catalog_bundle.dart';
 
 /// Temas de caché de sesión en memoria para sincronización selectiva del Panel Web (Bloque 2).
 enum AdminCacheTopic {
@@ -62,11 +63,13 @@ class AdminCacheMutationEvent {
   final String idEmpresa;
   final Set<AdminCacheTopic> topics;
   final List<DateTime> affectedDates;
+  final Set<String> deletedIds;
 
   const AdminCacheMutationEvent({
     required this.idEmpresa,
     required this.topics,
     this.affectedDates = const <DateTime>[],
+    this.deletedIds = const <String>{},
   });
 }
 
@@ -80,15 +83,23 @@ class AdminCacheSyncBus {
 
   static Stream<AdminCacheMutationEvent> get stream => _controller.stream;
 
-  /// Emite una invalidación/resincronización dirigida para [topics] de [idEmpresa].
-  /// Use `idEmpresa: '*'` solo cuando un `delete` no leyó previamente el documento
-  /// para evitar una lectura `.get()` extra en Firestore.
+  /// Emite una invalidación/resincronización dirigida estrictamente para [topics] de [idEmpresa].
+  /// Bloque 6A (8.3.1): `idEmpresa` explícito obligatorio; el wildcard `'*'` está prohibido
+  /// para evitar invalidaciones cruzadas entre tenants al escalar a 20–30 empresas.
   static void notify({
     required String idEmpresa,
     required Set<AdminCacheTopic> topics,
     List<DateTime> affectedDates = const <DateTime>[],
+    Set<String> deletedIds = const <String>{},
   }) {
     final cleanEmpresa = idEmpresa.trim();
+    if (cleanEmpresa == '*') {
+      throw ArgumentError.value(
+        idEmpresa,
+        'idEmpresa',
+        'idEmpresa explícito obligatorio en AdminCacheSyncBus.notify (wildcard "*" prohibido).',
+      );
+    }
     if (cleanEmpresa.isEmpty || topics.isEmpty) return;
     if (_controller.isClosed) return;
     _controller.add(
@@ -96,6 +107,7 @@ class AdminCacheSyncBus {
         idEmpresa: cleanEmpresa,
         topics: topics,
         affectedDates: affectedDates,
+        deletedIds: deletedIds,
       ),
     );
   }
@@ -210,18 +222,6 @@ class AdminRepository {
 
   // ─── VIAJES (KPIs) ─────────────────────────────────────────────────────────
 
-  /// Escucha viajes recientes de la empresa con límite defensivo (máx. [limit] docs).
-  /// Usa el índice compuesto `viajes (idEmpresa ASC, startDate DESC)`.
-  Stream<List<TripModel>> watchAllTrips(String idEmpresa, {int limit = 500}) {
-    return _db
-        .collection('viajes')
-        .where('idEmpresa', isEqualTo: idEmpresa)
-        .orderBy('startDate', descending: true)
-        .limit(limit)
-        .snapshots()
-        .map((s) => s.docs.map((d) => TripModel.fromMap(d.data(), d.id)).toList());
-  }
-
   /// Obtiene viajes recientes de los últimos [days] días acotados a [limit] documentos
   /// para construir la línea base de tarifas sin suscripción ilimitada.
   /// Si [driverUid] está presente (rol CHOFER), filtra además por `idChofer` usando
@@ -245,31 +245,6 @@ class AdminRepository {
         .limit(limit)
         .get();
     return snap.docs.map((d) => TripModel.fromMap(d.data(), d.id)).toList();
-  }
-
-  /// Escucha gastos de la empresa con límite defensivo (máx. [limit] docs).
-  /// Sin `orderBy('date', descending: true)` porque `firestore.indexes.json` solo declara `(idEmpresa ASC, date ASC)`.
-  Stream<List<ExpenseModel>> watchAllExpenses(String idEmpresa, {int limit = 500}) {
-    return _db
-        .collection('gastos')
-        .where('idEmpresa', isEqualTo: idEmpresa)
-        .limit(limit)
-        .snapshots()
-        .map((s) => s.docs.map((d) => ExpenseModel.fromMap(d.data(), d.id)).toList());
-  }
-
-  /// Retorna todos los viajes del mes indicado para la empresa.
-  Stream<List<TripModel>> watchMonthlyTrips(String idEmpresa, DateTime month) {
-    final monthStart = DateTime(month.year, month.month, 1).toIso8601String();
-    final monthEnd = DateTime(month.year, month.month + 1, 1).toIso8601String();
-
-    return _db
-        .collection('viajes')
-        .where('idEmpresa', isEqualTo: idEmpresa)
-        .where('startDate', isGreaterThanOrEqualTo: monthStart)
-        .where('startDate', isLessThan: monthEnd)
-        .snapshots()
-        .map((s) => s.docs.map((d) => TripModel.fromMap(d.data(), d.id)).toList());
   }
 
   Future<DocumentReference<Map<String, dynamic>>?> _resolveVehicleRef(
@@ -839,11 +814,13 @@ class AdminRepository {
     try {
       await _queueHistoricalRecalcForDateSpan(empId, prevDt, newDt);
     } catch (_) {}
-    AdminCacheSyncBus.notify(
-      idEmpresa: empId.isNotEmpty ? empId : '*',
-      topics: const {AdminCacheTopic.viajes},
-      affectedDates: [?prevDt, ?newDt],
-    );
+    if (empId.isNotEmpty) {
+      AdminCacheSyncBus.notify(
+        idEmpresa: empId,
+        topics: const {AdminCacheTopic.viajes},
+        affectedDates: [?prevDt, ?newDt],
+      );
+    }
   }
 
   Future<void> deleteTrip(String tripId) async {
@@ -888,13 +865,15 @@ class AdminRepository {
     if (startDt != null) {
       await _queueHistoricalRecalcIfNeeded(empId, startDt);
     }
-    AdminCacheSyncBus.notify(
-      idEmpresa: empId.isNotEmpty ? empId : '*',
-      topics: existingStatus == 'En Ruta'
-          ? const {AdminCacheTopic.viajes, AdminCacheTopic.vehiculos}
-          : const {AdminCacheTopic.viajes},
-      affectedDates: [?startDt],
-    );
+    if (empId.isNotEmpty) {
+      AdminCacheSyncBus.notify(
+        idEmpresa: empId,
+        topics: existingStatus == 'En Ruta'
+            ? const {AdminCacheTopic.viajes, AdminCacheTopic.vehiculos}
+            : const {AdminCacheTopic.viajes},
+        affectedDates: [?startDt],
+      );
+    }
   }
 
   /// Crea o actualiza un servicio/borrador de Despacho Central a través del repositorio (`ARQ-011`, `B07A` #4).
@@ -1330,11 +1309,14 @@ class AdminRepository {
     final empId = (snap.data()!['idEmpresa'] ?? '').toString().trim();
     final startDt = TmsBackbone.parseNullableDate(snap.data()!['startDate']);
     await docRef.delete();
-    AdminCacheSyncBus.notify(
-      idEmpresa: empId.isNotEmpty ? empId : '*',
-      topics: const {AdminCacheTopic.viajes},
-      affectedDates: [?startDt],
-    );
+    if (empId.isNotEmpty) {
+      AdminCacheSyncBus.notify(
+        idEmpresa: empId,
+        topics: const {AdminCacheTopic.viajes},
+        affectedDates: [?startDt],
+        deletedIds: {tripId},
+      );
+    }
   }
 
   /// Anula un despacho exigiendo `motivoCancelacion` obligatorio (>= 5 caracteres) (`ARQ-001`, `ARQ-005`).
@@ -1430,15 +1412,18 @@ class AdminRepository {
     if (recalcEmpresa != null && recalcStartDate != null) {
       await _queueHistoricalRecalcIfNeeded(recalcEmpresa!, recalcStartDate!);
     }
-    AdminCacheSyncBus.notify(
-      idEmpresa: (recalcEmpresa != null && recalcEmpresa!.isNotEmpty)
-          ? recalcEmpresa!
-          : (idEmpresa ?? '*'),
-      topics: cancelledPrevStatus == 'En Ruta'
-          ? const {AdminCacheTopic.viajes, AdminCacheTopic.vehiculos}
-          : const {AdminCacheTopic.viajes},
-      affectedDates: [?recalcStartDate],
-    );
+    final notifiedEmp = (recalcEmpresa != null && recalcEmpresa!.isNotEmpty)
+        ? recalcEmpresa!
+        : (idEmpresa?.trim() ?? '');
+    if (notifiedEmp.isNotEmpty) {
+      AdminCacheSyncBus.notify(
+        idEmpresa: notifiedEmp,
+        topics: cancelledPrevStatus == 'En Ruta'
+            ? const {AdminCacheTopic.viajes, AdminCacheTopic.vehiculos}
+            : const {AdminCacheTopic.viajes},
+        affectedDates: [?recalcStartDate],
+      );
+    }
   }
 
   /// Registra un relevo `'En Ruta'` de forma estrictamente transaccional (`ARQ-002`, `B03A` TODO):
@@ -1669,13 +1654,15 @@ class AdminRepository {
     if (recalcEmpresa != null && recalcStartDate != null) {
       await _queueHistoricalRecalcIfNeeded(recalcEmpresa!, recalcStartDate!);
     }
-    AdminCacheSyncBus.notify(
-      idEmpresa: (recalcEmpresa != null && recalcEmpresa!.isNotEmpty) ? recalcEmpresa! : '*',
-      topics: applyOdoA
-          ? const {AdminCacheTopic.viajes, AdminCacheTopic.vehiculos}
-          : const {AdminCacheTopic.viajes},
-      affectedDates: [?recalcStartDate],
-    );
+    if (recalcEmpresa != null && recalcEmpresa!.isNotEmpty) {
+      AdminCacheSyncBus.notify(
+        idEmpresa: recalcEmpresa!,
+        topics: applyOdoA
+            ? const {AdminCacheTopic.viajes, AdminCacheTopic.vehiculos}
+            : const {AdminCacheTopic.viajes},
+        affectedDates: [?recalcStartDate],
+      );
+    }
   }
 
   /// Aprueba un viaje retroactivo en estado `'Pendiente_Aprobacion'` (`CNT-016`):
@@ -1791,11 +1778,13 @@ class AdminRepository {
     if (recalcEmpresa != null && recalcStartDate != null) {
       await _queueHistoricalRecalcIfNeeded(recalcEmpresa!, recalcStartDate!);
     }
-    AdminCacheSyncBus.notify(
-      idEmpresa: (recalcEmpresa != null && recalcEmpresa!.isNotEmpty) ? recalcEmpresa! : '*',
-      topics: const {AdminCacheTopic.viajes, AdminCacheTopic.vehiculos},
-      affectedDates: [?recalcStartDate],
-    );
+    if (recalcEmpresa != null && recalcEmpresa!.isNotEmpty) {
+      AdminCacheSyncBus.notify(
+        idEmpresa: recalcEmpresa!,
+        topics: const {AdminCacheTopic.viajes, AdminCacheTopic.vehiculos},
+        affectedDates: [?recalcStartDate],
+      );
+    }
   }
 
   /// Rechaza un viaje retroactivo en `'Pendiente_Aprobacion'` (`CNT-016`):
@@ -1817,6 +1806,7 @@ class AdminRepository {
     final tripRef = _db.collection('viajes').doc(tripId);
     final auditId = const Uuid().v4();
     final auditRef = _db.collection('auditoria').doc(auditId);
+    String resolvedEmpresa = idEmpresa?.trim() ?? '';
 
     await _db.runTransaction<void>((tx) async {
       final tripSnap = await tx.get(tripRef);
@@ -1824,10 +1814,11 @@ class AdminRepository {
         throw StateError('El viaje retroactivo no existe.');
       }
       final data = tripSnap.data()!;
-      final tripEmpresa = (data['idEmpresa'] ?? '').toString();
+      final tripEmpresa = (data['idEmpresa'] ?? '').toString().trim();
       if (idEmpresa != null && idEmpresa.isNotEmpty && tripEmpresa != idEmpresa) {
         throw StateError('El viaje no pertenece a la empresa activa.');
       }
+      if (tripEmpresa.isNotEmpty) resolvedEmpresa = tripEmpresa;
       final status = (data['status'] ?? '').toString();
       if (status != 'Pendiente_Aprobacion') {
         throw StateError(
@@ -1848,7 +1839,7 @@ class AdminRepository {
         auditRef,
         _buildAuditPayload(
           id: auditId,
-          idEmpresa: tripEmpresa.isNotEmpty ? tripEmpresa : (idEmpresa ?? ''),
+          idEmpresa: resolvedEmpresa,
           adminUid: adminUid,
           adminNombre: adminNombre,
           accion: 'RECHAZO_RETRO_VIAJE',
@@ -1858,10 +1849,12 @@ class AdminRepository {
         ),
       );
     });
-    AdminCacheSyncBus.notify(
-      idEmpresa: '*',
-      topics: const {AdminCacheTopic.viajes},
-    );
+    if (resolvedEmpresa.isNotEmpty) {
+      AdminCacheSyncBus.notify(
+        idEmpresa: resolvedEmpresa,
+        topics: const {AdminCacheTopic.viajes},
+      );
+    }
   }
 
   /// Registra directamente desde Web un viaje ya ejecutado (ej. chofer pasivo sin pasar por cabina)
@@ -2073,42 +2066,6 @@ class AdminRepository {
         .toList();
   }
 
-  /// Retorna todos los gastos del mes indicado para la empresa.
-  Stream<List<ExpenseModel>> watchMonthlyExpenses(String idEmpresa, DateTime month) {
-    final monthStart = DateTime(month.year, month.month, 1).toIso8601String();
-    final monthEnd = DateTime(month.year, month.month + 1, 1).toIso8601String();
-
-    return _db
-        .collection('gastos')
-        .where('idEmpresa', isEqualTo: idEmpresa)
-        .where('date', isGreaterThanOrEqualTo: monthStart)
-        .where('date', isLessThan: monthEnd)
-        .snapshots()
-        .map((s) => s.docs.map((d) => ExpenseModel.fromMap(d.data(), d.id)).toList());
-  }
-
-  /// Ventana acotada de gastos recientes (por defecto 90 días, máx. [limit] docs) para
-  /// Estanque Digital sin corte artificial de fin de mes (`CNT-034`).
-  /// Usa el índice compuesto ya desplegado `gastos (idEmpresa ASC, date ASC)`.
-  Stream<List<ExpenseModel>> watchRecentExpensesWindow(
-    String idEmpresa, {
-    int days = 90,
-    int limit = 400,
-  }) {
-    final cutoff = DateTime.now().subtract(Duration(days: days)).toIso8601String();
-    return _db
-        .collection('gastos')
-        .where('idEmpresa', isEqualTo: idEmpresa)
-        .where('date', isGreaterThanOrEqualTo: cutoff)
-        .limit(limit)
-        .snapshots()
-        .map((s) {
-      final list = s.docs.map((d) => ExpenseModel.fromMap(d.data(), d.id)).toList()
-        ..sort((a, b) => b.date.compareTo(a.date));
-      return list;
-    });
-  }
-
   /// Libera ocupación residual en `vehiculos/{id}` cuando un viaje `'En Ruta'` es eliminado o anulado desde Web.
   /// - Si la jornada asociada ya no existe o no está `'Activa'`, libera tracto y semirremolque vinculados.
   /// - Si la jornada sigue `'Activa'`, conserva el tracto asignado a la jornada pero libera el semirremolque del viaje eliminado
@@ -2223,20 +2180,6 @@ class AdminRepository {
       idEmpresa: idEmpresa,
       topics: const {AdminCacheTopic.vehiculos},
     );
-  }
-
-  /// Retorna todas las jornadas iniciadas en el mes indicado para la empresa.
-  Stream<List<ShiftModel>> watchMonthlyShifts(String idEmpresa, DateTime month) {
-    final monthStart = DateTime(month.year, month.month, 1).toIso8601String();
-    final monthEnd = DateTime(month.year, month.month + 1, 1).toIso8601String();
-
-    return _db
-        .collection('jornadas')
-        .where('idEmpresa', isEqualTo: idEmpresa)
-        .where('startTime', isGreaterThanOrEqualTo: monthStart)
-        .where('startTime', isLessThan: monthEnd)
-        .snapshots()
-        .map((s) => s.docs.map((d) => ShiftModel.fromMap(d.data(), d.id)).toList());
   }
 
   /// Versión Future (para analítica de tendencia histórica)
@@ -2761,11 +2704,13 @@ class AdminRepository {
     if (expDate != null) {
       await _queueHistoricalRecalcIfNeeded(empId, expDate);
     }
-    AdminCacheSyncBus.notify(
-      idEmpresa: empId.isNotEmpty ? empId : '*',
-      topics: const {AdminCacheTopic.gastos},
-      affectedDates: [?expDate],
-    );
+    if (empId.isNotEmpty) {
+      AdminCacheSyncBus.notify(
+        idEmpresa: empId,
+        topics: const {AdminCacheTopic.gastos},
+        affectedDates: [?expDate],
+      );
+    }
   }
 
   /// Prepara (solo lectura dentro de una transacción) el próximo folio correlativo atómico
@@ -3248,31 +3193,6 @@ class AdminRepository {
 
   // ─── VIÁTICOS (Admin panel) ─────────────────────────────────────────────────
 
-  /// Rendiciones de la empresa ordenadas por fecha con límite defensivo (`PRF-012`).
-  /// Usa el índice compuesto `viaticos (idEmpresa ASC, creadoEn DESC)`.
-  Stream<List<ViaticoModel>> watchAllViaticos(String idEmpresa, {int limit = 200}) {
-    return _db
-        .collection('viaticos')
-        .where('idEmpresa', isEqualTo: idEmpresa)
-        .orderBy('creadoEn', descending: true)
-        .limit(limit)
-        .snapshots()
-        .map((s) => s.docs.map((d) => ViaticoModel.fromMap(d.data(), d.id)).toList());
-  }
-
-  /// Escucha únicamente el conteo de viáticos pendientes (máx. [limit]) para el badge lateral
-  /// sin suscribirse a todo el historial de rendiciones (`PRF-012`).
-  /// Consulta de solo igualdad: no requiere índice compuesto en Firestore.
-  Stream<int> watchPendingViaticosCount(String idEmpresa, {int limit = 100}) {
-    return _db
-        .collection('viaticos')
-        .where('idEmpresa', isEqualTo: idEmpresa)
-        .where('estado', isEqualTo: 'pendiente')
-        .limit(limit)
-        .snapshots()
-        .map((s) => s.docs.length);
-  }
-
   /// Marca una rendición como pagada congelando de forma inmutable `montoTotal`, `fechaPago`,
   /// `diasPagados`, `tripIds` y opcionalmente el bloque transversal de pago `2A`/`2B` (`CNT-015`, `SEC-033`, `2A`, `2B`).
   /// Si `payment.isCashPayment == true`, emite correlativo atómico `VE-AAAA-NNNN` + `ENTREGADO_POR_CONFIRMAR`
@@ -3300,7 +3220,7 @@ class AdminRepository {
         fechaPago: payDate,
         pagadoAt: payment.pagadoAt ?? now,
       );
-      String notifiedEmpresa = '*';
+      String notifiedEmpresa = '';
       final resultPayment = await _db.runTransaction<PaymentRecord?>((tx) async {
         // TODAS las lecturas ANTES de cualquier escritura
         final existing = await tx.get(docRef);
@@ -3378,10 +3298,12 @@ class AdminRepository {
         );
         return enriched;
       });
-      AdminCacheSyncBus.notify(
-        idEmpresa: notifiedEmpresa,
-        topics: const {AdminCacheTopic.viaticos},
-      );
+      if (notifiedEmpresa.isNotEmpty) {
+        AdminCacheSyncBus.notify(
+          idEmpresa: notifiedEmpresa,
+          topics: const {AdminCacheTopic.viaticos},
+        );
+      }
       return resultPayment;
     }
 
@@ -3417,10 +3339,12 @@ class AdminRepository {
       );
     }
     await docRef.update(updates);
-    AdminCacheSyncBus.notify(
-      idEmpresa: empId.isNotEmpty ? empId : '*',
-      topics: const {AdminCacheTopic.viaticos},
-    );
+    if (empId.isNotEmpty) {
+      AdminCacheSyncBus.notify(
+        idEmpresa: empId,
+        topics: const {AdminCacheTopic.viaticos},
+      );
+    }
     return paid;
   }
 
@@ -3679,11 +3603,20 @@ class AdminRepository {
   }
 
   /// Elimina una rendición de viáticos pendiente de Firestore (Modo Admin).
-  Future<void> deleteViatico(String viaticoId) async {
+  /// Exige [idEmpresa] explícito para invalidación aislada en caché (`6A` / `8.3.1`).
+  Future<void> deleteViatico(
+    String viaticoId, {
+    required String idEmpresa,
+  }) async {
+    final cleanEmpresa = idEmpresa.trim();
+    if (cleanEmpresa.isEmpty || cleanEmpresa == '*') {
+      throw ArgumentError('idEmpresa explícito es obligatorio en deleteViatico.');
+    }
     await _db.collection('viaticos').doc(viaticoId).delete();
     AdminCacheSyncBus.notify(
-      idEmpresa: '*',
+      idEmpresa: cleanEmpresa,
       topics: const {AdminCacheTopic.viaticos},
+      deletedIds: {viaticoId},
     );
   }
 
@@ -4073,41 +4006,6 @@ class AdminRepository {
   /// 450 viajes + 1 contador + 1 liquidación + 1 auditoría = 453 ops <= 500 — `CNT-026`).
   static const int maxTripsPerAtomicLiquidacion = 450;
 
-  Stream<List<LiquidacionModel>> watchLiquidaciones(String idEmpresa, {DateTime? month, String? vehicleId}) {
-    Query query = _db.collection('liquidaciones').where('idEmpresa', isEqualTo: idEmpresa);
-
-    // Si hay mes, filtramos por el rango de ese mes (usa índice liquidaciones: idEmpresa ASC, fechaCreacion ASC)
-    if (month != null) {
-      final start = Timestamp.fromDate(DateTime(month.year, month.month, 1));
-      final end = Timestamp.fromDate(DateTime(month.year, month.month + 1, 1));
-      query = query.where('fechaCreacion', isGreaterThanOrEqualTo: start).where('fechaCreacion', isLessThan: end);
-    }
-
-    return query.snapshots().map((s) {
-      final list = s.docs
-          .map((d) => LiquidacionModel.fromMap(d.data() as Map<String, dynamic>, d.id))
-          .toList()
-        ..sort((a, b) => b.fechaCreacion.compareTo(a.fechaCreacion));
-
-      if (vehicleId != null && vehicleId.trim().isNotEmpty) {
-        final normTarget = TmsBackbone.normalizePlate(vehicleId);
-        return list.where((liq) {
-          return liq.detalleCruce?.any((d) {
-                final v = (d['vehicleId'] ?? '').toString().trim();
-                final p = (d['vehiclePlate'] ?? '').toString().trim();
-                return v == vehicleId ||
-                    (normTarget.isNotEmpty &&
-                        (TmsBackbone.normalizePlate(v) == normTarget ||
-                            TmsBackbone.normalizePlate(p) == normTarget));
-              }) ??
-              false;
-        }).toList();
-      }
-
-      return list;
-    });
-  }
-
   /// Genera una liquidación de forma estrictamente atómica (ACID) anti doble-facturación (`CNT-026`):
   /// 1. Valida lote no vacío, deduplicado y `<= 450` viajes.
   /// 2. Re-lee TODOS los viajes + `contadores/liquidaciones_${idEmpresa}_YYYY` antes de cualquier escritura.
@@ -4481,11 +4379,13 @@ class AdminRepository {
     if (idEmpresa.isNotEmpty && earliestTripDate != null) {
       await _queueHistoricalRecalcIfNeeded(idEmpresa, earliestTripDate!);
     }
-    AdminCacheSyncBus.notify(
-      idEmpresa: idEmpresa.isNotEmpty ? idEmpresa : '*',
-      topics: const {AdminCacheTopic.liquidaciones, AdminCacheTopic.viajes},
-      affectedDates: [?earliestTripDate],
-    );
+    if (idEmpresa.isNotEmpty) {
+      AdminCacheSyncBus.notify(
+        idEmpresa: idEmpresa,
+        topics: const {AdminCacheTopic.liquidaciones, AdminCacheTopic.viajes},
+        affectedDates: [?earliestTripDate],
+      );
+    }
   }
 
   /// Elimina una liquidación únicamente si está en estado `'pendiente'` (borrador no facturado).
@@ -4580,11 +4480,13 @@ class AdminRepository {
     if (idEmpresa.isNotEmpty && earliestTripDate != null) {
       await _queueHistoricalRecalcIfNeeded(idEmpresa, earliestTripDate!);
     }
-    AdminCacheSyncBus.notify(
-      idEmpresa: idEmpresa.isNotEmpty ? idEmpresa : '*',
-      topics: const {AdminCacheTopic.liquidaciones, AdminCacheTopic.viajes},
-      affectedDates: [?earliestTripDate],
-    );
+    if (idEmpresa.isNotEmpty) {
+      AdminCacheSyncBus.notify(
+        idEmpresa: idEmpresa,
+        topics: const {AdminCacheTopic.liquidaciones, AdminCacheTopic.viajes},
+        affectedDates: [?earliestTripDate],
+      );
+    }
   }
 
   /// Vincula una Factura SII única a una liquidación en estado `'pendiente'` (`pendiente` → `facturada`),
@@ -4630,6 +4532,7 @@ class AdminRepository {
 
     final auditId = const Uuid().v4();
     final auditRef = _db.collection('auditoria').doc(auditId);
+    String resolvedEmpresa = preEmpresa;
 
     await _db.runTransaction<void>((tx) async {
       // 1. TODAS LAS LECTURAS PRIMERO
@@ -4639,6 +4542,7 @@ class AdminRepository {
       }
       final liqData = liqSnap.data()!;
       final idEmpresa = (liqData['idEmpresa'] ?? '').toString().trim();
+      if (idEmpresa.isNotEmpty) resolvedEmpresa = idEmpresa;
       final estado = (liqData['estado'] ?? '').toString().trim();
 
       if (estado != LiquidacionModel.estadoPendiente) {
@@ -4691,10 +4595,12 @@ class AdminRepository {
         ),
       );
     });
-    AdminCacheSyncBus.notify(
-      idEmpresa: '*',
-      topics: const {AdminCacheTopic.liquidaciones, AdminCacheTopic.viajes},
-    );
+    if (resolvedEmpresa.isNotEmpty) {
+      AdminCacheSyncBus.notify(
+        idEmpresa: resolvedEmpresa,
+        topics: const {AdminCacheTopic.liquidaciones, AdminCacheTopic.viajes},
+      );
+    }
   }
 
   /// Marca la liquidación (`facturada` → `pagada`) y todos sus viajes como `'Pagada'` de forma atómica
@@ -4710,6 +4616,7 @@ class AdminRepository {
     final liqRef = _db.collection('liquidaciones').doc(liqId);
     final auditId = const Uuid().v4();
     final auditRef = _db.collection('auditoria').doc(auditId);
+    String resolvedEmpresa = '';
 
     await _db.runTransaction<void>((tx) async {
       // 1. TODAS LAS LECTURAS PRIMERO
@@ -4719,6 +4626,7 @@ class AdminRepository {
       }
       final liqData = liqSnap.data()!;
       final idEmpresa = (liqData['idEmpresa'] ?? '').toString().trim();
+      if (idEmpresa.isNotEmpty) resolvedEmpresa = idEmpresa;
       final estado = (liqData['estado'] ?? '').toString().trim();
 
       if (estado == LiquidacionModel.estadoPagada) {
@@ -4790,10 +4698,12 @@ class AdminRepository {
         ),
       );
     });
-    AdminCacheSyncBus.notify(
-      idEmpresa: '*',
-      topics: const {AdminCacheTopic.liquidaciones, AdminCacheTopic.viajes},
-    );
+    if (resolvedEmpresa.isNotEmpty) {
+      AdminCacheSyncBus.notify(
+        idEmpresa: resolvedEmpresa,
+        topics: const {AdminCacheTopic.liquidaciones, AdminCacheTopic.viajes},
+      );
+    }
   }
 
   // ─── FLOTA (Vehículos) ─────────────────────────────────────────────────────
@@ -4839,10 +4749,13 @@ class AdminRepository {
 
     if (cleanEmpresa.isEmpty || (!countsMotorized && !countsSemirremolque)) {
       await vehRef.set(normalizedVehicle.toMap());
-      AdminCacheSyncBus.notify(
-        idEmpresa: cleanEmpresa.isNotEmpty ? cleanEmpresa : '*',
-        topics: const {AdminCacheTopic.vehiculos},
-      );
+      if (cleanEmpresa.isNotEmpty) {
+        AdminCacheSyncBus.notify(
+          idEmpresa: cleanEmpresa,
+          topics: const {AdminCacheTopic.vehiculos},
+        );
+        unawaited(_syncCatalogBundleBestEffort(cleanEmpresa));
+      }
       return;
     }
 
@@ -4921,6 +4834,7 @@ class AdminRepository {
       idEmpresa: cleanEmpresa,
       topics: const {AdminCacheTopic.vehiculos, AdminCacheTopic.empresa},
     );
+    unawaited(_syncCatalogBundleBestEffort(cleanEmpresa));
   }
 
   Future<void> updateVehicle(
@@ -4947,12 +4861,7 @@ class AdminRepository {
     );
 
     if (cleanEmpresa.isEmpty) {
-      await vehRef.update(v.copyWith(patente: normalizedPlate).toMap());
-      AdminCacheSyncBus.notify(
-        idEmpresa: '*',
-        topics: const {AdminCacheTopic.vehiculos},
-      );
-      return;
+      throw ArgumentError('idEmpresa es obligatorio al actualizar un vehículo.');
     }
 
     final now = DateTime.now();
@@ -5118,21 +5027,10 @@ class AdminRepository {
       idEmpresa: cleanEmpresa,
       topics: const {AdminCacheTopic.vehiculos, AdminCacheTopic.empresa},
     );
+    unawaited(_syncCatalogBundleBestEffort(cleanEmpresa, updatedBy: adminUid));
   }
 
   // ─── INCIDENCIAS (Reportes de Choferes) ─────────────────────────────────────
-
-  /// Incidencias de la empresa ordenadas por fecha con límite defensivo (`PRF-012`).
-  /// Usa el índice compuesto `incidencias (idEmpresa ASC, fecha DESC)`.
-  Stream<List<IncidenciaModel>> watchIncidencias(String idEmpresa, {int limit = 200}) {
-    return _db
-        .collection('incidencias')
-        .where('idEmpresa', isEqualTo: idEmpresa)
-        .orderBy('fecha', descending: true)
-        .limit(limit)
-        .snapshots()
-        .map((s) => s.docs.map((d) => IncidenciaModel.fromMap(d.data(), d.id)).toList());
-  }
 
   /// Guarda o actualiza una incidencia desde el panel de administración
   Future<void> saveIncidencia(IncidenciaModel incidencia) async {
@@ -5179,10 +5077,12 @@ class AdminRepository {
 
     await docRef.update(data);
     final incEmp = (existingData?['idEmpresa'] ?? '').toString().trim();
-    AdminCacheSyncBus.notify(
-      idEmpresa: incEmp.isNotEmpty ? incEmp : '*',
-      topics: const {AdminCacheTopic.incidencias},
-    );
+    if (incEmp.isNotEmpty) {
+      AdminCacheSyncBus.notify(
+        idEmpresa: incEmp,
+        topics: const {AdminCacheTopic.incidencias},
+      );
+    }
   }
 
   Future<void> convertIncidenciaToExpense(
@@ -5243,19 +5143,24 @@ class AdminRepository {
 
   Future<void> deleteVehicle(
     String vehicleId, {
-    String? idEmpresa,
+    required String idEmpresa,
     bool isSuperAdmin = false,
     String? adminUid,
     String? adminNombre,
   }) async {
+    final cleanRequestedEmpresa = idEmpresa.trim();
+    if (cleanRequestedEmpresa.isEmpty || cleanRequestedEmpresa == '*') {
+      throw ArgumentError('idEmpresa explícito es obligatorio en deleteVehicle.');
+    }
     final vehRef = _db.collection('vehiculos').doc(vehicleId);
     final preSnap = await vehRef.get();
     if (!preSnap.exists) return;
     final preData = preSnap.data() ?? const <String, dynamic>{};
-    String resolvedEmpresa = idEmpresa?.trim() ?? '';
-    if (resolvedEmpresa.isEmpty) {
-      resolvedEmpresa = (preData['idEmpresa'] ?? '').toString().trim();
+    final docEmpresa = (preData['idEmpresa'] ?? '').toString().trim();
+    if (docEmpresa.isNotEmpty && docEmpresa != cleanRequestedEmpresa) {
+      throw StateError('Aislamiento multi-tenant: el vehículo no pertenece a la empresa activa.');
     }
+    final resolvedEmpresa = cleanRequestedEmpresa;
 
     final preModel = VehicleModel.fromMap(preData, vehicleId);
     // Candado 4: ADMIN jamás puede eliminar un vehículo que tenga historial (>=1 viaje, jornada o gasto)
@@ -5375,9 +5280,11 @@ class AdminRepository {
     });
 
     AdminCacheSyncBus.notify(
-      idEmpresa: resolvedEmpresa.isNotEmpty ? resolvedEmpresa : '*',
+      idEmpresa: resolvedEmpresa,
       topics: const {AdminCacheTopic.vehiculos, AdminCacheTopic.empresa},
+      deletedIds: {vehicleId},
     );
+    unawaited(_syncCatalogBundleBestEffort(resolvedEmpresa, updatedBy: adminUid));
   }
 
   // ─── CONDUCTORES ────────────────────────────────────────────────────────────
@@ -5594,18 +5501,6 @@ class AdminRepository {
     return newDriver;
   }
 
-  /// Todos los conductores operativos del padrón (`rol == 'CHOFER'` o `ADMIN`/`SUPER_ADMIN` con `esConductorActivo == true`).
-  Stream<List<UserModel>> watchChoferes(String idEmpresa) {
-    return _db
-        .collection('usuarios')
-        .where('idEmpresa', isEqualTo: idEmpresa)
-        .snapshots()
-        .map((s) => s.docs
-            .map((d) => UserModel.fromMap(d.data(), d.id))
-            .where((u) => u.isDriverRosterMember)
-            .toList());
-  }
-
   /// Habilita o deshabilita el modo conductor operativo (`esConductorActivo`) en un `ADMIN` o `SUPER_ADMIN`
   /// mediante `WriteBatch` atómico sincronizando `empresas/{idEmpresa}.choferesActivosCount` (Bloque 4F).
   ///
@@ -5726,6 +5621,7 @@ class AdminRepository {
       idEmpresa: cleanEmpresa,
       topics: const {AdminCacheTopic.choferes, AdminCacheTopic.empresa},
     );
+    unawaited(_syncCatalogBundleBestEffort(cleanEmpresa, updatedBy: actor.uid));
     return target.copyWith(esConductorActivo: enable);
   }
 
@@ -6096,27 +5992,6 @@ class AdminRepository {
 
   // ─── CONFIGURACIÓN DE EMPRESA ──────────────────────────────────────────────
 
-  /// Obtiene la configuración global de la empresa (Sueldo mínimo, Umbral KM, etc.)
-  Stream<CompanyConfigModel?> watchCompanyConfig(String idEmpresa) {
-    return _db
-        .collection('configuraciones_empresa')
-        .doc(idEmpresa)
-        .snapshots()
-        .map((doc) => doc.exists ? CompanyConfigModel.fromMap(doc.data()!, doc.id) : null);
-  }
-
-  /// Escucha los datos del tenant (`empresas/{idEmpresa}`: Razón Social y RUT) (`CNT-019`).
-  Stream<CompanyModel?> watchCompany(String idEmpresa) {
-    if (idEmpresa.isEmpty) return Stream.value(null);
-    return _db
-        .collection('empresas')
-        .doc(idEmpresa)
-        .snapshots()
-        .map((doc) => (doc.exists && doc.data() != null)
-            ? CompanyModel.fromMap(doc.data()!, doc.id)
-            : null);
-  }
-
   /// Obtiene puntualmente el documento del tenant (`empresas/{idEmpresa}`).
   Future<CompanyModel?> getCompany(String idEmpresa) async {
     if (idEmpresa.isEmpty) return null;
@@ -6162,7 +6037,7 @@ class AdminRepository {
     );
   }
 
-  /// Guarda o actualiza la configuración de la empresa.
+  /// Guarda o actualiza la configuración de la empresa y sincroniza `meta/catalogos`.
   Future<void> updateCompanyConfig(CompanyConfigModel config) async {
     final payload = config.toMap();
     payload['updatedAt'] = FieldValue.serverTimestamp();
@@ -6174,6 +6049,86 @@ class AdminRepository {
       idEmpresa: config.idEmpresa,
       topics: const {AdminCacheTopic.config},
     );
+    unawaited(_syncCatalogBundleBestEffort(config.idEmpresa));
+  }
+
+  // ─── CATÁLOGOS EMPAQUETADOS POR TENANT (`empresas/{idEmpresa}/meta/catalogos`, BLOQUE 6A) ───
+
+  /// Referencia canónica al documento empaquetado `empresas/{idEmpresa}/meta/catalogos`.
+  DocumentReference<Map<String, dynamic>> catalogBundleRef(String idEmpresa) {
+    return _db
+        .collection('empresas')
+        .doc(idEmpresa.trim())
+        .collection(TenantCatalogBundle.metaCollectionName)
+        .doc(TenantCatalogBundle.docId);
+  }
+
+  /// Lee el documento compacto `empresas/{idEmpresa}/meta/catalogos` en **1 sola lectura `.get()`**.
+  /// Retorna `null` si aún no existe o es incompatible para activar fallback transparente a colecciones.
+  Future<TenantCatalogBundle?> getCatalogBundleOnce(String idEmpresa) async {
+    final emp = idEmpresa.trim();
+    if (emp.isEmpty) return null;
+    try {
+      final snap = await catalogBundleRef(emp).get();
+      if (!snap.exists || snap.data() == null) return null;
+      return TenantCatalogBundle.tryFromMap(snap.data(), expectedIdEmpresa: emp);
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// Reconstruye y persiste de forma atómica el paquete compacto `empresas/{idEmpresa}/meta/catalogos`
+  /// respetando el candado de tamaño seguro (`<= 850 KB`). Si supera el umbral incluso en modo compacto,
+  /// omite escritura sin fallar la operación principal.
+  Future<TenantCatalogBundle?> rebuildAndSaveCatalogBundle({
+    required String idEmpresa,
+    String? updatedBy,
+    List<VehicleModel>? vehicles,
+    List<UserModel>? users,
+    List<ClientTariffModel>? clients,
+    CompanyConfigModel? config,
+  }) async {
+    final emp = idEmpresa.trim();
+    if (emp.isEmpty || emp == '*') {
+      throw ArgumentError('idEmpresa explícito es obligatorio en rebuildAndSaveCatalogBundle.');
+    }
+
+    final resolvedVehicles = vehicles ?? await getVehiclesOnce(emp);
+    final resolvedUsers = users ?? await getCompanyUsersOnce(emp);
+    final resolvedClients = clients ?? await getClientTariffsOnce(emp);
+    final resolvedConfig = config ?? await getCompanyConfigOnce(emp);
+
+    final bundle = TenantCatalogBundle(
+      idEmpresa: emp,
+      updatedAt: DateTime.now(),
+      updatedBy: updatedBy,
+      vehiculos: resolvedVehicles,
+      usuarios: resolvedUsers,
+      clientes: resolvedClients,
+      config: resolvedConfig,
+    );
+
+    final payload = bundle.toSafeFirestoreMap();
+    if (payload == null) return null;
+
+    await catalogBundleRef(emp).set(payload);
+    return TenantCatalogBundle.tryFromMap(payload, expectedIdEmpresa: emp);
+  }
+
+  Future<void> _syncCatalogBundleBestEffort(
+    String idEmpresa, {
+    String? updatedBy,
+  }) async {
+    final emp = idEmpresa.trim();
+    if (emp.isEmpty || emp == '*') return;
+    try {
+      await rebuildAndSaveCatalogBundle(
+        idEmpresa: emp,
+        updatedBy: updatedBy,
+      );
+    } catch (_) {
+      // Degradación segura: las colecciones canónicas siguen siendo la fuente de verdad.
+    }
   }
 
   /// Sincroniza el historial de UTM en la configuración de la empresa.
@@ -6675,40 +6630,44 @@ class AdminRepository {
     }
   }
 
-  Future<void> softDeleteCotizacion(String id) async {
+  /// Anula lógicamente una cotización exigiendo [idEmpresa] explícito (`6A` / `8.3.1`).
+  Future<void> softDeleteCotizacion(
+    String id, {
+    required String idEmpresa,
+  }) async {
+    final cleanEmpresa = idEmpresa.trim();
+    if (cleanEmpresa.isEmpty || cleanEmpresa == '*') {
+      throw ArgumentError('idEmpresa explícito es obligatorio en softDeleteCotizacion.');
+    }
     await _db.collection('cotizaciones').doc(id).update({
       'eliminada': true,
       'updatedAt': FieldValue.serverTimestamp(),
     });
     AdminCacheSyncBus.notify(
-      idEmpresa: '*',
+      idEmpresa: cleanEmpresa,
       topics: const {AdminCacheTopic.cotizaciones},
+      deletedIds: {id},
     );
   }
 
-  Future<void> updateCotizacionStatus(String id, String newStatus) async {
+  /// Actualiza el estado de una cotización exigiendo [idEmpresa] explícito (`6A` / `8.3.1`).
+  Future<void> updateCotizacionStatus(
+    String id,
+    String newStatus, {
+    required String idEmpresa,
+  }) async {
+    final cleanEmpresa = idEmpresa.trim();
+    if (cleanEmpresa.isEmpty || cleanEmpresa == '*') {
+      throw ArgumentError('idEmpresa explícito es obligatorio en updateCotizacionStatus.');
+    }
     await _db.collection('cotizaciones').doc(id).update({
       'estado': newStatus,
       'updatedAt': FieldValue.serverTimestamp(),
     });
     AdminCacheSyncBus.notify(
-      idEmpresa: '*',
+      idEmpresa: cleanEmpresa,
       topics: const {AdminCacheTopic.cotizaciones},
     );
-  }
-
-  /// Escucha cotizaciones recientes acotadas a [limit] documentos (`PRF-012`).
-  /// Usa el índice `cotizaciones (idEmpresa ASC, createdAt DESC)`.
-  /// El filtro `eliminada` se mantiene en Dart porque `(idEmpresa, eliminada, createdAt DESC)`
-  /// no está declarado en `firestore.indexes.json` (además el historial muestra anuladas).
-  Stream<List<CotizacionModel>> watchCotizaciones(String idEmpresa, {int limit = 50}) {
-    return _db
-        .collection('cotizaciones')
-        .where('idEmpresa', isEqualTo: idEmpresa)
-        .orderBy('createdAt', descending: true)
-        .limit(limit)
-        .snapshots()
-        .map((s) => s.docs.map((d) => CotizacionModel.fromMap(d.data(), d.id)).toList());
   }
 
   // ─── INFRAESTRUCTURA VIAL EN LOTES, DESPACHO, CLIENTES E INCIDENCIAS (PRF-013 / ARQ-015) ───
@@ -6809,6 +6768,7 @@ class AdminRepository {
       idEmpresa: emp,
       topics: const {AdminCacheTopic.clientes},
     );
+    unawaited(_syncCatalogBundleBestEffort(emp));
     return docId;
   }
 
@@ -6833,7 +6793,9 @@ class AdminRepository {
     AdminCacheSyncBus.notify(
       idEmpresa: emp,
       topics: const {AdminCacheTopic.clientes},
+      deletedIds: {id},
     );
+    unawaited(_syncCatalogBundleBestEffort(emp));
   }
 
   /// Registra una incidencia de taller y, si está solucionada con costo > 0, crea el gasto

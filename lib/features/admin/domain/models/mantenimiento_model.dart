@@ -238,6 +238,7 @@ class MantenimientoModel {
       'costoTotal': costoTotal,
       if (odometroRegistro != null) 'odometroRegistro': odometroRegistro,
       'fechaIntervencion': fechaIntervencion.toIso8601String(),
+      'anioIntervencion': fechaIntervencion.year,
       if (fechaIngresoTaller != null) 'fechaIngresoTaller': fechaIngresoTaller!.toIso8601String(),
       if (fechaCierre != null) 'fechaCierre': fechaCierre!.toIso8601String(),
       if (origenIncidenciaId != null && origenIncidenciaId!.trim().isNotEmpty)

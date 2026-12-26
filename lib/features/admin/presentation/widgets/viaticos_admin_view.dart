@@ -781,7 +781,10 @@ class _ViaticosAdminViewState extends ConsumerState<ViaticosAdminView> {
 
     if (confirm == true) {
       try {
-        await ref.read(adminRepositoryProvider).deleteViatico(v.id);
+        await ref.read(adminRepositoryProvider).deleteViatico(
+          v.id,
+          idEmpresa: v.idEmpresa,
+        );
         if (context.mounted) {
           ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Rendición eliminada.'), backgroundColor: Colors.green));
         }

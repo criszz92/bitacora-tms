@@ -9,20 +9,7 @@ class InfraestructuraRepository {
 
   static const String _collection = 'infraestructura_vial';
 
-  /// Escucha en tiempo real todos los puntos de infraestructura vial
-  Stream<List<PuntoInfraestructuraModel>> watchPuntos({bool soloActivos = true}) {
-    Query query = _db.collection(_collection);
-    if (soloActivos) {
-      query = query.where('activo', isEqualTo: true);
-    }
-    return query.snapshots().map((snapshot) {
-      return snapshot.docs.map((doc) {
-        return PuntoInfraestructuraModel.fromMap(doc.data() as Map<String, dynamic>, doc.id);
-      }).toList();
-    });
-  }
-
-  /// Obtiene los puntos una sola vez
+  /// Obtiene los puntos una sola vez (`.get()` bajo demanda, 0 listeners `.snapshots()` — Bloque 6A)
   Future<List<PuntoInfraestructuraModel>> getPuntos({bool soloActivos = true}) async {
     Query query = _db.collection(_collection);
     if (soloActivos) {
