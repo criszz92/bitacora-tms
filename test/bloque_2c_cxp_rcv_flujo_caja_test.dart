@@ -1,5 +1,6 @@
 import 'dart:convert';
 import 'dart:io';
+import 'dart:typed_data';
 import 'package:fake_cloud_firestore/fake_cloud_firestore.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -112,6 +113,149 @@ void main() {
       expect(parsed.rows.first.razonSocial, 'Taller Camión Peña');
       expect(parsed.rows.first.categoriaSugerida, CategoriaCompraCxp.tallerMantenimiento);
       expect(parsed.rows.first.montoIvaRecuperable, 9500);
+    });
+
+    test('Parsea CSV oficial real SII 26 columnas + trailing ";" sin columna Tipo Doc (RCV_COMPRA_REGISTRO_<RUT>_202612_33.csv), Fecha Docto mes anterior, IEPD código 28 y proveedores flota pesada', () {
+      // Estructura exacta 26 encabezados SII detalle por tipo DTE + ";" final extra (27 celdas por fila)
+      const realSii26ColCsv =
+          'Nro;Tipo Compra;RUT Proveedor;Razon Social;Folio;Fecha Docto;Fecha Recepcion;Fecha Acuse;Monto Exento;Monto Neto;Monto IVA Recuperable;Monto Iva No Recuperable;Codigo IVA No Rec.;Monto Total;Monto Neto Activo Fijo;IVA Activo Fijo;IVA uso Comun;Impto. Sin Derecho a Credito;IVA No Retenido;Tabacos Puros;Tabacos Cigarrillos;Tabacos Elaborados;NCE o NDE sobre Fact. de Compra;Codigo Otro Impuesto;Valor Otro Impuesto;Tasa Otro Impuesto\n'
+          '1;Del Giro;99.520.000-7;COPEC S.A.;987654;30/11/2026;01/12/2026 08:30:12;;0;300000;57000;0;;412500;0;0;0;0;0;0;0;0;0;28;55500;1,5;\n'
+          '2;Del Giro;92.011.000-2;ENEX S.A.;112233;03/12/2026;03/12/2026 11:10:00;;0;200000;38000;0;;275000;0;0;0;0;0;0;0;0;0;28;37000;1,5;\n'
+          '3;Del Giro;76.100.200-1;EPYSA IMPLEMENTOS S.A.;4455;04/12/2026;04/12/2026 14:00:00;;0;150000;28500;0;;178500;0;0;0;0;0;0;0;0;0;;0;;\n'
+          '4;Del Giro;88.200.300-4;SK COMERCIAL S.A.;4456;05/12/2026;05/12/2026 09:00:00;;0;100000;19000;0;;119000;0;0;0;0;0;0;0;0;0;;0;;\n'
+          '5;Del Giro;76.300.400-5;LA CASA DEL FILTRO LTDA.;4457;06/12/2026;06/12/2026 09:00:00;;0;80000;15200;0;;95200;0;0;0;0;0;0;0;0;0;;0;;\n'
+          '6;Del Giro;76.400.500-6;FILTROS DEL BIOBIO SPA;4458;07/12/2026;07/12/2026 09:00:00;;0;40000;7600;0;;47600;0;0;0;0;0;0;0;0;0;;0;;\n'
+          '7;Del Giro;76.500.600-7;MODO GPS SPA;4459;08/12/2026;08/12/2026 09:00:00;;0;50000;9500;0;;59500;0;0;0;0;0;0;0;0;0;;0;;\n'
+          '8;Del Giro;96.600.700-8;CONSTRUMART S.A.;4460;09/12/2026;09/12/2026 09:00:00;;0;30000;5700;0;;35700;0;0;0;0;0;0;0;0;0;;0;;\n'
+          '9;Del Giro;96.792.430-K;SODIMAC S.A.;4461;10/12/2026;10/12/2026 09:00:00;;0;20000;3800;0;;23800;0;0;0;0;0;0;0;0;0;;0;;\n'
+          '10;Del Giro;96.800.100-1;SHELL CHILE S.A.;4462;11/12/2026;11/12/2026 09:00:00;;0;100000;19000;0;;119000;0;0;0;0;0;0;0;0;0;;0;;\n'
+          '11;Del Giro;96.800.200-2;PETROBRAS CHILE DISTRIBUCION;4463;12/12/2026;12/12/2026 09:00:00;;0;100000;19000;0;;119000;0;0;0;0;0;0;0;0;0;;0;;\n';
+
+      final parsed = SiiRcvComprasParser.parse(
+        realSii26ColCsv,
+        fileName: 'RCV_COMPRA_REGISTRO_12067172-3_202612_33.csv',
+        periodoContableFallback: '2026-11', // El _202612_ del archivo debe ganar al mes activo
+      );
+
+      expect(parsed.warnings, isEmpty);
+      expect(parsed.rows.length, 11);
+      expect(parsed.tieneColumnaTipoDoc, isFalse);
+      expect(parsed.tipoDteDetectado, 33);
+      expect(parsed.tipoDteOrigen, SiiRcvParseResult.origenNombreArchivo);
+      expect(parsed.requiereSelectorTipoDte, isFalse);
+      expect(parsed.periodoContableAsignado, '2026-12');
+      expect(parsed.periodoOrigen, SiiRcvParseResult.periodoOrigenArchivo);
+
+      // Fila 1: Fecha Docto del mes anterior (30/11/2026) con recepción en dic -> tributa en 2026-12,
+      // y respeta literal Monto Total 412.500 (Neto 300k + IVA 57k + IEPD código 28 = 55.500).
+      final copec = parsed.rows[0];
+      expect(copec.tipoDte, 33);
+      expect(copec.fechaDocto, DateTime(2026, 11, 30));
+      expect(copec.fechaRecepcion, DateTime(2026, 12, 1));
+      expect(copec.periodoContable, '2026-12');
+      expect(copec.montoExento, 0);
+      expect(copec.montoNeto, 300000);
+      expect(copec.montoIvaRecuperable, 57000);
+      expect(copec.codigoOtroImpuesto, '28');
+      expect(copec.otrosImpuestos, 55500);
+      expect(copec.montoTotal, 412500);
+      expect(copec.categoriaSugerida, CategoriaCompraCxp.combustible);
+
+      // Al convertir a CuentaPorPagarModel preserva periodoContable 2026-12 y montos literales
+      final model = copec.toCuentaPorPagar(idEmpresa: 'emp_sii', creadoPor: 'adm_1');
+      expect(model.periodoContable, '2026-12');
+      expect(model.fechaDocumento, DateTime(2026, 11, 30));
+      expect(model.montoTotal, 412500.0);
+      expect(model.otrosImpuestos, 55500.0);
+
+      // Clasificador enriquecido de proveedores flota pesada chilena
+      expect(parsed.rows[1].categoriaSugerida, CategoriaCompraCxp.combustible); // ENEX
+      expect(parsed.rows[2].categoriaSugerida, CategoriaCompraCxp.tallerMantenimiento); // IMPLEMENTOS
+      expect(parsed.rows[3].categoriaSugerida, CategoriaCompraCxp.tallerMantenimiento); // SK COMERCIAL
+      expect(parsed.rows[4].categoriaSugerida, CategoriaCompraCxp.tallerMantenimiento); // CASA DEL FILTRO
+      expect(parsed.rows[5].categoriaSugerida, CategoriaCompraCxp.tallerMantenimiento); // FILTRO
+      expect(parsed.rows[6].categoriaSugerida, CategoriaCompraCxp.serviciosOtros); // MODO GPS
+      expect(parsed.rows[7].categoriaSugerida, CategoriaCompraCxp.tallerMantenimiento); // CONSTRUMART
+      expect(parsed.rows[8].categoriaSugerida, CategoriaCompraCxp.tallerMantenimiento); // SODIMAC
+      expect(parsed.rows[9].categoriaSugerida, CategoriaCompraCxp.combustible); // SHELL
+      expect(parsed.rows[10].categoriaSugerida, CategoriaCompraCxp.combustible); // PETROBRAS
+    });
+
+    test('Archivo renombrado sin código DTE ni _YYYYMM_ activa selector manual (default 33) y usa _selectedMonth como periodoContable', () {
+      const renamedSiiCsv =
+          'Nro;Tipo Compra;RUT Proveedor;Razon Social;Folio;Fecha Docto;Fecha Recepcion;Fecha Acuse;Monto Exento;Monto Neto;Monto IVA Recuperable;Monto Iva No Recuperable;Codigo IVA No Rec.;Monto Total;Monto Neto Activo Fijo;IVA Activo Fijo;IVA uso Comun;Impto. Sin Derecho a Credito;IVA No Retenido;Tabacos Puros;Tabacos Cigarrillos;Tabacos Elaborados;NCE o NDE sobre Fact. de Compra;Codigo Otro Impuesto;Valor Otro Impuesto;Tasa Otro Impuesto\n'
+          '1;Del Giro;76.100.200-1;EPYSA IMPLEMENTOS S.A.;9001;30/11/2026;02/12/2026 10:00:00;;0;100000;19000;0;;119000;0;0;0;0;0;0;0;0;0;;0;;\n';
+
+      final parsed = SiiRcvComprasParser.parse(
+        renamedSiiCsv,
+        fileName: 'compras_diciembre_renombrado.csv',
+        periodoContableFallback: '2026-12',
+      );
+
+      expect(parsed.warnings, isEmpty);
+      expect(parsed.rows.length, 1);
+      expect(parsed.tieneColumnaTipoDoc, isFalse);
+      expect(parsed.requiereSelectorTipoDte, isTrue);
+      expect(parsed.tipoDteOrigen, SiiRcvParseResult.origenSelectorManual);
+      expect(parsed.tipoDteDetectado, 33);
+      expect(parsed.periodoContableAsignado, '2026-12');
+      expect(parsed.periodoOrigen, SiiRcvParseResult.periodoOrigenMesActivo);
+      expect(parsed.rows.first.tipoDte, 33);
+      expect(parsed.rows.first.periodoContable, '2026-12');
+
+      // Override manual en memoria a NC 61 invierte signo y actualiza dedupKey
+      final asNc61 = parsed.rowsWithTipoDte(TipoDteCompra.notaCredito);
+      expect(asNc61.first.tipoDte, 61);
+      expect(asNc61.first.sign, -1);
+      expect(asNc61.first.dedupKey, startsWith('61|'));
+    });
+
+    test('Clasifica combustible por código tributario SII (28/35) sin marca, DTE 34 AUTOPISTA CENTRAL como PEAJES_TAG, MUNDOREPUESTOS como TALLER y bloquea RCV_VENTA en CxP', () {
+      // Fixture DTE 34 (Exento - Autopista) + concesionarios combustible código 28/35 sin marca conocida + repuestos
+      const dte34AndIepdCsv =
+          'Nro;Tipo Compra;RUT Proveedor;Razon Social;Folio;Fecha Docto;Fecha Recepcion;Fecha Acuse;Monto Exento;Monto Neto;Monto IVA Recuperable;Monto Iva No Recuperable;Codigo IVA No Rec.;Monto Total;Monto Neto Activo Fijo;IVA Activo Fijo;IVA uso Comun;Impto. Sin Derecho a Credito;IVA No Retenido;Tabacos Puros;Tabacos Cigarrillos;Tabacos Elaborados;NCE o NDE sobre Fact. de Compra;Codigo Otro Impuesto;Valor Otro Impuesto;Tasa Otro Impuesto\n'
+          '1;Del Giro;96.951.240-6;SOCIEDAD CONCESIONARIA AUTOPISTA CENTRAL S.A.;33001;08/12/2026;08/12/2026 10:00:00;;84500;0;0;0;;84500;0;0;0;0;0;0;0;0;0;;0;;\n'
+          '2;Del Giro;76.501.200-3;COMERCIAL QUECHEREGUAS LTDA.;44012;10/12/2026;10/12/2026 12:00:00;;0;250000;47500;0;;342000;0;0;0;0;0;0;0;0;0;28;44500;1,5;\n'
+          '3;Del Giro;77.802.300-K;COMERCIAL Y SERVICIOS GALLARDO SPA;44013;11/12/2026;11/12/2026 13:00:00;;0;100000;19000;0;;149000;0;0;0;0;0;0;0;0;0;35;30000;6,0;\n'
+          '4;Del Giro;76.900.100-5;MUNDOREPUESTOS SPA;44014;12/12/2026;12/12/2026 14:00:00;;0;120000;22800;0;;142800;0;0;0;0;0;0;0;0;0;;0;;\n';
+
+      final parsed34 = SiiRcvComprasParser.parse(
+        dte34AndIepdCsv,
+        fileName: 'RCV_COMPRA_REGISTRO_12067172-3_202612_34.csv',
+      );
+      expect(parsed34.warnings, isEmpty);
+      expect(parsed34.rows.length, 4);
+      expect(parsed34.tipoDteDetectado, 34);
+      expect(parsed34.rows[0].tipoDte, 34);
+      expect(parsed34.rows[0].montoExento, 84500);
+      expect(parsed34.rows[0].montoTotal, 84500);
+      expect(parsed34.rows[0].categoriaSugerida, CategoriaCompraCxp.peajesTag);
+      // Prioridad #1 IEPD 28 y 35 sin marca de bencinera
+      expect(parsed34.rows[1].categoriaSugerida, CategoriaCompraCxp.combustible);
+      expect(parsed34.rows[2].categoriaSugerida, CategoriaCompraCxp.combustible);
+      // MUNDOREPUESTOS -> TALLER_MANTENIMIENTO
+      expect(parsed34.rows[3].categoriaSugerida, CategoriaCompraCxp.tallerMantenimiento);
+
+      // Guarda anti-confusión: RCV_VENTA subido en CxP (por encabezado y/o nombre de archivo)
+      const rcvVentaCsv =
+          'Nro;Tipo Venta;Rut cliente;Razon Social;Folio;Fecha Docto;Fecha Recepcion;Fecha Acuse Recibo;Fecha Reclamo;Monto Exento;Monto Neto;Monto IVA;Monto total\n'
+          '1;Del Giro;76.999.111-K;MEDLOG TRUCKS CHILE SPA;701;05/12/2026;05/12/2026;06/12/2026;;0;500000;95000;595000;\n';
+
+      final wrongByHeader = SiiRcvComprasParser.parse(
+        rcvVentaCsv,
+        fileName: 'archivo_renombrado.csv',
+      );
+      expect(wrongByHeader.rows, isEmpty);
+      expect(wrongByHeader.esArchivoVentasEquivocado, isTrue);
+      expect(wrongByHeader.warnings.first, contains('Cuenta Corriente'));
+
+      final wrongByName = SiiRcvComprasParser.parse(
+        rcvVentaCsv,
+        fileName: 'RCV_VENTA_12067172-3_202612_33.csv',
+      );
+      expect(wrongByName.rows, isEmpty);
+      expect(wrongByName.esArchivoVentasEquivocado, isTrue);
+      expect(wrongByName.warnings.first, contains('CxC'));
     });
   });
 
@@ -715,6 +859,133 @@ void main() {
       expect(container.read(selectedMonthProvider), initialGlobalMonth);
       expect(find.textContaining('777.000'), findsWidgets);
       expect(find.textContaining('111.000'), findsNothing);
+    });
+
+    testWidgets('CxpFlujoCajaView pasa fileName real al parser, muestra Tipo DTE + período en vista previa e importa formato 26 cols + selector manual en archivo renombrado', (tester) async {
+      tester.view.physicalSize = const Size(1440, 960);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.reset);
+
+      const real26ColCsv =
+          'Nro;Tipo Compra;RUT Proveedor;Razon Social;Folio;Fecha Docto;Fecha Recepcion;Fecha Acuse;Monto Exento;Monto Neto;Monto IVA Recuperable;Monto Iva No Recuperable;Codigo IVA No Rec.;Monto Total;Monto Neto Activo Fijo;IVA Activo Fijo;IVA uso Comun;Impto. Sin Derecho a Credito;IVA No Retenido;Tabacos Puros;Tabacos Cigarrillos;Tabacos Elaborados;NCE o NDE sobre Fact. de Compra;Codigo Otro Impuesto;Valor Otro Impuesto;Tasa Otro Impuesto\n'
+          '1;Del Giro;99.520.000-7;COPEC S.A.;77001;30/11/2026;01/12/2026 09:00:00;;0;300000;57000;0;;412500;0;0;0;0;0;0;0;0;0;28;55500;1,5;\n';
+
+      // Caso 1: Archivo oficial SII con _202612_33 en el nombre -> detección automática sin selector manual
+      final fakeDb1 = FakeFirebaseFirestore();
+      final adminUser = UserModel(
+        uid: 'adm_rcv_ui',
+        idEmpresa: 'emp_rcv_ui',
+        email: 'adm@rcv.cl',
+        nombre: 'Admin RCV',
+        rol: 'ADMIN',
+        activo: true,
+      );
+
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            adminFirestoreProvider.overrideWithValue(fakeDb1),
+            currentUserProfileProvider.overrideWith((ref) => Stream.value(adminUser)),
+            adminViaticosProvider.overrideWith((ref) => Stream.value(const <ViaticoModel>[])),
+            companyConfigProvider.overrideWith((ref) => Stream.value(CompanyConfigModel(idEmpresa: 'emp_rcv_ui'))),
+            currentCompanyProvider.overrideWith((ref) => Stream.value(CompanyModel(
+              id: 'emp_rcv_ui',
+              nombre: 'Transportes RCV',
+              idAdmin: 'adm_rcv_ui',
+              creadaEn: DateTime(2026, 1, 1),
+            ))),
+          ],
+          child: MaterialApp(
+            theme: AppTheme.darkTheme,
+            home: Scaffold(
+              body: CxpFlujoCajaView(
+                onPickRcvFile: () async => (
+                  name: 'RCV_COMPRA_REGISTRO_12067172-3_202612_33.csv',
+                  bytes: Uint8List.fromList(utf8.encode(real26ColCsv)),
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.byKey(const Key('btn_importar_rcv_compras')));
+      await tester.pumpAndSettle();
+
+      expect(find.byKey(const Key('rcv_import_preview_dialog')), findsOneWidget);
+      expect(find.byKey(const Key('rcv_preview_dte_chip')), findsOneWidget);
+      expect(find.textContaining('33 - Factura Electrónica'), findsOneWidget);
+      expect(find.byKey(const Key('rcv_preview_periodo_chip')), findsOneWidget);
+      expect(find.textContaining('2026-12'), findsWidgets);
+      expect(find.byKey(const Key('rcv_import_tipo_dte_dropdown')), findsNothing);
+
+      await tester.tap(find.byKey(const Key('rcv_import_confirm_btn')));
+      await tester.pumpAndSettle();
+
+      final saved1 = await fakeDb1.collection('cuentas_por_pagar').get();
+      expect(saved1.docs.length, 1);
+      expect(saved1.docs.first.data()['tipoDte'], 33);
+      expect(saved1.docs.first.data()['periodoContable'], '2026-12');
+      expect(saved1.docs.first.data()['montoTotal'], 412500.0);
+      expect(saved1.docs.first.data()['otrosImpuestos'], 55500.0);
+
+      // Caso 2: Archivo renombrado sin código DTE -> muestra selector manual (default 33) y permite cambiar a NC 61
+      final fakeDb2 = FakeFirebaseFirestore();
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            adminFirestoreProvider.overrideWithValue(fakeDb2),
+            currentUserProfileProvider.overrideWith((ref) => Stream.value(adminUser)),
+            adminViaticosProvider.overrideWith((ref) => Stream.value(const <ViaticoModel>[])),
+            companyConfigProvider.overrideWith((ref) => Stream.value(CompanyConfigModel(idEmpresa: 'emp_rcv_ui'))),
+            currentCompanyProvider.overrideWith((ref) => Stream.value(CompanyModel(
+              id: 'emp_rcv_ui',
+              nombre: 'Transportes RCV',
+              idAdmin: 'adm_rcv_ui',
+              creadaEn: DateTime(2026, 1, 1),
+            ))),
+          ],
+          child: MaterialApp(
+            theme: AppTheme.darkTheme,
+            home: Scaffold(
+              body: CxpFlujoCajaView(
+                onPickRcvFile: () async => (
+                  name: 'compras_sii_renombrado.csv',
+                  bytes: Uint8List.fromList(utf8.encode(real26ColCsv)),
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.byKey(const Key('btn_importar_rcv_compras')));
+      await tester.pumpAndSettle();
+
+      final dropdown = find.byKey(const Key('rcv_import_tipo_dte_dropdown'));
+      expect(dropdown, findsOneWidget);
+      expect(find.textContaining('33 - Factura Electrónica'), findsWidgets);
+
+      // Cambiar a 61 - Nota de Crédito en el selector manual
+      await tester.tap(dropdown);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('61 - Nota de Crédito').last);
+      await tester.pumpAndSettle();
+
+      expect(find.textContaining('Notas de Crédito (61): 1'), findsOneWidget);
+
+      await tester.tap(find.byKey(const Key('rcv_import_confirm_btn')));
+      await tester.pumpAndSettle();
+
+      final saved2 = await fakeDb2.collection('cuentas_por_pagar').get();
+      expect(saved2.docs.length, 1);
+      expect(saved2.docs.first.data()['tipoDte'], 61);
+      expect(
+        saved2.docs.first.data()['periodoContable'],
+        FlujoCajaRealService.formatPeriodo(DateTime.now()),
+      );
     });
   });
 

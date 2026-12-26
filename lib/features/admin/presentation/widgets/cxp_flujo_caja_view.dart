@@ -1,3 +1,4 @@
+import 'dart:typed_data';
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -28,7 +29,10 @@ import 'registrar_pago_modal.dart';
 /// - 0 índices compuestos nuevos (solo consultas por igualdad `idEmpresa` + `periodoContable`).
 /// - Responsivo en `< 900 px` con `SafeArea(bottom: true)` y sin `RenderFlex overflow`.
 class CxpFlujoCajaView extends ConsumerStatefulWidget {
-  const CxpFlujoCajaView({super.key});
+  /// Hook opcional inyectable para pruebas de carga de archivo RCV_COMPRAS sin FilePicker nativo.
+  final Future<({String name, Uint8List bytes})?> Function()? onPickRcvFile;
+
+  const CxpFlujoCajaView({super.key, this.onPickRcvFile});
 
   @override
   ConsumerState<CxpFlujoCajaView> createState() => _CxpFlujoCajaViewState();
@@ -133,20 +137,40 @@ class _CxpFlujoCajaViewState extends ConsumerState<CxpFlujoCajaView> {
     if (user == null || idEmpresa.trim().isEmpty) return;
 
     try {
-      final picked = await FilePicker.pickFiles(
-        type: FileType.custom,
-        allowedExtensions: const ['csv', 'txt'],
-        withData: true,
-      );
-      if (picked == null || picked.files.isEmpty) return;
-      final bytes = picked.files.first.bytes;
-      if (bytes == null || bytes.isEmpty) {
+      String fileName;
+      Uint8List bytes;
+      if (widget.onPickRcvFile != null) {
+        final injected = await widget.onPickRcvFile!();
+        if (injected == null) return;
+        fileName = injected.name;
+        bytes = injected.bytes;
+      } else {
+        final picked = await FilePicker.pickFiles(
+          type: FileType.custom,
+          allowedExtensions: const ['csv', 'txt'],
+          withData: true,
+        );
+        if (picked == null || picked.files.isEmpty) return;
+        final pickedBytes = picked.files.first.bytes;
+        if (pickedBytes == null || pickedBytes.isEmpty) {
+          _showSnack('No se pudieron leer los bytes del archivo seleccionado.', isError: true);
+          return;
+        }
+        fileName = picked.files.first.name;
+        bytes = pickedBytes;
+      }
+
+      if (bytes.isEmpty) {
         _showSnack('No se pudieron leer los bytes del archivo seleccionado.', isError: true);
         return;
       }
 
       final rawCsv = SiiRcvComprasParser.decodeBytes(bytes);
-      final parsed = SiiRcvComprasParser.parseCsv(rawCsv);
+      final parsed = SiiRcvComprasParser.parse(
+        rawCsv,
+        fileName: fileName,
+        periodoContableFallback: _periodoContable,
+      );
       if (parsed.rows.isEmpty) {
         _showSnack(
           parsed.warnings.isNotEmpty
@@ -170,21 +194,17 @@ class _CxpFlujoCajaViewState extends ConsumerState<CxpFlujoCajaView> {
         existentes.addAll(otherDocs);
       }
 
-      final diag = SiiRcvComprasParser.diagnosticarLote(
-        filas: parsed.rows,
-        idEmpresa: idEmpresa,
-        existentes: existentes,
-        advertenciasIniciales: parsed.warnings,
-      );
       if (!mounted) return;
 
-      final confirmed = await _showImportPreviewDialog(
-        fileName: picked.files.first.name,
-        diag: diag,
+      final confirmedDiag = await _showImportPreviewDialog(
+        fileName: fileName,
+        idEmpresa: idEmpresa,
+        parsed: parsed,
+        existentes: existentes,
       );
-      if (confirmed != true || !mounted) return;
+      if (confirmedDiag == null || confirmedDiag.listosParaImportar.isEmpty || !mounted) return;
 
-      final models = diag.listosParaImportar
+      final models = confirmedDiag.listosParaImportar
           .map((r) => r.toCuentaPorPagar(
                 idEmpresa: idEmpresa,
                 creadoPor: user.uid,
@@ -199,7 +219,7 @@ class _CxpFlujoCajaViewState extends ConsumerState<CxpFlujoCajaView> {
       );
       if (!mounted) return;
 
-      // Si el CSV corresponde a otro período, ofrecer cambiar o recargar el mes principal
+      // Si el CSV corresponde a otro período, cambiar al mes importado para mostrar de inmediato los docs
       final firstPeriod = models.first.periodoContable;
       if (firstPeriod != _periodoContable) {
         final parts = firstPeriod.split('-');
@@ -217,7 +237,7 @@ class _CxpFlujoCajaViewState extends ConsumerState<CxpFlujoCajaView> {
 
       await _loadPeriodData(idEmpresa: idEmpresa, force: true);
       _showSnack(
-        '✓ Se importaron $count documento(s) desde RCV_COMPRAS (${diag.totalDuplicados} duplicado(s) omitido(s)).',
+        '✓ Se importaron $count documento(s) desde RCV_COMPRAS (${confirmedDiag.totalDuplicados} duplicado(s) omitido(s)).',
       );
     } catch (e) {
       if (mounted) {
@@ -226,133 +246,250 @@ class _CxpFlujoCajaViewState extends ConsumerState<CxpFlujoCajaView> {
     }
   }
 
-  Future<bool?> _showImportPreviewDialog({
+  static String _selectorDteLabel(int tipoDte) {
+    return switch (tipoDte) {
+      TipoDteCompra.facturaElectronica => '33 - Factura Electrónica',
+      TipoDteCompra.facturaExenta => '34 - Factura Exenta',
+      TipoDteCompra.facturaCompra => '46 - Factura de Compra',
+      TipoDteCompra.notaDebito => '56 - Nota de Débito',
+      TipoDteCompra.notaCredito => '61 - Nota de Crédito',
+      _ => TipoDteCompra.label(tipoDte),
+    };
+  }
+
+  Future<DiagnosticoRcvComprasLote?> _showImportPreviewDialog({
     required String fileName,
-    required DiagnosticoRcvComprasLote diag,
+    required String idEmpresa,
+    required SiiRcvParseResult parsed,
+    required List<CuentaPorPagarModel> existentes,
   }) {
-    final p = context.palette;
-    return showDialog<bool>(
+    int selectedTipoDte = parsed.tipoDteDetectado ?? TipoDteCompra.facturaElectronica;
+
+    return showDialog<DiagnosticoRcvComprasLote>(
       context: context,
-      builder: (ctx) => AlertDialog(
-        key: const Key('rcv_import_preview_dialog'),
-        backgroundColor: p.bgSurfaceElevated,
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
-        title: Text(
-          'Vista Previa · RCV_COMPRAS',
-          style: TextStyle(color: p.textPrimary, fontWeight: FontWeight.bold, fontSize: 17),
-        ),
-        content: SizedBox(
-          width: adminResponsiveDialogWidth(ctx, 560),
-          child: SingleChildScrollView(
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  'Archivo: $fileName',
-                  style: TextStyle(color: p.textSecondary, fontSize: 12),
-                ),
-                const SizedBox(height: 12),
-                Wrap(
-                  spacing: 8,
-                  runSpacing: 8,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setDialogState) {
+          final p = ctx.palette;
+          final activeRows = parsed.tieneColumnaTipoDoc
+              ? parsed.rows
+              : parsed.rowsWithTipoDte(selectedTipoDte);
+          final diag = SiiRcvComprasParser.diagnosticarLote(
+            filas: activeRows,
+            idEmpresa: idEmpresa,
+            existentes: existentes,
+            advertenciasIniciales: parsed.warnings,
+          );
+
+          final String dteSummaryText;
+          if (parsed.tieneColumnaTipoDoc) {
+            final badges = activeRows.map((r) => TipoDteCompra.shortBadge(r.tipoDte)).toSet().toList()..sort();
+            dteSummaryText = 'Tipo DTE: ${badges.join(', ')} (columna CSV)';
+          } else if (parsed.tipoDteOrigen == SiiRcvParseResult.origenNombreArchivo) {
+            dteSummaryText = 'Tipo DTE: ${_selectorDteLabel(selectedTipoDte)} (desde archivo)';
+          } else {
+            dteSummaryText = 'Tipo DTE: ${_selectorDteLabel(selectedTipoDte)} (manual)';
+          }
+
+          final periodoLabel = parsed.periodoContableAsignado ?? _periodoContable;
+          final periodoSourceLabel = switch (parsed.periodoOrigen) {
+            SiiRcvParseResult.periodoOrigenArchivo => 'desde archivo',
+            SiiRcvParseResult.periodoOrigenMesActivo => 'mes activo',
+            _ => 'fecha docto',
+          };
+
+          return AlertDialog(
+            key: const Key('rcv_import_preview_dialog'),
+            backgroundColor: p.bgSurfaceElevated,
+            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+            title: Text(
+              'Vista Previa · RCV_COMPRAS',
+              style: TextStyle(color: p.textPrimary, fontWeight: FontWeight.bold, fontSize: 17),
+            ),
+            content: SizedBox(
+              width: adminResponsiveDialogWidth(ctx, 560),
+              child: SingleChildScrollView(
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    _summaryChip(
-                      'Listos: ${diag.listosParaImportar.length}',
-                      p.successText,
+                    Text(
+                      'Archivo: $fileName',
+                      style: TextStyle(color: p.textSecondary, fontSize: 12),
                     ),
-                    _summaryChip(
-                      'Duplicados omitidos: ${diag.totalDuplicados}',
-                      Colors.amber,
+                    const SizedBox(height: 10),
+                    // Metadatos clave detectados (Tipo DTE y Período Contable asignado)
+                    Wrap(
+                      spacing: 8,
+                      runSpacing: 8,
+                      children: [
+                        Container(
+                          key: const Key('rcv_preview_dte_chip'),
+                          child: _summaryChip(dteSummaryText, p.accentText),
+                        ),
+                        Container(
+                          key: const Key('rcv_preview_periodo_chip'),
+                          child: _summaryChip(
+                            'Período contable: $periodoLabel ($periodoSourceLabel)',
+                            p.infoText,
+                          ),
+                        ),
+                      ],
                     ),
-                    if (diag.countNotasCredito > 0)
-                      _summaryChip(
-                        'Notas de Crédito (61): ${diag.countNotasCredito}',
-                        p.infoText,
-                      ),
-                  ],
-                ),
-                const SizedBox(height: 12),
-                Container(
-                  width: double.infinity,
-                  padding: const EdgeInsets.all(12),
-                  decoration: BoxDecoration(
-                    color: p.bgSurface,
-                    borderRadius: BorderRadius.circular(10),
-                    border: Border.all(color: p.borderSubtle),
-                  ),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        'Totales netos a incorporar (descontando NC 61):',
-                        style: TextStyle(color: p.textSecondary, fontSize: 11.5),
-                      ),
-                      const SizedBox(height: 6),
-                      Text(
-                        'Neto: ${NumberUtils.formatClp(diag.totalNetoListos)}  ·  IVA Crédito: ${NumberUtils.formatClp(diag.totalIvaCreditoListos)}  ·  Total: ${NumberUtils.formatClp(diag.totalBrutoListos)}',
-                        style: TextStyle(
-                          color: p.textPrimary,
-                          fontSize: 13,
-                          fontWeight: FontWeight.w800,
+                    // Selector manual cuando el archivo fue renombrado sin columna Tipo Doc ni código en el nombre
+                    if (parsed.requiereSelectorTipoDte) ...[
+                      const SizedBox(height: 12),
+                      Container(
+                        width: double.infinity,
+                        padding: const EdgeInsets.all(10),
+                        decoration: BoxDecoration(
+                          color: Colors.amber.withValues(alpha: 0.12),
+                          borderRadius: BorderRadius.circular(10),
+                          border: Border.all(color: Colors.amber.withValues(alpha: 0.55)),
+                        ),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              'Este CSV no incluye columna "Tipo Doc" ni código DTE en el nombre de archivo. Confirma el Tipo DTE antes de importar:',
+                              style: TextStyle(
+                                color: p.textPrimary,
+                                fontSize: 11.5,
+                                fontWeight: FontWeight.w600,
+                              ),
+                            ),
+                            const SizedBox(height: 8),
+                            DropdownButtonFormField<int>(
+                              key: const Key('rcv_import_tipo_dte_dropdown'),
+                              initialValue: selectedTipoDte,
+                              isExpanded: true,
+                              dropdownColor: p.bgSurface,
+                              style: TextStyle(color: p.textPrimary, fontSize: 13),
+                              decoration: InputDecoration(
+                                labelText: 'Tipo DTE del archivo',
+                                filled: true,
+                                fillColor: p.bgSurface,
+                                isDense: true,
+                                border: OutlineInputBorder(borderRadius: BorderRadius.circular(8)),
+                              ),
+                              items: SiiRcvComprasParser.validSiiDteCodes
+                                  .map((code) => DropdownMenuItem<int>(
+                                        value: code,
+                                        child: Text(_selectorDteLabel(code)),
+                                      ))
+                                  .toList(),
+                              onChanged: (val) {
+                                if (val != null) {
+                                  setDialogState(() => selectedTipoDte = val);
+                                }
+                              },
+                            ),
+                          ],
                         ),
                       ),
                     ],
-                  ),
-                ),
-                if (diag.listosParaImportar.isNotEmpty) ...[
-                  const SizedBox(height: 12),
-                  Text(
-                    'Primeros documentos detectados:',
-                    style: TextStyle(
-                      color: p.textSecondary,
-                      fontSize: 11.5,
-                      fontWeight: FontWeight.w700,
-                    ),
-                  ),
-                  const SizedBox(height: 6),
-                  ...diag.listosParaImportar.take(6).map((r) => Padding(
-                        padding: const EdgeInsets.only(bottom: 4),
-                        child: Text(
-                          '• [${TipoDteCompra.shortBadge(r.tipoDte)}] #${r.folio} · ${r.razonSocial} (${r.rutProveedor}) · ${r.esNotaCredito ? '-' : ''}${NumberUtils.formatClp(r.montoTotal.abs())}',
-                          style: TextStyle(color: p.textPrimary, fontSize: 11.5),
-                          maxLines: 2,
-                          overflow: TextOverflow.ellipsis,
+                    const SizedBox(height: 12),
+                    Wrap(
+                      spacing: 8,
+                      runSpacing: 8,
+                      children: [
+                        _summaryChip(
+                          'Listos: ${diag.listosParaImportar.length}',
+                          p.successText,
                         ),
-                      )),
-                ],
-                if (diag.advertenciasParseo.isNotEmpty) ...[
-                  const SizedBox(height: 10),
-                  Text(
-                    'Advertencias (${diag.advertenciasParseo.length}): ${diag.advertenciasParseo.first}',
-                    style: const TextStyle(color: Colors.amber, fontSize: 11),
-                  ),
-                ],
-              ],
+                        _summaryChip(
+                          'Duplicados omitidos: ${diag.totalDuplicados}',
+                          Colors.amber,
+                        ),
+                        if (diag.countNotasCredito > 0)
+                          _summaryChip(
+                            'Notas de Crédito (61): ${diag.countNotasCredito}',
+                            p.infoText,
+                          ),
+                      ],
+                    ),
+                    const SizedBox(height: 12),
+                    Container(
+                      width: double.infinity,
+                      padding: const EdgeInsets.all(12),
+                      decoration: BoxDecoration(
+                        color: p.bgSurface,
+                        borderRadius: BorderRadius.circular(10),
+                        border: Border.all(color: p.borderSubtle),
+                      ),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            'Totales netos a incorporar (descontando NC 61):',
+                            style: TextStyle(color: p.textSecondary, fontSize: 11.5),
+                          ),
+                          const SizedBox(height: 6),
+                          Text(
+                            'Neto: ${NumberUtils.formatClp(diag.totalNetoListos)}  ·  IVA Crédito: ${NumberUtils.formatClp(diag.totalIvaCreditoListos)}  ·  Total: ${NumberUtils.formatClp(diag.totalBrutoListos)}',
+                            style: TextStyle(
+                              color: p.textPrimary,
+                              fontSize: 13,
+                              fontWeight: FontWeight.w800,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                    if (diag.listosParaImportar.isNotEmpty) ...[
+                      const SizedBox(height: 12),
+                      Text(
+                        'Primeros documentos detectados:',
+                        style: TextStyle(
+                          color: p.textSecondary,
+                          fontSize: 11.5,
+                          fontWeight: FontWeight.w700,
+                        ),
+                      ),
+                      const SizedBox(height: 6),
+                      ...diag.listosParaImportar.take(6).map((r) => Padding(
+                            padding: const EdgeInsets.only(bottom: 4),
+                            child: Text(
+                              '• [${TipoDteCompra.shortBadge(r.tipoDte)}] #${r.folio} · ${r.razonSocial} (${r.rutProveedor}) · ${r.esNotaCredito ? '-' : ''}${NumberUtils.formatClp(r.montoTotal.abs())}',
+                              style: TextStyle(color: p.textPrimary, fontSize: 11.5),
+                              maxLines: 2,
+                              overflow: TextOverflow.ellipsis,
+                            ),
+                          )),
+                    ],
+                    if (diag.advertenciasParseo.isNotEmpty) ...[
+                      const SizedBox(height: 10),
+                      Text(
+                        'Advertencias (${diag.advertenciasParseo.length}): ${diag.advertenciasParseo.first}',
+                        style: const TextStyle(color: Colors.amber, fontSize: 11),
+                      ),
+                    ],
+                  ],
+                ),
+              ),
             ),
-          ),
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(ctx, false),
-            child: Text('Cancelar', style: TextStyle(color: p.textSecondary)),
-          ),
-          ElevatedButton.icon(
-            key: const Key('rcv_import_confirm_btn'),
-            style: ElevatedButton.styleFrom(
-              backgroundColor: p.accent,
-              foregroundColor: AppTheme.isDark(ctx) ? Colors.black : Colors.white,
-            ),
-            onPressed: diag.listosParaImportar.isEmpty
-                ? null
-                : () => Navigator.pop(ctx, true),
-            icon: const Icon(Icons.upload_file_rounded, size: 17),
-            label: Text(
-              'Importar ${diag.listosParaImportar.length} documento(s)',
-              style: const TextStyle(fontWeight: FontWeight.bold),
-            ),
-          ),
-        ],
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(ctx),
+                child: Text('Cancelar', style: TextStyle(color: p.textSecondary)),
+              ),
+              ElevatedButton.icon(
+                key: const Key('rcv_import_confirm_btn'),
+                style: ElevatedButton.styleFrom(
+                  backgroundColor: p.accent,
+                  foregroundColor: AppTheme.isDark(ctx) ? Colors.black : Colors.white,
+                ),
+                onPressed: diag.listosParaImportar.isEmpty
+                    ? null
+                    : () => Navigator.pop(ctx, diag),
+                icon: const Icon(Icons.upload_file_rounded, size: 17),
+                label: Text(
+                  'Importar ${diag.listosParaImportar.length} documento(s)',
+                  style: const TextStyle(fontWeight: FontWeight.bold),
+                ),
+              ),
+            ],
+          );
+        },
       ),
     );
   }

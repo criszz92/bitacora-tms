@@ -25,7 +25,10 @@ import '../providers/admin_provider.dart';
 /// Vista Web "Cuenta Corriente por Mandante" (Fase 1 - Bloque 1A).
 /// Consultas bajo demanda acotadas por `idEmpresa` + `clienteId` (Spark-First, sin listeners globales).
 class CuentaCorrienteMandanteView extends ConsumerStatefulWidget {
-  const CuentaCorrienteMandanteView({super.key});
+  /// Hook opcional inyectable para pruebas de carga CSV SII sin FilePicker nativo.
+  final Future<({String name, Uint8List bytes})?> Function()? onPickSiiFile;
+
+  const CuentaCorrienteMandanteView({super.key, this.onPickSiiFile});
 
   @override
   ConsumerState<CuentaCorrienteMandanteView> createState() =>
@@ -580,28 +583,42 @@ class _CuentaCorrienteMandanteViewState
     }
   }
 
+  static String _ventaDteLabel(int tipoDte) {
+    return switch (tipoDte) {
+      33 => '33 - Factura Electrónica',
+      34 => '34 - Factura Exenta',
+      56 => '56 - Nota de Débito',
+      61 => '61 - Nota de Crédito',
+      _ => 'DTE $tipoDte',
+    };
+  }
+
   Future<void> _openImportSiiDialog({
     required String idEmpresa,
     required ClientTariffModel client,
     required String userUid,
   }) async {
-    final csvCtrl = TextEditingController();
+    SiiDteVentaParseResult? parseResult;
     DiagnosticoSiiLote? diagnostico;
     String? fileName;
+    int selectedTipoDte = 33;
     String? dialogError;
     bool isImporting = false;
 
-    void analyzeCsv(String raw, StateSetter setDlgState) {
-      if (raw.trim().isEmpty) {
-        setDlgState(() {
-          diagnostico = null;
-          dialogError = null;
-        });
+    void recomputeDiagnostico(StateSetter setDlgState) {
+      final parsed = parseResult;
+      if (parsed == null || parsed.esArchivoComprasEquivocado) {
+        setDlgState(() => diagnostico = null);
         return;
       }
-      final result = SiiDteCsvParser.diagnosticarCsv(
-        rawCsv: raw,
+      final activeRows = parsed.tieneColumnaTipoDoc
+          ? parsed.rows
+          : parsed.rowsWithTipoDte(selectedTipoDte);
+      final result = SiiDteCsvParser.diagnosticarLote(
+        filas: activeRows,
         movimientosExistentes: _movimientos,
+        advertenciasIniciales: parsed.warnings,
+        rutMandanteEsperado: client.rut,
       );
       setDlgState(() {
         diagnostico = result;
@@ -609,10 +626,40 @@ class _CuentaCorrienteMandanteViewState
       });
     }
 
+    void analyzeCsv(String raw, StateSetter setDlgState, {String? fileNameOverride}) {
+      if (raw.trim().isEmpty) {
+        setDlgState(() {
+          parseResult = null;
+          diagnostico = null;
+          dialogError = null;
+        });
+        return;
+      }
+      final parsed = SiiDteCsvParser.parse(
+        raw,
+        fileName: fileNameOverride ?? fileName,
+        periodoContableFallback: _selectedPeriodoContable,
+      );
+      if (parsed.esArchivoComprasEquivocado) {
+        setDlgState(() {
+          parseResult = parsed;
+          diagnostico = null;
+          dialogError = parsed.warnings.isNotEmpty
+              ? parsed.warnings.first
+              : 'Este archivo corresponde a un Registro de Compras (RCV_COMPRA) del SII. Impórtalo en CxP & Flujo de Caja.';
+        });
+        return;
+      }
+      parseResult = parsed;
+      selectedTipoDte = parsed.tipoDteDetectado ?? 33;
+      recomputeDiagnostico(setDlgState);
+    }
+
     final importedCount = await showDialog<int>(
       context: context,
-      builder: (ctx) => StatefulBuilder(
-        builder: (ctx, setDlgState) {
+      builder: (ctx) => _SiiDialogControllerScope(
+        builder: (ctx, csvCtrl) => StatefulBuilder(
+          builder: (ctx, setDlgState) {
           final colors = ctx.heirlogColors;
           final listos = diagnostico?.listosParaImportar ?? const <SiiHallazgoFolio>[];
           final periodosBloqueados = listos
@@ -620,8 +667,10 @@ class _CuentaCorrienteMandanteViewState
               .where((p) => _periodosCerrados.contains(p))
               .toSet();
           final hasClosedPeriod = periodosBloqueados.isNotEmpty;
+          final isRcv42 = parseResult?.formatoDetectado == SiiDteVentaParseResult.formatoRcvVenta42;
 
           return AlertDialog(
+            key: const Key('sii_cxc_import_dialog'),
             backgroundColor: colors.cardBg,
             shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
             title: Row(
@@ -650,19 +699,30 @@ class _CuentaCorrienteMandanteViewState
                     Row(
                       children: [
                         OutlinedButton.icon(
+                          key: const Key('sii_cxc_pick_file_btn'),
                           onPressed: isImporting
                               ? null
                               : () async {
                                   try {
-                                    final picked = await FilePicker.pickFiles(
-                                      type: FileType.custom,
-                                      allowedExtensions: ['csv', 'txt'],
-                                      withData: true,
-                                    );
-                                    if (picked == null || picked.files.isEmpty) return;
-                                    final file = picked.files.first;
-                                    final bytes = file.bytes;
-                                    if (bytes == null) {
+                                    String pickedName;
+                                    Uint8List? bytes;
+                                    if (widget.onPickSiiFile != null) {
+                                      final injected = await widget.onPickSiiFile!();
+                                      if (injected == null) return;
+                                      pickedName = injected.name;
+                                      bytes = injected.bytes;
+                                    } else {
+                                      final picked = await FilePicker.pickFiles(
+                                        type: FileType.custom,
+                                        allowedExtensions: ['csv', 'txt'],
+                                        withData: true,
+                                      );
+                                      if (picked == null || picked.files.isEmpty) return;
+                                      final file = picked.files.first;
+                                      pickedName = file.name;
+                                      bytes = file.bytes;
+                                    }
+                                    if (bytes == null || bytes.isEmpty) {
                                       setDlgState(() {
                                         dialogError = 'No se pudo leer el contenido del archivo.';
                                       });
@@ -670,8 +730,8 @@ class _CuentaCorrienteMandanteViewState
                                     }
                                     final decoded = SiiDteCsvParser.decodeBytes(bytes);
                                     csvCtrl.text = decoded;
-                                    fileName = file.name;
-                                    analyzeCsv(decoded, setDlgState);
+                                    fileName = pickedName;
+                                    analyzeCsv(decoded, setDlgState, fileNameOverride: pickedName);
                                   } catch (e) {
                                     setDlgState(() => dialogError = 'Error al cargar archivo: $e');
                                   }
@@ -682,7 +742,7 @@ class _CuentaCorrienteMandanteViewState
                         const SizedBox(width: 10),
                         Expanded(
                           child: Text(
-                            'Formato oficial SII separado por ";" (15 columnas). También puedes pegar el CSV abajo.',
+                            'Formato oficial SII separado por ";" (15 y 42 columnas · RCV Ventas SII). También puedes pegar el CSV abajo.',
                             style: TextStyle(color: colors.textMuted, fontSize: 11.5),
                           ),
                         ),
@@ -690,6 +750,7 @@ class _CuentaCorrienteMandanteViewState
                     ),
                     const SizedBox(height: 10),
                     TextField(
+                      key: const Key('sii_cxc_csv_textfield'),
                       controller: csvCtrl,
                       maxLines: 5,
                       style: TextStyle(
@@ -698,17 +759,109 @@ class _CuentaCorrienteMandanteViewState
                         fontFamily: 'monospace',
                       ),
                       decoration: InputDecoration(
-                        labelText: 'Contenido CSV SII (DTE_EMITIDOS)',
-                        hintText: 'Nro.;RUT Receptor;Nombre Empresa;Folio;Fecha Docto.;...',
+                        labelText: 'Contenido CSV SII (DTE Emitidos / RCV Ventas)',
+                        hintText: 'Nro;Tipo Venta;Rut cliente;Razon Social;Folio;Fecha Docto;...',
                         labelStyle: TextStyle(color: colors.textSecondary),
                         filled: true,
                         fillColor: colors.inputFill,
                         border: OutlineInputBorder(borderRadius: BorderRadius.circular(10)),
                       ),
-                      onChanged: (v) => analyzeCsv(v, setDlgState),
+                      onChanged: (v) {
+                        fileName = null;
+                        analyzeCsv(v, setDlgState);
+                      },
                     ),
+                    if (parseResult != null && !parseResult!.esArchivoComprasEquivocado) ...[
+                      const SizedBox(height: 10),
+                      Wrap(
+                        spacing: 8,
+                        runSpacing: 8,
+                        crossAxisAlignment: WrapCrossAlignment.center,
+                        children: [
+                          Container(
+                            key: const Key('sii_cxc_dte_chip'),
+                            child: _buildMiniPill(
+                              colors,
+                              label:
+                                  '${isRcv42 ? 'RCV Ventas (42 cols)' : 'DTE Emitidos (15 cols)'} · ${_ventaDteLabel(selectedTipoDte)}',
+                              fg: colors.accent,
+                              bg: colors.surfaceElevated,
+                            ),
+                          ),
+                          if (parseResult!.periodoContableAsignado != null)
+                            Container(
+                              key: const Key('sii_cxc_periodo_chip'),
+                              child: _buildMiniPill(
+                                colors,
+                                label: 'Período: ${parseResult!.periodoContableAsignado}',
+                                fg: colors.info,
+                                bg: colors.infoSoft,
+                              ),
+                            ),
+                        ],
+                      ),
+                      if (parseResult!.requiereSelectorTipoDte) ...[
+                        const SizedBox(height: 10),
+                        Container(
+                          width: double.infinity,
+                          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                          decoration: BoxDecoration(
+                            color: colors.warningSoft,
+                            borderRadius: BorderRadius.circular(10),
+                            border: Border.all(color: colors.warning.withValues(alpha: 0.45)),
+                          ),
+                          child: Wrap(
+                            spacing: 10,
+                            runSpacing: 8,
+                            crossAxisAlignment: WrapCrossAlignment.center,
+                            children: [
+                              Text(
+                                'Tipo DTE del CSV (sin código en archivo ni columna Tipo Doc):',
+                                style: TextStyle(
+                                  color: colors.textPrimary,
+                                  fontSize: 11.5,
+                                  fontWeight: FontWeight.w600,
+                                ),
+                              ),
+                              SizedBox(
+                                width: 220,
+                                child: DropdownButtonFormField<int>(
+                                  key: const Key('sii_cxc_tipo_dte_dropdown'),
+                                  initialValue: selectedTipoDte,
+                                  isExpanded: true,
+                                  isDense: true,
+                                  dropdownColor: colors.cardBg,
+                                  style: TextStyle(color: colors.textPrimary, fontSize: 12),
+                                  decoration: InputDecoration(
+                                    filled: true,
+                                    fillColor: colors.inputFill,
+                                    contentPadding:
+                                        const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                                    border: OutlineInputBorder(
+                                      borderRadius: BorderRadius.circular(8),
+                                    ),
+                                  ),
+                                  items: SiiDteCsvParser.validSiiVentaDteCodes
+                                      .map((code) => DropdownMenuItem<int>(
+                                            value: code,
+                                            child: Text(_ventaDteLabel(code)),
+                                          ))
+                                      .toList(),
+                                  onChanged: (val) {
+                                    if (val != null) {
+                                      selectedTipoDte = val;
+                                      recomputeDiagnostico(setDlgState);
+                                    }
+                                  },
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ],
+                    ],
                     if (diagnostico != null) ...[
-                      const SizedBox(height: 14),
+                      const SizedBox(height: 12),
                       Wrap(
                         spacing: 8,
                         runSpacing: 8,
@@ -740,6 +893,17 @@ class _CuentaCorrienteMandanteViewState
                             fg: colors.warning,
                             bg: colors.warningSoft,
                           ),
+                          if (diagnostico!.otrosMandantesOmitidos.isNotEmpty)
+                            Container(
+                              key: const Key('sii_otros_mandantes_chip'),
+                              child: _buildMiniPill(
+                                colors,
+                                label:
+                                    'Otros mandantes omitidos: ${diagnostico!.otrosMandantesOmitidos.length}',
+                                fg: colors.textSecondary,
+                                bg: colors.surfaceElevated,
+                              ),
+                            ),
                         ],
                       ),
                       if (diagnostico!.alertasReclamados.isNotEmpty) ...[
@@ -821,7 +985,7 @@ class _CuentaCorrienteMandanteViewState
                       if (listos.isNotEmpty) ...[
                         const SizedBox(height: 12),
                         Text(
-                          'Vista previa de facturas a crear (${listos.length} · Total Bruto: ${NumberUtils.formatClp(diagnostico!.totalBrutoListos)})',
+                          'Vista previa de documentos a crear (${listos.length} · Total Bruto: ${NumberUtils.formatClp(diagnostico!.totalBrutoListos)})',
                           style: TextStyle(
                             color: colors.textSecondary,
                             fontSize: 12,
@@ -845,7 +1009,7 @@ class _CuentaCorrienteMandanteViewState
                               return ListTile(
                                 dense: true,
                                 title: Text(
-                                  'Folio #${row.folio} · ${_dateFmt.format(row.fechaDocto)} (${row.periodoContable})',
+                                  '[DTE ${row.tipoDte}] Folio #${row.folio} · ${_dateFmt.format(row.fechaDocto)} (${row.periodoContable})',
                                   style: TextStyle(
                                     color: colors.textPrimary,
                                     fontSize: 12,
@@ -899,12 +1063,22 @@ class _CuentaCorrienteMandanteViewState
                     ],
                     if (dialogError != null) ...[
                       const SizedBox(height: 10),
-                      Text(
-                        dialogError!,
-                        style: TextStyle(
-                          color: colors.danger,
-                          fontSize: 12,
-                          fontWeight: FontWeight.w600,
+                      Container(
+                        key: const Key('sii_cxc_dialog_error'),
+                        width: double.infinity,
+                        padding: const EdgeInsets.all(10),
+                        decoration: BoxDecoration(
+                          color: colors.dangerSoft,
+                          borderRadius: BorderRadius.circular(10),
+                          border: Border.all(color: colors.danger.withValues(alpha: 0.5)),
+                        ),
+                        child: Text(
+                          dialogError!,
+                          style: TextStyle(
+                            color: colors.danger,
+                            fontSize: 12,
+                            fontWeight: FontWeight.w600,
+                          ),
                         ),
                       ),
                     ],
@@ -918,6 +1092,7 @@ class _CuentaCorrienteMandanteViewState
                 child: Text('Cerrar', style: TextStyle(color: colors.textSecondary)),
               ),
               ElevatedButton.icon(
+                key: const Key('sii_cxc_confirm_import_btn'),
                 style: ElevatedButton.styleFrom(
                   backgroundColor: colors.accent,
                   foregroundColor: colors.onAccent,
@@ -965,18 +1140,17 @@ class _CuentaCorrienteMandanteViewState
               ),
             ],
           );
-        },
+          },
+        ),
       ),
     );
-
-    csvCtrl.dispose();
 
     if (importedCount != null && importedCount > 0 && mounted) {
       await _loadMandanteData(idEmpresa: idEmpresa, clienteId: client.id);
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
-            content: Text('$importedCount factura(s) SII importada(s) en Cuenta Corriente.'),
+            content: Text('$importedCount documento(s) SII importado(s) en Cuenta Corriente.'),
             backgroundColor: context.heirlogColors.success,
           ),
         );
@@ -1876,6 +2050,7 @@ class _CuentaCorrienteMandanteViewState
                   width: 280,
                   child: DropdownButtonFormField<String>(
                     initialValue: selectedClient.id,
+                    isExpanded: true,
                     dropdownColor: colors.cardBg,
                     style: TextStyle(color: colors.textPrimary, fontSize: 13.5),
                     decoration: InputDecoration(
@@ -1911,6 +2086,7 @@ class _CuentaCorrienteMandanteViewState
                   width: 118,
                   child: DropdownButtonFormField<int?>(
                     initialValue: _selectedYear,
+                    isExpanded: true,
                     dropdownColor: colors.cardBg,
                     style: TextStyle(color: colors.textPrimary, fontSize: 13),
                     decoration: InputDecoration(
@@ -1943,6 +2119,7 @@ class _CuentaCorrienteMandanteViewState
                   width: 130,
                   child: DropdownButtonFormField<int?>(
                     initialValue: _selectedMonth,
+                    isExpanded: true,
                     dropdownColor: colors.cardBg,
                     style: TextStyle(color: colors.textPrimary, fontSize: 13),
                     decoration: InputDecoration(
@@ -1994,6 +2171,7 @@ class _CuentaCorrienteMandanteViewState
                   label: const Text('Registrar', style: TextStyle(fontWeight: FontWeight.w800)),
                 ),
                 OutlinedButton.icon(
+                  key: const Key('btn_importar_sii_cxc'),
                   onPressed: (_isLoading || isSelectedPeriodClosed)
                       ? null
                       : () => _openImportSiiDialog(
@@ -2831,5 +3009,28 @@ class _CuentaCorrienteMandanteViewState
       ),
     );
   }
+}
+
+/// Propietario seguro del [TextEditingController] del diálogo SII para que se libere
+/// exactamente al desmontarse la ruta (evita `used after being disposed` durante el cierre).
+class _SiiDialogControllerScope extends StatefulWidget {
+  final Widget Function(BuildContext context, TextEditingController controller) builder;
+  const _SiiDialogControllerScope({required this.builder});
+
+  @override
+  State<_SiiDialogControllerScope> createState() => _SiiDialogControllerScopeState();
+}
+
+class _SiiDialogControllerScopeState extends State<_SiiDialogControllerScope> {
+  final TextEditingController _controller = TextEditingController();
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => widget.builder(context, _controller);
 }
 

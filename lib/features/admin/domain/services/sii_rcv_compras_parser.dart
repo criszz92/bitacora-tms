@@ -16,10 +16,12 @@ class SiiRcvCompraRow {
   final String folio;
   final DateTime fechaDocto;
   final DateTime? fechaRecepcion;
+  final String? periodoContableOverride;
   final int montoExento;
   final int montoNeto;
   final int montoIvaRecuperable;
   final int montoIvaNoRecuperable;
+  final String? codigoOtroImpuesto;
   final int otrosImpuestos;
   final int montoTotal;
 
@@ -32,10 +34,12 @@ class SiiRcvCompraRow {
     required this.folio,
     required this.fechaDocto,
     this.fechaRecepcion,
+    this.periodoContableOverride,
     this.montoExento = 0,
     required this.montoNeto,
     required this.montoIvaRecuperable,
     this.montoIvaNoRecuperable = 0,
+    this.codigoOtroImpuesto,
     this.otrosImpuestos = 0,
     required this.montoTotal,
   });
@@ -43,7 +47,13 @@ class SiiRcvCompraRow {
   bool get esNotaCredito => TipoDteCompra.isNotaCredito(tipoDte);
   int get sign => esNotaCredito ? -1 : 1;
 
-  String get periodoContable => CuentaCorrienteService.formatPeriodo(fechaDocto);
+  /// Período tributario RCV (`YYYY-MM`): prioriza el período explícito del archivo SII (`_YYYYMM_`)
+  /// o el mes activo seleccionado en la UI, y solo recurre a `fechaDocto` como último fallback.
+  String get periodoContable {
+    final override = periodoContableOverride?.trim() ?? '';
+    if (override.isNotEmpty) return override;
+    return CuentaCorrienteService.formatPeriodo(fechaDocto);
+  }
 
   String get dedupKey => CuentaPorPagarModel.buildDedupKey(
         tipoDte: tipoDte,
@@ -51,8 +61,35 @@ class SiiRcvCompraRow {
         folio: folio,
       );
 
-  String get categoriaSugerida =>
-      CategoriaCompraCxp.inferirCategoria(razonSocial, tipoCompra: tipoCompra);
+  String get categoriaSugerida => CategoriaCompraCxp.inferirCategoria(
+        razonSocial,
+        tipoCompra: tipoCompra,
+        codigoOtroImpuesto: codigoOtroImpuesto,
+      );
+
+  SiiRcvCompraRow copyWith({
+    int? tipoDte,
+    String? periodoContableOverride,
+  }) {
+    return SiiRcvCompraRow(
+      nro: nro,
+      tipoDte: tipoDte ?? this.tipoDte,
+      tipoCompra: tipoCompra,
+      rutProveedor: rutProveedor,
+      razonSocial: razonSocial,
+      folio: folio,
+      fechaDocto: fechaDocto,
+      fechaRecepcion: fechaRecepcion,
+      periodoContableOverride: periodoContableOverride ?? this.periodoContableOverride,
+      montoExento: montoExento,
+      montoNeto: montoNeto,
+      montoIvaRecuperable: montoIvaRecuperable,
+      montoIvaNoRecuperable: montoIvaNoRecuperable,
+      codigoOtroImpuesto: codigoOtroImpuesto,
+      otrosImpuestos: otrosImpuestos,
+      montoTotal: montoTotal,
+    );
+  }
 
   /// Convierte esta fila en un [CuentaPorPagarModel] listo para persistencia atómica en el tenant.
   CuentaPorPagarModel toCuentaPorPagar({
@@ -93,6 +130,54 @@ class SiiRcvCompraRow {
       creadoPor: creadoPor.trim(),
       creadoAt: now,
     );
+  }
+}
+
+/// Metadatos extraídos del nombre de archivo oficial del SII
+/// (`RCV_COMPRA_REGISTRO_<RUT>_<YYYYMM>_<TIPODTE>.csv`).
+class SiiRcvFileNameMeta {
+  final int? tipoDte;
+  final String? periodoContable;
+
+  const SiiRcvFileNameMeta({this.tipoDte, this.periodoContable});
+}
+
+/// Resultado estructurado del parseo de un CSV `RCV_COMPRAS` del SII (consolidado o por tipo DTE).
+class SiiRcvParseResult {
+  static const String origenColumnaCsv = 'COLUMNA_CSV';
+  static const String origenNombreArchivo = 'NOMBRE_ARCHIVO';
+  static const String origenSelectorManual = 'SELECTOR_MANUAL';
+
+  static const String periodoOrigenArchivo = 'NOMBRE_ARCHIVO';
+  static const String periodoOrigenMesActivo = 'MES_ACTIVO';
+  static const String periodoOrigenFechaDocto = 'FECHA_DOCTO';
+
+  final List<SiiRcvCompraRow> rows;
+  final List<String> warnings;
+  final bool tieneColumnaTipoDoc;
+  final int? tipoDteDetectado;
+  final String tipoDteOrigen;
+  final bool requiereSelectorTipoDte;
+  final String? periodoContableAsignado;
+  final String periodoOrigen;
+  final bool esArchivoVentasEquivocado;
+
+  const SiiRcvParseResult({
+    required this.rows,
+    required this.warnings,
+    required this.tieneColumnaTipoDoc,
+    required this.tipoDteDetectado,
+    required this.tipoDteOrigen,
+    required this.requiereSelectorTipoDte,
+    required this.periodoContableAsignado,
+    required this.periodoOrigen,
+    this.esArchivoVentasEquivocado = false,
+  });
+
+  /// Reemplaza el `tipoDte` en todas las filas en memoria (útil para el selector manual de la vista previa).
+  List<SiiRcvCompraRow> rowsWithTipoDte(int tipoDte) {
+    if (tieneColumnaTipoDoc) return rows;
+    return rows.map((r) => r.copyWith(tipoDte: tipoDte)).toList();
   }
 }
 
@@ -142,14 +227,59 @@ class DiagnosticoRcvComprasLote {
 
 /// Motor puro API-First para parsear, normalizar y deduplicar CSV oficial `RCV_COMPRAS` del SII.
 ///
+/// - Soporta formato consolidado (con columna `Tipo Doc`) y formato detalle por tipo de documento
+///   (`RCV_COMPRA_REGISTRO_<RUT>_<YYYYMM>_<TIPODTE>.csv`, 26 columnas sin `Tipo Doc`, con `;` final).
 /// - Soporta UTF-8 (con/sin BOM) y Latin-1 (ISO-8859-1) vía [SiiDteCsvParser.decodeBytes].
 /// - Soporta separador `;` (estándar SII Chile) y `,`.
-/// - Mapeo dinámico por encabezado (tolera variantes de columnas del portal SII).
 /// - Deduplicación determinista por `(tipoDte, rutEmisorNorm, folioNorm)` aislada por `idEmpresa`.
 class SiiRcvComprasParser {
   const SiiRcvComprasParser._();
 
+  /// Códigos DTE oficiales válidos en archivos RCV de Compras del SII.
+  static const List<int> validSiiDteCodes = [
+    TipoDteCompra.facturaElectronica, // 33
+    TipoDteCompra.facturaExenta, // 34
+    TipoDteCompra.facturaCompra, // 46
+    TipoDteCompra.notaDebito, // 56
+    TipoDteCompra.notaCredito, // 61
+  ];
+
   static String decodeBytes(Uint8List bytes) => SiiDteCsvParser.decodeBytes(bytes);
+
+  /// Extrae código DTE (`33`, `34`, `46`, `56`, `61`) y período tributario (`YYYY-MM`)
+  /// desde el nombre oficial SII (ej. `RCV_COMPRA_REGISTRO_12067172-3_202612_33.csv`).
+  static SiiRcvFileNameMeta extractMetadataFromFileName(String? fileName) {
+    final raw = fileName?.trim() ?? '';
+    if (raw.isEmpty) return const SiiRcvFileNameMeta();
+
+    // Quitar ruta si viene completa y extensión (.csv / .txt) + sufijo de copia de navegador " (1)"
+    final baseName = raw.split(RegExp(r'[/\\]')).last;
+    var stem = baseName.replaceFirst(RegExp(r'\.(csv|txt)$', caseSensitive: false), '');
+    stem = stem.replaceFirst(RegExp(r'\s*\(\d+\)\s*$'), '').trim();
+
+    String? periodo;
+    final perMatch = RegExp(r'(?:^|[_-])((?:19|20)\d{2})(0[1-9]|1[0-2])(?:$|[_-])').firstMatch(stem);
+    if (perMatch != null) {
+      periodo = '${perMatch.group(1)}-${perMatch.group(2)}';
+    }
+
+    int? tipoDte;
+    final strictDteMatch =
+        RegExp(r'_(?:19|20)\d{2}(?:0[1-9]|1[0-2])_(33|34|46|56|61)(?:$|[_\s-])').firstMatch(stem);
+    if (strictDteMatch != null) {
+      tipoDte = int.tryParse(strictDteMatch.group(1)!);
+    } else {
+      final trailingDteMatch = RegExp(r'[_-](33|34|46|56|61)$').firstMatch(stem);
+      if (trailingDteMatch != null) {
+        tipoDte = int.tryParse(trailingDteMatch.group(1)!);
+      }
+    }
+
+    return SiiRcvFileNameMeta(
+      tipoDte: tipoDte != null && validSiiDteCodes.contains(tipoDte) ? tipoDte : null,
+      periodoContable: periodo,
+    );
+  }
 
   static String _normHeader(String raw) {
     var s = raw.trim().toLowerCase();
@@ -203,22 +333,74 @@ class SiiRcvComprasParser {
     if (cleaned.isEmpty) return 0;
     final parsed = NumberUtils.parseClpInt(cleaned, allowNegative: true);
     if (parsed != null) return parsed;
+    final dec = NumberUtils.parseClDecimal(cleaned, allowNegative: true);
+    if (dec != null) return dec.round();
     final digits = cleaned.replaceAll('.', '').replaceAll('\$', '').replaceAll(' ', '');
     return int.tryParse(digits) ?? 0;
   }
 
-  static bool _looksLikeHeader(List<String> cols) {
-    if (cols.length < 5) return false;
-    final joined = cols.map(_normHeader).join(' ');
-    return (joined.contains('tipo doc') || joined.contains('tipo dte')) &&
-        (joined.contains('rut proveedor') || joined.contains('rut emisor') || joined.contains('folio'));
+  /// Detecta si el archivo corresponde a un `RCV_VENTA` (DTE Emitidos / CxC) en vez de Compras (CxP).
+  static bool _looksLikeRcvVenta({String? fileName, List<String>? headerCols}) {
+    final baseName = (fileName ?? '').trim().split(RegExp(r'[/\\]')).last.toUpperCase();
+    if (baseName.contains('RCV_VENTA') && !baseName.contains('RCV_COMPRA')) {
+      return true;
+    }
+    if (headerCols != null && headerCols.length >= 4) {
+      final norm = headerCols.map(_normHeader).toList();
+      final hasVentaSignals = norm.any((h) => h.contains('tipo venta') || h.contains('rut cliente'));
+      final hasCompraSignals =
+          norm.any((h) => h.contains('tipo compra') || h.contains('rut proveedor'));
+      if (hasVentaSignals && !hasCompraSignals) return true;
+    }
+    return false;
   }
 
-  /// Mapeo por índice estándar oficial SII `RCV_COMPRAS` cuando el archivo no trae encabezados
-  /// o sobre encabezados detectados dinámicamente.
-  static Map<String, int> _buildColumnMap(List<String>? headerCols) {
+  /// Reconoce la cabecera SII tanto en formato detalle (sin `Tipo Doc`: `RUT Proveedor` + `Folio`
+  /// + `Fecha Docto` + `Monto Total`) como en formato consolidado (con `Tipo Doc`).
+  static bool _looksLikeHeader(List<String> cols) {
+    if (cols.length < 5) return false;
+    final normalized = cols.map(_normHeader).toList();
+    final hasRut = normalized.any(
+      (h) => h.contains('rut proveedor') || h.contains('rut emisor') || h == 'rut',
+    );
+    final hasFolio = normalized.any((h) => h == 'folio' || h.startsWith('folio '));
+    final hasFechaDocto = normalized.any(
+      (h) => h.contains('fecha docto') || h.contains('fecha documento') || h == 'fecha',
+    );
+    final hasMontoTotal = normalized.any((h) => h.contains('monto total') || h == 'total');
+    final hasTipoDoc = normalized.any((h) => h.contains('tipo doc') || h.contains('tipo dte'));
+
+    if (hasRut && hasFolio && hasFechaDocto && hasMontoTotal) return true;
+    return hasTipoDoc && (hasRut || hasFolio);
+  }
+
+  /// Mapeo dinámico sobre encabezados detectados o fallback posicional (consolidado o detalle 26 cols).
+  static Map<String, int> _buildColumnMap(List<String>? headerCols, {List<String>? sampleDataCols}) {
     if (headerCols == null) {
-      // Layout estándar oficial SII RCV_COMPRAS (Registro de Compras)
+      // Si no hay encabezados, detectar si col[1] es Tipo Doc numérico (consolidado) o Tipo Compra textual (detalle SII)
+      final secondCol = (sampleDataCols != null && sampleDataCols.length > 1) ? sampleDataCols[1].trim() : '';
+      final secondIsDte = validSiiDteCodes.contains(int.tryParse(secondCol));
+      if (!secondIsDte) {
+        // Layout oficial SII detalle por tipo DTE (26 columnas, sin Tipo Doc)
+        return const {
+          'nro': 0,
+          'tipoCompra': 1,
+          'rutProveedor': 2,
+          'razonSocial': 3,
+          'folio': 4,
+          'fechaDocto': 5,
+          'fechaRecepcion': 6,
+          'montoExento': 8,
+          'montoNeto': 9,
+          'montoIvaRec': 10,
+          'montoIvaNoRec': 11,
+          'montoTotal': 13,
+          'imptoSinDerecho': 17,
+          'codigoOtroImpto': 23,
+          'valorOtroImpto': 24,
+        };
+      }
+      // Layout consolidado oficial SII RCV_COMPRAS (con Tipo Doc en col 1)
       return const {
         'nro': 0,
         'tipoDoc': 1,
@@ -233,6 +415,8 @@ class SiiRcvComprasParser {
         'montoIvaRec': 11,
         'montoIvaNoRec': 12,
         'montoTotal': 14,
+        'imptoSinDerecho': 18,
+        'codigoOtroImpto': 24,
         'valorOtroImpto': 25,
       };
     }
@@ -240,9 +424,10 @@ class SiiRcvComprasParser {
     final map = <String, int>{};
     for (int i = 0; i < headerCols.length; i++) {
       final h = _normHeader(headerCols[i]);
+      if (h.isEmpty) continue;
       if (h == 'nro' || h == 'n') {
         map.putIfAbsent('nro', () => i);
-      } else if (h.contains('tipo doc') || h.contains('tipo dte')) {
+      } else if ((h.contains('tipo doc') || h.contains('tipo dte')) && !h.contains('referencia')) {
         map.putIfAbsent('tipoDoc', () => i);
       } else if (h.contains('tipo compra')) {
         map.putIfAbsent('tipoCompra', () => i);
@@ -250,7 +435,7 @@ class SiiRcvComprasParser {
         map.putIfAbsent('rutProveedor', () => i);
       } else if (h.contains('razon social') || h.contains('proveedor') || h.contains('nombre')) {
         if (!h.contains('rut')) map.putIfAbsent('razonSocial', () => i);
-      } else if (h == 'folio' || h.startsWith('folio ')) {
+      } else if ((h == 'folio' || h.startsWith('folio ')) && !h.contains('referencia')) {
         map.putIfAbsent('folio', () => i);
       } else if (h.contains('fecha docto') || h.contains('fecha documento') || h == 'fecha') {
         map.putIfAbsent('fechaDocto', () => i);
@@ -260,33 +445,111 @@ class SiiRcvComprasParser {
         map.putIfAbsent('montoExento', () => i);
       } else if (h == 'monto neto' || h == 'neto') {
         map.putIfAbsent('montoNeto', () => i);
-      } else if (h.contains('iva recuperable') || h == 'monto iva' || h == 'iva') {
-        map.putIfAbsent('montoIvaRec', () => i);
       } else if (h.contains('iva no recuperable')) {
         map.putIfAbsent('montoIvaNoRec', () => i);
+      } else if (h.contains('iva recuperable') || h == 'monto iva' || h == 'iva') {
+        map.putIfAbsent('montoIvaRec', () => i);
       } else if (h.contains('monto total') || h == 'total') {
         map.putIfAbsent('montoTotal', () => i);
-      } else if (h.contains('valor otro') || h.contains('otros impuestos') || h.contains('impto sin derecho')) {
+      } else if (h.contains('impto sin derecho') || h.contains('impuesto sin derecho')) {
+        map.putIfAbsent('imptoSinDerecho', () => i);
+      } else if (h.contains('codigo otro imp')) {
+        map.putIfAbsent('codigoOtroImpto', () => i);
+      } else if (h.contains('valor otro') || h.contains('otros impuestos')) {
         map.putIfAbsent('valorOtroImpto', () => i);
       }
     }
     return map;
   }
 
-  /// Parsea texto CSV `RCV_COMPRAS` del SII devolviendo filas válidas y advertencias detalladas.
-  static ({List<SiiRcvCompraRow> rows, List<String> warnings}) parseCsv(String rawCsv) {
+  /// Parsea texto CSV `RCV_COMPRAS` del SII soportando formato consolidado (con `Tipo Doc`) y
+  /// formato detalle por tipo de documento (`RCV_COMPRA_REGISTRO_<RUT>_<YYYYMM>_<TIPODTE>.csv`).
+  ///
+  /// Prioridad para `periodoContable`:
+  /// 1. Período `_YYYYMM_` del [fileName] oficial del SII.
+  /// 2. [periodoContableFallback] (mes activo seleccionado en `CxpFlujoCajaView`).
+  /// 3. Derivado de `Fecha Docto` (solo si no se entregó ninguno de los anteriores).
+  static SiiRcvParseResult parse(
+    String rawCsv, {
+    String? fileName,
+    int? fallbackTipoDte,
+    String? periodoContableFallback,
+  }) {
     final cleaned = rawCsv.replaceFirst('\uFEFF', '');
     final lines = const LineSplitter().convert(cleaned);
 
     final nonEmptyLines = lines.where((l) => l.trim().isNotEmpty).toList();
     if (nonEmptyLines.isEmpty) {
-      return (rows: const <SiiRcvCompraRow>[], warnings: const ['El archivo CSV está vacío.']);
+      return const SiiRcvParseResult(
+        rows: <SiiRcvCompraRow>[],
+        warnings: ['El archivo CSV está vacío.'],
+        tieneColumnaTipoDoc: false,
+        tipoDteDetectado: null,
+        tipoDteOrigen: SiiRcvParseResult.origenSelectorManual,
+        requiereSelectorTipoDte: false,
+        periodoContableAsignado: null,
+        periodoOrigen: SiiRcvParseResult.periodoOrigenFechaDocto,
+      );
     }
 
     final delimiter = _detectDelimiter(nonEmptyLines.first);
+    final firstCols = _splitLine(nonEmptyLines.first, delimiter);
+    if (_looksLikeRcvVenta(fileName: fileName, headerCols: firstCols)) {
+      return const SiiRcvParseResult(
+        rows: <SiiRcvCompraRow>[],
+        warnings: [
+          'Este archivo corresponde a un Registro de Ventas (RCV_VENTA / DTE Emitidos) del SII. Impórtalo en Cuenta Corriente por Mandante (CxC), no en CxP & Flujo de Caja.',
+        ],
+        tieneColumnaTipoDoc: false,
+        tipoDteDetectado: null,
+        tipoDteOrigen: SiiRcvParseResult.origenSelectorManual,
+        requiereSelectorTipoDte: false,
+        periodoContableAsignado: null,
+        periodoOrigen: SiiRcvParseResult.periodoOrigenFechaDocto,
+        esArchivoVentasEquivocado: true,
+      );
+    }
+
+    final fileMeta = extractMetadataFromFileName(fileName);
+    final cleanPeriodoFallback = periodoContableFallback?.trim() ?? '';
+    final String? effectivePeriodoOverride;
+    final String periodoOrigen;
+    if (fileMeta.periodoContable != null) {
+      effectivePeriodoOverride = fileMeta.periodoContable;
+      periodoOrigen = SiiRcvParseResult.periodoOrigenArchivo;
+    } else if (cleanPeriodoFallback.isNotEmpty) {
+      effectivePeriodoOverride = cleanPeriodoFallback;
+      periodoOrigen = SiiRcvParseResult.periodoOrigenMesActivo;
+    } else {
+      effectivePeriodoOverride = null;
+      periodoOrigen = SiiRcvParseResult.periodoOrigenFechaDocto;
+    }
+
     Map<String, int>? colMap;
     final rows = <SiiRcvCompraRow>[];
     final warnings = <String>[];
+
+    bool tieneColumnaTipoDoc = false;
+    int? resolvedDefaultTipoDte;
+    String tipoDteOrigen = SiiRcvParseResult.origenColumnaCsv;
+    bool requiereSelectorTipoDte = false;
+
+    void finalizeTipoDteResolution() {
+      tieneColumnaTipoDoc = colMap!.containsKey('tipoDoc');
+      if (tieneColumnaTipoDoc) {
+        tipoDteOrigen = SiiRcvParseResult.origenColumnaCsv;
+        requiereSelectorTipoDte = false;
+        resolvedDefaultTipoDte = fileMeta.tipoDte ?? fallbackTipoDte;
+      } else if (fileMeta.tipoDte != null) {
+        tipoDteOrigen = SiiRcvParseResult.origenNombreArchivo;
+        requiereSelectorTipoDte = false;
+        resolvedDefaultTipoDte = fileMeta.tipoDte;
+      } else {
+        tipoDteOrigen = SiiRcvParseResult.origenSelectorManual;
+        requiereSelectorTipoDte = true;
+        resolvedDefaultTipoDte = fallbackTipoDte ?? TipoDteCompra.facturaElectronica;
+      }
+    }
 
     for (int i = 0; i < lines.length; i++) {
       final line = lines[i].trim();
@@ -295,9 +558,13 @@ class SiiRcvComprasParser {
       final cols = _splitLine(line, delimiter);
       if (colMap == null && _looksLikeHeader(cols)) {
         colMap = _buildColumnMap(cols);
+        finalizeTipoDteResolution();
         continue;
       }
-      colMap ??= _buildColumnMap(null);
+      if (colMap == null) {
+        colMap = _buildColumnMap(null, sampleDataCols: cols);
+        finalizeTipoDteResolution();
+      }
 
       String read(String key) {
         final idx = colMap![key];
@@ -306,7 +573,10 @@ class SiiRcvComprasParser {
       }
 
       final rawTipo = read('tipoDoc');
-      final tipoDte = int.tryParse(rawTipo.replaceAll(RegExp(r'[^0-9]'), ''));
+      final parsedTipoCol = rawTipo.isEmpty
+          ? null
+          : int.tryParse(rawTipo.replaceAll(RegExp(r'[^0-9]'), ''));
+      final tipoDte = parsedTipoCol ?? (!tieneColumnaTipoDoc ? resolvedDefaultTipoDte : null);
       final rut = SiiDteCsvParser.normalizarRut(read('rutProveedor'));
       final razon = read('razonSocial');
       final folio = read('folio');
@@ -323,8 +593,23 @@ class SiiRcvComprasParser {
       final neto = _parseMonto(read('montoNeto'));
       final ivaRec = _parseMonto(read('montoIvaRec'));
       final ivaNoRec = _parseMonto(read('montoIvaNoRec'));
-      final otrosImp = _parseMonto(read('valorOtroImpto'));
+      final valorOtroImpto = _parseMonto(read('valorOtroImpto'));
+      final imptoSinDerecho = _parseMonto(read('imptoSinDerecho'));
+      final codigoOtro = read('codigoOtroImpto');
       final rawTotal = _parseMonto(read('montoTotal'));
+
+      // Evita doble conteo si el SII repite el impuesto específico en ambas columnas
+      final int otrosImp;
+      if (valorOtroImpto != 0 && imptoSinDerecho != 0) {
+        final diff = rawTotal != 0 ? (rawTotal - (exento + neto + ivaRec + ivaNoRec)) : 0;
+        otrosImp = (diff == valorOtroImpto + imptoSinDerecho)
+            ? (valorOtroImpto + imptoSinDerecho)
+            : valorOtroImpto;
+      } else {
+        otrosImp = valorOtroImpto != 0 ? valorOtroImpto : imptoSinDerecho;
+      }
+
+      // Respeta literalmente el Monto Total del SII (aceptando diferencias por IEPD / otros impuestos)
       final total = rawTotal != 0 ? rawTotal : (exento + neto + ivaRec + ivaNoRec + otrosImp);
 
       if (total == 0 && neto == 0 && exento == 0) {
@@ -342,17 +627,53 @@ class SiiRcvComprasParser {
           folio: folio,
           fechaDocto: fechaDocto,
           fechaRecepcion: SiiDteCsvParser.parseFechaSii(read('fechaRecepcion')),
+          periodoContableOverride: effectivePeriodoOverride,
           montoExento: exento,
           montoNeto: neto,
           montoIvaRecuperable: ivaRec,
           montoIvaNoRecuperable: ivaNoRec,
+          codigoOtroImpuesto: codigoOtro.isEmpty ? null : codigoOtro,
           otrosImpuestos: otrosImp,
           montoTotal: total,
         ),
       );
     }
 
-    return (rows: rows, warnings: warnings);
+    int? detectedDteSummary = resolvedDefaultTipoDte;
+    if (tieneColumnaTipoDoc && rows.isNotEmpty) {
+      final uniqueDtes = rows.map((r) => r.tipoDte).toSet();
+      detectedDteSummary = uniqueDtes.length == 1 ? uniqueDtes.first : null;
+    }
+
+    final periodoAsignado = effectivePeriodoOverride ??
+        (rows.isNotEmpty ? rows.first.periodoContable : null);
+
+    return SiiRcvParseResult(
+      rows: rows,
+      warnings: warnings,
+      tieneColumnaTipoDoc: tieneColumnaTipoDoc,
+      tipoDteDetectado: detectedDteSummary,
+      tipoDteOrigen: tipoDteOrigen,
+      requiereSelectorTipoDte: requiereSelectorTipoDte,
+      periodoContableAsignado: periodoAsignado,
+      periodoOrigen: periodoOrigen,
+    );
+  }
+
+  /// Wrapper retrocompatible que devuelve únicamente `({rows, warnings})`.
+  static ({List<SiiRcvCompraRow> rows, List<String> warnings}) parseCsv(
+    String rawCsv, {
+    String? fileName,
+    int? fallbackTipoDte,
+    String? periodoContableFallback,
+  }) {
+    final result = parse(
+      rawCsv,
+      fileName: fileName,
+      fallbackTipoDte: fallbackTipoDte,
+      periodoContableFallback: periodoContableFallback,
+    );
+    return (rows: result.rows, warnings: result.warnings);
   }
 
   /// Ejecuta parseo + detección de duplicados por `(tipoDte, rutEmisor, folio)` aislada por [idEmpresa].
@@ -360,8 +681,16 @@ class SiiRcvComprasParser {
     required String rawCsv,
     required String idEmpresa,
     required Iterable<CuentaPorPagarModel> existentes,
+    String? fileName,
+    int? fallbackTipoDte,
+    String? periodoContableFallback,
   }) {
-    final parsed = parseCsv(rawCsv);
+    final parsed = parse(
+      rawCsv,
+      fileName: fileName,
+      fallbackTipoDte: fallbackTipoDte,
+      periodoContableFallback: periodoContableFallback,
+    );
     return diagnosticarLote(
       filas: parsed.rows,
       idEmpresa: idEmpresa,

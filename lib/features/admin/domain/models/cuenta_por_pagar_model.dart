@@ -78,9 +78,37 @@ class CategoriaCompraCxp {
     };
   }
 
-  /// Clasificador determinista liviano por razón social / glosa de compra del SII.
-  static String inferirCategoria(String razonSocial, {String? tipoCompra}) {
-    final norm = '${razonSocial.trim()} ${tipoCompra ?? ''}'.toUpperCase();
+  static String _normProveedor(String raw) {
+    var s = raw.trim().toUpperCase();
+    const acc = {
+      'Á': 'A',
+      'É': 'E',
+      'Í': 'I',
+      'Ó': 'O',
+      'Ú': 'U',
+      'Ü': 'U',
+      'Ñ': 'N',
+    };
+    acc.forEach((k, v) => s = s.replaceAll(k, v));
+    return s;
+  }
+
+  /// Clasificador determinista liviano por código tributario SII y razón social / glosa de compra.
+  ///
+  /// Prioridad #1: `codigoOtroImpuesto` `28` (IEPD diésel) o `35` (gasolina) -> `COMBUSTIBLE`
+  /// independientemente del nombre del servicentro concesionario.
+  static String inferirCategoria(
+    String razonSocial, {
+    String? tipoCompra,
+    String? codigoOtroImpuesto,
+  }) {
+    final codOtro =
+        (codigoOtroImpuesto ?? '').trim().split(RegExp(r'[.,\s]+')).first;
+    if (codOtro == '28' || codOtro == '35') {
+      return combustible;
+    }
+
+    final norm = _normProveedor('${razonSocial.trim()} ${tipoCompra ?? ''}');
     if (norm.contains('COPEC') ||
         norm.contains('SHELL') ||
         norm.contains('ENEX') ||
@@ -105,24 +133,35 @@ class CategoriaCompraCxp {
         norm.contains('CUOTA')) {
       return leasingCuotas;
     }
-    if (norm.contains('TAG') ||
-        norm.contains('AUTOPISTA') ||
+    if (norm.contains('AUTOPISTA') ||
+        norm.contains('CONCESIONARIA') ||
         norm.contains('COSTANERA') ||
         norm.contains('VESPUCIO') ||
+        norm.contains('TAG') ||
         norm.contains('RUTA DEL') ||
-        norm.contains('CONCESIONARIA') ||
         norm.contains('PEAJE')) {
       return peajesTag;
     }
+    if (norm.contains('MODO GPS') || norm.contains('MODOGPS')) {
+      return serviciosOtros;
+    }
     if (norm.contains('TALLER') ||
+        norm.contains('REPUESTO') ||
         norm.contains('REPUEST') ||
+        norm.contains('MUNDOREPUESTOS') ||
         norm.contains('SCANIA') ||
         norm.contains('VOLVO') ||
         norm.contains('KAUFMANN') ||
         norm.contains('DERCO') ||
         norm.contains('SALINAS') ||
         norm.contains('MANTENIM') ||
-        norm.contains('LUBRIC')) {
+        norm.contains('LUBRIC') ||
+        norm.contains('IMPLEMENTOS') ||
+        norm.contains('SK COMERCIAL') ||
+        norm.contains('CASA DEL FILTRO') ||
+        norm.contains('FILTRO') ||
+        norm.contains('CONSTRUMART') ||
+        norm.contains('SODIMAC')) {
       return tallerMantenimiento;
     }
     return serviciosOtros;
