@@ -1163,7 +1163,6 @@ class _CuentaCorrienteMandanteViewState
     required ClientTariffModel client,
     required String userUid,
   }) async {
-    final textCtrl = TextEditingController();
     const adapter = BciPaymentNoticeAdapter();
     ResultadoConciliacionNomina? resultado;
     String? dialogError;
@@ -1194,27 +1193,29 @@ class _CuentaCorrienteMandanteViewState
 
     final appliedCount = await showDialog<int>(
       context: context,
-      builder: (ctx) => StatefulBuilder(
-        builder: (ctx, setDlgState) {
-          final colors = ctx.heirlogColors;
-          final res = resultado;
-          final aplicables = res?.lineasAplicables ?? const <ResultadoConciliacionLinea>[];
+      builder: (ctx) => _SiiDialogControllerScope(
+        builder: (ctx, textCtrl) => StatefulBuilder(
+          builder: (ctx, setDlgState) {
+            final colors = ctx.heirlogColors;
+            final res = resultado;
+            final aplicables = res?.lineasAplicables ?? const <ResultadoConciliacionLinea>[];
 
-          final periodosAfectados = <String>{};
-          if (res != null) {
-            periodosAfectados.add(CuentaCorrienteService.formatPeriodo(res.nomina.fechaPago));
-            for (final item in aplicables) {
-              if (item.facturaMatched != null) {
-                periodosAfectados.add(item.facturaMatched!.periodoContable);
+            final periodosAfectados = <String>{};
+            if (res != null) {
+              periodosAfectados.add(CuentaCorrienteService.formatPeriodo(res.nomina.fechaPago));
+              for (final item in aplicables) {
+                if (item.facturaMatched != null) {
+                  periodosAfectados.add(item.facturaMatched!.periodoContable);
+                }
               }
             }
-          }
-          final periodosBloqueados =
-              periodosAfectados.where((p) => _periodosCerrados.contains(p)).toSet();
-          final hasClosedPeriod = periodosBloqueados.isNotEmpty;
+            final periodosBloqueados =
+                periodosAfectados.where((p) => _periodosCerrados.contains(p)).toSet();
+            final hasClosedPeriod = periodosBloqueados.isNotEmpty;
 
-          return AlertDialog(
-            backgroundColor: colors.cardBg,
+            return AlertDialog(
+              key: const Key('bci_dialog'),
+              backgroundColor: colors.cardBg,
             shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
             title: Row(
               children: [
@@ -1275,6 +1276,7 @@ class _CuentaCorrienteMandanteViewState
                     ),
                     const SizedBox(height: 10),
                     TextField(
+                      key: const Key('bci_notice_textfield'),
                       controller: textCtrl,
                       maxLines: 6,
                       style: TextStyle(
@@ -1507,12 +1509,31 @@ class _CuentaCorrienteMandanteViewState
                     ],
                     if (dialogError != null) ...[
                       const SizedBox(height: 10),
-                      Text(
-                        dialogError!,
-                        style: TextStyle(
-                          color: colors.danger,
-                          fontSize: 12,
-                          fontWeight: FontWeight.w600,
+                      Container(
+                        key: const Key('bci_dialog_error'),
+                        width: double.infinity,
+                        padding: const EdgeInsets.all(10),
+                        decoration: BoxDecoration(
+                          color: colors.dangerSoft,
+                          borderRadius: BorderRadius.circular(10),
+                          border: Border.all(color: colors.danger.withValues(alpha: 0.55)),
+                        ),
+                        child: Row(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Icon(Icons.error_outline, color: colors.danger, size: 18),
+                            const SizedBox(width: 8),
+                            Expanded(
+                              child: Text(
+                                dialogError!,
+                                style: TextStyle(
+                                  color: colors.danger,
+                                  fontSize: 12,
+                                  fontWeight: FontWeight.w600,
+                                ),
+                              ),
+                            ),
+                          ],
                         ),
                       ),
                     ],
@@ -1526,6 +1547,7 @@ class _CuentaCorrienteMandanteViewState
                 child: Text('Cerrar', style: TextStyle(color: colors.textSecondary)),
               ),
               ElevatedButton.icon(
+                key: const Key('bci_confirm_apply_btn'),
                 style: ElevatedButton.styleFrom(
                   backgroundColor: colors.accent,
                   foregroundColor: colors.onAccent,
@@ -1567,11 +1589,10 @@ class _CuentaCorrienteMandanteViewState
               ),
             ],
           );
-        },
+          },
+        ),
       ),
     );
-
-    textCtrl.dispose();
 
     if (appliedCount != null && appliedCount > 0 && mounted) {
       await _loadMandanteData(idEmpresa: idEmpresa, clienteId: client.id);
@@ -2183,6 +2204,7 @@ class _CuentaCorrienteMandanteViewState
                   label: const Text('Importar CSV SII'),
                 ),
                 OutlinedButton.icon(
+                  key: const Key('btn_conciliar_bci'),
                   onPressed: (_isLoading || isSelectedPeriodClosed)
                       ? null
                       : () => _openConciliarBciDialog(

@@ -492,6 +492,274 @@ Monto Total: \$ 1.500.000
       expect(borrador.cuerpo, contains('\$1.500.000'));
       expect(borrador.cuerpo, contains('\$404.000'));
     });
+
+    test('IDs deterministas multi-tenant (abono/comp) aíslan por idEmpresa y pre-flight BCI detecta operación 407247068200 duplicada en otro mandante (MEDLOG TRUCK vs MEDLOG TRUCKS CHILE SPA)', () async {
+      // 1) IDs deterministas incluyen idEmpresa y sanitizan caracteres inválidos
+      final idEmpA = ConciliacionBancariaService.buildAbonoDocId(
+        idEmpresa: 'emp_a',
+        bankCode: 'BCI',
+        folioOperacion: '407247068200',
+        folioDte: '701/A',
+      );
+      final idEmpB = ConciliacionBancariaService.buildAbonoDocId(
+        idEmpresa: 'emp_b',
+        bankCode: 'BCI',
+        folioOperacion: '407247068200',
+        folioDte: '701/A',
+      );
+      expect(idEmpA, 'abono_emp_a_bci_407247068200_701A');
+      expect(idEmpB, 'abono_emp_b_bci_407247068200_701A');
+      expect(idEmpA, isNot(equals(idEmpB)));
+
+      final compA = CuentaCorrienteService.buildCompensacionDocId(
+        idEmpresa: 'emp_a',
+        folioFactura: '701',
+        folioNc: '12',
+      );
+      final compB = CuentaCorrienteService.buildCompensacionDocId(
+        idEmpresa: 'emp_b',
+        folioFactura: '701',
+        folioNc: '12',
+      );
+      expect(compA, 'comp_emp_a_701_12');
+      expect(compB, 'comp_emp_b_701_12');
+
+      // 2) Simulación real: abono legacy abono_bci_407247068200_701 ya existe bajo "MEDLOG TRUCK"
+      final fakeDb = FakeFirebaseFirestore();
+      final repo = CuentaCorrienteRepository(db: fakeDb);
+
+      await fakeDb.collection('movimientos_cuenta_corriente').doc('abono_bci_407247068200_701').set({
+        'idEmpresa': empId,
+        'clienteId': 'cli_medlog_old',
+        'clienteNombre': 'MEDLOG TRUCK',
+        'tipoMovimiento': TipoMovimientoCuentaCorriente.abonoBancario,
+        'folioDte': '701',
+        'folioReferencia': '701',
+        'montoNeto': 500000.0,
+        'montoIva': 95000.0,
+        'montoTotal': 595000.0,
+        'montoAbonado': 595000.0,
+        'fechaDocumento': DateTime(2026, 12, 18).toIso8601String(),
+        'numeroOperacion': '407247068200',
+        'motivo': 'Abono Banco BCI · Op. 407247068200',
+        'periodoContable': '2026-12',
+        'estadoDocumento': EstadoDocumentoCuentaCorriente.pagada,
+        'creadoPor': adminUid,
+        'creadoAt': DateTime(2026, 12, 18).toIso8601String(),
+      });
+
+      final fac701Spa = buildFactura(
+        id: 'fac_spa_701',
+        folio: '701',
+        totalBruto: 595000,
+        fecha: DateTime(2026, 12, 1),
+      ).copyWith(clienteId: 'cli_medlog_spa', clienteNombre: 'MEDLOG TRUCKS CHILE SPA');
+      final fac702Spa = buildFactura(
+        id: 'fac_spa_702',
+        folio: '702',
+        totalBruto: 476000,
+        fecha: DateTime(2026, 12, 2),
+      ).copyWith(clienteId: 'cli_medlog_spa', clienteNombre: 'MEDLOG TRUCKS CHILE SPA');
+
+      await fakeDb.collection('movimientos_cuenta_corriente').doc(fac701Spa.id).set(fac701Spa.toMap());
+      await fakeDb.collection('movimientos_cuenta_corriente').doc(fac702Spa.id).set(fac702Spa.toMap());
+
+      const avisoColision = '''
+Aviso de Pago Banco BCI
+Fecha de Pago: 20/12/2026
+Cliente: MEDLOG TRUCKS CHILE SPA
+
+407247068200;BANCO ESTADO;701;Transferencia Electrónica;595.000
+407247068200;BANCO ESTADO;702;Transferencia Electrónica;476.000
+''';
+      final nomina = const BciPaymentNoticeAdapter().parse(avisoColision);
+      final conciliacion = ConciliacionBancariaService.conciliarNomina(
+        nomina: nomina,
+        movimientosMandante: [fac701Spa, fac702Spa],
+        idEmpresa: empId,
+        clienteId: 'cli_medlog_spa',
+        clienteNombre: 'MEDLOG TRUCKS CHILE SPA',
+        creadoPor: adminUid,
+      );
+
+      // Pre-flight rechaza con mensaje claro mencionando MEDLOG TRUCK y 0 escrituras parciales
+      await expectLater(
+        () => repo.aplicarConciliacionNomina(
+          conciliacion: conciliacion,
+          idEmpresa: empId,
+          updatedBy: adminUid,
+        ),
+        throwsA(
+          isA<ConciliacionBancariaDuplicadaException>()
+              .having((e) => e.enOtroMandante, 'enOtroMandante', isTrue)
+              .having((e) => e.mandanteExistente, 'mandanteExistente', 'MEDLOG TRUCK')
+              .having((e) => e.message, 'message', contains('407247068200')),
+        ),
+      );
+      // Ninguna factura del lote quedó modificada parcialmente
+      final fac702After =
+          await fakeDb.collection('movimientos_cuenta_corriente').doc(fac702Spa.id).get();
+      expect(fac702After.data()?['estadoDocumento'], EstadoDocumentoCuentaCorriente.pendiente);
+
+      // 3) Otro tenant (emp_b) con la misma operación 407247068200 y folio 701 SÍ aplica limpio sin colisión
+      final fac701EmpB = MovimientoCuentaCorriente(
+        id: 'fac_emp_b_701',
+        idEmpresa: 'emp_b',
+        clienteId: 'cli_b',
+        clienteNombre: 'Mandante B',
+        tipoMovimiento: TipoMovimientoCuentaCorriente.facturaEmitida,
+        folioDte: '701',
+        montoNeto: 500000,
+        montoIva: 95000,
+        montoTotal: 595000,
+        fechaDocumento: DateTime(2026, 12, 1),
+        periodoContable: '2026-12',
+        estadoDocumento: EstadoDocumentoCuentaCorriente.pendiente,
+        creadoPor: 'admin_b',
+        creadoAt: DateTime(2026, 12, 1),
+      );
+      await fakeDb
+          .collection('movimientos_cuenta_corriente')
+          .doc(fac701EmpB.id)
+          .set(fac701EmpB.toMap());
+      final concEmpB = ConciliacionBancariaService.conciliarNomina(
+        nomina: const BciPaymentNoticeAdapter().parse(
+          'Fecha de Pago: 20/12/2026\n407247068200;BANCO ESTADO;701;Transferencia;595.000\n',
+        ),
+        movimientosMandante: [fac701EmpB],
+        idEmpresa: 'emp_b',
+        clienteId: 'cli_b',
+        clienteNombre: 'Mandante B',
+        creadoPor: 'admin_b',
+      );
+      final appliedB = await repo.aplicarConciliacionNomina(
+        conciliacion: concEmpB,
+        idEmpresa: 'emp_b',
+        updatedBy: 'admin_b',
+      );
+      expect(appliedB, 1);
+      final abonoBDoc = await fakeDb
+          .collection('movimientos_cuenta_corriente')
+          .doc('abono_emp_b_bci_407247068200_701')
+          .get();
+      expect(abonoBDoc.exists, isTrue);
+    });
+
+    testWidgets('CuentaCorrienteMandanteView BCI: muestra error claro si op 407247068200 ya existe en MEDLOG TRUCK y aplica lote limpio sin crash de TextEditingController al cerrar', (tester) async {
+      tester.view.physicalSize = const Size(1440, 1400);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.reset);
+
+      final fakeDb = FakeFirebaseFirestore();
+      final adminUser = UserModel(
+        uid: adminUid,
+        idEmpresa: empId,
+        email: 'adm@bci.cl',
+        nombre: 'Admin BCI',
+        rol: 'ADMIN',
+        activo: true,
+      );
+      const mandanteSpa = ClientTariffModel(
+        id: 'cli_medlog_spa',
+        idEmpresa: empId,
+        razonSocial: 'MEDLOG TRUCKS CHILE SPA',
+        rut: '76.999.111-K',
+        plazoPagoDias: 30,
+      );
+
+      // Sembrar 2 facturas pendientes en MEDLOG TRUCKS CHILE SPA + abono previo en MEDLOG TRUCK con op 407247068200
+      final fac701 = buildFactura(
+        id: 'fac_ui_701',
+        folio: '701',
+        totalBruto: 595000,
+        fecha: DateTime(2026, 12, 1),
+      ).copyWith(clienteId: mandanteSpa.id, clienteNombre: mandanteSpa.razonSocial);
+      final fac702 = buildFactura(
+        id: 'fac_ui_702',
+        folio: '702',
+        totalBruto: 476000,
+        fecha: DateTime(2026, 12, 2),
+      ).copyWith(clienteId: mandanteSpa.id, clienteNombre: mandanteSpa.razonSocial);
+      await fakeDb.collection('movimientos_cuenta_corriente').doc(fac701.id).set(fac701.toMap());
+      await fakeDb.collection('movimientos_cuenta_corriente').doc(fac702.id).set(fac702.toMap());
+      await fakeDb.collection('movimientos_cuenta_corriente').doc('abono_bci_407247068200_701').set({
+        'idEmpresa': empId,
+        'clienteId': 'cli_medlog_old',
+        'clienteNombre': 'MEDLOG TRUCK',
+        'tipoMovimiento': TipoMovimientoCuentaCorriente.abonoBancario,
+        'folioDte': '701',
+        'folioReferencia': '701',
+        'montoNeto': 500000.0,
+        'montoIva': 95000.0,
+        'montoTotal': 595000.0,
+        'montoAbonado': 595000.0,
+        'fechaDocumento': DateTime(2026, 12, 18).toIso8601String(),
+        'numeroOperacion': '407247068200',
+        'motivo': 'Abono Banco BCI · Op. 407247068200',
+        'periodoContable': '2026-12',
+        'estadoDocumento': EstadoDocumentoCuentaCorriente.pagada,
+        'creadoPor': adminUid,
+        'creadoAt': DateTime(2026, 12, 18).toIso8601String(),
+      });
+
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            adminFirestoreProvider.overrideWithValue(fakeDb),
+            cuentaCorrienteRepositoryProvider
+                .overrideWithValue(CuentaCorrienteRepository(db: fakeDb)),
+            currentUserProfileProvider.overrideWith((ref) => Stream.value(adminUser)),
+            companyClientsProvider(empId).overrideWith((ref) => Stream.value([mandanteSpa])),
+            adminVehiclesProvider.overrideWith((ref) => Stream.value(const [])),
+            choferesProvider.overrideWith((ref) => Stream.value(const [])),
+          ],
+          child: MaterialApp(
+            theme: AppTheme.darkTheme,
+            home: const Scaffold(body: CuentaCorrienteMandanteView()),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.byKey(const Key('btn_conciliar_bci')));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('bci_dialog')), findsOneWidget);
+
+      // 1) Pegar nómina con operación duplicada 407247068200 -> bloquea con mensaje claro (sin permission-denied)
+      await tester.enterText(
+        find.byKey(const Key('bci_notice_textfield')),
+        'Fecha de Pago: 20/12/2026\n407247068200;BANCO ESTADO;701;Transferencia;595.000\n407247068200;BANCO ESTADO;702;Transferencia;476.000\n',
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const Key('bci_confirm_apply_btn')));
+      await tester.pumpAndSettle();
+
+      final errBox = find.byKey(const Key('bci_dialog_error'));
+      expect(errBox, findsOneWidget);
+      expect(
+        find.descendant(of: errBox, matching: find.textContaining('"MEDLOG TRUCK"')),
+        findsOneWidget,
+      );
+      expect(
+        find.descendant(of: errBox, matching: find.textContaining('407247068200')),
+        findsOneWidget,
+      );
+
+      // 2) Pegar nómina con operación nueva limpia 407247069999 -> aplica lote (2) y cierra sin crash de TextEditingController
+      await tester.enterText(
+        find.byKey(const Key('bci_notice_textfield')),
+        'Fecha de Pago: 20/12/2026\n407247069999;BANCO ESTADO;701;Transferencia;595.000\n407247069999;BANCO ESTADO;702;Transferencia;476.000\n',
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const Key('bci_confirm_apply_btn')));
+      await tester.pumpAndSettle();
+
+      expect(find.byKey(const Key('bci_dialog')), findsNothing);
+      final fac701After = await fakeDb.collection('movimientos_cuenta_corriente').doc(fac701.id).get();
+      final fac702After = await fakeDb.collection('movimientos_cuenta_corriente').doc(fac702.id).get();
+      expect(fac701After.data()?['estadoDocumento'], EstadoDocumentoCuentaCorriente.pagada);
+      expect(fac702After.data()?['estadoDocumento'], EstadoDocumentoCuentaCorriente.pagada);
+    });
   });
 }
 

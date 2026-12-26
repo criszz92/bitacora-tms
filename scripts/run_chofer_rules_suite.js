@@ -438,7 +438,7 @@ async function runSuite() {
     const tokChoferOff = makeJwt('chofer_a_off', 'off@alpha.cl');
     const tokChoferB = makeJwt('chofer_b', 'chofer@beta.cl');
 
-    console.log('\nHEIRLOG Firestore Rules Emulator Suite (100 escenarios)');
+    console.log('\nHEIRLOG Firestore Rules Emulator Suite (102 escenarios)');
 
     // ─── 1–29: Base CHOFER / Seguridad / Multi-Tenant ────────────────────────
     await check('01. CHOFER A lee su propio perfil', async () => {
@@ -3604,7 +3604,265 @@ async function runSuite() {
       );
     });
 
-    await check('100. [0C-2 / 4F / 2A / 2B / 2C / 2D / 6A] Cero compiler warnings y presupuesto <= 1.000 expresiones en firestore.rules', async () => {
+    // ─── 100–101: Reproducción y blindaje Conciliación Nómina BCI (movimientos_cuenta_corriente) ───
+    await check('100. [BCI-FIX] WriteBatch BCI limpio (2 ABONO_BANCARIO tenant-scoped + 2 update FACTURA_EMITIDA) permitido para ADMIN y bloqueado para CHOFER/cross-tenant', async () => {
+      await seedDoc('movimientos_cuenta_corriente/fac_bci_a_701', {
+        idEmpresa: 'emp_a',
+        clienteId: 'cli_medlog_spa',
+        clienteNombre: 'MEDLOG TRUCKS CHILE SPA',
+        tipoMovimiento: 'FACTURA_EMITIDA',
+        folioDte: '701',
+        montoNeto: 500000,
+        montoIva: 95000,
+        montoTotal: 595000,
+        montoAbonado: 0,
+        fechaDocumento: '2026-12-01T00:00:00.000',
+        periodoContable: '2026-12',
+        estadoDocumento: 'PENDIENTE',
+        creadoPor: 'admin_a',
+        creadoAt: '2026-12-01T00:00:00.000',
+      });
+      await seedDoc('movimientos_cuenta_corriente/fac_bci_a_702', {
+        idEmpresa: 'emp_a',
+        clienteId: 'cli_medlog_spa',
+        clienteNombre: 'MEDLOG TRUCKS CHILE SPA',
+        tipoMovimiento: 'FACTURA_EMITIDA',
+        folioDte: '702',
+        montoNeto: 400000,
+        montoIva: 76000,
+        montoTotal: 476000,
+        montoAbonado: 0,
+        fechaDocumento: '2026-12-02T00:00:00.000',
+        periodoContable: '2026-12',
+        estadoDocumento: 'PENDIENTE',
+        creadoPor: 'admin_a',
+        creadoAt: '2026-12-02T00:00:00.000',
+      });
+
+      const abono701 = {
+        idEmpresa: 'emp_a',
+        clienteId: 'cli_medlog_spa',
+        clienteNombre: 'MEDLOG TRUCKS CHILE SPA',
+        tipoMovimiento: 'ABONO_BANCARIO',
+        folioDte: '701',
+        folioReferencia: '701',
+        montoNeto: 500000,
+        montoIva: 95000,
+        montoTotal: 595000,
+        montoAbonado: 595000,
+        fechaDocumento: '2026-12-20T00:00:00.000',
+        numeroOperacion: '407247068200',
+        motivo: 'Abono Banco BCI (Transferencia Electrónica) · Op. 407247068200',
+        periodoContable: '2026-12',
+        estadoDocumento: 'PAGADA',
+        creadoPor: 'admin_a',
+        creadoAt: '2026-12-20T00:00:00.000',
+      };
+      const abono702 = {
+        ...abono701,
+        folioDte: '702',
+        folioReferencia: '702',
+        montoNeto: 400000,
+        montoIva: 76000,
+        montoTotal: 476000,
+        montoAbonado: 476000,
+      };
+      const bciBatch = [
+        writeSet('movimientos_cuenta_corriente/abono_emp_a_bci_407247068200_701', abono701),
+        writeUpdate('movimientos_cuenta_corriente/fac_bci_a_701', {
+          estadoDocumento: 'PAGADA',
+          updatedBy: 'admin_a',
+          updatedAt: '2026-12-26T14:00:00.000',
+          montoAbonado: 595000,
+        }),
+        writeSet('movimientos_cuenta_corriente/abono_emp_a_bci_407247068200_702', abono702),
+        writeUpdate('movimientos_cuenta_corriente/fac_bci_a_702', {
+          estadoDocumento: 'PAGADA',
+          updatedBy: 'admin_a',
+          updatedAt: '2026-12-26T14:00:00.000',
+          montoAbonado: 476000,
+        }),
+      ];
+
+      assertDeny(await commitBatch(bciBatch, tokChoferA), 'CHOFER cannot apply BCI reconciliation batch');
+      assertDeny(await commitBatch(bciBatch, tokAdminB), 'ADMIN B cannot apply emp_a BCI batch');
+      assertAllow(await commitBatch(bciBatch, tokAdminA), 'ADMIN A can apply clean 2-invoice BCI batch');
+    });
+
+    await check('101. [BCI-FIX] Reproducción exacta: colisión de ID determinista (abono_bci_407247068200_701 ya existente en otro mandante) deniega batch.set por allow update, mientras query pre-flight y ID tenant-scoped aíslan correctamente', async () => {
+      // Sembrar abono legacy creado previamente bajo otro mandante ("MEDLOG TRUCK") del mismo idEmpresa
+      await seedDoc('movimientos_cuenta_corriente/abono_bci_407247068200_801', {
+        idEmpresa: 'emp_a',
+        clienteId: 'cli_medlog_old',
+        clienteNombre: 'MEDLOG TRUCK',
+        tipoMovimiento: 'ABONO_BANCARIO',
+        folioDte: '801',
+        folioReferencia: '801',
+        montoNeto: 500000,
+        montoIva: 95000,
+        montoTotal: 595000,
+        montoAbonado: 595000,
+        fechaDocumento: '2026-12-18T00:00:00.000',
+        numeroOperacion: '407247068200',
+        motivo: 'Abono Banco BCI (Transferencia Electrónica) · Op. 407247068200',
+        periodoContable: '2026-12',
+        estadoDocumento: 'PAGADA',
+        creadoPor: 'admin_a',
+        creadoAt: '2026-12-18T00:00:00.000',
+      });
+      await seedDoc('movimientos_cuenta_corriente/fac_bci_a_801_spa', {
+        idEmpresa: 'emp_a',
+        clienteId: 'cli_medlog_spa',
+        clienteNombre: 'MEDLOG TRUCKS CHILE SPA',
+        tipoMovimiento: 'FACTURA_EMITIDA',
+        folioDte: '801',
+        montoNeto: 500000,
+        montoIva: 95000,
+        montoTotal: 595000,
+        montoAbonado: 0,
+        fechaDocumento: '2026-12-01T00:00:00.000',
+        periodoContable: '2026-12',
+        estadoDocumento: 'PENDIENTE',
+        creadoPor: 'admin_a',
+        creadoAt: '2026-12-01T00:00:00.000',
+      });
+
+      // Reproducción exacta: batch.set sobre ID existente abono_bci_407247068200_801 con otro clienteId
+      // -> Firestore evalúa allow update -> changed.hasOnly(...) RECHAZA con PERMISSION_DENIED
+      assertDeny(
+        await commitBatch(
+          [
+            writeSet('movimientos_cuenta_corriente/abono_bci_407247068200_801', {
+              idEmpresa: 'emp_a',
+              clienteId: 'cli_medlog_spa',
+              clienteNombre: 'MEDLOG TRUCKS CHILE SPA',
+              tipoMovimiento: 'ABONO_BANCARIO',
+              folioDte: '801',
+              folioReferencia: '801',
+              montoNeto: 500000,
+              montoIva: 95000,
+              montoTotal: 595000,
+              montoAbonado: 595000,
+              fechaDocumento: '2026-12-20T00:00:00.000',
+              numeroOperacion: '407247068200',
+              motivo: 'Abono Banco BCI (Transferencia Electrónica) · Op. 407247068200',
+              periodoContable: '2026-12',
+              estadoDocumento: 'PAGADA',
+              creadoPor: 'admin_a',
+              creadoAt: '2026-12-20T00:00:00.000',
+            }),
+            writeUpdate('movimientos_cuenta_corriente/fac_bci_a_801_spa', {
+              estadoDocumento: 'PAGADA',
+              updatedBy: 'admin_a',
+              updatedAt: '2026-12-26T14:05:00.000',
+              montoAbonado: 595000,
+            }),
+          ],
+          tokAdminA
+        ),
+        'colliding batch.set on existing legacy abono_bci_407247068200_801 must be denied by allow update whitelist'
+      );
+
+      // Query pre-flight por igualdad (idEmpresa + numeroOperacion, 0 índices compuestos):
+      // permitida para ADMIN A y bloqueada para ADMIN B
+      const preflightQuery = (emp) => ({
+        structuredQuery: {
+          from: [{ collectionId: 'movimientos_cuenta_corriente' }],
+          where: {
+            compositeFilter: {
+              op: 'AND',
+              filters: [
+                {
+                  fieldFilter: {
+                    field: { fieldPath: 'idEmpresa' },
+                    op: 'EQUAL',
+                    value: { stringValue: emp },
+                  },
+                },
+                {
+                  fieldFilter: {
+                    field: { fieldPath: 'numeroOperacion' },
+                    op: 'EQUAL',
+                    value: { stringValue: '407247068200' },
+                  },
+                },
+              ],
+            },
+          },
+          limit: 50,
+        },
+      });
+
+      assertAllow(
+        await request(
+          'POST',
+          `/v1/projects/${PROJECT_ID}/databases/(default)/documents:runQuery`,
+          { token: tokAdminA, body: preflightQuery('emp_a') }
+        ),
+        'ADMIN A can run equality-only preflight duplicate check by idEmpresa + numeroOperacion'
+      );
+      assertDeny(
+        await request(
+          'POST',
+          `/v1/projects/${PROJECT_ID}/databases/(default)/documents:runQuery`,
+          { token: tokAdminB, body: preflightQuery('emp_a') }
+        ),
+        'ADMIN B cannot run preflight duplicate check on emp_a'
+      );
+
+      // Multi-tenant: ADMIN B con ID tenant-scoped abono_emp_b_bci_407247068200_801 NO colisiona con emp_a
+      await seedDoc('movimientos_cuenta_corriente/fac_bci_b_801', {
+        idEmpresa: 'emp_b',
+        clienteId: 'cli_b_1',
+        clienteNombre: 'Cliente B',
+        tipoMovimiento: 'FACTURA_EMITIDA',
+        folioDte: '801',
+        montoNeto: 500000,
+        montoIva: 95000,
+        montoTotal: 595000,
+        montoAbonado: 0,
+        fechaDocumento: '2026-12-01T00:00:00.000',
+        periodoContable: '2026-12',
+        estadoDocumento: 'PENDIENTE',
+        creadoPor: 'admin_b',
+        creadoAt: '2026-12-01T00:00:00.000',
+      });
+      assertAllow(
+        await commitBatch(
+          [
+            writeSet('movimientos_cuenta_corriente/abono_emp_b_bci_407247068200_801', {
+              idEmpresa: 'emp_b',
+              clienteId: 'cli_b_1',
+              clienteNombre: 'Cliente B',
+              tipoMovimiento: 'ABONO_BANCARIO',
+              folioDte: '801',
+              folioReferencia: '801',
+              montoNeto: 500000,
+              montoIva: 95000,
+              montoTotal: 595000,
+              montoAbonado: 595000,
+              fechaDocumento: '2026-12-20T00:00:00.000',
+              numeroOperacion: '407247068200',
+              motivo: 'Abono Banco BCI · Op. 407247068200',
+              periodoContable: '2026-12',
+              estadoDocumento: 'PAGADA',
+              creadoPor: 'admin_b',
+              creadoAt: '2026-12-20T00:00:00.000',
+            }),
+            writeUpdate('movimientos_cuenta_corriente/fac_bci_b_801', {
+              estadoDocumento: 'PAGADA',
+              updatedBy: 'admin_b',
+              updatedAt: '2026-12-26T14:06:00.000',
+              montoAbonado: 595000,
+            }),
+          ],
+          tokAdminB
+        ),
+        'ADMIN B succeeds without colliding with emp_a using tenant-scoped abono ID'
+      );
+    });
+
+    await check('102. [0C-2 / 4F / 2A / 2B / 2C / 2D / 6A / BCI] Cero compiler warnings y presupuesto <= 1.000 expresiones en firestore.rules', async () => {
       if (compilerIssues.length > 0) {
         const formatted = compilerIssues
           .map((i) => `L${i.sourcePosition?.line ?? '?'}: ${i.description || JSON.stringify(i)}`)

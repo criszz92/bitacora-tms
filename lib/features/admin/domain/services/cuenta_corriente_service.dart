@@ -304,6 +304,19 @@ class CuentaCorrienteService {
     );
   }
 
+  /// Construye ID determinista aislado por tenant (`idEmpresa`) para asientos `COMPENSACION_NC`,
+  /// evitando colisiones cross-tenant y caracteres inválidos (`/`) en rutas de Firestore.
+  static String buildCompensacionDocId({
+    required String idEmpresa,
+    required String folioFactura,
+    required String folioNc,
+  }) {
+    final emp = idEmpresa.trim().replaceAll(RegExp(r'[^A-Za-z0-9_-]'), '');
+    final fac = folioFactura.trim().replaceAll(RegExp(r'[^A-Za-z0-9_-]'), '');
+    final nc = folioNc.trim().replaceAll(RegExp(r'[^A-Za-z0-9_-]'), '');
+    return 'comp_${emp}_${fac}_$nc';
+  }
+
   /// Helper de imputación mixta (prepara Bloque 1B):
   /// Evalúa un abono parcial sobre una factura contra los créditos abiertos por NC del mismo mandante.
   /// - Si `diferencia = montoTotal - montoAbonado` calza exacto con una NC abierta:
@@ -348,7 +361,11 @@ class CuentaCorrienteService {
       final desglose = calcularDesdeBruto(diferencia);
       final asiento = MovimientoCuentaCorriente(
         id: idAsientoPropuesto ??
-            'comp_${factura.folioDte}_${matchNc.notaCredito.folioDte}',
+            buildCompensacionDocId(
+              idEmpresa: factura.idEmpresa,
+              folioFactura: factura.folioDte,
+              folioNc: matchNc.notaCredito.folioDte,
+            ),
         idEmpresa: factura.idEmpresa,
         clienteId: factura.clienteId,
         clienteNombre: factura.clienteNombre,

@@ -12,6 +12,29 @@ final cuentaCorrienteRepositoryProvider = Provider<CuentaCorrienteRepository>((r
   return CuentaCorrienteRepository();
 });
 
+/// Excepción de dominio cuando una conciliación bancaria intenta aplicar una operación + folio
+/// que ya existe en `movimientos_cuenta_corriente` del mismo `idEmpresa` (mismo u otro mandante).
+class ConciliacionBancariaDuplicadaException implements Exception {
+  final String message;
+  final String numeroOperacion;
+  final String folioDte;
+  final String? mandanteExistente;
+  final String? periodoExistente;
+  final bool enOtroMandante;
+
+  const ConciliacionBancariaDuplicadaException({
+    required this.message,
+    required this.numeroOperacion,
+    required this.folioDte,
+    this.mandanteExistente,
+    this.periodoExistente,
+    this.enOtroMandante = false,
+  });
+
+  @override
+  String toString() => message;
+}
+
 /// Repositorio Firestore para `movimientos_cuenta_corriente` y `cierres_contables`.
 /// Estricto aislamiento multi-tenant (`idEmpresa`), consultas acotadas (Spark-First)
 /// e inmutabilidad sobre períodos en `PERIODO_CERRADO`.
@@ -315,8 +338,15 @@ class CuentaCorrienteRepository {
     await batch.commit();
   }
 
+  static String _normFolioKey(String raw) =>
+      raw.trim().toUpperCase().replaceAll(RegExp(r'^0+(?=\d)'), '');
+
   /// Aplica una nómina bancaria conciliada de forma atómica (`WriteBatch` en chunks
   /// de máximo 400 operaciones) escribiendo abonos, compensaciones NC y actualizaciones de estado.
+  ///
+  /// Incluye pre-flight anti-duplicados por `(idEmpresa, numeroOperacion, folioDte)` usando
+  /// consultas de igualdad pura (0 índices compuestos nuevos) para evitar sobrescribir asientos
+  /// inmutables ya registrados bajo el mismo u otro mandante del tenant.
   Future<int> aplicarConciliacionNomina({
     required ResultadoConciliacionNomina conciliacion,
     required String idEmpresa,
@@ -327,18 +357,41 @@ class CuentaCorrienteRepository {
 
     final emp = idEmpresa.trim();
     final cerrados = await fetchPeriodosCerrados(emp);
+    final seenBatchAbonoKeys = <String>{};
+    final uniqueOps = <String>{};
+    final uniqueCompFolios = <String>{};
+
     for (final item in aplicables) {
       if (item.asientoAbonoPropuesto != null) {
+        final abono = item.asientoAbonoPropuesto!;
         CuentaCorrienteService.validarMovimiento(
-          item.asientoAbonoPropuesto!,
+          abono,
           periodosCerrados: cerrados,
         );
+        final op = (abono.numeroOperacion ?? '').trim();
+        final fol = _normFolioKey(abono.folioDte);
+        if (op.isNotEmpty) {
+          final key = '$op|$fol';
+          if (!seenBatchAbonoKeys.add(key)) {
+            throw ConciliacionBancariaDuplicadaException(
+              message:
+                  'La nómina contiene la operación $op repetida para el Folio #${abono.folioDte}. Revisa el aviso antes de aplicar.',
+              numeroOperacion: op,
+              folioDte: abono.folioDte,
+            );
+          }
+          uniqueOps.add(op);
+        }
       }
       if (item.asientoCompensacionPropuesto != null) {
+        final comp = item.asientoCompensacionPropuesto!;
         CuentaCorrienteService.validarMovimiento(
-          item.asientoCompensacionPropuesto!,
+          comp,
           periodosCerrados: cerrados,
         );
+        if (comp.folioDte.trim().isNotEmpty) {
+          uniqueCompFolios.add(comp.folioDte.trim());
+        }
       }
       if (item.facturaMatched != null) {
         if (item.facturaMatched!.idEmpresa.trim() != emp) {
@@ -346,6 +399,81 @@ class CuentaCorrienteRepository {
         }
         if (cerrados.contains(item.facturaMatched!.periodoContable)) {
           throw PeriodoContableCerradoException(item.facturaMatched!.periodoContable);
+        }
+      }
+    }
+
+    // Pre-flight anti-colisión en Firestore (1 .get() por operación única, igualdad pura -> 0 índices nuevos)
+    final existingByOp = <String, List<MovimientoCuentaCorriente>>{};
+    for (final op in uniqueOps) {
+      final snap = await _db
+          .collection(movimientosCollection)
+          .where('idEmpresa', isEqualTo: emp)
+          .where('numeroOperacion', isEqualTo: op)
+          .limit(50)
+          .get();
+      existingByOp[op] = snap.docs
+          .map((d) => MovimientoCuentaCorriente.fromMap(d.data(), d.id))
+          .where((m) => m.tipoMovimiento == TipoMovimientoCuentaCorriente.abonoBancario)
+          .toList();
+    }
+
+    for (final item in aplicables) {
+      final abono = item.asientoAbonoPropuesto;
+      if (abono == null) continue;
+      final op = (abono.numeroOperacion ?? '').trim();
+      if (op.isEmpty) continue;
+      final targetFolio = _normFolioKey(abono.folioDte);
+      final matches = existingByOp[op] ?? const <MovimientoCuentaCorriente>[];
+      for (final existing in matches) {
+        if (_normFolioKey(existing.folioDte) == targetFolio) {
+          final isOtherClient = existing.clienteId.trim() != abono.clienteId.trim();
+          final msg = isOtherClient
+              ? 'No se aplicó el lote: la operación bancaria $op para el Folio #${abono.folioDte} ya fue conciliada anteriormente bajo otro mandante ("${existing.clienteNombre}", período ${existing.periodoContable}). Revisa o consolida ese mandante para evitar duplicar el cobro en Caja.'
+              : 'No se aplicó el lote: la operación bancaria $op para el Folio #${abono.folioDte} ya fue registrada anteriormente en "${existing.clienteNombre}" (período ${existing.periodoContable}).';
+          throw ConciliacionBancariaDuplicadaException(
+            message: msg,
+            numeroOperacion: op,
+            folioDte: abono.folioDte,
+            mandanteExistente: existing.clienteNombre,
+            periodoExistente: existing.periodoContable,
+            enOtroMandante: isOtherClient,
+          );
+        }
+      }
+    }
+
+    // Pre-flight anti-colisión para asientos COMPENSACION_NC (igualdad pura -> 0 índices nuevos)
+    if (uniqueCompFolios.isNotEmpty) {
+      final existingCompsByFolio = <String, List<MovimientoCuentaCorriente>>{};
+      for (final fol in uniqueCompFolios) {
+        final snap = await _db
+            .collection(movimientosCollection)
+            .where('idEmpresa', isEqualTo: emp)
+            .where('tipoMovimiento', isEqualTo: TipoMovimientoCuentaCorriente.compensacionNc)
+            .where('folioDte', isEqualTo: fol)
+            .limit(20)
+            .get();
+        existingCompsByFolio[fol] =
+            snap.docs.map((d) => MovimientoCuentaCorriente.fromMap(d.data(), d.id)).toList();
+      }
+      for (final item in aplicables) {
+        final comp = item.asientoCompensacionPropuesto;
+        if (comp == null) continue;
+        final existingList = existingCompsByFolio[comp.folioDte.trim()] ?? const [];
+        final targetNc = _normFolioKey(comp.folioReferencia ?? '');
+        for (final existing in existingList) {
+          if (_normFolioKey(existing.folioReferencia ?? '') == targetNc) {
+            throw ConciliacionBancariaDuplicadaException(
+              message:
+                  'No se aplicó el lote: la compensación NC #${comp.folioReferencia} sobre la Factura #${comp.folioDte} ya fue registrada en "${existing.clienteNombre}" (período ${existing.periodoContable}).',
+              numeroOperacion: item.lineaBanco.folioOperacion,
+              folioDte: comp.folioDte,
+              mandanteExistente: existing.clienteNombre,
+              periodoExistente: existing.periodoContable,
+              enOtroMandante: existing.clienteId.trim() != comp.clienteId.trim(),
+            );
+          }
         }
       }
     }

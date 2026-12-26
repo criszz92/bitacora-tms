@@ -391,6 +391,24 @@ class BorradorReclamoBancario {
 class ConciliacionBancariaService {
   static String _normFolio(String raw) => raw.trim().toUpperCase();
 
+  static String _sanitizeIdSegment(String raw) =>
+      raw.trim().replaceAll(RegExp(r'[^A-Za-z0-9_-]'), '');
+
+  /// Construye ID determinista aislado por tenant (`idEmpresa`) para asientos `ABONO_BANCARIO`,
+  /// evitando colisiones cross-tenant y caracteres inválidos (`/`) en rutas de Firestore.
+  static String buildAbonoDocId({
+    required String idEmpresa,
+    required String bankCode,
+    required String folioOperacion,
+    required String folioDte,
+  }) {
+    final emp = _sanitizeIdSegment(idEmpresa);
+    final bank = _sanitizeIdSegment(bankCode).toLowerCase();
+    final op = _sanitizeIdSegment(folioOperacion);
+    final fol = _sanitizeIdSegment(folioDte);
+    return 'abono_${emp}_${bank}_${op}_$fol';
+  }
+
   /// Cruza todas las líneas del aviso bancario contra las facturas pendientes del mandante,
   /// reutilizando [CuentaCorrienteService.evaluarImputacionMixta] y evitando doble aplicación de una misma NC.
   static ResultadoConciliacionNomina conciliarNomina({
@@ -449,7 +467,12 @@ class ConciliacionBancariaService {
       );
 
       final asientoAbono = MovimientoCuentaCorriente(
-        id: 'abono_${nomina.bankCode.toLowerCase()}_${linea.folioOperacion}_${factura.folioDte}',
+        id: buildAbonoDocId(
+          idEmpresa: idEmpresa,
+          bankCode: nomina.bankCode,
+          folioOperacion: linea.folioOperacion,
+          folioDte: factura.folioDte,
+        ),
         idEmpresa: idEmpresa.trim(),
         clienteId: clienteId.trim(),
         clienteNombre: clienteNombre.trim(),
