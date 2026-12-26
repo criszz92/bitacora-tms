@@ -1,61 +1,38 @@
 import 'dart:typed_data';
-import 'package:flutter/services.dart' show rootBundle;
 import 'package:pdf/pdf.dart';
 import 'package:pdf/widgets.dart' as pw;
-import 'package:intl/intl.dart';
 import '../../features/admin/domain/models/company_config_model.dart';
 import '../../features/admin/domain/models/liquidacion_model.dart';
+import '../../features/admin/domain/models/mantenimiento_model.dart';
+import '../../features/admin/domain/services/mantenimiento_engine_service.dart';
 import '../../features/auth/domain/models/company_model.dart';
 import '../../features/auth/domain/models/user_model.dart';
 import '../../features/trips/domain/models/trip_model.dart';
-import '../constants/app_branding.dart';
+import '../../features/trips/domain/models/vehicle_model.dart';
 import '../models/payment_record.dart';
 import 'chilean_financial_calculator.dart';
+import 'heirlog_pdf_kit.dart';
 import 'number_utils.dart';
 
+/// Generador centralizado de la Suite PDF Corporativa de HEIRLOG TMS (`2E-2`).
+///
+/// Todos los documentos comparten [HeirlogPdfKit] (diseño limpio sobre fondo blanco,
+/// acento naranjo HEIRLOG `#EA580C`, totales en esmeralda `#059669`, íconos SVG puros
+/// y sanitización Latin-1 100% compatible con Helvetica).
 class PdfGenerator {
-  static pw.MemoryImage? _cachedLogo;
-  static bool _logoLoadAttempted = false;
-
-  static Future<pw.MemoryImage?> _tryLoadBrandLogo() async {
-    if (_logoLoadAttempted) return _cachedLogo;
-    _logoLoadAttempted = true;
-    try {
-      final data = await rootBundle.load(AppBranding.iconAsset);
-      _cachedLogo = pw.MemoryImage(data.buffer.asUint8List());
-    } catch (_) {
-      _cachedLogo = null;
-    }
-    return _cachedLogo;
-  }
-
-  static String _resolveTenantName(CompanyConfigModel? config, CompanyModel? company) {
-    if (config != null) return config.resolveEmisorRazonSocial(company);
-    if (company != null && company.nombre.trim().isNotEmpty) return company.nombre.trim();
-    return 'Empresa sin razón social configurada';
-  }
-
-  static String _resolveTenantRut(CompanyConfigModel? config, CompanyModel? company) {
-    if (config != null) return config.resolveEmisorRut(company);
-    if (company?.rut != null && company!.rut!.trim().isNotEmpty) return company.rut!.trim();
-    return 'RUT no configurado';
-  }
-
+  /// **PDF 04 — Respaldo de Liquidación y Conciliación de Servicios (Ziyu / Mandante).**
   static Future<Uint8List> generateLiquidacionPdf({
     required LiquidacionModel liquidacion,
     CompanyConfigModel? config,
     CompanyModel? company,
   }) async {
     final pdf = pw.Document();
-    final brandLogo = await _tryLoadBrandLogo();
-    final tenantName = _resolveTenantName(config, company);
-    final tenantRut = _resolveTenantRut(config, company);
+    final tenantName = HeirlogPdfKit.resolveTenantName(config, company);
+    final tenantRut = HeirlogPdfKit.resolveTenantRut(config, company);
     final neto = liquidacion.effectiveMontoNeto;
     final iva = liquidacion.effectiveMontoIva;
     final bruto = neto + iva;
     final ivaPct = (liquidacion.effectiveTasaIva * 100).toStringAsFixed(0);
-    final dateFmt = DateFormat('dd/MM/yyyy HH:mm');
-    final dateOnlyFmt = DateFormat('dd/MM/yyyy');
 
     String formatSignedClp(double v) {
       final rounded = v.round();
@@ -71,7 +48,8 @@ class PdfGenerator {
         final item = detalle[i];
         final ziyuVal = (item['ziyuValue'] as num?)?.toDouble() ?? 0.0;
         final bitVal = (item['bitacoraValue'] as num?)?.toDouble() ?? 0.0;
-        final diffVal = (item['diferencia'] as num?)?.toDouble() ?? (ziyuVal - bitVal);
+        final diffVal =
+            (item['diferencia'] as num?)?.toDouble() ?? (ziyuVal - bitVal);
         tableRows.add([
           '${i + 1}',
           (item['os'] ?? item['tripId'] ?? '-').toString(),
@@ -94,164 +72,118 @@ class PdfGenerator {
       }
     }
 
+    final metaRows = <List<HeirlogPdfMetaField>>[
+      [
+        HeirlogPdfMetaField(label: 'EMPLEADOR / EMISOR', value: tenantName),
+        HeirlogPdfMetaField(label: 'RUT', value: tenantRut),
+      ],
+      [
+        HeirlogPdfMetaField(
+          label: 'REFERENCIA / OS',
+          value: liquidacion.referencia ?? liquidacion.displayFolio,
+        ),
+        HeirlogPdfMetaField(
+          label: 'FACTURA SII',
+          value: liquidacion.nroFactura ?? 'Pendiente de emisión',
+        ),
+      ],
+      if (liquidacion.folioNotaCredito != null ||
+          liquidacion.motivoAnulacion != null)
+        [
+          HeirlogPdfMetaField(
+            label: 'NOTA DE CRÉDITO (DTE 61)',
+            value: liquidacion.folioNotaCredito != null
+                ? 'N° ${liquidacion.folioNotaCredito}'
+                : '-',
+            valueColor: HeirlogPdfKit.danger,
+          ),
+          HeirlogPdfMetaField(
+            label: 'MOTIVO ANULACIÓN',
+            value: liquidacion.motivoAnulacion ?? '-',
+            boldValue: false,
+            valueColor: HeirlogPdfKit.danger,
+          ),
+        ],
+    ];
+
+    final ribbon = <HeirlogPdfMetaField>[
+      HeirlogPdfMetaField(
+        label: 'Fecha Emisión',
+        value: HeirlogPdfKit.formatDateTime24(liquidacion.fechaCreacion),
+      ),
+      HeirlogPdfMetaField(
+        label: 'Viajes Consolidados',
+        value: '${liquidacion.viajesCount}',
+      ),
+      HeirlogPdfMetaField(
+        label: 'Estado',
+        value: liquidacion.estado.toUpperCase(),
+      ),
+      if (liquidacion.fechaPago != null)
+        HeirlogPdfMetaField(
+          label: 'Fecha Pago',
+          value: HeirlogPdfKit.formatDate(liquidacion.fechaPago!),
+        ),
+    ];
+
     pdf.addPage(
       pw.MultiPage(
         pageFormat: PdfPageFormat.a4,
         margin: const pw.EdgeInsets.all(28),
-        footer: (context) => pw.Row(
-          mainAxisAlignment: pw.MainAxisAlignment.spaceBetween,
-          children: [
-            pw.Text(
-              'Página ${context.pageNumber} de ${context.pagesCount} | $tenantName (RUT $tenantRut)',
-              style: const pw.TextStyle(fontSize: 7.5, color: PdfColors.grey600),
-            ),
-            pw.Text(
-              'Folio ${liquidacion.displayFolio} · Emitido ${dateFmt.format(DateTime.now())} · ${AppBranding.pdfBrandFooter}',
-              style: const pw.TextStyle(fontSize: 7.5, color: PdfColors.grey600),
-            ),
-          ],
+        footer: (context) => HeirlogPdfKit.footer(
+          context,
+          tenantName: tenantName,
+          tenantRut: tenantRut,
+          extraTag: 'Folio ${liquidacion.displayFolio}',
         ),
         build: (context) => [
-          // ENCABEZADO TENANT REAL + FOLIO
-          pw.Row(
-            mainAxisAlignment: pw.MainAxisAlignment.spaceBetween,
-            crossAxisAlignment: pw.CrossAxisAlignment.start,
-            children: [
-              if (brandLogo != null) ...[
-                pw.Container(
-                  width: 38,
-                  height: 38,
-                  margin: const pw.EdgeInsets.only(right: 10),
-                  child: pw.Image(brandLogo),
-                ),
-              ],
-              pw.Expanded(
-                child: pw.Column(
-                  crossAxisAlignment: pw.CrossAxisAlignment.start,
-                  children: [
-                    pw.Text(
-                      tenantName,
-                      style: pw.TextStyle(fontSize: 16, fontWeight: pw.FontWeight.bold),
-                    ),
-                    pw.SizedBox(height: 2),
-                    pw.Text(
-                      'RUT Emisor: $tenantRut',
-                      style: const pw.TextStyle(fontSize: 9.5, color: PdfColors.grey700),
-                    ),
-                    pw.Text(
-                      'Respaldo de Liquidación y Conciliación de Servicios',
-                      style: const pw.TextStyle(fontSize: 9.5, color: PdfColors.grey700),
-                    ),
-                  ],
-                ),
-              ),
-              pw.Container(
-                padding: const pw.EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-                decoration: pw.BoxDecoration(
-                  color: PdfColors.grey200,
-                  border: pw.Border.all(color: PdfColors.grey500),
-                  borderRadius: const pw.BorderRadius.all(pw.Radius.circular(4)),
-                ),
-                child: pw.Column(
-                  crossAxisAlignment: pw.CrossAxisAlignment.end,
-                  children: [
-                    pw.Text(
-                      liquidacion.displayFolio,
-                      style: pw.TextStyle(fontWeight: pw.FontWeight.bold, fontSize: 12),
-                    ),
-                    pw.SizedBox(height: 2),
-                    pw.Text(
-                      'Estado: ${liquidacion.estado.toUpperCase()}',
-                      style: pw.TextStyle(fontWeight: pw.FontWeight.bold, fontSize: 8.5),
-                    ),
-                  ],
-                ),
-              ),
-            ],
+          HeirlogPdfKit.header(
+            title: 'Respaldo de Liquidación de Servicios',
+            subtitle: 'Conciliación Operativa y Cuadratura Tributaria (Base Neta)',
+            brandSubtitle: 'TMS · FACTURACIÓN',
+            badgeLabel: 'FOLIO',
+            badgeValue: liquidacion.displayFolio,
+            badgeStatus: liquidacion.estado,
+            badgeColor: liquidacion.estado.toLowerCase() == 'pagada'
+                ? HeirlogPdfKit.emerald
+                : HeirlogPdfKit.orange,
           ),
+
+          HeirlogPdfKit.metadataBox(rows: metaRows, ribbonFields: ribbon),
+
+          pw.SizedBox(height: 12),
+
+          HeirlogPdfKit.totalHighlightBanner(
+            label: 'Total Bruto Liquidación',
+            amountText: NumberUtils.formatClp(bruto),
+            subtitle:
+                'Monto Neto ${NumberUtils.formatClp(neto)} + IVA ($ivaPct%) ${NumberUtils.formatClp(iva)}',
+          ),
+
           pw.SizedBox(height: 14),
 
-          // METADATOS DE LIQUIDACIÓN / FACTURA / NC
-          pw.Container(
-            padding: const pw.EdgeInsets.all(10),
-            decoration: pw.BoxDecoration(
-              border: pw.Border.all(color: PdfColors.grey400),
-              borderRadius: const pw.BorderRadius.all(pw.Radius.circular(4)),
-            ),
-            child: pw.Row(
-              crossAxisAlignment: pw.CrossAxisAlignment.start,
-              children: [
-                pw.Expanded(
-                  child: pw.Column(
-                    crossAxisAlignment: pw.CrossAxisAlignment.start,
-                    children: [
-                      pw.Text(
-                        'Referencia / OS: ${liquidacion.referencia ?? liquidacion.displayFolio}',
-                        style: pw.TextStyle(fontWeight: pw.FontWeight.bold, fontSize: 9.5),
-                      ),
-                      pw.SizedBox(height: 3),
-                      pw.Text(
-                        'Fecha Emisión: ${dateFmt.format(liquidacion.fechaCreacion)}',
-                        style: const pw.TextStyle(fontSize: 9),
-                      ),
-                      pw.SizedBox(height: 3),
-                      pw.Text(
-                        'Viajes Consolidados: ${liquidacion.viajesCount}',
-                        style: const pw.TextStyle(fontSize: 9),
-                      ),
-                    ],
-                  ),
-                ),
-                pw.Expanded(
-                  child: pw.Column(
-                    crossAxisAlignment: pw.CrossAxisAlignment.start,
-                    children: [
-                      pw.Text(
-                        'Factura SII: ${liquidacion.nroFactura ?? 'Pendiente de emisión'}',
-                        style: pw.TextStyle(fontWeight: pw.FontWeight.bold, fontSize: 9.5),
-                      ),
-                      if (liquidacion.fechaPago != null) ...[
-                        pw.SizedBox(height: 3),
-                        pw.Text(
-                          'Fecha Pago: ${dateOnlyFmt.format(liquidacion.fechaPago!)}',
-                          style: const pw.TextStyle(fontSize: 9),
-                        ),
-                      ],
-                      if (liquidacion.folioNotaCredito != null) ...[
-                        pw.SizedBox(height: 3),
-                        pw.Text(
-                          'Nota de Crédito (DTE 61): N° ${liquidacion.folioNotaCredito}',
-                          style: pw.TextStyle(fontSize: 9, fontWeight: pw.FontWeight.bold, color: PdfColors.red800),
-                        ),
-                      ],
-                      if (liquidacion.motivoAnulacion != null) ...[
-                        pw.SizedBox(height: 3),
-                        pw.Text(
-                          'Motivo Anulación: ${liquidacion.motivoAnulacion}',
-                          style: const pw.TextStyle(fontSize: 8.5, color: PdfColors.red800),
-                        ),
-                      ],
-                    ],
-                  ),
-                ),
-              ],
-            ),
-          ),
-          pw.SizedBox(height: 14),
+          HeirlogPdfKit.sectionTitle('Detalle de Viajes Conciliados (Base Neta)'),
 
-          // TABLA MULTIPÁGINA DE VIAJES CONCILIADOS
-          pw.Text(
-            'Detalle de Viajes Conciliados (Base Neta)',
-            style: pw.TextStyle(fontSize: 11, fontWeight: pw.FontWeight.bold),
-          ),
-          pw.SizedBox(height: 6),
-          pw.TableHelper.fromTextArray(
+          HeirlogPdfKit.cleanTable(
             context: context,
-            headers: const ['#', 'OS / Ref.', 'Contenedor', 'Valor Ziyu', 'Valor TMS', 'Dif. (Ziyu-TMS)'],
-            headerStyle: pw.TextStyle(fontWeight: pw.FontWeight.bold, fontSize: 8.5),
-            headerDecoration: const pw.BoxDecoration(color: PdfColors.grey200),
-            cellStyle: const pw.TextStyle(fontSize: 8),
-            cellAlignments: {
+            headers: const [
+              '#',
+              'OS / Ref.',
+              'Contenedor',
+              'Valor Proforma',
+              'Valor TMS',
+              'Dif.',
+            ],
+            rows: tableRows,
+            columnWidths: const {
+              0: pw.FixedColumnWidth(24),
+              1: pw.FlexColumnWidth(2.0),
+              2: pw.FlexColumnWidth(1.8),
+              3: pw.FixedColumnWidth(72),
+              4: pw.FixedColumnWidth(72),
+              5: pw.FixedColumnWidth(68),
+            },
+            cellAlignments: const {
               0: pw.Alignment.center,
               1: pw.Alignment.centerLeft,
               2: pw.Alignment.centerLeft,
@@ -259,38 +191,29 @@ class PdfGenerator {
               4: pw.Alignment.centerRight,
               5: pw.Alignment.centerRight,
             },
-            columnWidths: {
-              0: const pw.FixedColumnWidth(26),
-              1: const pw.FlexColumnWidth(2.0),
-              2: const pw.FlexColumnWidth(1.8),
-              3: const pw.FixedColumnWidth(72),
-              4: const pw.FixedColumnWidth(72),
-              5: const pw.FixedColumnWidth(72),
-            },
-            data: tableRows,
           ),
-          pw.SizedBox(height: 16),
 
-          // RESUMEN CUADRADO NETO + IVA = TOTAL BRUTO
-          pw.Align(
-            alignment: pw.Alignment.centerRight,
-            child: pw.Container(
-              width: 240,
-              padding: const pw.EdgeInsets.all(10),
-              decoration: pw.BoxDecoration(
-                color: PdfColors.grey100,
-                border: pw.Border.all(color: PdfColors.grey600),
-                borderRadius: const pw.BorderRadius.all(pw.Radius.circular(4)),
+          pw.SizedBox(height: 14),
+
+          HeirlogPdfKit.dottedSummaryBox(
+            title: 'Cuadratura Tributaria de Liquidación',
+            lines: [
+              HeirlogPdfSummaryLine(
+                label: 'Monto Neto Servicios',
+                value: NumberUtils.formatClp(neto),
               ),
-              child: pw.Column(
-                children: [
-                  _buildRow('Monto Neto', neto, showZero: true),
-                  _buildRow('IVA ($ivaPct%)', iva, showZero: true),
-                  pw.Divider(color: PdfColors.black),
-                  _buildRow('TOTAL BRUTO', bruto, isBold: true, showZero: true),
-                ],
+              HeirlogPdfSummaryLine(
+                label: 'IVA ($ivaPct%)',
+                value: NumberUtils.formatClp(iva),
               ),
-            ),
+              HeirlogPdfSummaryLine(
+                label: 'TOTAL BRUTO LIQUIDACIÓN',
+                value: NumberUtils.formatClp(bruto),
+                isBold: true,
+                dividerAbove: true,
+                valueColor: HeirlogPdfKit.emerald,
+              ),
+            ],
           ),
         ],
       ),
@@ -299,6 +222,8 @@ class PdfGenerator {
     return pdf.save();
   }
 
+  /// **PDF 03 — Pre-Liquidación Mensual de Conductor (Tarjetas KPI 2×2 + Lista Guía Punteada).**
+  /// Mantiene rigor contable/laboral (`CNT-019`, `CNT-015`) con datos dinámicos multi-tenant.
   static Future<Uint8List> generateLiquidacionSueldo({
     required UserModel driver,
     required Map<String, dynamic> payslipData,
@@ -322,9 +247,11 @@ class PdfGenerator {
     final totalHaberes = numVal('Total Haberes');
 
     final afp = numVal('AFP');
-    final tasaAfp = (payslipData['Tasa AFP (%)'] as num?)?.toDouble() ?? (driver.tasaAFP ?? 10.58);
+    final tasaAfp =
+        (payslipData['Tasa AFP (%)'] as num?)?.toDouble() ?? (driver.tasaAFP ?? 10.58);
     final salud = numVal('Salud');
-    final tasaSalud = (payslipData['Tasa Salud (%)'] as num?)?.toDouble() ?? (driver.tasaSalud ?? 7.0);
+    final tasaSalud =
+        (payslipData['Tasa Salud (%)'] as num?)?.toDouble() ?? (driver.tasaSalud ?? 7.0);
     final cesantia = numVal('Seguro Cesantía (Trabajador)');
     final esPlazoFijo = payslipData['Es Plazo Fijo'] == true ||
         ChileanFinancialCalculator.isPlazoFijoContract(driver.tipoContrato);
@@ -338,313 +265,239 @@ class PdfGenerator {
     final liquido = numVal('Sueldo Líquido');
     final saldoPendiente = numVal('Saldo Viáticos Pendiente');
 
-    final monthStr = DateFormat('MMMM yyyy', 'es_CL').format(period).toUpperCase();
-    final tenantName = _resolveTenantName(config, company);
-    final tenantRut = _resolveTenantRut(config, company);
+    final monthStr = HeirlogPdfKit.formatMonthYearEs(period);
+    final tenantName = HeirlogPdfKit.resolveTenantName(config, company);
+    final tenantRut = HeirlogPdfKit.resolveTenantRut(config, company);
+
+    final summaryLines = <HeirlogPdfSummaryLine>[
+      HeirlogPdfSummaryLine(
+        label: 'Sueldo Base (Imponible Fijo)',
+        value: NumberUtils.formatClp(sueldoBase),
+      ),
+      HeirlogPdfSummaryLine(
+        label: 'Comisiones por Viajes (Imponible Variable)',
+        value: NumberUtils.formatClp(comisiones),
+      ),
+      HeirlogPdfSummaryLine(
+        label: 'Gratificación Legal',
+        value: NumberUtils.formatClp(gratificacion),
+      ),
+      HeirlogPdfSummaryLine(
+        label: 'Total Imponible (Base Legal)',
+        value: NumberUtils.formatClp(totalImponible),
+        isBold: true,
+        dividerAbove: true,
+      ),
+      if (colacion.round() != 0)
+        HeirlogPdfSummaryLine(
+          label: 'Colación (No Imponible)',
+          value: NumberUtils.formatClp(colacion),
+          isSubItem: true,
+        ),
+      if (movilizacion.round() != 0)
+        HeirlogPdfSummaryLine(
+          label: 'Movilización (No Imponible)',
+          value: NumberUtils.formatClp(movilizacion),
+          isSubItem: true,
+        ),
+      HeirlogPdfSummaryLine(
+        label: '(+) Viáticos Art. 41 CT (No Imponibles)',
+        value: NumberUtils.formatClp(viaticosPagados),
+        isSubItem: true,
+      ),
+      if (leyesAsumidas.round() != 0)
+        HeirlogPdfSummaryLine(
+          label: '(+) Leyes Sociales Asumidas Empleador',
+          value: NumberUtils.formatClp(leyesAsumidas),
+          isSubItem: true,
+        ),
+      HeirlogPdfSummaryLine(
+        label: 'TOTAL HABERES',
+        value: NumberUtils.formatClp(totalHaberes + leyesAsumidas),
+        isBold: true,
+        dividerAbove: true,
+      ),
+      HeirlogPdfSummaryLine(
+        label: '(-) AFP (${tasaAfp.toStringAsFixed(2)}%)',
+        value: NumberUtils.formatClp(-afp),
+        isSubItem: true,
+      ),
+      HeirlogPdfSummaryLine(
+        label: '(-) Salud (${tasaSalud.toStringAsFixed(2)}%)',
+        value: NumberUtils.formatClp(-salud),
+        isSubItem: true,
+      ),
+      HeirlogPdfSummaryLine(
+        label: esPlazoFijo
+            ? '(-) Seguro Cesantía (0% - Plazo Fijo)'
+            : '(-) Seguro Cesantía (${tasaAfc.toStringAsFixed(1)}%)',
+        value: NumberUtils.formatClp(-cesantia),
+        isSubItem: true,
+      ),
+      HeirlogPdfSummaryLine(
+        label: '(-) Viáticos ya transferidos en el período',
+        value: NumberUtils.formatClp(-viaticosTransferidos),
+        isSubItem: true,
+      ),
+      HeirlogPdfSummaryLine(
+        label: 'TOTAL DESCUENTOS Y ANTICIPOS',
+        value: NumberUtils.formatClp(-totalDescuentos),
+        isBold: true,
+        dividerAbove: true,
+      ),
+      HeirlogPdfSummaryLine(
+        label: 'LÍQUIDO A TRANSFERIR (SUELDO)',
+        value: NumberUtils.formatClp(liquido),
+        isBold: true,
+        dividerAbove: true,
+        valueColor: HeirlogPdfKit.emerald,
+      ),
+    ];
 
     pdf.addPage(
-      pw.Page(
+      pw.MultiPage(
         pageFormat: PdfPageFormat.a4,
-        margin: const pw.EdgeInsets.all(36),
-        build: (pw.Context context) {
-          return pw.Column(
-            crossAxisAlignment: pw.CrossAxisAlignment.start,
-            children: [
-              // BANNER OBLIGATORIO DECISIÓN #1 (`CNT-019`)
-              pw.Container(
-                width: double.infinity,
-                padding: const pw.EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-                decoration: pw.BoxDecoration(
-                  color: PdfColors.amber50,
-                  border: pw.Border.all(color: PdfColors.amber700),
-                  borderRadius: const pw.BorderRadius.all(pw.Radius.circular(4)),
+        margin: const pw.EdgeInsets.all(28),
+        footer: (context) => HeirlogPdfKit.footer(
+          context,
+          tenantName: tenantName,
+          tenantRut: tenantRut,
+          extraTag: 'Pre-Liquidación $monthStr',
+        ),
+        build: (pw.Context context) => [
+          HeirlogPdfKit.header(
+            topNoticeBanner: ChileanFinancialCalculator.preLiquidacionBanner,
+            title: 'Pre-Liquidación Mensual de Conductor',
+            subtitle: 'REPORTE DE COMISIONES, HABERES Y DESCUENTOS · PERÍODO: $monthStr',
+            brandSubtitle: 'TMS · CABINA',
+          ),
+
+          HeirlogPdfKit.metadataBox(
+            rows: [
+              [
+                HeirlogPdfMetaField(label: 'CONDUCTOR', value: driver.nombre),
+                HeirlogPdfMetaField(
+                  label: 'RUT',
+                  value: driver.rut ?? 'Sin RUT',
                 ),
-                child: pw.Text(
-                  ChileanFinancialCalculator.preLiquidacionBanner.replaceAll('—', '-'),
-                  style: pw.TextStyle(
-                    fontSize: 8.5,
-                    fontWeight: pw.FontWeight.bold,
-                    color: PdfColors.amber900,
-                  ),
-                  textAlign: pw.TextAlign.center,
-                ),
+              ],
+              [
+                HeirlogPdfMetaField(label: 'EMPLEADOR', value: tenantName),
+                HeirlogPdfMetaField(label: 'RUT', value: tenantRut),
+              ],
+            ],
+            ribbonFields: [
+              const HeirlogPdfMetaField(
+                label: 'Cargo',
+                value: 'Conductor Profesional',
               ),
-              pw.SizedBox(height: 14),
-
-              // HEADER CON RAZÓN SOCIAL Y RUT REAL DEL TENANT
-              pw.Row(
-                mainAxisAlignment: pw.MainAxisAlignment.spaceBetween,
-                crossAxisAlignment: pw.CrossAxisAlignment.start,
-                children: [
-                  pw.Expanded(
-                    child: pw.Column(
-                      crossAxisAlignment: pw.CrossAxisAlignment.start,
-                      children: [
-                        pw.Text(
-                          tenantName,
-                          style: pw.TextStyle(fontSize: 16, fontWeight: pw.FontWeight.bold),
-                        ),
-                        pw.SizedBox(height: 2),
-                        pw.Text(
-                          'RUT Empleador: $tenantRut',
-                          style: const pw.TextStyle(fontSize: 10, color: PdfColors.grey700),
-                        ),
-                        pw.Text(
-                          'Pre-Liquidación / Estimador de Costo Laboral (Uso Interno)',
-                          style: const pw.TextStyle(fontSize: 10, color: PdfColors.grey700),
-                        ),
-                      ],
-                    ),
-                  ),
-                  pw.Container(
-                    padding: const pw.EdgeInsets.symmetric(horizontal: 12, vertical: 6),
-                    decoration: const pw.BoxDecoration(
-                      color: PdfColors.grey200,
-                      borderRadius: pw.BorderRadius.all(pw.Radius.circular(4)),
-                    ),
-                    child: pw.Text('Período: $monthStr', style: pw.TextStyle(fontWeight: pw.FontWeight.bold, fontSize: 10)),
-                  ),
-                ],
+              HeirlogPdfMetaField(
+                label: 'Contrato',
+                value: driver.tipoContrato ?? 'Indefinido',
               ),
-              pw.SizedBox(height: 16),
-
-              // EMPLOYEE INFO
-              pw.Container(
-                padding: const pw.EdgeInsets.all(10),
-                decoration: pw.BoxDecoration(
-                  border: pw.Border.all(color: PdfColors.grey400),
-                  borderRadius: const pw.BorderRadius.all(pw.Radius.circular(4)),
-                ),
-                child: pw.Row(
-                  children: [
-                    pw.Expanded(
-                      child: pw.Column(
-                        crossAxisAlignment: pw.CrossAxisAlignment.start,
-                        children: [
-                          pw.Text('Trabajador: ${driver.nombre}', style: pw.TextStyle(fontWeight: pw.FontWeight.bold, fontSize: 10)),
-                          pw.SizedBox(height: 3),
-                          pw.Text('RUT: ${driver.rut ?? 'Sin RUT'}', style: const pw.TextStyle(fontSize: 9.5)),
-                        ],
-                      ),
-                    ),
-                    pw.Expanded(
-                      child: pw.Column(
-                        crossAxisAlignment: pw.CrossAxisAlignment.start,
-                        children: [
-                          pw.Text('Cargo: Conductor Profesional', style: const pw.TextStyle(fontSize: 9.5)),
-                          pw.SizedBox(height: 3),
-                          pw.Text(
-                            'Contrato: ${driver.tipoContrato ?? 'Indefinido'} · Base Legal: Total Imponible',
-                            style: const pw.TextStyle(fontSize: 9.5),
-                          ),
-                        ],
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-              pw.SizedBox(height: 16),
-
-              // DETAILS TABLE
-              pw.Row(
-                crossAxisAlignment: pw.CrossAxisAlignment.start,
-                children: [
-                  // HABERES
-                  pw.Expanded(
-                    child: pw.Column(
-                      crossAxisAlignment: pw.CrossAxisAlignment.start,
-                      children: [
-                        pw.Container(
-                          width: double.infinity,
-                          padding: const pw.EdgeInsets.symmetric(vertical: 5, horizontal: 8),
-                          color: PdfColors.grey300,
-                          child: pw.Text('HABERES', style: pw.TextStyle(fontWeight: pw.FontWeight.bold, fontSize: 10)),
-                        ),
-                        pw.SizedBox(height: 6),
-                        _buildRow('Sueldo Base (Imponible Fijo)', sueldoBase, showZero: true),
-                        _buildRow('Comisiones por Viajes (Variable)', comisiones, showZero: true),
-                        _buildRow('Gratificación Legal', gratificacion, showZero: true),
-                        pw.Divider(color: PdfColors.grey400),
-                        _buildRow('Total Imponible (Base Legal)', totalImponible, isBold: true, showZero: true),
-                        pw.SizedBox(height: 8),
-                        _buildRow('Colación (No Imponible)', colacion),
-                        _buildRow('Movilización (No Imponible)', movilizacion),
-                        _buildRow('(+) Viáticos pagados en el período', viaticosPagados, showZero: true),
-                        if (leyesAsumidas > 0)
-                          _buildRow('(+) Leyes sociales asumidas empleador', leyesAsumidas),
-                      ],
-                    ),
-                  ),
-                  pw.SizedBox(width: 18),
-
-                  // DESCUENTOS
-                  pw.Expanded(
-                    child: pw.Column(
-                      crossAxisAlignment: pw.CrossAxisAlignment.start,
-                      children: [
-                        pw.Container(
-                          width: double.infinity,
-                          padding: const pw.EdgeInsets.symmetric(vertical: 5, horizontal: 8),
-                          color: PdfColors.grey300,
-                          child: pw.Text('DESCUENTOS Y ANTICIPOS', style: pw.TextStyle(fontWeight: pw.FontWeight.bold, fontSize: 10)),
-                        ),
-                        pw.SizedBox(height: 6),
-                        _buildRow('AFP (${tasaAfp.toStringAsFixed(2)}%)', afp, showZero: true),
-                        _buildRow('Salud (${tasaSalud.toStringAsFixed(2)}%)', salud, showZero: true),
-                        _buildRow(
-                          esPlazoFijo
-                              ? 'Seguro Cesantía (0% - Plazo Fijo)'
-                              : 'Seguro Cesantía (${tasaAfc.toStringAsFixed(1)}%)',
-                          cesantia,
-                          showZero: true,
-                        ),
-                        if (descuentosSobreFijo > 0 || descuentosSobreVariable > 0) ...[
-                          pw.SizedBox(height: 4),
-                          pw.Text(
-                            'Desglose base legal: Fijo ${NumberUtils.formatClp(descuentosSobreFijo)} · Variable ${NumberUtils.formatClp(descuentosSobreVariable)}',
-                            style: const pw.TextStyle(fontSize: 8, color: PdfColors.grey700),
-                          ),
-                        ],
-                        pw.Divider(color: PdfColors.grey400),
-                        _buildRow('(-) Viáticos ya transferidos', viaticosTransferidos, showZero: true),
-                      ],
-                    ),
-                  ),
-                ],
-              ),
-              pw.SizedBox(height: 14),
-              pw.Divider(color: PdfColors.black, thickness: 1.2),
-              pw.SizedBox(height: 6),
-
-              // TOTALS
-              pw.Row(
-                children: [
-                  pw.Expanded(
-                    child: _buildRow(
-                      'TOTAL HABERES',
-                      totalHaberes + leyesAsumidas,
-                      isBold: true,
-                      showZero: true,
-                    ),
-                  ),
-                  pw.SizedBox(width: 18),
-                  pw.Expanded(
-                    child: _buildRow(
-                      'TOTAL DESCUENTOS',
-                      totalDescuentos,
-                      isBold: true,
-                      showZero: true,
-                    ),
-                  ),
-                ],
-              ),
-
-              pw.SizedBox(height: 18),
-              pw.Align(
-                alignment: pw.Alignment.centerRight,
-                child: pw.Container(
-                  padding: const pw.EdgeInsets.symmetric(horizontal: 16, vertical: 12),
-                  decoration: pw.BoxDecoration(
-                    color: PdfColors.grey200,
-                    border: pw.Border.all(color: PdfColors.black),
-                    borderRadius: const pw.BorderRadius.all(pw.Radius.circular(8)),
-                  ),
-                  child: pw.Row(
-                    mainAxisSize: pw.MainAxisSize.min,
-                    children: [
-                      pw.Text('LÍQUIDO A TRANSFERIR (SUELDO): ', style: pw.TextStyle(fontSize: 13, fontWeight: pw.FontWeight.bold)),
-                      pw.SizedBox(width: 12),
-                      pw.Text(NumberUtils.formatClp(liquido), style: pw.TextStyle(fontSize: 17, fontWeight: pw.FontWeight.bold)),
-                    ],
-                  ),
-                ),
-              ),
-              pw.SizedBox(height: 12),
-
-              // LÍNEA INFORMATIVA VIÁTICOS PENDIENTES (`CNT-015`)
-              pw.Container(
-                width: double.infinity,
-                padding: const pw.EdgeInsets.all(8),
-                decoration: pw.BoxDecoration(
-                  color: PdfColors.grey100,
-                  border: pw.Border.all(color: PdfColors.grey400),
-                  borderRadius: const pw.BorderRadius.all(pw.Radius.circular(4)),
-                ),
-                child: pw.Text(
-                  'Nota informativa (no suma ni resta al líquido): Saldo de viáticos pendiente por cobrar en próximo ciclo: ${NumberUtils.formatClp(saldoPendiente)}.',
-                  style: const pw.TextStyle(fontSize: 9, color: PdfColors.grey800),
-                ),
-              ),
-
-              pw.Spacer(),
-
-              // SIGNATURES
-              pw.Row(
-                mainAxisAlignment: pw.MainAxisAlignment.spaceAround,
-                children: [
-                  pw.Column(
-                    children: [
-                      pw.Container(width: 160, height: 1, color: PdfColors.black),
-                      pw.SizedBox(height: 6),
-                      pw.Text(tenantName, style: pw.TextStyle(fontSize: 9, fontWeight: pw.FontWeight.bold)),
-                      pw.Text('RUT: $tenantRut', style: const pw.TextStyle(fontSize: 8, color: PdfColors.grey700)),
-                    ],
-                  ),
-                  pw.Column(
-                    children: [
-                      pw.Container(width: 160, height: 1, color: PdfColors.black),
-                      pw.SizedBox(height: 6),
-                      pw.Text(driver.nombre, style: pw.TextStyle(fontSize: 9, fontWeight: pw.FontWeight.bold)),
-                      pw.Text('RUT: ${driver.rut ?? 'Sin RUT'} · Revisión interna', style: const pw.TextStyle(fontSize: 8, color: PdfColors.grey700)),
-                    ],
-                  ),
-                ],
-              ),
-              pw.SizedBox(height: 10),
-              pw.Center(
-                child: pw.Text(
-                  '$tenantName (RUT $tenantRut) · ${AppBranding.pdfBrandFooter}',
-                  style: const pw.TextStyle(fontSize: 7.5, color: PdfColors.grey600),
-                ),
+              const HeirlogPdfMetaField(
+                label: 'Base Legal',
+                value: 'Total Imponible',
               ),
             ],
-          );
-        },
+          ),
+
+          pw.SizedBox(height: 12),
+
+          // Tarjetas KPI 2x2 con íconos vectoriales puros
+          HeirlogPdfKit.kpiGrid2x2([
+            HeirlogPdfKpiItem(
+              label: 'Total Imponible',
+              value: NumberUtils.formatClp(totalImponible),
+              icon: HeirlogPdfIcon.briefcase,
+              accentColor: HeirlogPdfKit.orange,
+              softBgColor: HeirlogPdfKit.orangeSoft,
+            ),
+            HeirlogPdfKpiItem(
+              label: 'Comisión Conductor',
+              value: NumberUtils.formatClp(comisiones),
+              icon: HeirlogPdfIcon.user,
+              accentColor: HeirlogPdfKit.orange,
+              softBgColor: HeirlogPdfKit.orangeSoft,
+            ),
+            HeirlogPdfKpiItem(
+              label: 'Viáticos del Período',
+              value: NumberUtils.formatClp(viaticosPagados),
+              icon: HeirlogPdfIcon.truck,
+              accentColor: HeirlogPdfKit.orange,
+              softBgColor: HeirlogPdfKit.orangeSoft,
+            ),
+            HeirlogPdfKpiItem(
+              label: 'Líquido a Transferir',
+              value: NumberUtils.formatClp(liquido),
+              icon: HeirlogPdfIcon.cash,
+              accentColor: HeirlogPdfKit.emerald,
+              softBgColor: HeirlogPdfKit.emeraldSoft,
+            ),
+          ]),
+
+          pw.SizedBox(height: 12),
+
+          // Lista resumen alineada con líneas guía punteadas
+          HeirlogPdfKit.dottedSummaryBox(
+            title: 'Resumen de Haberes, Descuentos y Líquido',
+            lines: summaryLines,
+          ),
+
+          if (descuentosSobreFijo > 0 || descuentosSobreVariable > 0) ...[
+            pw.SizedBox(height: 6),
+            pw.Text(
+              HeirlogPdfKit.sanitize(
+                'Desglose leyes sobre base legal: Fijo ${NumberUtils.formatClp(descuentosSobreFijo)} · Variable ${NumberUtils.formatClp(descuentosSobreVariable)}',
+              ),
+              style: const pw.TextStyle(
+                fontSize: 7.5,
+                color: HeirlogPdfKit.textMuted,
+              ),
+            ),
+          ],
+
+          pw.SizedBox(height: 10),
+
+          // Nota informativa de saldo de viáticos pendientes (`CNT-015`)
+          pw.Container(
+            width: double.infinity,
+            padding: const pw.EdgeInsets.symmetric(horizontal: 10, vertical: 7),
+            decoration: pw.BoxDecoration(
+              color: HeirlogPdfKit.surfaceSoft,
+              border: pw.Border.all(color: HeirlogPdfKit.borderLight),
+              borderRadius: const pw.BorderRadius.all(pw.Radius.circular(5)),
+            ),
+            child: pw.Text(
+              HeirlogPdfKit.sanitize(
+                'Nota informativa (no suma ni resta al líquido): Saldo de viáticos pendiente por cobrar en próximo ciclo: ${NumberUtils.formatClp(saldoPendiente)}. '
+                'La presente pre-liquidación corresponde al cálculo interno referencial de comisiones, haberes y descuentos del período indicado.',
+              ),
+              style: const pw.TextStyle(
+                fontSize: 7.6,
+                color: HeirlogPdfKit.textSecondary,
+              ),
+            ),
+          ),
+
+          pw.SizedBox(height: 18),
+
+          HeirlogPdfKit.signatureBlock(
+            leftTitle: 'Firma Conductor (Revisión Interna)',
+            leftSubtitle: driver.nombre,
+            leftFootnote: 'RUT: ${driver.rut ?? 'Sin RUT'}',
+            rightTitle: 'Firma Empleador',
+            rightSubtitle: tenantName,
+            rightFootnote: 'RUT: $tenantRut',
+          ),
+        ],
       ),
     );
 
     return pdf.save();
   }
 
-  static pw.Widget _buildRow(
-    String label,
-    double amount, {
-    bool isBold = false,
-    bool showZero = false,
-  }) {
-    if (amount.round() == 0 && !isBold && !showZero) return pw.SizedBox();
-
-    return pw.Padding(
-      padding: const pw.EdgeInsets.symmetric(vertical: 3),
-      child: pw.Row(
-        mainAxisAlignment: pw.MainAxisAlignment.spaceBetween,
-        children: [
-          pw.Expanded(
-            child: pw.Text(
-              label,
-              style: pw.TextStyle(fontSize: 9.5, fontWeight: isBold ? pw.FontWeight.bold : pw.FontWeight.normal),
-            ),
-          ),
-          pw.SizedBox(width: 8),
-          pw.Text(
-            NumberUtils.formatClp(amount),
-            style: pw.TextStyle(fontSize: 9.5, fontWeight: isBold ? pw.FontWeight.bold : pw.FontWeight.normal),
-          ),
-        ],
-      ),
-    );
-  }
-
+  /// **PDF 02 — Reporte Mensual de Operaciones (Rendimiento, Kilometraje y Gráfico de Barras por Cliente).**
   static Future<Uint8List> generateDriverMonthlyReport({
     required UserModel driver,
     required DateTime period,
@@ -658,142 +511,194 @@ class PdfGenerator {
     CompanyModel? company,
   }) async {
     final pdf = pw.Document();
-    final monthStr = DateFormat('MMMM yyyy', 'es_CL').format(period).toUpperCase();
-    final tenantName = _resolveTenantName(config, company);
-    final tenantRut = _resolveTenantRut(config, company);
+    final monthStr = HeirlogPdfKit.formatMonthYearEs(period);
+    final tenantName = HeirlogPdfKit.resolveTenantName(config, company);
+    final tenantRut = HeirlogPdfKit.resolveTenantRut(config, company);
+
+    final realizedTrips = trips.where((t) => t.isRealizadoOperativo).toList();
+    final patentesSet = <String>{
+      for (final t in trips)
+        if (t.vehicleId != null && t.vehicleId!.trim().isNotEmpty)
+          t.vehicleId!.trim().toUpperCase(),
+    };
+    final patentesStr = patentesSet.isEmpty ? 'S/P' : patentesSet.join(' / ');
+
+    // Calcular KM acumulados por cliente desde los viajes del período (0 lecturas extra)
+    final kmPorCliente = <String, double>{};
+    for (final t in realizedTrips) {
+      final clientKey = t.client.trim().isEmpty ? 'Operación Interna' : t.client.trim();
+      final kmDriver = ChileanFinancialCalculator.resolveDriverTripKm(t, driver.uid);
+      kmPorCliente[clientKey] = (kmPorCliente[clientKey] ?? 0.0) + kmDriver;
+    }
+
+    // Ordenar desglose por cliente de mayor a menor para el gráfico de barras horizontales
+    final sortedClients = facturacionPorCliente.entries.toList()
+      ..sort((a, b) => b.value.compareTo(a.value));
+    final barItems = sortedClients.map((e) {
+      final km = kmPorCliente[e.key] ?? 0.0;
+      return HeirlogPdfBarItem(
+        label: e.key,
+        value: e.value,
+        valueLabel: NumberUtils.formatClp(e.value),
+        secondaryLabel: km > 0 ? '${NumberUtils.formatCurrency(km)} KM' : null,
+      );
+    }).toList();
+
+    final sortedTrips = List<TripModel>.from(trips)
+      ..sort((a, b) => a.startDate.compareTo(b.startDate));
+
+    final tripRows = sortedTrips.map((t) {
+      final isNoRevenue = !t.isRealizadoOperativo;
+      final share = ChileanFinancialCalculator.resolveDriverTripShare(t, driver.uid);
+      final tipoDesc = !t.isOperativo
+          ? (t.isRetiroAnticipado
+              ? 'Retiro'
+              : (t.isMantenimiento ? 'Taller' : 'Traslado'))
+          : (isNoRevenue ? '${t.billingType} (${t.status})' : t.billingType);
+      final kmDriver = ChileanFinancialCalculator.resolveDriverTripKm(t, driver.uid);
+      final amount = isNoRevenue
+          ? 0.0
+          : (t.value + (t.extraCostos ?? 0) + (t.sobreEstadia ?? 0)) * share;
+      return [
+        HeirlogPdfKit.formatDate(t.startDate),
+        t.guideNumber?.trim().isNotEmpty == true ? t.guideNumber!.trim() : '-',
+        t.destination,
+        t.containerNumber?.trim().isNotEmpty == true ? t.containerNumber!.trim() : '-',
+        '${kmDriver.round()}',
+        isNoRevenue && t.client.isEmpty ? 'Operación Interna' : t.client,
+        tipoDesc,
+        NumberUtils.formatClp(amount),
+      ];
+    }).toList();
 
     pdf.addPage(
       pw.MultiPage(
-        pageFormat: PdfPageFormat.a4.landscape,
-        margin: const pw.EdgeInsets.all(36),
-        build: (pw.Context context) {
-          return [
-            // HEADER
-            pw.Row(
-              mainAxisAlignment: pw.MainAxisAlignment.spaceBetween,
-              children: [
-                pw.Column(
-                  crossAxisAlignment: pw.CrossAxisAlignment.start,
-                  children: [
-                    pw.Text(tenantName, style: pw.TextStyle(fontSize: 18, fontWeight: pw.FontWeight.bold)),
-                    pw.Text('RUT: $tenantRut · Reporte Mensual de Operaciones', style: const pw.TextStyle(fontSize: 11, color: PdfColors.grey700)),
-                  ],
+        pageFormat: PdfPageFormat.a4,
+        margin: const pw.EdgeInsets.all(28),
+        footer: (context) => HeirlogPdfKit.footer(
+          context,
+          tenantName: tenantName,
+          tenantRut: tenantRut,
+          extraTag: 'Operaciones $monthStr',
+        ),
+        build: (pw.Context context) => [
+          HeirlogPdfKit.header(
+            title: 'Reporte Mensual de Operaciones',
+            subtitle: 'CONTROL DE RENDIMIENTO Y KILOMETRAJE · PERÍODO: $monthStr',
+            brandSubtitle: 'TMS · CABINA',
+          ),
+
+          HeirlogPdfKit.metadataBox(
+            rows: [
+              [
+                HeirlogPdfMetaField(label: 'EMPLEADOR', value: tenantName),
+                HeirlogPdfMetaField(label: 'RUT', value: tenantRut),
+              ],
+              [
+                HeirlogPdfMetaField(label: 'CONDUCTOR', value: driver.nombre),
+                HeirlogPdfMetaField(
+                  label: 'RUT',
+                  value: driver.rut ?? 'Sin RUT',
                 ),
-                pw.Container(
-                  padding: const pw.EdgeInsets.symmetric(horizontal: 12, vertical: 6),
-                  decoration: const pw.BoxDecoration(
-                    color: PdfColors.grey200,
-                    borderRadius: pw.BorderRadius.all(pw.Radius.circular(4)),
-                  ),
-                  child: pw.Text('Período: $monthStr', style: pw.TextStyle(fontWeight: pw.FontWeight.bold)),
-                ),
               ],
-            ),
-            pw.SizedBox(height: 20),
-
-            // CONDUCTOR INFO
-            pw.Container(
-              padding: const pw.EdgeInsets.all(12),
-              decoration: pw.BoxDecoration(
-                border: pw.Border.all(color: PdfColors.grey400),
-                borderRadius: const pw.BorderRadius.all(pw.Radius.circular(4)),
-              ),
-              child: pw.Row(
-                children: [
-                  pw.Expanded(
-                    child: pw.Column(
-                      crossAxisAlignment: pw.CrossAxisAlignment.start,
-                      children: [
-                        pw.Text('Conductor: ${driver.nombre}', style: pw.TextStyle(fontWeight: pw.FontWeight.bold)),
-                        pw.SizedBox(height: 4),
-                        pw.Text('RUT: ${driver.rut ?? 'Sin RUT'}'),
-                      ],
-                    ),
-                  ),
-                ],
-              ),
-            ),
-            pw.SizedBox(height: 20),
-
-            // RESUMEN KPI
-            pw.Row(
-              mainAxisAlignment: pw.MainAxisAlignment.spaceBetween,
-              children: [
-                _buildKpiCard('Viajes Realizados', '${trips.where((t) => t.isRealizadoOperativo).length}'),
-                _buildKpiCard('Total KM', '$totalKm km'),
-                _buildKpiCard('Facturación Atribuible', NumberUtils.formatClp(totalFacturacion)),
-              ],
-            ),
-            pw.SizedBox(height: 14),
-
-            pw.Row(
-              mainAxisAlignment: pw.MainAxisAlignment.spaceBetween,
-              children: [
-                _buildKpiCard('Comisión Estimada', NumberUtils.formatClp(comision), color: PdfColors.orange100),
-                _buildKpiCard('Viáticos Devengados', NumberUtils.formatClp(viaticos), color: PdfColors.green100),
-              ],
-            ),
-            pw.SizedBox(height: 20),
-
-            // DESGLOSE POR CLIENTE
-            if (facturacionPorCliente.isNotEmpty) ...[
-              pw.Text('Desglose por Cliente', style: pw.TextStyle(fontSize: 14, fontWeight: pw.FontWeight.bold)),
-              pw.SizedBox(height: 8),
-              pw.TableHelper.fromTextArray(
-                context: context,
-                headers: ['Cliente', 'Monto Facturado'],
-                headerStyle: pw.TextStyle(fontWeight: pw.FontWeight.bold),
-                data: facturacionPorCliente.entries.map((e) => [e.key, NumberUtils.formatClp(e.value)]).toList(),
-              ),
-              pw.SizedBox(height: 20),
             ],
-
-            // DETALLE DE VIAJES
-            pw.Text('Detalle de Viajes', style: pw.TextStyle(fontSize: 14, fontWeight: pw.FontWeight.bold)),
-            pw.SizedBox(height: 8),
-            pw.TableHelper.fromTextArray(
-              context: context,
-              headers: ['Fecha', 'Guía', 'Destino', 'Contenedor', 'KM', 'Cliente', 'Tipo / Estado', 'Valor'],
-              headerStyle: pw.TextStyle(fontWeight: pw.FontWeight.bold, fontSize: 9.5),
-              cellStyle: const pw.TextStyle(fontSize: 9),
-              data: trips.map((t) {
-                final isNoRevenue = !t.isRealizadoOperativo;
-                final share = ChileanFinancialCalculator.resolveDriverTripShare(t, driver.uid);
-                final tipoDesc = !t.isOperativo
-                    ? (t.isRetiroAnticipado ? 'Retiro Anticipado' : (t.isMantenimiento ? 'Mantenimiento' : 'Traslado'))
-                    : (isNoRevenue ? '${t.billingType} (${t.status})' : t.billingType);
-                final kmDriver = ChileanFinancialCalculator.resolveDriverTripKm(t, driver.uid);
-                final amount = isNoRevenue ? 0.0 : (t.value + (t.extraCostos ?? 0) + (t.sobreEstadia ?? 0)) * share;
-                return [
-                  '${t.startDate.day}/${t.startDate.month}/${t.startDate.year}',
-                  t.guideNumber ?? '-',
-                  t.destination,
-                  t.containerNumber ?? '-',
-                  '${kmDriver.round()}',
-                  isNoRevenue && t.client.isEmpty ? 'Operación Interna' : t.client,
-                  tipoDesc,
-                  NumberUtils.formatClp(amount),
-                ];
-              }).toList(),
-            ),
-            pw.SizedBox(height: 20),
-
-            pw.Center(
-              child: pw.Text(
-                '$tenantName · RUT $tenantRut · Reporte interno de operaciones · ${AppBranding.pdfBrandFooter}',
-                style: const pw.TextStyle(fontSize: 9, color: PdfColors.grey700),
+            ribbonFields: [
+              HeirlogPdfMetaField(label: 'Patente(s)', value: patentesStr),
+              HeirlogPdfMetaField(
+                label: 'Total Viajes',
+                value: '${realizedTrips.length}',
               ),
+              HeirlogPdfMetaField(
+                label: 'Kilometraje Total',
+                value: '${NumberUtils.formatCurrency(totalKm)} KM',
+              ),
+              HeirlogPdfMetaField(
+                label: 'Viáticos',
+                value: NumberUtils.formatClp(viaticos),
+              ),
+              HeirlogPdfMetaField(
+                label: 'Comisión Est.',
+                value: NumberUtils.formatClp(comision),
+              ),
+            ],
+          ),
+
+          if (barItems.isNotEmpty) ...[
+            pw.SizedBox(height: 12),
+            HeirlogPdfKit.horizontalBarChart(
+              title: 'Desglose de Operaciones por Cliente',
+              items: barItems,
             ),
-          ];
-        },
+          ],
+
+          pw.SizedBox(height: 14),
+
+          HeirlogPdfKit.sectionTitle('Detalle de Viajes y Guías de Despacho'),
+
+          if (tripRows.isEmpty)
+            pw.Text(
+              'No hay viajes registrados en el período seleccionado.',
+              style: const pw.TextStyle(
+                fontSize: 8.5,
+                color: HeirlogPdfKit.textSecondary,
+              ),
+            )
+          else
+            HeirlogPdfKit.cleanTable(
+              context: context,
+              headers: const [
+                'Fecha',
+                'Guía',
+                'Destino',
+                'Contenedor',
+                'KM',
+                'Cliente',
+                'Tipo',
+                'Valor',
+              ],
+              rows: tripRows,
+              headerFontSize: 7.2,
+              cellFontSize: 6.8,
+              cellPadding: const pw.EdgeInsets.symmetric(horizontal: 3.5, vertical: 3.5),
+              columnWidths: const {
+                0: pw.FixedColumnWidth(46),
+                1: pw.FixedColumnWidth(40),
+                2: pw.FlexColumnWidth(1.9),
+                3: pw.FixedColumnWidth(58),
+                4: pw.FixedColumnWidth(28),
+                5: pw.FlexColumnWidth(1.4),
+                6: pw.FixedColumnWidth(44),
+                7: pw.FixedColumnWidth(56),
+              },
+              cellAlignments: const {
+                0: pw.Alignment.centerLeft,
+                1: pw.Alignment.centerLeft,
+                2: pw.Alignment.centerLeft,
+                3: pw.Alignment.centerLeft,
+                4: pw.Alignment.centerRight,
+                5: pw.Alignment.centerLeft,
+                6: pw.Alignment.center,
+                7: pw.Alignment.centerRight,
+              },
+            ),
+
+          pw.SizedBox(height: 10),
+
+          HeirlogPdfKit.tableFooterBar(
+            leftText:
+                'TOTAL KM: ${NumberUtils.formatCurrency(totalKm)} KM | ${realizedTrips.length} VIAJES',
+            rightText: 'TOTAL SERVICIOS: ${NumberUtils.formatClp(totalFacturacion)}',
+          ),
+        ],
       ),
     );
 
     return pdf.save();
   }
 
-  /// Genera el **Vale de Caja / Comprobante de Pago en Efectivo (`VE-AAAA-NNNN`)** en formato 24h (`2.4`).
-  /// Incluye sello digital cuando está `CONFIRMADO_APK` o bloque de firma/RUT y motivo cuando es contingencia física.
+  /// **PDF 05 — Vale de Caja / Comprobante de Pago en Efectivo (`VE-AAAA-NNNN`, 24h — `2.4`).**
+  /// Incluye sello digital en verde esmeralda cuando está `CONFIRMADO_APK` o bloque formal
+  /// de firmas y motivo cuando es contingencia física.
   static Future<Uint8List> generateValeCajaEfectivoPdf({
     required String folioEfectivo,
     required double monto,
@@ -811,181 +716,475 @@ class PdfGenerator {
     CompanyModel? company,
   }) async {
     final pdf = pw.Document();
-    final brandLogo = await _tryLoadBrandLogo();
-    final tenantName = _resolveTenantName(config, company);
-    final tenantRut = _resolveTenantRut(config, company);
-    final dt24Fmt = DateFormat('dd/MM/yyyy HH:mm');
-    final dateFmt = DateFormat('dd/MM/yyyy');
+    final tenantName = HeirlogPdfKit.resolveTenantName(config, company);
+    final tenantRut = HeirlogPdfKit.resolveTenantRut(config, company);
 
     final isApk = estadoConformidad == PaymentRecord.conformidadConfirmadoApk;
-    final isFisico = estadoConformidad == PaymentRecord.conformidadConfirmadoFisico;
+    final isFisico =
+        estadoConformidad == PaymentRecord.conformidadConfirmadoFisico;
     final statusLabel = isApk
         ? 'CONFIRMADO DIGITALMENTE EN APK'
-        : (isFisico ? 'CONFIRMADO POR CONTINGENCIA FISICA' : 'ENTREGADO - PENDIENTE DE CONFIRMACION');
+        : (isFisico
+            ? 'CONFIRMADO POR CONTINGENCIA FÍSICA'
+            : 'ENTREGADO - PENDIENTE DE CONFIRMACIÓN');
+    final statusColor = isApk
+        ? HeirlogPdfKit.emerald
+        : (isFisico ? HeirlogPdfKit.amber : HeirlogPdfKit.orange);
+
+    final metaRows = <List<HeirlogPdfMetaField>>[
+      [
+        HeirlogPdfMetaField(label: 'EMPLEADOR', value: tenantName),
+        HeirlogPdfMetaField(label: 'RUT', value: tenantRut),
+      ],
+      [
+        HeirlogPdfMetaField(label: 'RECEPTOR (BENEFICIARIO)', value: receptorNombre),
+        HeirlogPdfMetaField(
+          label: 'RUT RECEPTOR',
+          value: receptorRut != null && receptorRut.trim().isNotEmpty
+              ? receptorRut.trim()
+              : 'Sin RUT registrado',
+        ),
+      ],
+      [
+        HeirlogPdfMetaField(label: 'PAGADOR (EMPRESA)', value: pagadorNombre),
+        HeirlogPdfMetaField(
+          label: 'FECHA DE ENTREGA',
+          value: HeirlogPdfKit.formatDate(fechaPago),
+        ),
+      ],
+      [
+        HeirlogPdfMetaField(
+          label: 'CONCEPTO',
+          value: concepto,
+          boldValue: false,
+        ),
+      ],
+      if (observacion != null && observacion.trim().isNotEmpty)
+        [
+          HeirlogPdfMetaField(
+            label: 'OBSERVACIÓN',
+            value: observacion.trim(),
+            boldValue: false,
+          ),
+        ],
+    ];
 
     pdf.addPage(
-      pw.Page(
+      pw.MultiPage(
         pageFormat: PdfPageFormat.a4,
-        margin: const pw.EdgeInsets.all(36),
-        build: (pw.Context ctx) => pw.Column(
-          crossAxisAlignment: pw.CrossAxisAlignment.start,
-          children: [
-            pw.Row(
-              mainAxisAlignment: pw.MainAxisAlignment.spaceBetween,
+        margin: const pw.EdgeInsets.all(28),
+        footer: (context) => HeirlogPdfKit.footer(
+          context,
+          tenantName: tenantName,
+          tenantRut: tenantRut,
+          extraTag: 'Folio $folioEfectivo',
+        ),
+        build: (pw.Context ctx) => [
+          HeirlogPdfKit.header(
+            title: 'Vale de Caja - Pago en Efectivo',
+            subtitle: 'Comprobante Trazable de Entrega de Dinero con Doble Conformidad',
+            brandSubtitle: 'TMS · TESORERÍA',
+            badgeLabel: 'VALE DE CAJA',
+            badgeValue: folioEfectivo,
+            badgeStatus: isApk
+                ? 'CONFIRMADO APK'
+                : (isFisico ? 'CONTINGENCIA FÍSICA' : 'POR CONFIRMAR'),
+            badgeColor: statusColor,
+          ),
+
+          HeirlogPdfKit.totalHighlightBanner(
+            label: 'Monto Entregado en Efectivo',
+            amountText: NumberUtils.formatClp(monto),
+            subtitle: 'Folio correlativo único $folioEfectivo · Fecha ${HeirlogPdfKit.formatDate(fechaPago)}',
+            icon: HeirlogPdfIcon.cash,
+          ),
+
+          pw.SizedBox(height: 12),
+
+          HeirlogPdfKit.metadataBox(rows: metaRows),
+
+          pw.SizedBox(height: 14),
+
+          HeirlogPdfKit.sectionTitle('Sello de Doble Conformidad'),
+          pw.Container(
+            width: double.infinity,
+            padding: const pw.EdgeInsets.all(11),
+            decoration: pw.BoxDecoration(
+              color: isApk ? HeirlogPdfKit.emeraldSoft : HeirlogPdfKit.surfaceSoft,
+              border: pw.Border.all(
+                color: isApk ? HeirlogPdfKit.emeraldBorder : HeirlogPdfKit.borderMedium,
+                width: 0.9,
+              ),
+              borderRadius: const pw.BorderRadius.all(pw.Radius.circular(6)),
+            ),
+            child: pw.Column(
               crossAxisAlignment: pw.CrossAxisAlignment.start,
               children: [
                 pw.Row(
                   children: [
-                    if (brandLogo != null) ...[
-                      pw.Image(brandLogo, width: 34, height: 34),
-                      pw.SizedBox(width: 10),
-                    ],
-                    pw.Column(
-                      crossAxisAlignment: pw.CrossAxisAlignment.start,
-                      children: [
-                        pw.Text(tenantName, style: pw.TextStyle(fontSize: 14, fontWeight: pw.FontWeight.bold)),
-                        pw.Text('RUT: $tenantRut', style: const pw.TextStyle(fontSize: 10, color: PdfColors.grey700)),
-                      ],
+                    HeirlogPdfKit.vectorIcon(
+                      isApk ? HeirlogPdfIcon.checkCircle : HeirlogPdfIcon.alert,
+                      size: 14,
+                      color: statusColor,
+                    ),
+                    pw.SizedBox(width: 7),
+                    pw.Expanded(
+                      child: pw.Text(
+                        HeirlogPdfKit.sanitize(statusLabel),
+                        style: pw.TextStyle(
+                          fontSize: 9.2,
+                          fontWeight: pw.FontWeight.bold,
+                          color: statusColor,
+                        ),
+                      ),
                     ),
                   ],
                 ),
-                pw.Container(
-                  padding: const pw.EdgeInsets.symmetric(horizontal: 12, vertical: 6),
-                  decoration: pw.BoxDecoration(
-                    border: pw.Border.all(color: PdfColors.grey800, width: 1.2),
-                    borderRadius: const pw.BorderRadius.all(pw.Radius.circular(6)),
+                if (hashVerificacion != null && hashVerificacion.isNotEmpty) ...[
+                  pw.SizedBox(height: 5),
+                  pw.Text(
+                    HeirlogPdfKit.sanitize(
+                      'Código de verificación (SHA-256): $hashVerificacion',
+                    ),
+                    style: const pw.TextStyle(
+                      fontSize: 8.0,
+                      color: HeirlogPdfKit.textSecondary,
+                    ),
                   ),
-                  child: pw.Column(
-                    crossAxisAlignment: pw.CrossAxisAlignment.end,
-                    children: [
-                      pw.Text('VALE DE CAJA EFECTIVO', style: pw.TextStyle(fontSize: 9, fontWeight: pw.FontWeight.bold)),
-                      pw.Text(folioEfectivo, style: pw.TextStyle(fontSize: 15, fontWeight: pw.FontWeight.bold)),
-                    ],
+                ],
+                if (confirmadoAt != null) ...[
+                  pw.SizedBox(height: 3),
+                  pw.Text(
+                    HeirlogPdfKit.sanitize(
+                      'Confirmado el: ${HeirlogPdfKit.formatDateTime24(confirmadoAt)}',
+                    ),
+                    style: const pw.TextStyle(
+                      fontSize: 8.2,
+                      color: HeirlogPdfKit.textPrimary,
+                    ),
                   ),
-                ),
+                ],
+                if (motivoContingencia != null &&
+                    motivoContingencia.trim().isNotEmpty) ...[
+                  pw.SizedBox(height: 3),
+                  pw.Text(
+                    HeirlogPdfKit.sanitize(
+                      'Motivo contingencia física: ${motivoContingencia.trim()}',
+                    ),
+                    style: const pw.TextStyle(
+                      fontSize: 8.2,
+                      color: HeirlogPdfKit.textPrimary,
+                    ),
+                  ),
+                ],
               ],
             ),
-            pw.SizedBox(height: 18),
-            pw.Container(
-              width: double.infinity,
-              padding: const pw.EdgeInsets.all(14),
-              decoration: const pw.BoxDecoration(
-                color: PdfColors.grey100,
-                borderRadius: pw.BorderRadius.all(pw.Radius.circular(8)),
-              ),
-              child: pw.Column(
-                crossAxisAlignment: pw.CrossAxisAlignment.start,
-                children: [
-                  pw.Row(
-                    mainAxisAlignment: pw.MainAxisAlignment.spaceBetween,
-                    children: [
-                      pw.Text('MONTO ENTREGADO EN EFECTIVO:', style: pw.TextStyle(fontSize: 11, fontWeight: pw.FontWeight.bold)),
-                      pw.Text(NumberUtils.formatClp(monto), style: pw.TextStyle(fontSize: 18, fontWeight: pw.FontWeight.bold)),
-                    ],
-                  ),
-                  pw.SizedBox(height: 8),
-                  pw.Text('Concepto: $concepto', style: const pw.TextStyle(fontSize: 11)),
-                  pw.SizedBox(height: 4),
-                  pw.Text('Fecha de entrega: ${dateFmt.format(fechaPago)}', style: const pw.TextStyle(fontSize: 10.5)),
-                  pw.SizedBox(height: 4),
-                  pw.Text('Pagador (Empresa): $pagadorNombre', style: const pw.TextStyle(fontSize: 10.5)),
-                  pw.SizedBox(height: 4),
-                  pw.Text(
-                    'Receptor (Beneficiario): $receptorNombre${receptorRut != null && receptorRut.trim().isNotEmpty ? ' · RUT $receptorRut' : ''}',
-                    style: pw.TextStyle(fontSize: 10.5, fontWeight: pw.FontWeight.bold),
-                  ),
-                  if (observacion != null && observacion.trim().isNotEmpty) ...[
-                    pw.SizedBox(height: 4),
-                    pw.Text('Observación: ${observacion.trim()}', style: const pw.TextStyle(fontSize: 10)),
-                  ],
-                ],
-              ),
-            ),
-            pw.SizedBox(height: 16),
-            pw.Container(
-              width: double.infinity,
-              padding: const pw.EdgeInsets.all(12),
-              decoration: pw.BoxDecoration(
-                border: pw.Border.all(color: PdfColors.grey500),
-                borderRadius: const pw.BorderRadius.all(pw.Radius.circular(6)),
-              ),
-              child: pw.Column(
-                crossAxisAlignment: pw.CrossAxisAlignment.start,
-                children: [
-                  pw.Text('ESTADO DE DOBLE CONFORMIDAD: $statusLabel',
-                      style: pw.TextStyle(fontSize: 10.5, fontWeight: pw.FontWeight.bold)),
-                  if (hashVerificacion != null && hashVerificacion.isNotEmpty) ...[
-                    pw.SizedBox(height: 4),
-                    pw.Text('Código de verificación (SHA-256): $hashVerificacion',
-                        style: const pw.TextStyle(fontSize: 9.5, color: PdfColors.grey800)),
-                  ],
-                  if (confirmadoAt != null) ...[
-                    pw.SizedBox(height: 4),
-                    pw.Text('Confirmado el: ${dt24Fmt.format(confirmadoAt)}',
-                        style: const pw.TextStyle(fontSize: 10)),
-                  ],
-                  if (motivoContingencia != null && motivoContingencia.trim().isNotEmpty) ...[
-                    pw.SizedBox(height: 4),
-                    pw.Text('Motivo contingencia física: ${motivoContingencia.trim()}',
-                        style: const pw.TextStyle(fontSize: 10)),
-                  ],
-                ],
-              ),
-            ),
-            pw.SizedBox(height: 42),
-            if (!isApk)
-              pw.Row(
-                mainAxisAlignment: pw.MainAxisAlignment.spaceAround,
-                children: [
-                  pw.Column(
-                    children: [
-                      pw.Container(width: 190, height: 1, color: PdfColors.grey700),
-                      pw.SizedBox(height: 6),
-                      pw.Text('Firma Pagador ($pagadorNombre)', style: const pw.TextStyle(fontSize: 9.5)),
-                    ],
-                  ),
-                  pw.Column(
-                    children: [
-                      pw.Container(width: 190, height: 1, color: PdfColors.grey700),
-                      pw.SizedBox(height: 6),
-                      pw.Text('Firma y RUT Receptor ($receptorNombre)', style: const pw.TextStyle(fontSize: 9.5)),
-                    ],
-                  ),
-                ],
-              ),
-            pw.Spacer(),
-            pw.Center(
-              child: pw.Text(
-                '$tenantName · RUT $tenantRut · Folio $folioEfectivo · ${AppBranding.pdfBrandFooter}',
-                style: const pw.TextStyle(fontSize: 8.5, color: PdfColors.grey700),
-              ),
+          ),
+
+          if (!isApk) ...[
+            pw.SizedBox(height: 22),
+            HeirlogPdfKit.signatureBlock(
+              declaration:
+                  'RECIBÍ CONFORME EN EFECTIVO LA SUMA DE ${NumberUtils.formatClp(monto)}',
+              leftTitle: 'Firma Pagador (Empresa)',
+              leftSubtitle: pagadorNombre,
+              leftFootnote: '$tenantName · RUT $tenantRut',
+              rightTitle: 'Firma y RUT Receptor (Beneficiario)',
+              rightSubtitle: receptorNombre,
+              rightFootnote: receptorRut != null && receptorRut.trim().isNotEmpty
+                  ? 'RUT: ${receptorRut.trim()}'
+                  : 'RUT: ____________________',
             ),
           ],
-        ),
+        ],
       ),
     );
 
     return pdf.save();
   }
 
-  static pw.Widget _buildKpiCard(String title, String value, {PdfColor color = PdfColors.grey200}) {
-    return pw.Expanded(
-      child: pw.Container(
-        margin: const pw.EdgeInsets.symmetric(horizontal: 4),
-        padding: const pw.EdgeInsets.all(12),
-        decoration: pw.BoxDecoration(
-          color: color,
-          borderRadius: const pw.BorderRadius.all(pw.Radius.circular(8)),
+  /// **PDF 08 — Hoja de Vida / Bitácora de Mantenimiento de Flota Pesada (`2D` + `2E-2`).**
+  /// Compatible con reporte de una unidad específica (Tracto o Rampla, respetando diferenciación
+  /// sin mencionar odómetro en semirremolques) o bitácora consolidada de la flota.
+  static Future<Uint8List> generateMantenimientoHojaVidaPdf({
+    VehicleModel? vehicle,
+    required List<MantenimientoModel> mantenimientos,
+    CompanyConfigModel? config,
+    CompanyModel? company,
+    VehicleMaintenanceKpi? vehicleKpi,
+    List<TirePositionRecord> tires = const [],
+  }) async {
+    final pdf = pw.Document();
+    final tenantName = HeirlogPdfKit.resolveTenantName(config, company);
+    final tenantRut = HeirlogPdfKit.resolveTenantRut(config, company);
+
+    final sorted = List<MantenimientoModel>.from(mantenimientos)
+      ..sort((a, b) => b.fechaIntervencion.compareTo(a.fechaIntervencion));
+
+    final totalInversion = sorted.fold<double>(0.0, (s, m) => s + m.costoTotal);
+    final prevCount = sorted
+        .where((m) => m.tipoIntervencion == TipoIntervencionMantenimiento.preventiva)
+        .length;
+    final corrCount = sorted
+        .where((m) => m.tipoIntervencion == TipoIntervencionMantenimiento.correctiva)
+        .length;
+    final pctPrev = sorted.isEmpty
+        ? 0.0
+        : (prevCount / sorted.length) * 100.0;
+
+    // Desglose por tipo de intervención o patente para el gráfico de barras
+    final byCategory = <String, double>{};
+    for (final m in sorted) {
+      final key = vehicle == null
+          ? m.vehicleId
+          : TipoIntervencionMantenimiento.label(m.tipoIntervencion);
+      byCategory[key] = (byCategory[key] ?? 0.0) + m.costoTotal;
+    }
+    final barItems = (byCategory.entries.toList()
+          ..sort((a, b) => b.value.compareTo(a.value)))
+        .where((e) => e.value > 0)
+        .map(
+          (e) => HeirlogPdfBarItem(
+            label: e.key,
+            value: e.value,
+            valueLabel: NumberUtils.formatClp(e.value),
+          ),
+        )
+        .toList();
+
+    final isRampla = vehicle?.isSemirremolque == true;
+    final metaRows = <List<HeirlogPdfMetaField>>[
+      [
+        HeirlogPdfMetaField(label: 'EMPLEADOR / FLOTA', value: tenantName),
+        HeirlogPdfMetaField(label: 'RUT', value: tenantRut),
+      ],
+      if (vehicle != null)
+        [
+          HeirlogPdfMetaField(
+            label: 'UNIDAD',
+            value: '${vehicle.patente} (${isRampla ? 'SEMIRREMOLQUE / RAMPLA' : 'TRACTOCAMIÓN'})',
+          ),
+          HeirlogPdfMetaField(
+            label: 'ESTADO OPERATIVO',
+            value: vehicle.estadoOperativo.toUpperCase(),
+          ),
+        ],
+    ];
+
+    final ribbon = <HeirlogPdfMetaField>[
+      HeirlogPdfMetaField(
+        label: 'Órdenes Registradas',
+        value: '${sorted.length}',
+      ),
+      HeirlogPdfMetaField(
+        label: 'Preventivas / Correctivas',
+        value: '$prevCount / $corrCount',
+      ),
+      if (vehicle != null && !isRampla)
+        HeirlogPdfMetaField(
+          label: 'Odómetro Actual',
+          value: '${NumberUtils.formatCurrency(vehicle.currentOdometer)} KM',
         ),
-        child: pw.Column(
-          crossAxisAlignment: pw.CrossAxisAlignment.start,
-          children: [
-            pw.Text(title, style: const pw.TextStyle(fontSize: 10, color: PdfColors.grey700)),
-            pw.SizedBox(height: 4),
-            pw.Text(value, style: pw.TextStyle(fontSize: 14, fontWeight: pw.FontWeight.bold)),
+      if (vehicle != null && isRampla)
+        HeirlogPdfMetaField(
+          label: 'Subtipo Rampla',
+          value: vehicle.subtipoRampla ?? 'Semirremolque',
+        ),
+      if (vehicleKpi != null && vehicleKpi.costoPorKm > 0)
+        HeirlogPdfMetaField(
+          label: 'Costo Operativo',
+          value: '\$${vehicleKpi.costoPorKm.toStringAsFixed(0)} / km',
+        ),
+    ];
+
+    final tableRows = sorted.map((m) {
+      final repResumen = m.repuestos.isEmpty
+          ? ''
+          : ' [${m.repuestos.map((r) => r.nombre).take(2).join(', ')}]';
+      final proveedor = m.modalidadTaller == ModalidadTallerMantenimiento.externo
+          ? (m.proveedorTaller?.trim().isNotEmpty == true
+              ? m.proveedorTaller!.trim()
+              : 'Taller Externo')
+          : 'Taller Propio';
+      return [
+        HeirlogPdfKit.formatDate(m.fechaIntervencion),
+        m.vehicleId,
+        TipoIntervencionMantenimiento.label(m.tipoIntervencion),
+        EstadoOrdenTrabajo.label(m.estadoOt),
+        proveedor,
+        '${m.descripcion}$repResumen',
+        NumberUtils.formatClp(m.costoTotal),
+      ];
+    }).toList();
+
+    final effectiveTires = tires.isNotEmpty
+        ? tires
+        : (vehicle != null ? MantenimientoEngineService.readTires(vehicle) : const <TirePositionRecord>[]);
+
+    pdf.addPage(
+      pw.MultiPage(
+        pageFormat: PdfPageFormat.a4,
+        margin: const pw.EdgeInsets.all(28),
+        footer: (context) => HeirlogPdfKit.footer(
+          context,
+          tenantName: tenantName,
+          tenantRut: tenantRut,
+          extraTag: vehicle != null ? 'Hoja de Vida ${vehicle.patente}' : 'Mantenimiento Flota',
+        ),
+        build: (context) => [
+          HeirlogPdfKit.header(
+            title: vehicle != null
+                ? 'Hoja de Vida de Mantenimiento - ${vehicle.patente}'
+                : 'Bitácora de Mantenimiento de Flota',
+            subtitle:
+                'Historial Técnico de Intervenciones, Órdenes de Trabajo y Control de Costos',
+            brandSubtitle: 'TMS · MANTENIMIENTO',
+            badgeLabel: vehicle != null ? 'PATENTE' : 'REGISTROS',
+            badgeValue: vehicle != null ? vehicle.patente : '${sorted.length} OTs',
+            badgeStatus: vehicle != null
+                ? (isRampla ? 'RAMPLA' : 'TRACTO')
+                : 'FLOTA ACTIVA',
+          ),
+
+          HeirlogPdfKit.metadataBox(rows: metaRows, ribbonFields: ribbon),
+
+          pw.SizedBox(height: 12),
+
+          HeirlogPdfKit.kpiRow([
+            HeirlogPdfKpiItem(
+              label: 'Intervenciones',
+              value: '${sorted.length}',
+              icon: HeirlogPdfIcon.wrench,
+            ),
+            HeirlogPdfKpiItem(
+              label: '% Preventivo',
+              value: '${pctPrev.toStringAsFixed(1)}%',
+              icon: HeirlogPdfIcon.checkCircle,
+              accentColor: HeirlogPdfKit.emerald,
+              softBgColor: HeirlogPdfKit.emeraldSoft,
+            ),
+            HeirlogPdfKpiItem(
+              label: 'Inversión Total',
+              value: NumberUtils.formatClp(totalInversion),
+              icon: HeirlogPdfIcon.cash,
+              accentColor: HeirlogPdfKit.emerald,
+              softBgColor: HeirlogPdfKit.emeraldSoft,
+            ),
+          ]),
+
+          if (barItems.isNotEmpty) ...[
+            pw.SizedBox(height: 12),
+            HeirlogPdfKit.horizontalBarChart(
+              title: vehicle == null
+                  ? 'Inversión Acumulada por Unidad'
+                  : 'Inversión por Tipo de Intervención',
+              items: barItems,
+            ),
           ],
-        ),
+
+          pw.SizedBox(height: 14),
+
+          HeirlogPdfKit.sectionTitle('Detalle de Órdenes de Trabajo y Bitácora'),
+
+          if (tableRows.isEmpty)
+            pw.Text(
+              'Sin intervenciones registradas para la selección actual.',
+              style: const pw.TextStyle(
+                fontSize: 8.5,
+                color: HeirlogPdfKit.textSecondary,
+              ),
+            )
+          else
+            HeirlogPdfKit.cleanTable(
+              context: context,
+              headers: const [
+                'Fecha',
+                'Unidad',
+                'Tipo',
+                'Estado',
+                'Taller',
+                'Trabajo / Repuestos',
+                'Costo Total',
+              ],
+              rows: tableRows,
+              cellFontSize: 7.0,
+              headerFontSize: 7.4,
+              columnWidths: const {
+                0: pw.FixedColumnWidth(46),
+                1: pw.FixedColumnWidth(46),
+                2: pw.FixedColumnWidth(54),
+                3: pw.FixedColumnWidth(50),
+                4: pw.FlexColumnWidth(1.2),
+                5: pw.FlexColumnWidth(2.4),
+                6: pw.FixedColumnWidth(56),
+              },
+              cellAlignments: const {
+                0: pw.Alignment.centerLeft,
+                1: pw.Alignment.center,
+                2: pw.Alignment.center,
+                3: pw.Alignment.center,
+                4: pw.Alignment.centerLeft,
+                5: pw.Alignment.centerLeft,
+                6: pw.Alignment.centerRight,
+              },
+            ),
+
+          if (effectiveTires.isNotEmpty) ...[
+            pw.SizedBox(height: 14),
+            HeirlogPdfKit.sectionTitle('Control de Neumáticos por Eje'),
+            HeirlogPdfKit.cleanTable(
+              context: context,
+              headers: const [
+                'Posición',
+                'Marca / Medida',
+                'Estado Ciclo',
+                'Recauchajes',
+                'Fecha Postura',
+              ],
+              rows: effectiveTires
+                  .map(
+                    (t) => [
+                      t.posicion,
+                      t.marcaMedida,
+                      t.estadoCiclo,
+                      '${t.recauchajesCount}',
+                      t.fechaPostura != null
+                          ? HeirlogPdfKit.formatDate(t.fechaPostura!)
+                          : '-',
+                    ],
+                  )
+                  .toList(),
+              cellAlignments: const {
+                0: pw.Alignment.center,
+                1: pw.Alignment.centerLeft,
+                2: pw.Alignment.center,
+                3: pw.Alignment.centerRight,
+                4: pw.Alignment.center,
+              },
+            ),
+          ],
+
+          pw.SizedBox(height: 12),
+
+          HeirlogPdfKit.tableFooterBar(
+            leftText: 'TOTAL ÓRDENES: ${sorted.length} · PREVENTIVO: ${pctPrev.toStringAsFixed(1)}%',
+            rightText: 'INVERSIÓN TOTAL: ${NumberUtils.formatClp(totalInversion)}',
+          ),
+
+          pw.SizedBox(height: 18),
+
+          HeirlogPdfKit.signatureBlock(
+            leftTitle: 'Responsable Mantenimiento / Flota',
+            leftSubtitle: 'Control Técnico HEIRLOG',
+            leftFootnote: 'Fecha: ${HeirlogPdfKit.formatDate(DateTime.now())}',
+            rightTitle: 'Administración / Empleador',
+            rightSubtitle: tenantName,
+            rightFootnote: 'RUT: $tenantRut',
+          ),
+        ],
       ),
     );
+
+    return pdf.save();
   }
 }

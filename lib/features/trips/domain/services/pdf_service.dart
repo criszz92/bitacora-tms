@@ -6,13 +6,14 @@ import '../models/trip_model.dart';
 import '../../../auth/domain/models/company_model.dart';
 import '../../../auth/domain/models/user_model.dart';
 import 'package:bitacora/features/admin/domain/models/company_config_model.dart';
-import '../../../../core/constants/app_branding.dart';
+import '../../../../core/utils/heirlog_pdf_kit.dart';
 import '../../../../core/utils/number_utils.dart';
 import '../../../../core/utils/tms_backbone.dart';
 
 class PdfService {
-  /// Genera los bytes del comprobante PDF de rendición de viáticos con datos reales del tenant
-  /// y bloque formal de Nombre, RUT, Firma del Conductor y Fecha de Recepción (`CNT-019`, `CNT-020`).
+  /// Genera los bytes del **PDF 01 — Comprobante de Rendición de Viáticos**
+  /// unificado sobre [HeirlogPdfKit] con datos dinámicos multi-tenant y bloque
+  /// formal de firma/RUT/fecha (`CNT-019`, `CNT-020`, `2E-2`).
   static Future<Uint8List> buildViaticosPdfBytes({
     required UserModel user,
     required DateTime start,
@@ -25,7 +26,7 @@ class PdfService {
   }) async {
     final pdf = pw.Document();
 
-    // Preparar datos desde la Fuente de Verdad única (estrictamente isRealizadoOperativo)
+    // Fuente de Verdad única (estrictamente isRealizadoOperativo)
     final operativoTrips = trips.where((t) => t.isRealizadoOperativo).toList();
     final viaticoCalc = TmsBackbone.calculateTripsViaticos(
       trips: trips,
@@ -40,7 +41,7 @@ class PdfService {
         '${t.startDate.year}-${t.startDate.month}-${t.startDate.day}',
     };
 
-    // En modo POR_JORNADA, determinar qué viaje es el principal del día (priorizando viaje Largo si existe — CNT-020)
+    // En modo POR_JORNADA, determinar viaje principal del día (priorizando viaje Largo si existe — CNT-020)
     final Map<String, String> dayPrimaryTripId = {};
     final Map<String, double> dayTotalMonto = {};
     if (config.tipoViatico != 'POR_VIAJE') {
@@ -60,219 +61,186 @@ class PdfService {
       });
     }
 
-    final tenantName = config.resolveEmisorRazonSocial(company);
-    final tenantRut = config.resolveEmisorRut(company);
+    final tenantName = HeirlogPdfKit.resolveTenantName(config, company);
+    final tenantRut = HeirlogPdfKit.resolveTenantRut(config, company);
     final periodStr =
-        '${start.day.toString().padLeft(2, '0')}/${start.month.toString().padLeft(2, '0')}/${start.year} al ${end.day.toString().padLeft(2, '0')}/${end.month.toString().padLeft(2, '0')}/${end.year}';
+        '${HeirlogPdfKit.formatDate(start)} al ${HeirlogPdfKit.formatDate(end)}';
     final fechaRecepcionStr = fechaPago != null
-        ? '${fechaPago.day.toString().padLeft(2, '0')}/${fechaPago.month.toString().padLeft(2, '0')}/${fechaPago.year}'
+        ? HeirlogPdfKit.formatDate(fechaPago)
         : '____ / ____ / ________';
+    final modalidadStr =
+        config.tipoViatico == 'POR_VIAJE' ? 'Por Viaje' : 'Por Jornada Diaria';
+
+    final sortedTrips = List<TripModel>.from(trips)
+      ..sort((a, b) => a.startDate.compareTo(b.startDate));
+
+    final tableRows = <List<String>>[];
+    for (final t in sortedTrips) {
+      final km = t.totalKm ?? 0.0;
+      final isLong = km >= config.umbralKilometrosViatico;
+      final dayKey = '${t.startDate.year}-${t.startDate.month}-${t.startDate.day}';
+      String montoStr = '';
+
+      if (!t.isRealizadoOperativo) {
+        montoStr = !t.isOperativo ? 'No operativo (\$0)' : '${t.status} (\$0)';
+      } else if (config.tipoViatico == 'POR_VIAJE') {
+        montoStr = NumberUtils.formatClp(viaticoCalc.perTrip[t.id] ?? 0.0);
+      } else {
+        if (dayPrimaryTripId[dayKey] == t.id) {
+          montoStr = NumberUtils.formatClp(dayTotalMonto[dayKey] ?? 0.0);
+        } else {
+          montoStr = 'Incluido Jornada';
+        }
+      }
+
+      final clientClean = t.client.trim();
+      final originClean = t.origin.trim();
+      final destClean = t.destination.trim();
+
+      String rutaStr = '$originClean -> $destClean';
+      if (clientClean.isNotEmpty &&
+          !clientClean.toLowerCase().contains('retiro') &&
+          !clientClean.toLowerCase().contains('mantenimiento') &&
+          clientClean != originClean &&
+          clientClean != destClean) {
+        rutaStr = '$originClean -> $clientClean -> $destClean';
+      }
+
+      tableRows.add([
+        HeirlogPdfKit.formatDate(t.startDate),
+        rutaStr,
+        clientClean.isNotEmpty ? clientClean : 'General',
+        t.vehicleId ?? 'S/P',
+        '${km.round()} KM',
+        isLong ? 'Largo' : 'Local',
+        montoStr,
+      ]);
+    }
 
     pdf.addPage(
       pw.MultiPage(
-        pageFormat: PdfPageFormat.a4.landscape,
-        margin: const pw.EdgeInsets.all(36),
-        footer: (context) => pw.Row(
-          mainAxisAlignment: pw.MainAxisAlignment.spaceBetween,
-          children: [
-            pw.Text(
-              'Página ${context.pageNumber} de ${context.pagesCount} | $tenantName (RUT $tenantRut)',
-              style: const pw.TextStyle(fontSize: 7.5, color: PdfColors.grey600),
-            ),
-            pw.Text(
-              AppBranding.pdfBrandFooter,
-              style: const pw.TextStyle(fontSize: 7.5, color: PdfColors.grey600),
-            ),
-          ],
+        pageFormat: PdfPageFormat.a4,
+        margin: const pw.EdgeInsets.all(28),
+        footer: (context) => HeirlogPdfKit.footer(
+          context,
+          tenantName: tenantName,
+          tenantRut: tenantRut,
         ),
         build: (pw.Context context) {
           return [
-            // HEADER CON RAZÓN SOCIAL Y RUT REAL DEL TENANT (`CNT-019`)
-            pw.Row(
-              mainAxisAlignment: pw.MainAxisAlignment.spaceBetween,
-              crossAxisAlignment: pw.CrossAxisAlignment.start,
-              children: [
-                pw.Column(
-                  crossAxisAlignment: pw.CrossAxisAlignment.start,
-                  children: [
-                    pw.Text(tenantName, style: pw.TextStyle(fontSize: 18, fontWeight: pw.FontWeight.bold)),
-                    pw.Text('RUT Empleador: $tenantRut', style: const pw.TextStyle(fontSize: 10, color: PdfColors.grey700)),
-                    pw.Text('Comprobante de Rendición de Viáticos (Art. 41 inc. 2° CT - No Imponible)',
-                        style: const pw.TextStyle(fontSize: 11, color: PdfColors.grey700)),
-                  ],
-                ),
-                pw.Container(
-                  padding: const pw.EdgeInsets.symmetric(horizontal: 12, vertical: 6),
-                  decoration: const pw.BoxDecoration(
-                    color: PdfColors.grey200,
-                    borderRadius: pw.BorderRadius.all(pw.Radius.circular(4)),
-                  ),
-                  child: pw.Text('Período: $periodStr', style: pw.TextStyle(fontWeight: pw.FontWeight.bold, fontSize: 10)),
-                ),
-              ],
+            HeirlogPdfKit.header(
+              title: 'Comprobante de Rendición de Viáticos',
+              subtitle: '(Art. 41 inc. 2° CT - No Imponible)',
+              brandSubtitle: 'TMS · CABINA',
             ),
-            pw.SizedBox(height: 18),
 
-            // CONDUCTOR INFO
-            pw.Container(
-              padding: const pw.EdgeInsets.all(10),
-              decoration: pw.BoxDecoration(
-                border: pw.Border.all(color: PdfColors.grey400),
-                borderRadius: const pw.BorderRadius.all(pw.Radius.circular(4)),
-              ),
-              child: pw.Row(
-                children: [
-                  pw.Expanded(
-                    child: pw.Column(
-                      crossAxisAlignment: pw.CrossAxisAlignment.start,
-                      children: [
-                        pw.Text('Conductor: ${user.nombre}', style: pw.TextStyle(fontWeight: pw.FontWeight.bold, fontSize: 10.5)),
-                        pw.SizedBox(height: 3),
-                        pw.Text('RUT Conductor: ${user.rut ?? 'Sin RUT registrado'}', style: const pw.TextStyle(fontSize: 10)),
-                      ],
-                    ),
-                  ),
-                  pw.Expanded(
-                    child: pw.Column(
-                      crossAxisAlignment: pw.CrossAxisAlignment.start,
-                      children: [
-                        pw.Text('Modalidad Viático: ${config.tipoViatico == 'POR_VIAJE' ? 'Por Viaje' : 'Por Jornada Diaria'}', style: const pw.TextStyle(fontSize: 10)),
-                        pw.SizedBox(height: 3),
-                        pw.Text('Fecha de Pago / Recepción: $fechaRecepcionStr', style: const pw.TextStyle(fontSize: 10)),
-                      ],
-                    ),
+            HeirlogPdfKit.metadataBox(
+              rows: [
+                [
+                  HeirlogPdfMetaField(label: 'EMPLEADOR', value: tenantName),
+                  HeirlogPdfMetaField(label: 'RUT', value: tenantRut),
+                ],
+                [
+                  HeirlogPdfMetaField(label: 'CONDUCTOR', value: user.nombre),
+                  HeirlogPdfMetaField(
+                    label: 'RUT',
+                    value: user.rut ?? 'Sin RUT registrado',
                   ),
                 ],
-              ),
-            ),
-            pw.SizedBox(height: 18),
-
-            // RESUMEN KPI
-            pw.Row(
-              mainAxisAlignment: pw.MainAxisAlignment.spaceBetween,
-              children: [
-                _buildKpiCard('Viajes Realizados', '${operativoTrips.length}'),
-                _buildKpiCard('Días Rendidos', '${activeDays.length}'),
-                _buildKpiCard('Total Viáticos', NumberUtils.formatClp(total), color: PdfColors.green100),
+              ],
+              ribbonFields: [
+                HeirlogPdfMetaField(label: 'PERÍODO', value: periodStr),
+                HeirlogPdfMetaField(
+                  label: 'Días Rendidos',
+                  value: '${activeDays.length}',
+                ),
+                HeirlogPdfMetaField(
+                  label: 'Viajes',
+                  value: '${operativoTrips.length}',
+                ),
+                HeirlogPdfMetaField(label: 'Modalidad', value: modalidadStr),
               ],
             ),
-            pw.SizedBox(height: 18),
 
-            // DETALLE DE VIAJES
-            pw.Text('Detalle de Viajes Realizados', style: pw.TextStyle(fontSize: 14, fontWeight: pw.FontWeight.bold)),
-            pw.SizedBox(height: 8),
-            if (trips.isEmpty)
-              pw.Text('No hay viajes registrados en este periodo.', style: const pw.TextStyle(fontSize: 12))
+            pw.SizedBox(height: 12),
+
+            HeirlogPdfKit.totalHighlightBanner(
+              label: 'Total Viáticos Rendidos',
+              amountText: NumberUtils.formatClp(total),
+              subtitle:
+                  'Art. 41 inc. 2° CT - Asignación No Imponible · Recepción: $fechaRecepcionStr',
+            ),
+
+            pw.SizedBox(height: 14),
+
+            HeirlogPdfKit.sectionTitle('Detalle de Viajes Realizados'),
+
+            if (tableRows.isEmpty)
+              pw.Container(
+                width: double.infinity,
+                padding: const pw.EdgeInsets.all(12),
+                decoration: pw.BoxDecoration(
+                  color: HeirlogPdfKit.surfaceSoft,
+                  border: pw.Border.all(color: HeirlogPdfKit.borderLight),
+                  borderRadius: const pw.BorderRadius.all(pw.Radius.circular(5)),
+                ),
+                child: pw.Text(
+                  HeirlogPdfKit.sanitize(
+                    'No hay viajes registrados en este período.',
+                  ),
+                  style: const pw.TextStyle(
+                    fontSize: 8.5,
+                    color: HeirlogPdfKit.textSecondary,
+                  ),
+                ),
+              )
             else
-              pw.TableHelper.fromTextArray(
+              HeirlogPdfKit.cleanTable(
                 context: context,
-                headers: ['Fecha', 'Ruta / Misión', 'Cliente / Faena', 'Patente', 'KM', 'Tipo', 'Monto Asignado'],
-                headerStyle: pw.TextStyle(fontWeight: pw.FontWeight.bold, fontSize: 9),
-                cellStyle: const pw.TextStyle(fontSize: 8.5),
-                cellAlignment: pw.Alignment.centerLeft,
-                columnWidths: {
-                  0: const pw.FixedColumnWidth(55),
-                  1: const pw.FlexColumnWidth(2.5),
-                  2: const pw.FlexColumnWidth(2.0),
-                  3: const pw.FixedColumnWidth(50),
-                  4: const pw.FixedColumnWidth(42),
-                  5: const pw.FixedColumnWidth(45),
-                  6: const pw.FixedColumnWidth(72),
-                },
-                data: () {
-                  final List<List<String>> rows = [];
-                  final sortedTrips = List<TripModel>.from(trips)
-                    ..sort((a, b) => a.startDate.compareTo(b.startDate));
-
-                  for (final t in sortedTrips) {
-                    final km = t.totalKm ?? 0.0;
-                    final isLong = km >= config.umbralKilometrosViatico;
-                    final dayKey = '${t.startDate.year}-${t.startDate.month}-${t.startDate.day}';
-                    String montoStr = '';
-
-                    if (!t.isRealizadoOperativo) {
-                      montoStr = !t.isOperativo ? 'No operativo (\$0)' : '${t.status} (\$0)';
-                    } else if (config.tipoViatico == 'POR_VIAJE') {
-                      montoStr = NumberUtils.formatClp(viaticoCalc.perTrip[t.id] ?? 0.0);
-                    } else {
-                      if (dayPrimaryTripId[dayKey] == t.id) {
-                        montoStr = NumberUtils.formatClp(dayTotalMonto[dayKey] ?? 0.0);
-                      } else {
-                        montoStr = 'Incluido en Jornada';
-                      }
-                    }
-
-                    final clientClean = t.client.trim();
-                    final originClean = t.origin.trim();
-                    final destClean = t.destination.trim();
-
-                    String rutaStr = '$originClean -> $destClean';
-                    if (clientClean.isNotEmpty &&
-                        !clientClean.toLowerCase().contains('retiro') &&
-                        !clientClean.toLowerCase().contains('mantenimiento') &&
-                        clientClean != originClean &&
-                        clientClean != destClean) {
-                      rutaStr = '$originClean -> $clientClean -> $destClean';
-                    }
-
-                    rows.add([
-                      '${t.startDate.day}/${t.startDate.month}/${t.startDate.year}',
-                      rutaStr,
-                      clientClean.isNotEmpty ? clientClean : 'General',
-                      t.vehicleId ?? 'S/P',
-                      '${km.round()} KM',
-                      isLong ? 'Largo' : 'Local',
-                      montoStr,
-                    ]);
-                  }
-                  return rows;
-                }(),
-              ),
-
-            pw.SizedBox(height: 28),
-
-            // BLOQUE FORMAL DE NOMBRE, RUT, FIRMA Y FECHA DE RECEPCIÓN (`CNT-019`)
-            pw.Container(
-              padding: const pw.EdgeInsets.all(12),
-              decoration: pw.BoxDecoration(
-                border: pw.Border.all(color: PdfColors.grey400),
-                borderRadius: const pw.BorderRadius.all(pw.Radius.circular(4)),
-              ),
-              child: pw.Row(
-                mainAxisAlignment: pw.MainAxisAlignment.spaceAround,
-                crossAxisAlignment: pw.CrossAxisAlignment.end,
-                children: [
-                  pw.Column(
-                    crossAxisAlignment: pw.CrossAxisAlignment.start,
-                    children: [
-                      pw.Text('Recibí conforme el monto total de ${NumberUtils.formatClp(total)} por concepto de viáticos.',
-                          style: const pw.TextStyle(fontSize: 9)),
-                      pw.SizedBox(height: 6),
-                      pw.Text('Nombre Conductor: ${user.nombre}', style: pw.TextStyle(fontSize: 9, fontWeight: pw.FontWeight.bold)),
-                      pw.Text('RUT Conductor: ${user.rut ?? '______________________'}', style: const pw.TextStyle(fontSize: 9)),
-                      pw.Text('Fecha de Recepción: $fechaRecepcionStr', style: const pw.TextStyle(fontSize: 9)),
-                    ],
-                  ),
-                  pw.Column(
-                    children: [
-                      pw.SizedBox(height: 24),
-                      pw.Container(width: 170, height: 1, color: PdfColors.black),
-                      pw.SizedBox(height: 5),
-                      pw.Text('Firma del Conductor', style: pw.TextStyle(fontSize: 9, fontWeight: pw.FontWeight.bold)),
-                      pw.Text('Recibí Conforme', style: const pw.TextStyle(fontSize: 8, color: PdfColors.grey700)),
-                    ],
-                  ),
-                  pw.Column(
-                    children: [
-                      pw.SizedBox(height: 24),
-                      pw.Container(width: 170, height: 1, color: PdfColors.black),
-                      pw.SizedBox(height: 5),
-                      pw.Text(tenantName, style: pw.TextStyle(fontSize: 9, fontWeight: pw.FontWeight.bold)),
-                      pw.Text('RUT: $tenantRut', style: const pw.TextStyle(fontSize: 8, color: PdfColors.grey700)),
-                    ],
-                  ),
+                headers: const [
+                  'Fecha',
+                  'Ruta / Misión',
+                  'Cliente',
+                  'Patente',
+                  'KM',
+                  'Tipo',
+                  'Monto',
                 ],
+                rows: tableRows,
+                cellFontSize: 7.0,
+                headerFontSize: 7.4,
+                columnWidths: const {
+                  0: pw.FixedColumnWidth(48),
+                  1: pw.FlexColumnWidth(2.6),
+                  2: pw.FlexColumnWidth(1.4),
+                  3: pw.FixedColumnWidth(44),
+                  4: pw.FixedColumnWidth(38),
+                  5: pw.FixedColumnWidth(34),
+                  6: pw.FixedColumnWidth(58),
+                },
+                cellAlignments: const {
+                  0: pw.Alignment.centerLeft,
+                  1: pw.Alignment.centerLeft,
+                  2: pw.Alignment.centerLeft,
+                  3: pw.Alignment.center,
+                  4: pw.Alignment.centerRight,
+                  5: pw.Alignment.center,
+                  6: pw.Alignment.centerRight,
+                },
               ),
+
+            pw.SizedBox(height: 20),
+
+            HeirlogPdfKit.signatureBlock(
+              declaration:
+                  'RECIBÍ CONFORME EL MONTO TOTAL DE ${NumberUtils.formatClp(total)}',
+              leftTitle: 'Firma Conductor (Recibí Conforme)',
+              leftSubtitle: user.nombre,
+              leftFootnote:
+                  'RUT: ${user.rut ?? '____________________'} · Fecha: $fechaRecepcionStr',
+              rightTitle: 'Firma Empleador',
+              rightSubtitle: tenantName,
+              rightFootnote: 'RUT: $tenantRut',
             ),
           ];
         },
@@ -308,26 +276,4 @@ class PdfService {
       filename: 'Rendicion_Viaticos_${user.nombre.replaceAll(' ', '_')}.pdf',
     );
   }
-
-  static pw.Widget _buildKpiCard(String title, String value, {PdfColor color = PdfColors.grey200}) {
-    return pw.Expanded(
-      child: pw.Container(
-        margin: const pw.EdgeInsets.symmetric(horizontal: 4),
-        padding: const pw.EdgeInsets.all(12),
-        decoration: pw.BoxDecoration(
-          color: color,
-          borderRadius: const pw.BorderRadius.all(pw.Radius.circular(8)),
-        ),
-        child: pw.Column(
-          crossAxisAlignment: pw.CrossAxisAlignment.start,
-          children: [
-            pw.Text(title, style: const pw.TextStyle(fontSize: 10, color: PdfColors.grey700)),
-            pw.SizedBox(height: 4),
-            pw.Text(value, style: pw.TextStyle(fontSize: 14, fontWeight: pw.FontWeight.bold)),
-          ],
-        ),
-      ),
-    );
-  }
 }
-

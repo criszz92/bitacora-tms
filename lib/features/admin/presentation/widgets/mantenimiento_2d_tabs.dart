@@ -1,8 +1,10 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:intl/intl.dart';
+import 'package:printing/printing.dart';
 import '../../../../core/theme/app_theme.dart';
 import '../../../../core/utils/number_utils.dart';
+import '../../../../core/utils/pdf_generator.dart';
 import '../../../auth/presentation/providers/auth_provider.dart';
 import '../../../trips/domain/models/vehicle_model.dart';
 import '../../data/repositories/mantenimiento_repository.dart';
@@ -1050,26 +1052,72 @@ class _MantenimientoHojaVidaTabState extends ConsumerState<MantenimientoHojaVida
                     ),
                 ],
               ),
-              ElevatedButton.icon(
-                key: const Key('btn_nueva_ot_mantenimiento'),
-                style: ElevatedButton.styleFrom(
-                  backgroundColor: p.accent,
-                  foregroundColor: AppTheme.isDark(context) ? Colors.black : Colors.white,
-                ),
-                onPressed: vehicles.isEmpty
-                    ? null
-                    : () async {
-                        final created = await showCreateOrPromoteWorkOrderDialog(
-                          context,
-                          ref,
-                          vehicles: vehicles,
+              Wrap(
+                spacing: 8,
+                runSpacing: 8,
+                children: [
+                  OutlinedButton.icon(
+                    key: const Key('btn_pdf_hoja_vida_mantenimiento'),
+                    onPressed: () async {
+                      try {
+                        final selectedVehicle = _selectedVehicleDocId == null
+                            ? null
+                            : vehicles
+                                .where((v) => v.id == _selectedVehicleDocId)
+                                .firstOrNull;
+                        final config = ref.read(companyConfigProvider).value;
+                        final company = ref.read(currentCompanyProvider).value;
+                        final bytes =
+                            await PdfGenerator.generateMantenimientoHojaVidaPdf(
+                          vehicle: selectedVehicle,
+                          mantenimientos: filtered,
+                          config: config,
+                          company: company,
                         );
-                        if (created != null && mounted) {
-                          await _loadOnce(idEmpresa, force: true);
+                        final fname = selectedVehicle != null
+                            ? 'Hoja_de_Vida_${selectedVehicle.patente}.pdf'
+                            : 'Bitacora_Mantenimiento_Flota.pdf';
+                        await Printing.sharePdf(bytes: bytes, filename: fname);
+                      } catch (e) {
+                        if (context.mounted) {
+                          ScaffoldMessenger.of(context).showSnackBar(
+                            SnackBar(
+                              content: Text('Error generando PDF Hoja de Vida: $e'),
+                              backgroundColor: Colors.redAccent,
+                            ),
+                          );
                         }
-                      },
-                icon: const Icon(Icons.add_rounded, size: 17),
-                label: const Text('Nueva OT / Bitácora', style: TextStyle(fontWeight: FontWeight.bold)),
+                      }
+                    },
+                    icon: const Icon(Icons.picture_as_pdf_outlined, size: 17),
+                    label: const Text('PDF Hoja de Vida'),
+                  ),
+                  ElevatedButton.icon(
+                    key: const Key('btn_nueva_ot_mantenimiento'),
+                    style: ElevatedButton.styleFrom(
+                      backgroundColor: p.accent,
+                      foregroundColor:
+                          AppTheme.isDark(context) ? Colors.black : Colors.white,
+                    ),
+                    onPressed: vehicles.isEmpty
+                        ? null
+                        : () async {
+                            final created = await showCreateOrPromoteWorkOrderDialog(
+                              context,
+                              ref,
+                              vehicles: vehicles,
+                            );
+                            if (created != null && mounted) {
+                              await _loadOnce(idEmpresa, force: true);
+                            }
+                          },
+                    icon: const Icon(Icons.add_rounded, size: 17),
+                    label: const Text(
+                      'Nueva OT / Bitácora',
+                      style: TextStyle(fontWeight: FontWeight.bold),
+                    ),
+                  ),
+                ],
               ),
             ],
           ),
